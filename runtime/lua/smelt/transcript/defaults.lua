@@ -890,6 +890,9 @@ local function render_compaction_summary(label, block, ctx)
     items[#items + 1] = layout.line({})
     items[#items + 1] = layout.style(M.render(kept, kept_ctx), { dim = true })
   end
+  if block.kind == "compacted" then
+    items[#items + 1] = layout.separator({ style = { dim = true }, selectable = true })
+  end
   return layout.vbox(items)
 end
 
