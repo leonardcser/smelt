@@ -53,7 +53,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field name? string Tool name.
 ---@field status? "pending"|"confirm"|"ok"|"err"|"denied" Tool status.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Current state of work running separately from the call.
----@field summary_text? string Bounded plain-text summary.
+---@field summary_text? string Bounded plain-text summary, without title-suffix metadata such as a timeout.
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field args? table Bounded argument previews used by collapsed labels.
 ---@field output? { content_lines?: integer, is_error?: boolean } Bounded output metadata.
@@ -86,7 +86,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field args? table Bounded tool-argument previews and complete non-string structured values.
 ---@field argument_fields? smelt.transcript.ArgumentField[] Opaque top-level string arguments. Complete field content is never included in renderer metadata.
 ---@field summary? any Tool styled summary lines or compacted summary text. Header parts receive the resolved presentation title here; other parts keep the original summary.
----@field summary_text? string Original tool summary flattened to plain text.
+---@field summary_text? string Tool summary as plain text, without title-suffix metadata such as a timeout.
 ---@field kept? smelt.transcript.Block[] Compacted marker: user, assistant, and tool entries the model still receives verbatim, oldest first.
 ---@field status? "drafting"|"pending"|"confirm"|"ok"|"err"|"denied"|"completed"|"blocked"|"failed"|"cancelled" Tool status, `"drafting"` while the model still streams the call; or how the background agent a delivery reports ended.
 ---@field draft? boolean True while the model still streams the tool call.

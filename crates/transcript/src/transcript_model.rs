@@ -1839,7 +1839,7 @@ fn bounded_styled_text(lines: &protocol::StyledLines, max_bytes: usize) -> Strin
             }
             text.push('\n');
         }
-        for span in line {
+        for span in line.iter().filter(|span| !span.title_suffix) {
             let remaining = max_bytes.saturating_sub(text.len());
             if remaining == 0 {
                 return text;

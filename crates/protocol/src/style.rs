@@ -269,6 +269,21 @@ impl StyledLines {
         out
     }
 
+    /// Plain text of the title, without `title_suffix` metadata such as a
+    /// timeout, joining lines with `\n`.
+    pub fn title_text(&self) -> String {
+        let mut out = String::new();
+        for (i, line) in self.0.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            for span in line.iter().filter(|span| !span.title_suffix) {
+                out.push_str(&span.text);
+            }
+        }
+        out
+    }
+
     pub fn dynamic_retained_bytes(&self) -> usize {
         self.0
             .capacity()
@@ -372,6 +387,22 @@ mod tests {
         let j = serde_json::to_string(&s).unwrap();
         let back: StyledLines = serde_json::from_str(&j).unwrap();
         assert_eq!(s, back);
+    }
+
+    #[test]
+    fn title_text_leaves_out_title_suffix_spans() {
+        let s = StyledLines(vec![vec![
+            StyledSpan {
+                text: "cargo test".into(),
+                ..Default::default()
+            },
+            StyledSpan {
+                text: "(timeout: 2m 0s)".into(),
+                title_suffix: true,
+                ..Default::default()
+            },
+        ]]);
+        assert_eq!(s.title_text(), "cargo test");
     }
 
     #[test]

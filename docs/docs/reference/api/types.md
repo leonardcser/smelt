@@ -1530,7 +1530,7 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `args` | `table` |  | Bounded tool-argument previews and complete non-string structured values. |
 | `argument_fields` | [smelt.transcript.ArgumentField[]](types.md#smelttranscriptargumentfield) |  | Opaque top-level string arguments. Complete field content is never included in renderer metadata. |
 | `summary` | `any` |  | Tool styled summary lines or compacted summary text. Header parts receive the resolved presentation title here; other parts keep the original summary. |
-| `summary_text` | `string` |  | Original tool summary flattened to plain text. |
+| `summary_text` | `string` |  | Tool summary as plain text, without title-suffix metadata such as a timeout. |
 | `kept` | [smelt.transcript.Block[]](types.md#smelttranscriptblock) |  | Compacted marker: user, assistant, and tool entries the model still receives verbatim, oldest first. |
 | `status` | `"drafting"\|"pending"\|"confirm"\|"ok"\|"err"\|"denied"\|"completed"\|"blocked"\|"failed"\|"cancelled"` |  | Tool status, `"drafting"` while the model still streams the call; or how the background agent a delivery reports ended. |
 | `draft` | `boolean` |  | True while the model still streams the tool call. |
@@ -1635,7 +1635,7 @@ complete child payloads are never embedded in group renderer input.
 | `name` | `string` |  | Tool name. |
 | `status` | `"pending"\|"confirm"\|"ok"\|"err"\|"denied"` |  | Tool status. |
 | `background_state` | `"running"\|"completed"\|"failed"\|"stopped"` |  | Current state of work running separately from the call. |
-| `summary_text` | `string` |  | Bounded plain-text summary. |
+| `summary_text` | `string` |  | Bounded plain-text summary, without title-suffix metadata such as a timeout. |
 | `called_at_ms` | `integer` |  | Invocation start as Unix epoch milliseconds. |
 | `args` | `table` |  | Bounded argument previews used by collapsed labels. |
 | `output` | `{ content_lines?: integer, is_error?: boolean }` |  | Bounded output metadata. |
