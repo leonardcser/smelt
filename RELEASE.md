@@ -86,6 +86,22 @@ committing or pushing them. CI then checks the materialized package versions,
 builds all artifacts from the tagged source, smoke-tests the native Linux binary
 identity, and publishes SHA-256 checksums.
 
+### Linux x86-64 startup optimization
+
+Only the x86-64 Linux release uses profile-guided optimization. To reproduce
+it on a native Ubuntu host with `python3-pexpect` and `musl-tools`:
+
+```bash
+rustup target add x86_64-unknown-linux-musl
+rustup component add llvm-tools-preview
+bash scripts/build-pgo.sh
+```
+
+The first build records a headless file read against a loopback model and an
+interactive launch in a temporary home. The second uses those execution counts
+and first-use order to optimize code and group startup functions. Profiles are
+regenerated for each build. Ordinary `dist` builds skip training.
+
 ### Agent artifact verification
 
 After the workflow completes:

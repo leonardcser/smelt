@@ -139,7 +139,17 @@ jobs:
         shell: bash
         run: cargo xtask prepare-release "${GITHUB_REF_NAME#v}"
 
+      - name: Build profile-guided Linux release
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        env:
+          SMELT_RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          sudo apt-get install -y python3-pexpect
+          rustup component add llvm-tools-preview
+          bash scripts/build-pgo.sh
+
       - name: Build release binary
+        if: matrix.target != 'x86_64-unknown-linux-musl'
         env:
           SMELT_RELEASE_TAG: ${{ github.ref_name }}
         run: cargo build --locked --profile dist --bin smelt --target ${{ matrix.target }}
