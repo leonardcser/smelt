@@ -50,8 +50,18 @@ local function latest_group_call_time(group)
   return latest
 end
 
+--- Tool calls in `group`; blocks it runs `through`, such as thinking, do not count.
+local function tool_count(group)
+  local count = 0
+  for _, child in ipairs(defaults.group_children(group)) do
+    if child.kind == "tool" then count = count + 1 end
+  end
+  return count
+end
+
 local function tool_group_header(group, ctx)
-  local count = group.child_count or #defaults.group_children(group)
+  local count = tool_count(group)
+  if count == 0 then count = group.child_count or #defaults.group_children(group) end
   local errors, denied = defaults.group_failure_counts(group)
   local suffix = failure_suffix(errors, denied)
   local status, background = aggregate_status(group)
@@ -112,7 +122,10 @@ local function tool_group_label(child)
 end
 
 local function render_compact_group_list(group)
-  local children = defaults.group_children(group)
+  local children = {}
+  for _, child in ipairs(defaults.group_children(group)) do
+    if child.kind == "tool" then children[#children + 1] = child end
+  end
   local max = math.min(#children, GROUP_LIST_MAX)
   local lines = {}
   local start = math.max(1, #children - max + 1)
@@ -135,7 +148,7 @@ local function render_compact_group_list(group)
 end
 
 local function render_terminal_tool_group(group, ctx)
-  if group.view_state == "expanded" then
+  if (ctx and ctx.view_state) == "expanded" or group.view_state == "expanded" then
     return defaults.render_group_children(group, ctx)
   end
   return layout.vbox({
@@ -213,9 +226,7 @@ function M.render(group, ctx)
   local kind = group.group_kind or group.name
   local run = DELIVERY_GROUP_RUNS[kind]
   if run then return render_delivery_group(run, group, ctx) end
-  if kind == "explore" or kind == "lsp" or kind == "web" then
-    return render_terminal_tool_group(group, ctx)
-  end
+  if tool_count(group) > 0 then return render_terminal_tool_group(group, ctx) end
   if (ctx and ctx.view_state) == "expanded" or group.view_state == "expanded" then
     return defaults.render_group_children(group, ctx)
   end
