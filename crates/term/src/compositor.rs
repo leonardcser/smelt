@@ -295,6 +295,10 @@ impl Compositor {
         self.flush_frame(w, frame)
     }
 
+    pub fn set_terminal_focus(&mut self, focused: bool) {
+        self.images.unfocused = !focused;
+    }
+
     pub fn force_redraw(&mut self) {
         self.force_redraw = true;
     }
@@ -504,6 +508,36 @@ mod tests {
             Style::default(),
             Arc::clone(image),
         );
+    }
+
+    #[test]
+    fn focus_retries_only_images_uploaded_while_tmux_was_unfocused() {
+        let _lock = registry_test_lock();
+        let resident = kitty::register_image(101, "QUJDRA==".into(), 1, 1).unwrap();
+        let new = kitty::register_image(102, "RUZHSA==".into(), 1, 1).unwrap();
+        let mut compositor = Compositor::new(4, 2);
+        let render = |compositor: &mut Compositor, show_new| {
+            let mut out = Vec::new();
+            compositor
+                .render_with(&mut out, |grid| {
+                    paint_image(grid, 0, 0, &resident);
+                    if show_new {
+                        paint_image(grid, 1, 0, &new);
+                    }
+                })
+                .unwrap();
+            out
+        };
+        render(&mut compositor, false);
+        compositor.set_terminal_focus(false);
+        let upload = render(&mut compositor, true);
+        assert!(contains(&upload, b"i=102,"));
+        assert!(!contains(&render(&mut compositor, true), b"a=T,"));
+        compositor.set_terminal_focus(true);
+        let retry = render(&mut compositor, true);
+        assert_eq!(contains(&retry, b"i=102,"), contains(&upload, b"Ptmux;"));
+        assert!(!contains(&retry, b"i=101,"));
+        assert!(!contains(&render(&mut compositor, true), b"a=T,"));
     }
 
     #[test]

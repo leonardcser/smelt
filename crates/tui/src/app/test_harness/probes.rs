@@ -167,7 +167,7 @@ impl TestApp {
         self.tui.timers.pending_pane_chord = None;
         self.tui.ui.cancel_pointer_interaction();
         self.tui.app_focus = AppFocus::Prompt;
-        self.tui.set_terminal_focus_for_harness(true);
+        self.tui.set_terminal_focus(true);
         self.tui.clear_prompt_prediction();
         let _ = self.tui.ui.set_focus(crate::app::PROMPT_WIN);
         if let Some(win) = self.tui.ui.win_mut(crate::app::PROMPT_WIN) {
@@ -327,7 +327,7 @@ impl TestApp {
             self.reload_lua();
         }
         self.tui.app_focus = AppFocus::Prompt;
-        self.tui.set_terminal_focus_for_harness(true);
+        self.tui.set_terminal_focus(true);
         let _ = self.tui.ui.set_focus(crate::app::PROMPT_WIN);
         if let Some(win) = self.tui.ui.win_mut(crate::app::PROMPT_WIN) {
             if win.vim_enabled() {

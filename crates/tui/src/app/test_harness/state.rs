@@ -1014,7 +1014,7 @@ impl TestApp {
     }
 
     pub(crate) fn set_terminal_focus_for_harness(&mut self, focused: bool) {
-        self.tui.set_terminal_focus_for_harness(focused);
+        self.tui.set_terminal_focus(focused);
     }
 
     pub(crate) fn apply_model(&mut self, key: &str, record: bool) {

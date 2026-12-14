@@ -2148,21 +2148,31 @@ fn lua_reports_terminal_focus_state() {
 }
 
 #[test]
-fn regaining_focus_repaints_the_full_frame() {
-    // The full repaint retransmits kitty images that tmux dropped while the pane was hidden.
-    fn render(app: &mut TestApp) -> Vec<u8> {
-        let mut out = Vec::new();
-        app.render_normal_to(&mut out);
-        out
-    }
+fn regaining_focus_keeps_a_clipped_kitty_image_resident() {
+    use smelt_term::{kitty, Color, Grid, Style};
+
     let mut app = TestApp::builder().build();
-    let full = render(&mut app);
-
+    app.set_terminal_size(40, 12);
+    let image = kitty::register_image(0x010203, "QUJDRA==".into(), 1, 2).unwrap();
+    let uploads = |app: &mut TestApp| {
+        let mut grid = Grid::new(40, 12);
+        // Only the bottom row is visible at the top of the viewport.
+        grid.as_mut_slice().set_image_symbol(
+            0,
+            0,
+            &kitty::placeholder_row(1, 1),
+            Style::new().fg(Color::Rgb { r: 1, g: 2, b: 3 }),
+            image.clone(),
+        );
+        let mut out = Vec::new();
+        app.tui.ui.flush_frame(&mut out, grid).unwrap();
+        out.windows(4).any(|bytes| bytes == b"a=T,")
+    };
+    assert!(uploads(&mut app));
     app.feed_one(SourceEvent::Term(Event::FocusLost));
-    assert!(render(&mut app).len() < full.len());
-
+    assert!(!uploads(&mut app));
     app.feed_one(SourceEvent::Term(Event::FocusGained));
-    assert_eq!(render(&mut app), full);
+    assert!(!uploads(&mut app));
 }
 
 #[test]

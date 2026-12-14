@@ -166,14 +166,6 @@ impl PlatformRuntime {
         self.terminal_focused
     }
 
-    pub(super) fn set_terminal_focus(&mut self, focused: bool) -> bool {
-        if self.terminal_focused == focused {
-            return false;
-        }
-        self.terminal_focused = focused;
-        true
-    }
-
     pub(super) fn write_terminal_control(&mut self, bytes: &[u8]) -> std::io::Result<bool> {
         let Some(terminal) = self.terminal.as_mut() else {
             return Ok(false);
@@ -472,9 +464,9 @@ impl crate::app::TuiApp {
         self.platform.terminal_is_focused()
     }
 
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn set_terminal_focus_for_harness(&mut self, focused: bool) {
-        self.platform.set_terminal_focus(focused);
+    pub(super) fn set_terminal_focus(&mut self, focused: bool) {
+        self.platform.terminal_focused = focused;
+        self.ui.set_terminal_focus(focused);
     }
 
     pub(crate) fn clear_context_window_target(&mut self) -> bool {

@@ -4037,6 +4037,10 @@ impl Ui {
         }
     }
 
+    pub fn set_terminal_focus(&mut self, focused: bool) {
+        self.surface.compositor_mut().set_terminal_focus(focused);
+    }
+
     pub fn force_redraw(&mut self) {
         self.surface.force_redraw();
     }

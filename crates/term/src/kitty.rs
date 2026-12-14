@@ -535,11 +535,15 @@ pub(crate) fn delete_image<W: Write>(w: &mut W, id: u32) -> std::io::Result<()> 
 pub(crate) struct ResidentImages {
     images: HashMap<u32, Resident>,
     frame: u64,
+    pub(crate) unfocused: bool,
 }
 
 #[derive(Clone)]
 struct Resident {
     image: Weak<RasterImage>,
+    /// tmux can drop graphics passthrough from hidden panes. Retry just these
+    /// uploads once visible in a focused pane, even if scrolled away meanwhile.
+    retry_on_focus: bool,
     /// The last frame that showed the image.
     shown: u64,
 }
@@ -565,10 +569,10 @@ impl ResidentImages {
             .iter()
             .filter(|(id, image)| {
                 reset
-                    || self
-                        .images
-                        .get(id)
-                        .is_none_or(|r| !std::ptr::eq(r.image.as_ptr(), Arc::as_ptr(image)))
+                    || self.images.get(id).is_none_or(|r| {
+                        (r.retry_on_focus && !self.unfocused)
+                            || !std::ptr::eq(r.image.as_ptr(), Arc::as_ptr(image))
+                    })
             })
             .map(|(_, image)| Arc::clone(image))
             .collect();
@@ -606,14 +610,18 @@ impl ResidentImages {
         for id in &changes.deletes {
             self.images.remove(id);
         }
-        for (&id, image) in visible {
+        for image in &changes.uploads {
             self.images.insert(
-                id,
+                image.id,
                 Resident {
                     image: Arc::downgrade(image),
+                    retry_on_focus: self.unfocused && tmux_layers() > 0,
                     shown: self.frame,
                 },
             );
+        }
+        for id in visible.keys() {
+            self.images.get_mut(id).unwrap().shown = self.frame;
         }
     }
 
