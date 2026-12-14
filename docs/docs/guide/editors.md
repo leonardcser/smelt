@@ -1,16 +1,21 @@
 ---
-title: "Editors (ACP)"
-description: "Run smelt as the agent of an editor such as Zed through the Agent Client Protocol: setup, sessions, modes and approvals."
+title: "Agent Client Protocol (ACP)"
+description: "Run smelt in any ACP client that can launch an agent over stdio. Configure the client and share sessions with the terminal."
 ---
 
-# Editors (ACP)
+# Agent Client Protocol (ACP)
 
-`smelt --acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com)
-on stdin and stdout, so editors and other ACP clients can run smelt as their
-agent. The editor shows the conversation, tool calls and approval prompts;
-smelt does the work with your config, providers and tools.
+Set your [ACP client](https://agentclientprotocol.com/get-started/clients)
+to launch `smelt --acp` over stdio in your project directory. Start a separate
+process for each project.
 
-## Zed
+To choose a model, mode or config, add [CLI flags](../reference/cli.md):
+
+```bash
+smelt --acp --model openai/gpt-5.5 --mode write
+```
+
+## Example: Zed
 
 Add smelt to `agent_servers` in Zed's `settings.json`:
 
@@ -28,30 +33,16 @@ Add smelt to `agent_servers` in Zed's `settings.json`:
 
 Then start a new thread with smelt from the agent panel.
 
-## Other clients
-
-Any ACP client works the same way: have it run `smelt --acp` in the project
-directory. Add flags to pick the model, mode or config, as on the command line:
-
-```bash
-smelt --acp --model openai/gpt-5.5 --mode write
-```
-
 ## How it works
 
-- **One project per process.** smelt serves the directory it starts in. A
-  session for another directory is rejected.
-- **Sessions.** Sessions are saved like terminal ones, so the editor can list
-  them and load one back with its history. `--ephemeral` saves nothing.
-  Sessions started in an editor can be resumed in the terminal with
-  `smelt --resume`, and the other way round.
-- **Modes.** The editor's mode picker lists smelt's modes. `--mode` sets the
-  starting one.
-- **Approvals.** Calls the [mode](../reference/permissions.md#modes) would ask
-  about show up in the editor. Always allow lets that tool run without asking
-  for the rest of the session.
-- **Config.** Your `init.lua` runs, with the same plugins as
-  [headless mode](headless.md#configuration). smelt signs in with its own
-  providers, so the editor needs no login.
+- **Sessions:** resume with `smelt --resume` in the terminal or from your
+  client's session list, if available. Add `--ephemeral` to skip saving.
+- **Modes:** set the starting [mode](../reference/permissions.md#modes) with
+  `--mode` or switch modes in clients with a mode picker.
+- **Approvals:** the client asks before a tool runs if the mode requires it.
+  **Always allow** applies to that tool for the rest of the session.
+- **Config:** smelt uses your provider logins, `init.lua` and the same plugins
+  as [headless mode](headless.md#configuration).
+- **MCP servers:** configure them in smelt, not in the client.
 
-MCP servers the editor offers are not used. Configure them in smelt instead.
+Want to run another agent inside smelt? See [ACP agents](../customize/providers.md#acp-agents).

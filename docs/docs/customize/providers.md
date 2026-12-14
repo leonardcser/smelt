@@ -101,6 +101,8 @@ The `acp` provider runs any [Agent Client Protocol](https://agentclientprotocol.
 agent, such as Google's Antigravity, behind smelt's interface. The agent keeps
 its own loop, tools, models and login.
 
+To [run smelt in an ACP client](../guide/editors.md), use `smelt --acp` instead.
+
 ```lua
 smelt.provider.register("antigravity", {
   type = "acp",

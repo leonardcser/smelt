@@ -320,7 +320,7 @@ pub fn command() -> Command {
                 .help("Run headless (no TUI), requires a message or --prompt-file"),
         )
         .flag(Flag::new("acp").help(
-            "Serve the Agent Client Protocol on stdio, so an editor runs smelt as its agent",
+            "Run smelt as an Agent Client Protocol agent over stdio",
         ))
         .flag(Flag::new("ephemeral").help("Do not save this session or show it in resume lists"))
         .flag(

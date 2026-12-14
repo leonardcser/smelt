@@ -1,7 +1,6 @@
-//! `smelt --acp`: smelt as an Agent Client Protocol agent on stdio, so editors
-//! such as Zed run it as their agent.
+//! `smelt --acp` runs smelt as an Agent Client Protocol agent over stdio.
 //!
-//! The editor is a client of one [`SessionHandle`]. A prompt for another saved
+//! The ACP client uses one [`SessionHandle`]. A prompt for another saved
 //! session closes the open one and continues that one.
 
 use protocol::TurnEvent;

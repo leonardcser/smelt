@@ -316,7 +316,7 @@ See [Headless sessions](../guide/headless.md#sessions).
 | --------------------- | ----------------------------------------------------------------------------- |
 | `--version` / `-v`    | Print the smelt build identity (same as `/version`)                           |
 | `--headless`          | No TUI; requires a message or `--prompt-file`. See [Headless](../guide/headless.md). |
-| `--acp`               | Serve an editor over the Agent Client Protocol on stdio. See [Editors](../guide/editors.md). |
+| `--acp`               | Run smelt as an [Agent Client Protocol (ACP) agent](../guide/editors.md) over stdio. |
 | `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)             |
 | `--verbose`           | Show tool output in headless mode                                             |
 | `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                             |
