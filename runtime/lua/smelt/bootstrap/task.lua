@@ -20,7 +20,8 @@ local cancelled_mt = { __tostring = function(err) return err.message end }
 
 -- Yield with a payload and raise the cancellation the host resumes with.
 local function yield_with_cancel(payload)
-  local result = coroutine.yield(payload)
+  local result, err = coroutine.yield(payload)
+  if err ~= nil then error(err, 0) end
   if type(result) == "table" and result.__cancelled then
     error(setmetatable({ kind = "cancelled", message = "cancelled" }, cancelled_mt), 0)
   end

@@ -25,6 +25,42 @@ if not ok then smelt.notify.warn(err) end
 
 Use `topic` in transcript selectors, or reuse a [built-in event](../reference/api/session.md#smeltsessiondeliver).
 
+## Query SQLite from a plugin
+
+Use [`smelt.sqlite`](../reference/api/sqlite.md) inside a coroutine. Bind values
+with `?` rather than interpolating strings. The read-only `usage` view works
+in the TUI and headless mode. Sum `calls` because older rows can represent
+multiple calls to the same model.
+
+```lua
+smelt.spawn(function()
+  local db = smelt.sqlite.smelt()
+  local rows = db:query([[
+    SELECT model, SUM(calls) AS calls FROM usage
+    WHERE timestamp_ms >= ? GROUP BY model ORDER BY calls DESC
+  ]], { smelt.time.now_ms() - 86400000 })
+  db:close()
+  for _, row in ipairs(rows) do
+    smelt.notify.info(row.model .. ': ' .. row.calls .. ' calls')
+  end
+end)
+```
+
+For plugin-owned data, open a separate file. A transaction runs an array of
+`{sql, params}` pairs as one batch. An error rolls the batch back and raises
+in the calling coroutine. Use `pcall` to handle errors.
+
+```lua
+smelt.spawn(function()
+  local db = smelt.sqlite.open(smelt.path.join(smelt.path.state_dir(), 'builds.db'))
+  db:transaction({
+    { 'CREATE TABLE IF NOT EXISTS builds (timestamp_ms INTEGER)' },
+    { 'INSERT INTO builds VALUES (?)', { smelt.time.now_ms() } },
+  })
+  db:close()
+end)
+```
+
 ## Communicate between local plugins
 
 On Unix, endpoints in the same namespace can communicate across one user's

@@ -7,7 +7,12 @@ use mlua::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
+pub(super) fn register(
+    lua: &Lua,
+    smelt: &mlua::Table,
+    shared: &Arc<LuaShared>,
+    paths: &crate::lua::runtime::LuaLoadPaths,
+) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
@@ -172,6 +177,27 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &streaming_display_context.runtime_home(),
         ))
     })?;
+
+    for (name, doc, root) in [
+        (
+            "state_dir",
+            "Return smelt's state directory.",
+            &paths.state_root,
+        ),
+        (
+            "cache_dir",
+            "Return smelt's cache directory.",
+            &paths.cache_root,
+        ),
+        (
+            "data_dir",
+            "Return smelt's data directory.",
+            &paths.data_root,
+        ),
+    ] {
+        let path = root.to_string_lossy().into_owned();
+        m.fn_(name, doc, &[], move |_, ()| Ok(path.clone()))?;
+    }
 
     m.fn_(
         "config_dir",

@@ -699,9 +699,7 @@ impl LuaRuntime {
         load_bootstrap: bool,
     ) -> Self {
         if core.load_error.is_none() {
-            if let Err(error) =
-                Self::register_api(&core.lua, &shared, core.state_root(), core.cache_root())
-            {
+            if let Err(error) = Self::register_api(&core.lua, &shared, core.load_paths()) {
                 core.load_error = Some(error.to_string());
             }
         }
@@ -764,7 +762,7 @@ impl LuaRuntime {
     pub fn register_for_docs() -> mlua::Result<()> {
         let shared = Arc::new(LuaShared::default());
         let mut core = smelt_core::lua::LuaRuntime::with_shared(shared.core_arc());
-        Self::register_api(&core.lua, &shared, core.state_root(), core.cache_root())?;
+        Self::register_api(&core.lua, &shared, core.load_paths())?;
         let lua = core.lua.clone();
         smelt_core::lua::doc::with_ui_host_declarations(&lua, || core.load_full_bootstrap());
         if let Some(error) = core.load_error() {

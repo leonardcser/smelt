@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 77 namespace(s), 381 function(s), 141 class(es), 18 alias(es).
+**Coverage:** 78 namespace(s), 386 function(s), 142 class(es), 18 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -96,6 +96,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.process`](process.md): Run subprocesses and manage contained shell jobs.
 - [`smelt.rpc`](rpc.md): JSON-RPC 2.0 with a child process over its stdin and stdout, each message framed with a `Content-Length` header as in LSP, for language servers and other stdio servers.
 - [`smelt.shell`](shell.md): POSIX shell command quoting.
+- [`smelt.sqlite`](sqlite.md): Asynchronous SQLite databases and read-only usage data.
 
 ## Utilities
 

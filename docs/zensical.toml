@@ -125,6 +125,7 @@ nav = [
       { "`smelt.process`" = "reference/api/process.md" },
       { "`smelt.rpc`" = "reference/api/rpc.md" },
       { "`smelt.shell`" = "reference/api/shell.md" },
+      { "`smelt.sqlite`" = "reference/api/sqlite.md" },
     ]},
     { "Utilities" = [
       { "`smelt.build`" = "reference/api/build.md" },

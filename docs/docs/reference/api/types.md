@@ -1334,6 +1334,19 @@ Options for `smelt.session.set_title`.
 | `slug` | `string` |  | Session slug. Defaults to one derived from the title. |
 | `history_count` | `integer` |  | History length the title belongs to, as `info().history_count` reported it. Defaults to the current length. |
 
+### `smelt.sqlite.Database`
+
+A SQLite connection. Operations except close yield and raise on error.
+Parameters are positional arrays of numbers, strings or booleans. Use
+SQL `NULL` literals for nulls. NULL result fields are absent.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `query` | `fun(self: smelt.sqlite.Database, sql: string, params?: table): table[]` | yes | Read rows keyed by unique column names (up to 10000 rows, 8 MiB). |
+| `execute` | `fun(self: smelt.sqlite.Database, sql: string, params?: table): integer` | yes | Run one non-returning statement and return its change count. |
+| `transaction` | `fun(self: smelt.sqlite.Database, statements: table[])` | yes | Atomically execute an array of `{sql, params?}` pairs. Rolls back on error. |
+| `close` | `fun(self: smelt.sqlite.Database)` | yes | Release the connection. |
+
 ### `smelt.terminal.Size`
 
 Terminal size in cells.

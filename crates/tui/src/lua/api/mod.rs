@@ -31,7 +31,6 @@ use super::{LuaRuntime, LuaShared};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_module_doc, ApiVisibility, Tier};
 use smelt_core::lua::module::LuaMod;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Identifier for the current alpha Lua API, exposed as `smelt.api_version`.
@@ -121,8 +120,7 @@ impl LuaRuntime {
     pub(super) fn register_api(
         lua: &Lua,
         shared: &Arc<LuaShared>,
-        state_root: &Path,
-        cache_root: &Path,
+        paths: &smelt_core::lua::runtime::LuaLoadPaths,
     ) -> LuaResult<()> {
         smelt_core::lua::doc::install_ui_host_availability(
             lua,
@@ -167,14 +165,7 @@ impl LuaRuntime {
             ApiVisibility::Public,
         );
 
-        smelt_core::lua::api::register_host_api(
-            lua,
-            &smelt,
-            &smelt_keymap,
-            &shared.core,
-            state_root,
-            cache_root,
-        )?;
+        smelt_core::lua::api::register_host_api(lua, &smelt, &smelt_keymap, &shared.core, paths)?;
 
         register_host_extensions(lua, &smelt, &smelt_keymap, &shared.core)?;
 

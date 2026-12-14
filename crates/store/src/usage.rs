@@ -21,7 +21,47 @@ pub struct UsageEntry {
     pub reasoning_tokens: Option<u64>,
 }
 
+const PUBLIC_COLUMNS: &[&str] = &[
+    "timestamp_ms",
+    "calls",
+    "model",
+    "prompt_tokens",
+    "completion_tokens",
+    "cost_usd",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+];
+
 impl Store {
+    /// A read-only SQL connection exposing only the public usage projection.
+    pub fn public_reader(&self) -> rusqlite::Result<rusqlite::Connection> {
+        use rusqlite::hooks::{AuthAction::*, AuthContext, Authorization};
+        let mut db = rusqlite::Connection::open_with_flags(
+            self.database_path(),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.execute_batch(&format!(
+            "PRAGMA trusted_schema=OFF;
+             CREATE TEMP VIEW usage AS SELECT {} FROM main.usage;
+             PRAGMA query_only=ON",
+            PUBLIC_COLUMNS.join(", "),
+        ))?;
+        db.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+            Select | Recursive | Function { .. } => Authorization::Allow,
+            Read {
+                table_name: "usage",
+                column_name,
+            } if ctx.database_name == Some("temp")
+                || (ctx.accessor == Some("usage") && PUBLIC_COLUMNS.contains(&column_name)) =>
+            {
+                Authorization::Allow
+            }
+            _ => Authorization::Deny,
+        }))?;
+        Ok(db)
+    }
+
     /// Records one entry. Once enough calls predate yesterday, folds them into
     /// one row per UTC day and model, so totals, calls, daily activity and the
     /// last day stay exact.
@@ -148,6 +188,31 @@ mod tests {
                 acc.3 + e.cost_usd.unwrap_or(0.0),
             )
         })
+    }
+
+    #[test]
+    fn public_reader_exposes_only_usage_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        store.record_usage(&entry(1, "example", 23, None)).unwrap();
+        let db = store.public_reader().unwrap();
+        let tokens: i64 = db
+            .query_row(
+                "SELECT sum(prompt_tokens) FROM usage WHERE model = ?",
+                ["example"],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tokens, 23);
+        for sql in [
+            "SELECT id FROM main.usage",
+            "SELECT * FROM sqlite_schema",
+            "DELETE FROM usage",
+            "PRAGMA query_only=OFF",
+            "ATTACH ':memory:' AS other",
+        ] {
+            assert!(db.prepare(sql).is_err(), "{sql}");
+        }
     }
 
     #[test]

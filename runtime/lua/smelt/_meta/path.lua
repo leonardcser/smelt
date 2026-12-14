@@ -11,6 +11,10 @@ local path = {}
 ---@type fun(p: string): string?
 path.basename = nil
 
+--- Return smelt's cache directory.
+---@type fun(): string
+path.cache_dir = nil
+
 --- Resolve `p` to its canonical absolute form (following symlinks). Returns `(path, nil)` on success or `(nil, err_string)` on failure.
 ---@type fun(p: string): string?, string?
 path.canonical = nil
@@ -18,6 +22,10 @@ path.canonical = nil
 --- Return the absolute path to the user config directory this session loads: `--config <dir>`, or the default. Returns `nil` when the session loads a single config file or runs with `--clean`.
 ---@type fun(): string?
 path.config_dir = nil
+
+--- Return smelt's data directory.
+---@type fun(): string
+path.data_dir = nil
 
 --- Return a user-friendly rendering of `p` for UI display (e.g. with the home dir abbreviated to `~`).
 ---@type fun(p: string): string
@@ -62,5 +70,9 @@ path.relative = nil
 --- Resolve runtime path `p` to a normalized absolute path. Expands a leading `~` using the runtime home and resolves relative paths from the runtime cwd without touching the filesystem or expanding environment variables.
 ---@type fun(p: string): string
 path.resolve = nil
+
+--- Return smelt's state directory.
+---@type fun(): string
+path.state_dir = nil
 
 return path

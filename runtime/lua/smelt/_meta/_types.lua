@@ -934,6 +934,15 @@
 ---@field slug? string Session slug. Defaults to one derived from the title.
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
 
+--- A SQLite connection. Operations except close yield and raise on error.
+--- Parameters are positional arrays of numbers, strings or booleans. Use
+--- SQL `NULL` literals for nulls. NULL result fields are absent.
+---@class smelt.sqlite.Database
+---@field query fun(self: smelt.sqlite.Database, sql: string, params?: table): table[] Read rows keyed by unique column names (up to 10000 rows, 8 MiB).
+---@field execute fun(self: smelt.sqlite.Database, sql: string, params?: table): integer Run one non-returning statement and return its change count.
+---@field transaction fun(self: smelt.sqlite.Database, statements: table[]) Atomically execute an array of `{sql, params?}` pairs. Rolls back on error.
+---@field close fun(self: smelt.sqlite.Database) Release the connection.
+
 --- Terminal size in cells.
 ---@class smelt.terminal.Size
 ---@field width integer Terminal width in cells.

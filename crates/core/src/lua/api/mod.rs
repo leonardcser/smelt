@@ -53,6 +53,7 @@ mod shell;
 mod signal;
 mod skills;
 mod spawn;
+mod sqlite;
 mod state;
 mod task;
 mod time;
@@ -64,7 +65,6 @@ mod transcript_groups;
 mod trust;
 
 use mlua::prelude::*;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Register all Host-tier namespaces on the `smelt` table.
@@ -73,9 +73,10 @@ pub fn register_host_api(
     smelt: &mlua::Table,
     _smelt_keymap: &mlua::Table,
     shared: &Arc<crate::lua::LuaShared>,
-    state_root: &Path,
-    cache_root: &Path,
+    paths: &super::runtime::LuaLoadPaths,
 ) -> LuaResult<()> {
+    let state_root = &paths.state_root;
+    let cache_root = &paths.cache_root;
     crate::lua::reg::register_class_doc();
     agent::register(lua, smelt)?;
     engine::register(lua, smelt, shared)?;
@@ -111,7 +112,7 @@ pub fn register_host_api(
     reg::register(lua, smelt)?;
     rpc::register(lua, smelt)?;
     sandbox::register(lua, smelt)?;
-    path::register(lua, smelt, shared)?;
+    path::register(lua, smelt, shared, paths)?;
     perf::register(lua, smelt)?;
     permissions::register(lua, smelt, shared)?;
     // After `permissions`: modes use its `Access` type.
@@ -123,6 +124,7 @@ pub fn register_host_api(
     signal::register(lua, smelt, shared)?;
     skills::register(lua, smelt, shared)?;
     spawn::register(lua, smelt, shared)?;
+    sqlite::register(lua, smelt, shared, state_root)?;
     state::register(lua, smelt, state_root)?;
     task::register(lua, smelt, shared)?;
     timer::register(lua, smelt, shared)?;

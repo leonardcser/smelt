@@ -19,6 +19,14 @@ fun(p: string): string?
 
 Return the final component (file name) of `p`, or `nil` if `p` ends in `..`.
 
+## `smelt.path.cache_dir`
+
+```lua
+fun(): string
+```
+
+Return smelt's cache directory.
+
 ## `smelt.path.canonical`
 
 ```lua
@@ -34,6 +42,14 @@ fun(): string?
 ```
 
 Return the absolute path to the user config directory this session loads: `--config <dir>`, or the default. Returns `nil` when the session loads a single config file or runs with `--clean`.
+
+## `smelt.path.data_dir`
+
+```lua
+fun(): string
+```
+
+Return smelt's data directory.
 
 ## `smelt.path.display`
 
@@ -122,4 +138,12 @@ fun(p: string): string
 ```
 
 Resolve runtime path `p` to a normalized absolute path. Expands a leading `~` using the runtime home and resolves relative paths from the runtime cwd without touching the filesystem or expanding environment variables.
+
+## `smelt.path.state_dir`
+
+```lua
+fun(): string
+```
+
+Return smelt's state directory.
 

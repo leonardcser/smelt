@@ -249,6 +249,9 @@ impl LuaTaskRuntime {
         };
         let mut task = self.take_task(id).expect("indexed external task");
         let mut args = LuaMultiValue::new();
+        if matches!(value, LuaValue::Error(_)) {
+            args.push_back(LuaValue::Nil);
+        }
         args.push_back(value);
         task.wait = TaskWait::Ready(args);
         self.put_back(task);

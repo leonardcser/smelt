@@ -713,6 +713,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.shell` - POSIX shell command quoting.
 - `smelt.signal` - Named reactive values.
 - `smelt.skills` - List and load skill content from the SkillLoader populated at startup.
+- `smelt.sqlite` - Asynchronous SQLite databases and read-only usage data.
 - `smelt.state` - Per-plugin state.
 - `smelt.task` - Structured concurrency for yielding code: run functions together with `all` and `race`, bound one with `timeout`, and park on an outside completion with `external` until `resume` delivers its value.
 - `smelt.text` - Terminal-cell measurement and pure text formatting.

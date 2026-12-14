@@ -794,6 +794,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.process",
             "smelt.rpc",
             "smelt.shell",
+            "smelt.sqlite",
         ],
     ),
     (

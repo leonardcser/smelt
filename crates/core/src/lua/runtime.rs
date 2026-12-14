@@ -99,6 +99,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/ipc.lua"),
+    BootstrapChunk::host("bootstrap/sqlite.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
@@ -247,17 +248,17 @@ pub fn args_summary(args: &HashMap<String, serde_json::Value>) -> protocol::Styl
 }
 
 #[derive(Clone)]
-struct LuaLoadPaths {
+pub struct LuaLoadPaths {
     home: PathBuf,
     user_config: smelt_paths::UserConfig,
     /// The `--lua` snippets, run after every other config.
     cli_lua: Arc<[String]>,
-    state_root: PathBuf,
-    cache_root: PathBuf,
+    pub(crate) state_root: PathBuf,
+    pub(crate) cache_root: PathBuf,
     runtime_override: Option<PathBuf>,
     development_runtime: Option<PathBuf>,
     project_cwd: Option<PathBuf>,
-    data_runtime: PathBuf,
+    pub(crate) data_root: PathBuf,
 }
 
 impl LuaLoadPaths {
@@ -297,7 +298,7 @@ impl LuaLoadPaths {
             runtime_override: std::env::var_os("SMELT_RUNTIME_DIR").map(PathBuf::from),
             development_runtime: Self::development_runtime(),
             project_cwd: std::env::current_dir().ok(),
-            data_runtime: smelt_paths::data_dir().join("runtime"),
+            data_root: smelt_paths::data_dir(),
         }
     }
 
@@ -315,7 +316,7 @@ impl LuaLoadPaths {
             runtime_override,
             development_runtime: Self::development_runtime(),
             project_cwd: project_cwd.or_else(|| Some(env.cwd())),
-            data_runtime: env.data_dir().join("runtime"),
+            data_root: env.data_dir().clone(),
         }
     }
 
@@ -345,7 +346,7 @@ impl LuaLoadPaths {
         }
         roots.extend(self.user_config.lua_dir());
         roots.extend(self.user_config.package_lua_dirs());
-        roots.push(self.data_runtime.clone());
+        roots.push(self.data_root.join("runtime"));
         roots
     }
 
@@ -484,14 +485,9 @@ impl LuaRuntime {
         let lua = Lua::new();
         lua.set_app_data(shared.lua_handle_ledger());
         lua.set_app_data(crate::lua::doc::Live(shared.live_flag()));
-        let load_error = Self::register_api(
-            &lua,
-            &shared,
-            &load_paths.state_root,
-            &load_paths.cache_root,
-        )
-        .err()
-        .map(|error| error.to_string());
+        let load_error = Self::register_api(&lua, &shared, &load_paths)
+            .err()
+            .map(|error| error.to_string());
         let load_failure_location = load_error.as_ref().map(|_| LuaLoadFailureLocation {
             phase: "api_registration",
             path: None,
@@ -629,12 +625,8 @@ impl LuaRuntime {
         std::mem::take(&mut self.load_warnings)
     }
 
-    pub fn state_root(&self) -> &std::path::Path {
-        &self.load_paths.state_root
-    }
-
-    pub fn cache_root(&self) -> &std::path::Path {
-        &self.load_paths.cache_root
+    pub fn load_paths(&self) -> &LuaLoadPaths {
+        &self.load_paths
     }
 
     /// The trust of the project config at `cwd`: no content when `--clean`
@@ -1705,16 +1697,16 @@ impl LuaRuntime {
                 pop_remote().or_else(pop_main)
             };
             let Some(ev) = event else { break };
-            match ev {
+            let (id, result) = match ev {
                 TaskEvent::ExternalResolved { external_id, value } => {
-                    let v = self.lua.registry_value(&value).unwrap_or(mlua::Value::Nil);
-                    self.resolve_external(external_id, v);
+                    (external_id, self.lua.registry_value(&value))
                 }
                 TaskEvent::ExternalResolvedRemote { external_id, value } => {
-                    let v = value(&self.lua).unwrap_or(mlua::Value::Nil);
-                    self.resolve_external(external_id, v);
+                    (external_id, value(&self.lua))
                 }
-            }
+            };
+            let value = result.unwrap_or_else(|err| mlua::Value::Error(Box::new(err)));
+            self.resolve_external(id, value);
         }
         if self.shared.has_pending_task_events() {
             self.shared.waker().wake();
@@ -2752,23 +2744,11 @@ impl LuaRuntime {
         immediate.map_or(ToolExecResult::Pending, ToolExecResult::Immediate)
     }
 
-    fn register_api(
-        lua: &Lua,
-        shared: &Arc<LuaShared>,
-        state_root: &std::path::Path,
-        cache_root: &std::path::Path,
-    ) -> LuaResult<()> {
+    fn register_api(lua: &Lua, shared: &Arc<LuaShared>, paths: &LuaLoadPaths) -> LuaResult<()> {
         let smelt = lua.create_table()?;
         let smelt_keymap = lua.create_table()?;
 
-        crate::lua::api::register_host_api(
-            lua,
-            &smelt,
-            &smelt_keymap,
-            shared,
-            state_root,
-            cache_root,
-        )?;
+        crate::lua::api::register_host_api(lua, &smelt, &smelt_keymap, shared, paths)?;
 
         lua.globals().set("smelt", smelt)?;
         lua.globals().set("smelt_keymap", smelt_keymap)?;
@@ -5381,7 +5361,7 @@ mod tests {
             runtime_override: None,
             development_runtime: None,
             project_cwd: None,
-            data_runtime: tmp.path().join("data-runtime"),
+            data_root: tmp.path().join("data-runtime"),
         };
         let lua = Lua::new();
         register_module_searcher_with_roots(&lua, paths.module_overlay_roots(), None, None)
@@ -5419,7 +5399,7 @@ mod tests {
             runtime_override: None,
             development_runtime: None,
             project_cwd: None,
-            data_runtime: tmp.path().join("data-runtime"),
+            data_root: tmp.path().join("data-runtime"),
         };
         let lua = Lua::new();
         register_module_searcher_with_roots(&lua, paths.module_overlay_roots(), None, None)
@@ -5478,7 +5458,7 @@ mod tests {
             runtime_override: None,
             development_runtime: None,
             project_cwd: Some(project.clone()),
-            data_runtime: tmp.path().join("data-runtime"),
+            data_root: tmp.path().join("data-runtime"),
         };
 
         assert!(!paths.module_overlay_roots().contains(&project_runtime));

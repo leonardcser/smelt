@@ -1,6 +1,34 @@
 use super::*;
 
 #[test]
+fn plugin_data_contracts() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(r#"
+        smelt.spawn(function()
+            local ok, err = pcall(function()
+                assert(smelt.path.state_dir() and smelt.path.data_dir() and smelt.path.cache_dir())
+                local db = smelt.sqlite.open(':memory:')
+                db:execute('CREATE TABLE events (id INTEGER PRIMARY KEY, name TEXT)')
+                db:transaction({{'INSERT INTO events VALUES (?, ?)', {1, "it's ok"}}})
+                assert(not pcall(db.transaction, db, {{'DELETE FROM events'}, {'COMMIT'}}))
+                local success, failure = pcall(db.transaction, db, {{'DELETE FROM events'}, {'bad SQL'}})
+                assert(not success and tostring(failure):find('syntax error', 1, true), tostring(failure))
+                local rows = db:query('SELECT name FROM events WHERE id = ?', {1})
+                assert(rows[1].name == "it's ok")
+                db:close()
+                assert(not pcall(db.query, db, 'SELECT 1'))
+            end)
+            _G.data_result = ok and 'ok' or tostring(err)
+        end)
+    "#));
+    app.drive_lua_tasks();
+    assert_eq!(
+        app.eval_lua::<String>("return _G.data_result").unwrap(),
+        "ok"
+    );
+}
+
+#[test]
 fn exit_unload_and_state_flush_lend_the_tui_host() {
     let mut app = TestApp::builder().build();
     let expected_session_id = app.session_snapshot().id.clone();
