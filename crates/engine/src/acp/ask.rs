@@ -55,7 +55,7 @@ async fn auxiliary(
         .as_ref()
         .ok_or("ACP providers need a command to start their agent")?;
     let name = &task.target.provider;
-    let mut connection = Connection::open(name, command, cwd, &HashMap::new()).await?;
+    let mut connection = Connection::open(name, command, cwd, &HashMap::new(), None).await?;
     let result = async {
         let (session_id, session) = connection
             .new_session(json!({"cwd": cwd, "mcpServers": []}))

@@ -2,6 +2,7 @@
 
 use super::rpc::Rpc;
 use super::schema as acp;
+use crate::native::stdio::AgentLauncher;
 use crate::native::Failure;
 use protocol::AgentCommand;
 use serde_json::{json, Value};
@@ -39,12 +40,14 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    /// Starts `agent` for provider `name` in `cwd` and agrees on the protocol.
+    /// Starts `agent` for provider `name` in `cwd`, through `launcher` when
+    /// there is one, and agrees on the protocol.
     pub(super) async fn open(
         name: &str,
         agent: &AgentCommand,
         cwd: &Path,
         control_env: &HashMap<String, String>,
+        launcher: Option<&dyn AgentLauncher>,
     ) -> Result<Self, Failure> {
         let mut process = crate::native::stdio::command(&agent.program);
         process
@@ -52,7 +55,7 @@ impl Connection {
             .envs(&agent.env)
             .envs(control_env)
             .current_dir(cwd);
-        let mut rpc = Rpc::spawn(name, process).map_err(|error| {
+        let mut rpc = Rpc::spawn(name, process, launcher).map_err(|error| {
             format!(
                 "could not start the {name} agent `{}`: {error}",
                 agent.program

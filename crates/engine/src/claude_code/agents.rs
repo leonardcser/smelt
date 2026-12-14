@@ -602,11 +602,12 @@ impl Agents {
     }
 
     pub(super) fn finish(&mut self, error: Option<&str>) {
-        let tasks: Vec<_> = self
+        let mut tasks: Vec<_> = self
             .children
             .iter()
             .filter_map(|(task, child)| (!child.info.status.is_terminal()).then_some(task.clone()))
             .collect();
+        tasks.sort_unstable();
         for task in tasks {
             let child = self.children.get_mut(&task).expect("known child");
             child.transcript.finish();

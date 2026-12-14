@@ -6,6 +6,7 @@ mod native;
 mod native_prompt;
 mod prompt;
 mod request_log;
+pub use native::stdio::{AgentLauncher, AgentPipes};
 pub use native::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
 pub use prompt::{
@@ -72,6 +73,9 @@ pub struct EngineConfig {
     /// unset; deterministic harnesses answer requests in-process, which also
     /// keeps the engine from fetching the model catalog.
     pub transport: Option<Arc<dyn smelt_llm::ChatTransport>>,
+    /// Connects native agent sessions to their agent. Production leaves this
+    /// unset and spawns the agent's process.
+    pub agent_launcher: Option<Arc<dyn AgentLauncher>>,
     /// How long a native agent process may sit idle before it is released.
     /// The session's next turn relaunches it and resumes the conversation.
     pub native_idle_timeout: std::time::Duration,
@@ -84,6 +88,7 @@ impl EngineConfig {
             cwd,
             clock,
             transport: None,
+            agent_launcher: None,
             native_idle_timeout: std::time::Duration::from_secs(5 * 60),
         }
     }

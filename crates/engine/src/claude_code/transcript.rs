@@ -6,7 +6,7 @@ use protocol::{
     ReasoningKind, SteerId, ToolInvocation, ToolOutcome,
 };
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 struct Step {
     content: Option<Content>,
@@ -50,7 +50,7 @@ pub(super) struct Transcript {
     /// they wait for a message.
     compacting: bool,
     reasoning_id: String,
-    thinking: HashMap<u64, (String, String)>,
+    thinking: BTreeMap<u64, (String, String)>,
     drafts: HashMap<u64, (String, String, String)>,
     steers: Vec<(SteerId, HistoryItem)>,
     notes: Vec<HistoryItem>,
@@ -81,7 +81,7 @@ impl Transcript {
             streaming: false,
             compacting: false,
             reasoning_id: String::new(),
-            thinking: HashMap::new(),
+            thinking: BTreeMap::new(),
             drafts: HashMap::new(),
             steers: Vec::new(),
             notes: Vec::new(),
@@ -594,6 +594,9 @@ impl Transcript {
     /// Forgets what the turn had not finished, without recording it. Notes
     /// waiting behind it still happened, so they are recorded.
     pub(super) fn abandon(&mut self) {
+        // Session work can be cancelled between turns, with no turn-end
+        // event to close the tools shown in the UI.
+        self.finish_tools();
         self.pending.clear();
         self.thinking.clear();
         self.drafts.clear();
@@ -617,28 +620,7 @@ impl Transcript {
             }));
         }
         self.edits.clear();
-        for step in &mut self.pending {
-            for id in step.remaining.drain() {
-                if let Some(invocation_id) = self.calls.get(&id).map(|call| call.invocation) {
-                    let result = self.retained_results.remove(&id).unwrap_or_else(|| {
-                        ToolOutcome::new(
-                            "Claude Code turn ended before this tool returned".into(),
-                            true,
-                            None,
-                        )
-                    });
-                    if let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) {
-                        tool.result = result.clone();
-                    }
-                    let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
-                        invocation_id,
-                        call_id: id,
-                        result,
-                        elapsed_ms: None,
-                    }));
-                }
-            }
-        }
+        self.finish_tools();
         if !self.partial_text.is_empty() || !self.partial_reasoning.is_empty() {
             let text = std::mem::take(&mut self.partial_text);
             let reasoning = std::mem::take(&mut self.partial_reasoning);
@@ -651,6 +633,33 @@ impl Transcript {
             });
         }
         self.flush();
+    }
+
+    fn finish_tools(&mut self) {
+        for step in &mut self.pending {
+            for tool in &mut step.tools {
+                let id = &tool.call_id;
+                if !step.remaining.remove(id) {
+                    continue;
+                }
+                if let Some(invocation_id) = self.calls.get(id).map(|call| call.invocation) {
+                    let result = self.retained_results.remove(id).unwrap_or_else(|| {
+                        ToolOutcome::new(
+                            "Claude Code turn ended before this tool returned".into(),
+                            true,
+                            None,
+                        )
+                    });
+                    tool.result = result.clone();
+                    let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
+                        invocation_id,
+                        call_id: id.clone(),
+                        result,
+                        elapsed_ms: None,
+                    }));
+                }
+            }
+        }
     }
 }
 

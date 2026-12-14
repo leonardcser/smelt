@@ -235,6 +235,7 @@ impl Runtime<'_> {
             &launch.agent,
             &launch.cwd,
             &self.payload.control_env,
+            self.session.config.agent_launcher.as_deref(),
         )
         .await?;
         let capabilities = connection.capabilities.clone();

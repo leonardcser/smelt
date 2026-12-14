@@ -383,7 +383,8 @@ impl Runtime<'_> {
             started: self.session.config.clock.instant_now(),
             stage: Stage::Preparing,
         });
-        let protocol::TurnHistory::Identity(history) = std::mem::take(&mut self.payload.history)
+        let protocol::TurnHistory::Identity(mut history) =
+            std::mem::take(&mut self.payload.history)
         else {
             return Err("Claude Code needs the history identity".into());
         };
@@ -423,9 +424,14 @@ impl Runtime<'_> {
             && launch == self.native.launch
             && history.key() == self.history.key();
         if !reuse {
+            let same_history = history == self.history;
             self.retire(None).await;
-        }
-        if !reuse {
+            // Retiring can finish a pending step after the host took the
+            // history snapshot. Keep its delta unless the host switched history.
+            self.absorb_committed();
+            if same_history {
+                history = self.history.clone();
+            }
             let link = (!self.payload.ephemeral)
                 .then(|| {
                     session::load(
@@ -460,6 +466,7 @@ impl Runtime<'_> {
                 fast_mode: self.payload.fast_mode,
                 env: &self.payload.control_env,
                 schema: None,
+                launcher: self.session.config.agent_launcher.as_deref(),
             })?);
             self.native.plans = plans::Plans::new(
                 plans_directory,
@@ -725,7 +732,16 @@ impl Runtime<'_> {
             session::invalidate(&self.payload.artifact_dir);
         }
         if let Some(turn) = self.close_turn() {
-            emit_complete(self.session.tx, turn.id, turn.started.elapsed(), true);
+            emit_complete(
+                self.session.tx,
+                turn.id,
+                self.session
+                    .config
+                    .clock
+                    .instant_now()
+                    .saturating_duration_since(turn.started),
+                true,
+            );
             self.transcript.route(self.session_tx());
         }
         self.session.forget_report();
@@ -853,7 +869,16 @@ impl Runtime<'_> {
         self.commit();
         // The host judges the finished turn by the session's work state.
         self.report();
-        emit_complete(self.session.tx, turn.id, turn.started.elapsed(), false);
+        emit_complete(
+            self.session.tx,
+            turn.id,
+            self.session
+                .config
+                .clock
+                .instant_now()
+                .saturating_duration_since(turn.started),
+            false,
+        );
         self.transcript.route(self.session_tx());
     }
 
@@ -872,6 +897,8 @@ impl Runtime<'_> {
             return false;
         };
         self.native.agents.finish(error);
+        // A closing process cannot send the status that releases queued notes.
+        self.transcript.set_compacting(false);
         self.transcript.finish();
         self.held.clear();
         let prompted = self.turn.as_ref().is_some_and(|turn| turn.stage.prompted());
@@ -914,9 +941,16 @@ impl Runtime<'_> {
         let released = self
             .release(error.as_ref().map(|failure| failure.message.as_str()))
             .await;
-        let turn = self
-            .close_turn()
-            .map(|turn| (turn.id, turn.started.elapsed()));
+        let turn = self.close_turn().map(|turn| {
+            (
+                turn.id,
+                self.session
+                    .config
+                    .clock
+                    .instant_now()
+                    .saturating_duration_since(turn.started),
+            )
+        });
         self.session.end(turn, error, released);
     }
 
@@ -2438,6 +2472,7 @@ async fn auxiliary(
         fast_mode: task.fast_mode,
         env: &HashMap::new(),
         schema: task.response_format.as_ref().map(|fmt| &fmt.schema),
+        launcher: None,
     })?;
     let result = async {
         process.write(control("smelt-init", json!({"subtype":"initialize","hooks":null}))).await?;

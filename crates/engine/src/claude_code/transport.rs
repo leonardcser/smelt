@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::native::stdio::Stdio;
+use crate::native::stdio::{AgentLauncher, Stdio};
 
 /// What an exit without stderr suggests checking.
 const EXIT_HINT: &str = "Check `claude auth status` and the installed CLI version.";
@@ -31,6 +31,8 @@ pub(super) struct LaunchOptions<'a> {
     /// Set on the process and inherited by the shells it runs.
     pub env: &'a HashMap<String, String>,
     pub schema: Option<&'a Value>,
+    /// Connects the agent in place of spawning it.
+    pub launcher: Option<&'a dyn AgentLauncher>,
 }
 
 pub(super) struct Process(Stdio);
@@ -118,6 +120,7 @@ impl Process {
             fast_mode,
             env,
             schema,
+            launcher,
         } = options;
         if !target.api_base.is_empty() || !target.api_key.is_empty() {
             return Err("claude-code uses Claude Code's own authentication and endpoint configuration; remove api_base and api_key_env".into());
@@ -215,7 +218,7 @@ impl Process {
                 .arg("--mcp-config")
                 .arg("{\"mcpServers\":{}}");
         }
-        Stdio::spawn("Claude Code", command).map(Self).map_err(|e| format!(
+        Stdio::launch("Claude Code", command, launcher).map(Self).map_err(|e| format!(
             "could not start Claude Code: {e}. Install Claude Code, run `claude auth login`, or set SMELT_CLAUDE_CODE_EXECUTABLE to its executable path"
         ))
     }
@@ -248,6 +251,7 @@ impl Process {
             fast_mode: false,
             env: &HashMap::new(),
             schema: None,
+            launcher: None,
         })
     }
 

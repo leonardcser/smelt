@@ -1715,6 +1715,7 @@ async fn cancelled_reads_preserve_fragmented_utf8_frames() {
     };
     let mut process = Process::spawn(transport::LaunchOptions {
         cwd: fixture.root.path(),
+        launcher: None,
         target: &payload.model_target,
         mode: &payload.mode,
         effort: &payload.reasoning_effort,

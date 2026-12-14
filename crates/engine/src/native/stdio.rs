@@ -4,8 +4,8 @@ use serde_json::Value;
 use std::process::Stdio as Pipe;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
+use tokio::process::{Child, Command};
 
 use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 
@@ -13,10 +13,29 @@ use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 const STDERR_TAIL_BYTES: usize = 4096;
 const STDERR_TAIL_LINES: usize = 8;
 
+/// Connects agent sessions to their agent in place of spawning its process.
+/// Production leaves it unset; deterministic harnesses answer the agent's
+/// side in-process.
+pub trait AgentLauncher: Send + Sync {
+    /// The stdio of the agent `command` would start.
+    fn launch(&self, command: &Command) -> std::io::Result<AgentPipes>;
+}
+
+/// An agent's stdio: smelt writes frames to `stdin` and reads them from `stdout`.
+pub struct AgentPipes {
+    pub stdin: Box<dyn AsyncWrite + Send + Unpin>,
+    pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+}
+
 pub(crate) struct Stdio {
+    reader: FrameReader<BufReader<Box<dyn AsyncRead + Send + Unpin>>>,
+    writer: FrameWriter<Box<dyn AsyncWrite + Send + Unpin>>,
+    /// The process behind the pipes, unless a launcher connected them.
+    process: Option<Process>,
+}
+
+struct Process {
     child: Child,
-    reader: FrameReader<BufReader<ChildStdout>>,
-    writer: FrameWriter<ChildStdin>,
     stderr: tokio::task::JoinHandle<()>,
     stderr_tail: Arc<Mutex<Vec<u8>>>,
     pid: Option<u32>,
@@ -33,8 +52,26 @@ pub(crate) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 impl Stdio {
+    /// Starts the agent `command` runs: through `launcher` when there is
+    /// one, and otherwise as a process.
+    pub(crate) fn launch(
+        name: &str,
+        command: Command,
+        launcher: Option<&dyn AgentLauncher>,
+    ) -> Result<Self, std::io::Error> {
+        let Some(launcher) = launcher else {
+            return Self::spawn(name, command);
+        };
+        let pipes = launcher.launch(&command)?;
+        Ok(Self {
+            reader: FrameReader::agent(name, BufReader::new(pipes.stdout)),
+            writer: FrameWriter::agent(name, pipes.stdin),
+            process: None,
+        })
+    }
+
     /// Starts `command` in a process group of its own, with piped stdio.
-    pub(crate) fn spawn(name: &str, mut command: Command) -> Result<Self, std::io::Error> {
+    fn spawn(name: &str, mut command: Command) -> Result<Self, std::io::Error> {
         command
             .stdin(Pipe::piped())
             .stdout(Pipe::piped())
@@ -49,7 +86,7 @@ impl Stdio {
         let unavailable =
             |what: &str| std::io::Error::other(format!("{name} {what} is unavailable"));
         let stdin = child.stdin.take().ok_or_else(|| unavailable("stdin"))?;
-        let stdout = BufReader::new(child.stdout.take().ok_or_else(|| unavailable("stdout"))?);
+        let stdout = child.stdout.take().ok_or_else(|| unavailable("stdout"))?;
         let mut stderr = child.stderr.take().ok_or_else(|| unavailable("stderr"))?;
         // Drain all stderr, keeping only a bounded tail to explain an exit.
         let stderr_tail = Arc::new(Mutex::new(Vec::new()));
@@ -67,12 +104,14 @@ impl Stdio {
             }
         });
         Ok(Self {
-            pid: child.id(),
-            child,
-            reader: FrameReader::agent(name, stdout),
-            writer: FrameWriter::agent(name, stdin),
-            stderr,
-            stderr_tail,
+            reader: FrameReader::agent(name, BufReader::new(Box::new(stdout))),
+            writer: FrameWriter::agent(name, Box::new(stdin)),
+            process: Some(Process {
+                pid: child.id(),
+                child,
+                stderr,
+                stderr_tail,
+            }),
         })
     }
 
@@ -96,13 +135,19 @@ impl Stdio {
     /// Describes an exit that closed the output channel: `what`, then how the
     /// process ended and the last lines it wrote to stderr, or `hint` without any.
     pub(crate) async fn exited(&mut self, what: &str, hint: &str) -> String {
-        let status = tokio::time::timeout(Duration::from_secs(1), self.child.wait()).await;
-        let _ = tokio::time::timeout(Duration::from_secs(1), &mut self.stderr).await;
-        let mut message = match status {
-            Ok(Ok(status)) => format!("{what} ({status})."),
-            _ => format!("{what}."),
+        let (status, lines) = match &mut self.process {
+            Some(process) => {
+                let status =
+                    tokio::time::timeout(Duration::from_secs(1), process.child.wait()).await;
+                let _ = tokio::time::timeout(Duration::from_secs(1), &mut process.stderr).await;
+                (status.ok().and_then(Result::ok), process.stderr_lines())
+            }
+            None => (None, Vec::new()),
         };
-        let lines = self.stderr_lines();
+        let mut message = match status {
+            Some(status) => format!("{what} ({status})."),
+            None => format!("{what}."),
+        };
         if lines.is_empty() {
             if !hint.is_empty() {
                 message.push(' ');
@@ -118,8 +163,18 @@ impl Stdio {
         message
     }
 
+    pub(crate) async fn close(&mut self) {
+        // End stdin first, then bound shutdown. kill_on_drop also covers unwinding.
+        self.writer.close().await;
+        if let Some(process) = &mut self.process {
+            process.close().await;
+        }
+    }
+}
+
+impl Process {
     /// The last lines the agent wrote to stderr, with credentials masked.
-    pub(crate) fn stderr_lines(&self) -> Vec<String> {
+    fn stderr_lines(&self) -> Vec<String> {
         let tail = self.stderr_tail.lock().unwrap_or_else(|e| e.into_inner());
         let tail = String::from_utf8_lossy(&tail);
         let lines: Vec<_> = tail
@@ -133,9 +188,7 @@ impl Stdio {
             .collect()
     }
 
-    pub(crate) async fn close(&mut self) {
-        // End stdin first, then bound shutdown. kill_on_drop also covers unwinding.
-        self.writer.close().await;
+    async fn close(&mut self) {
         if tokio::time::timeout(Duration::from_secs(2), self.child.wait())
             .await
             .is_err()
@@ -159,7 +212,7 @@ impl Stdio {
     }
 }
 
-impl Drop for Stdio {
+impl Drop for Process {
     fn drop(&mut self) {
         self.kill_group();
         self.stderr.abort();

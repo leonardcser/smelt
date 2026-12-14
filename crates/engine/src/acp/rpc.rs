@@ -1,6 +1,6 @@
 //! The JSON-RPC peer an ACP agent process is.
 
-use crate::native::stdio::Stdio;
+use crate::native::stdio::{AgentLauncher, Stdio};
 use serde_json::Value;
 use smelt_jsonrpc::{self as jsonrpc, Incoming, RpcError};
 use std::time::Duration;
@@ -12,9 +12,13 @@ pub(super) struct Rpc {
 }
 
 impl Rpc {
-    pub(super) fn spawn(name: &str, command: Command) -> Result<Self, std::io::Error> {
+    pub(super) fn spawn(
+        name: &str,
+        command: Command,
+        launcher: Option<&dyn AgentLauncher>,
+    ) -> Result<Self, std::io::Error> {
         Ok(Self {
-            io: Stdio::spawn(name, command)?,
+            io: Stdio::launch(name, command, launcher)?,
             next_id: 0,
         })
     }
