@@ -100,12 +100,10 @@ const PLUGINS: Plugin[] = [
   { slug: "colorblind", category: "Everyday", live: true, cmd: "colorblind deutan" },
 
   { slug: "todo", category: "Agent tools", title: "Plan", live: true, ask: "plan a test for 0% off" },
-  { slug: "chart", category: "Agent tools", ask: "how big is each file?" },
   { slug: "crates", category: "Agent tools", title: "Crate lookup", file: "docs/shots/plugins/crates.lua", live: true, ask: "which decimal crate should I use for our money math?", summary: "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io." },
 
   { slug: "light", category: "Make it yours" },
   { slug: "mono", category: "Make it yours", poster: 1, cmd: "mono amber" },
-  { slug: "huedrift", category: "Make it yours", title: "Hue drift" },
   { slug: "panels", category: "Make it yours" },
   { slug: "timeline", category: "Make it yours" },
   { slug: "bubbles", category: "Make it yours" },

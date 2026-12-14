@@ -165,14 +165,6 @@ function gallery(user: string, step: number): Chunk[] | null {
     if (step === 2) return calls("", [{ name: "todo", args: plan("done", "done", "active") }]);
     return text("All three done: 0% off leaves the price as it was.");
   }
-  if (/how big is each file\?/i.test(user)) {
-    if (step === 0) {
-      return calls("", [
-        { name: "chart", args: { title: "lines per file", bars: [["src/cart.rs", 64], ["src/pricing.rs", 12], ["src/lib.rs", 2], ["tests/cart.rs", 41]].map(([label, value]) => ({ label, value })) } },
-      ]);
-    }
-    return text("`cart.rs` is the biggest; `lib.rs` only declares the modules.");
-  }
   if (/what does this chart show\?/i.test(user)) {
     return text("10% off takes the whole $50: `apply_discount` divides by `10`, not `100`.");
   }

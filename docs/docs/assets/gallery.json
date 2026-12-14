@@ -128,17 +128,6 @@
    "bundled": false
   },
   {
-   "slug": "chart",
-   "title": "Chart",
-   "category": "Agent tools",
-   "summary": "A `chart` tool: the agent passes labeled numbers and the transcript draws them as a bar chart, each bar in its own color, measured to an eighth of a cell.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/chart.lua",
-   "code": "-- A `chart` tool: the agent passes labeled numbers and the transcript draws them as a bar chart,\n-- each bar in its own color, measured to an eighth of a cell.\nlocal L = smelt.layout\nlocal EIGHTHS = { \"\", \"▏\", \"▎\", \"▍\", \"▌\", \"▋\", \"▊\", \"▉\" }\nlocal COLORS = {}\nfor i, c in ipairs({ { 110, 160, 250 }, { 250, 150, 70 }, { 140, 210, 110 }, { 200, 130, 250 }, { 240, 110, 130 } }) do\n  COLORS[i] = \"ChartBar\" .. i\n  smelt.theme.set(COLORS[i], { fg = c })\nend\nlocal WIDTH = 30\n\nsmelt.tools.register({\n  name = \"chart\",\n  description = \"Show the user numbers as a bar chart.\",\n  parameters = {\n    type = \"object\",\n    properties = {\n      title = { type = \"string\" },\n      bars = {\n        type = \"array\",\n        items = {\n          type = \"object\",\n          properties = { label = { type = \"string\" }, value = { type = \"number\" } },\n          required = { \"label\", \"value\" },\n        },\n      },\n    },\n    required = { \"bars\" },\n  },\n  summary = function(args) return args.title or \"chart\" end,\n  execute = function() return \"shown\" end,\n})\n\nsmelt.transcript.register_tool(\"chart\", {\n  body = function(tool)\n    local bars, top, pad = tool.args.bars or {}, 0, 0\n    for _, bar in ipairs(bars) do\n      top = math.max(top, bar.value or 0)\n      pad = math.max(pad, smelt.text.width(bar.label or \"\"))\n    end\n    local rows = {}\n    for i, bar in ipairs(bars) do\n      local eighths = top > 0 and math.floor((bar.value or 0) / top * WIDTH * 8 + 0.5) or 0\n      local fill = (\"█\"):rep(eighths // 8) .. EIGHTHS[eighths % 8 + 1]\n      rows[#rows + 1] = L.line({\n        { text = \"  \" .. smelt.text.fit(bar.label or \"\", pad) .. \"  \", style = \"Comment\" },\n        { text = fill, style = COLORS[(i - 1) % #COLORS + 1] },\n        { text = \" \" .. tostring(bar.value), style = { bold = true } },\n      })\n    end\n    return L.vbox(rows)\n  end,\n})\n",
-   "bundled": false
-  },
-  {
    "slug": "crates",
    "title": "Crate lookup",
    "category": "Agent tools",
@@ -169,17 +158,6 @@
    "command": "/mono",
    "source": "docs/shots/gallery/mono.lua",
    "code": "-- /mono <green|amber>: a monochrome screen. Every color in the theme becomes a shade of phosphor,\n-- by how bright it is; green to start with.\nlocal TINTS = {\n  green = { dark = { 4, 16, 8 }, lit = { 80, 255, 120 } },\n  amber = { dark = { 20, 10, 2 }, lit = { 255, 176, 40 } },\n}\nlocal function apply(name)\n  local tint = TINTS[name]\n  local function shade(c, low)\n    if type(c) ~= \"table\" then return c end\n    local l = low + (1 - low) * (0.3 * c[1] + 0.59 * c[2] + 0.11 * c[3]) / 255\n    return {\n      tint.dark[1] + (tint.lit[1] - tint.dark[1]) * l,\n      tint.dark[2] + (tint.lit[2] - tint.dark[2]) * l,\n      tint.dark[3] + (tint.lit[3] - tint.dark[3]) * l,\n    }\n  end\n  local spec = smelt.theme.spec(\"Monokai Extended\")\n  for _, s in pairs(spec.groups) do\n    if type(s) == \"table\" then\n      s.fg, s.bg = s.fg and shade(s.fg, 0.35), s.bg and shade(s.bg, 0)\n    end\n  end\n  spec.groups.Normal = { fg = tint.lit, bg = tint.dark }\n  smelt.theme.apply(spec)\nend\napply(\"green\")\n\nsmelt.cmd.register(\"mono\", function(arg)\n  arg = (arg or \"\"):match(\"%S+\") or \"\"\n  if not TINTS[arg] then return smelt.notify.error(\"usage: /mono green|amber\") end\n  apply(arg)\nend, { desc = \"turn the screen green or amber\", args = { \"green\", \"amber\" } })\n",
-   "bundled": false
-  },
-  {
-   "slug": "huedrift",
-   "title": "Hue drift",
-   "category": "Make it yours",
-   "summary": "The theme's colors drift slowly round the color wheel, and jump ahead on every turn.",
-   "detail": "",
-   "command": null,
-   "source": "docs/shots/gallery/huedrift.lua",
-   "code": "-- The theme's colors drift slowly round the color wheel, and jump ahead on every turn.\nlocal hue = 0\nlocal function apply()\n  local c, s = math.cos(math.rad(hue)), math.sin(math.rad(hue))\n  local m = {\n    0.299 + 0.701 * c + 0.168 * s, 0.587 - 0.587 * c + 0.330 * s, 0.114 - 0.114 * c - 0.497 * s,\n    0.299 - 0.299 * c - 0.328 * s, 0.587 + 0.413 * c + 0.035 * s, 0.114 - 0.114 * c + 0.292 * s,\n    0.299 - 0.300 * c + 1.250 * s, 0.587 - 0.588 * c - 1.050 * s, 0.114 + 0.886 * c - 0.203 * s,\n  }\n  local function rotate(rgb)\n    local out = {}\n    for i = 0, 2 do\n      out[i + 1] = m[i * 3 + 1] * rgb[1] + m[i * 3 + 2] * rgb[2] + m[i * 3 + 3] * rgb[3]\n    end\n    return out\n  end\n  local spec = smelt.theme.spec(\"Dracula\")\n  spec.name = \"drift\"\n  for _, s in pairs(spec.groups) do\n    if type(s) == \"table\" then\n      if type(s.fg) == \"table\" then s.fg = rotate(s.fg) end\n      if type(s.bg) == \"table\" then s.bg = rotate(s.bg) end\n    end\n  end\n  spec.groups.Normal = { fg = spec.groups.Normal.fg, bg = rotate({ 40, 42, 54 }) }\n  smelt.theme.apply(spec)\nend\nsmelt.events.on(\"turn_end\", function() hue = hue + 60 end)\nsmelt.timer.every(120, function()\n  hue = (hue + 2) % 360\n  apply()\nend)\n",
    "bundled": false
   },
   {
