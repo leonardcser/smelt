@@ -180,8 +180,13 @@ fn print_processes(project: &Project) -> Result<()> {
         else {
             continue;
         };
-        // A campaign is one fuzz binary running the shared corpus in fork mode.
+        // Show the supervisor even during builds and corpus replay.
         let name = name.rsplit('/').next().unwrap_or(name);
+        if name == "xtask" && words.clone().take(2).eq(["fuzz", "campaign"]) {
+            rows.push(format!("  campaign (pid {pid}, up {elapsed})"));
+            continue;
+        }
+        let name = name.strip_prefix("worker-").unwrap_or(name);
         let Some(workers) = words.find_map(|word| word.strip_prefix("-fork=")) else {
             continue;
         };

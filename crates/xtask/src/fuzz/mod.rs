@@ -7,6 +7,7 @@
 //! crate's `regression` test.
 
 mod build;
+mod campaign;
 mod coverage;
 mod process;
 mod run;
@@ -34,6 +35,7 @@ struct Cli {
 
 enum FuzzCommand {
     Run(run::Options),
+    Campaign(campaign::Options),
     Status,
     List,
     Build {
@@ -54,6 +56,7 @@ impl Cli {
         let (name, options) = matches.command().expect("fuzz requires a subcommand");
         let command = match name {
             "run" => FuzzCommand::Run(run::Options::read(options)),
+            "campaign" => FuzzCommand::Campaign(campaign::Options::read(options)),
             "status" => FuzzCommand::Status,
             "list" => FuzzCommand::List,
             "build" => FuzzCommand::Build {
@@ -83,6 +86,7 @@ fn command() -> smelt_cli::Command {
                 .help("Watchdog for each target or helper build"),
         )
         .command(run::command())
+        .command(campaign::command())
         .command(
             smelt_cli::Command::new("status")
                 .about("Summarize campaigns, corpora, seeds, artifacts, and coverage"),
@@ -156,6 +160,7 @@ fn dispatch(root: PathBuf, cli: Cli) -> Result<()> {
     let project = build::Project::load(root, cli.build_timeout)?;
     let result = (|| match cli.command {
         FuzzCommand::Run(options) => run::run(&project, options),
+        FuzzCommand::Campaign(options) => campaign::run(&project, options),
         FuzzCommand::Build { targets, sanitizer } => {
             project.build_targets(&project.select(targets)?, &sanitizer)
         }

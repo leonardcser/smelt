@@ -68,7 +68,7 @@ pub(super) fn command() -> smelt_cli::Command {
         )
 }
 
-fn workers(value: &str) -> Result<(), String> {
+pub(super) fn workers(value: &str) -> Result<(), String> {
     match value.parse::<i32>() {
         Ok(count) if count >= 1 => Ok(()),
         Ok(_) => Err("expected at least 1 worker".into()),
@@ -141,6 +141,36 @@ pub fn run(project: &Project, options: Options) -> Result<()> {
     let data = FuzzData::for_repo(project)?;
     data.prepare_target(&target)?;
     project.build_targets(std::slice::from_ref(&target), &sanitizer)?;
+    let worker = prepare(project, &data, &target, &sanitizer, cmin)?;
+    preflight(project, &data, &target, &worker.corpus, worker.replay)?;
+    println!(">>> fuzz {target} (fork={fork}, sanitizer={sanitizer})");
+    let mut command = worker.command;
+    command.arg(format!("-fork={fork}")).args(extra);
+    project
+        .runner
+        .run(command, None, OutputMode::Inherit)?
+        .success(&format!(
+            "fuzz {target}; triage the artifact in {}",
+            data.artifacts(&target).display()
+        ))?;
+    Ok(())
+}
+
+/// Keep the private directory and its path aliases alive for both commands.
+pub(super) struct Worker {
+    _scratch: tempfile::TempDir,
+    pub corpus: PathBuf,
+    pub replay: Command,
+    pub command: Command,
+}
+
+pub(super) fn prepare(
+    project: &Project,
+    data: &FuzzData,
+    target: &str,
+    sanitizer: &str,
+    cmin: bool,
+) -> Result<Worker> {
     let scratch = data.scratch()?;
     // libFuzzer passes its argv to a shell without quoting. Use private
     // aliases for paths that cannot be passed literally, never copied data.
@@ -153,28 +183,25 @@ pub fn run(project: &Project, options: Options) -> Result<()> {
         std::os::unix::fs::symlink(path, &alias)?;
         Ok(alias)
     };
-    let binary = worker_path(project.binary(&sanitizer, "release", &target)?, "worker")?;
+    let binary = worker_path(
+        project.binary(sanitizer, "release", target)?,
+        &format!("worker-{target}"),
+    )?;
     let worker_data = FuzzData {
         root: worker_path(data.root.clone(), "data")?,
     };
-    let corpus = worker_data.corpus(&target);
+    let corpus = worker_data.corpus(target);
     let fuzzer = || -> Result<Command> {
-        let mut command = project.target_command(&target, &sanitizer, &worker_data, &binary)?;
+        let mut command = project.target_command(target, sanitizer, &worker_data, &binary)?;
         command.env("TMPDIR", scratch.path());
         Ok(command)
     };
-
     if cmin {
-        minimize_corpus(project, &worker_data, &target, &fuzzer)?;
+        minimize_corpus(project, &worker_data, target, &fuzzer)?;
     }
-    preflight(project, &data, &target, &corpus, fuzzer()?)?;
-
-    println!(">>> fuzz {target} (fork={fork}, sanitizer={sanitizer})");
+    let replay = fuzzer()?;
     let mut command = fuzzer()?;
-    command
-        .arg(&corpus)
-        .arg(format!("-fork={fork}"))
-        .args(FAIL_FAST);
+    command.arg(&corpus).args(FAIL_FAST);
     let dict = project
         .root
         .join("fuzz/dicts")
@@ -182,21 +209,26 @@ pub fn run(project: &Project, options: Options) -> Result<()> {
     if dict.is_file() {
         command.arg(path_arg("-dict=", &worker_path(dict, "tokens.dict")?));
     }
-    command.args(extra);
-    project
-        .runner
-        .run(command, None, OutputMode::Inherit)?
-        .success(&format!(
-            "fuzz {target}; triage the artifact in {}",
-            data.artifacts(&target).display()
-        ))?;
-    Ok(())
+    Ok(Worker {
+        _scratch: scratch,
+        corpus,
+        replay,
+        command,
+    })
 }
 
 /// Replay limit that grows with the corpus by the per-input allowance.
 fn replay_timeout(floor: Duration, inputs: usize) -> Duration {
     let inputs = u32::try_from(inputs).unwrap_or(u32::MAX);
     floor.max(super::REPLAY_PER_INPUT.saturating_mul(inputs))
+}
+
+pub(super) fn prepare_replay(command: &mut Command, corpus: &Path) -> Result<Duration> {
+    command.arg(corpus).arg("-runs=0").args(FAIL_FAST);
+    Ok(replay_timeout(
+        PREFLIGHT_TIMEOUT,
+        input_files(corpus)?.len(),
+    ))
 }
 
 fn preflight(
@@ -207,8 +239,7 @@ fn preflight(
     mut command: Command,
 ) -> Result<()> {
     println!("xtask fuzz: preflight corpus {target}");
-    let timeout = replay_timeout(PREFLIGHT_TIMEOUT, input_files(corpus)?.len());
-    command.arg(corpus).arg("-runs=0").args(FAIL_FAST);
+    let timeout = prepare_replay(&mut command, corpus)?;
     project
         .runner
         .run(command, Some(timeout), OutputMode::Inherit)?

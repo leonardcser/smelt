@@ -50,11 +50,45 @@ rustup component add llvm-tools-preview --toolchain nightly   # for coverage
 
 ```sh
 cargo xtask fuzz status                     # campaigns, corpora, seeds, artifacts, coverage growth
+cargo xtask fuzz campaign                  # rotate all targets until stopped
+cargo xtask fuzz campaign --cpus 4 --duration 43200  # 12 hours after the build
+cargo xtask fuzz campaign transcript_ops lua_loop   # selected targets only
 cargo xtask fuzz run smelt_loop --fork 8    # fuzz until the first failure or Ctrl-C
 cargo xtask fuzz triage smelt_loop <artifact>
 cargo xtask fuzz coverage [target...]       # snapshot covered lines per target
 cargo xtask fuzz verify [target...]         # build targets, then replay their seeds
 ```
+
+### Campaigns
+
+`campaign` builds the selected targets once (all by default). It uses half
+of the available CPUs rounded up unless `--cpus N` sets a different total
+fork budget. This limits fuzz workers, not build jobs or memory usage.
+`--duration SECONDS` starts after the build and includes corpus replay.
+Without a duration the command runs until interrupted or all targets fail.
+
+Each target replays its corpus before its first turn. Healthy targets return
+to the end of the queue after at most five minutes of requested fuzz time,
+with shorter turns for short campaigns. Spare forks are shared among the
+remaining targets. A preflight or fuzz failure parks that target for the
+rest of this invocation. Other targets keep running. The campaign exits
+nonzero if any target failed. A short budget may expire before all targets
+run. Ctrl-C or SIGTERM stops the supervisor and its worker processes.
+
+Use `status` on the execution host to check active jobs and pending artifacts.
+The data root contains `campaigns/<run>/campaign.txt` with the starting HEAD
+and configuration, failure logs in that directory, and raw inputs in
+`artifacts/<target>/`. Review failures during the run or after it ends. A new
+invocation reuses the corpus and retries previously failed targets.
+
+For overnight runs start the command in a persistent terminal or job manager,
+not a transient SSH shell. For example, SSH to a host you control, change to
+a clean checkout of the intended revision, and start a `tmux` session there.
+Run the same commands as locally. Keep the checkout and build directory
+stable while the campaign runs. Use a separate checkout for fixes and copy
+only the relevant cases and logs. No remote configuration is required.
+
+### Single targets and triage
 
 `run` builds the target with AddressSanitizer, replays the whole corpus once
 without forking (fork mode would silently skip inputs that now crash), then

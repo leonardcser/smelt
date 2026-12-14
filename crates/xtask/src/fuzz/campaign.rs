@@ -1,0 +1,252 @@
+//! Rotate healthy targets through a shared worker budget. Failed targets sit
+//! out the rest of the campaign; their corpora and artifacts stay in place.
+
+use super::build::Project;
+use super::process::{OutputMode, Termination};
+use super::run::{prepare, prepare_replay, workers};
+use super::FuzzData;
+use anyhow::{bail, Context, Result};
+use smelt_cli::{Flag, Matches};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+const SLICE_SECONDS: u64 = 300;
+
+pub(super) struct Options {
+    targets: Vec<String>,
+    sanitizer: String,
+    cpus: usize,
+    duration: Option<Duration>,
+}
+
+impl Options {
+    pub(super) fn read(matches: &Matches) -> Self {
+        Self {
+            targets: matches.values("targets"),
+            sanitizer: super::required(matches, "sanitizer"),
+            cpus: matches.get("cpus").unwrap_or_else(|| {
+                thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2))
+            }),
+            duration: matches
+                .value("duration")
+                .map(|_| super::seconds(matches, "duration")),
+        }
+    }
+}
+
+pub(super) fn command() -> smelt_cli::Command {
+    smelt_cli::Command::new("campaign")
+        .about("Rotate selected targets (default: all), retiring failures until the next campaign")
+        .operand(super::targets())
+        .flag(
+            Flag::new("cpus")
+                .value("N")
+                .check(workers)
+                .help("Total fuzz workers (default: half the available CPUs, rounded up)"),
+        )
+        .flag(
+            Flag::new("duration")
+                .value("SECONDS")
+                .check(|s| super::parse_seconds(s).map(drop))
+                .help("Wall time after building, including corpus replay (default: until stopped)"),
+        )
+        .flag(super::sanitizer())
+}
+
+struct Target {
+    name: String,
+    first: bool,
+}
+
+struct Queue {
+    pending: VecDeque<Target>,
+    free: usize,
+    failed: Vec<String>,
+}
+
+impl Queue {
+    fn take(&mut self) -> Option<(Target, usize)> {
+        let target = self.pending.pop_front()?;
+        let forks = self.free.div_ceil(self.pending.len() + 1);
+        self.free -= forks;
+        Some((target, forks))
+    }
+}
+
+pub(super) fn run(project: &Project, options: Options) -> Result<()> {
+    let targets = project.select(options.targets)?;
+    let data = FuzzData::for_repo(project)?;
+    let revision =
+        super::git_text(project, &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unknown".into());
+    project.build_targets(&targets, &options.sanitizer)?;
+    let logs =
+        data.root
+            .join("campaigns")
+            .join(format!("{}-{}", super::stamp(), std::process::id()));
+    std::fs::create_dir_all(&logs)?;
+    let summary = format!(
+        "HEAD {revision}, sanitizer {}, {} workers, duration {}, targets: {}",
+        options.sanitizer,
+        options.cpus,
+        options
+            .duration
+            .map_or_else(|| "unlimited".into(), |d| format!("{}s", d.as_secs())),
+        targets.join(", ")
+    );
+    std::fs::write(logs.join("campaign.txt"), format!("{summary}\n"))?;
+    println!("campaign: {summary}\nfailure logs: {}", logs.display());
+
+    let slots = options.cpus.min(targets.len());
+    let waves = targets.len().div_ceil(slots) as u64;
+    let seconds = options.duration.map_or(SLICE_SECONDS, |d| {
+        d.as_secs().div_ceil(waves).min(SLICE_SECONDS)
+    });
+    let campaign = Campaign {
+        project,
+        data,
+        logs,
+        sanitizer: options.sanitizer,
+        deadline: options.duration.map(|duration| Instant::now() + duration),
+        seconds,
+    };
+    let queue = Mutex::new(Queue {
+        pending: targets
+            .into_iter()
+            .map(|name| Target { name, first: true })
+            .collect(),
+        free: options.cpus,
+        failed: Vec::new(),
+    });
+    thread::scope(|scope| {
+        for _ in 0..slots {
+            scope.spawn(|| campaign.rotate(&queue));
+        }
+    });
+    project.runner.check_cancelled()?;
+    let queue = queue.into_inner().unwrap();
+    let skipped: Vec<_> = queue
+        .pending
+        .iter()
+        .filter(|t| t.first)
+        .map(|t| t.name.as_str())
+        .collect();
+    if !skipped.is_empty() {
+        eprintln!("campaign expired before running: {}", skipped.join(", "));
+    }
+    if !queue.failed.is_empty() {
+        bail!(
+            "campaign failures: {}; inspect {}",
+            queue.failed.join(", "),
+            campaign.logs.display()
+        );
+    }
+    Ok(())
+}
+
+struct Campaign<'a> {
+    project: &'a Project,
+    data: FuzzData,
+    logs: PathBuf,
+    sanitizer: String,
+    deadline: Option<Instant>,
+    seconds: u64,
+}
+
+impl Campaign<'_> {
+    fn remaining(&self) -> Duration {
+        self.deadline.map_or(Duration::MAX, |end| {
+            end.saturating_duration_since(Instant::now())
+        })
+    }
+
+    fn rotate(&self, queue: &Mutex<Queue>) {
+        while !self.remaining().is_zero() && self.project.runner.check_cancelled().is_ok() {
+            let Some((mut target, forks)) = queue.lock().unwrap().take() else {
+                return;
+            };
+            let result = self.turn(&mut target, forks);
+            if self.project.runner.check_cancelled().is_err() {
+                return;
+            }
+            let mut queue = queue.lock().unwrap();
+            queue.free += forks;
+            match result {
+                Ok(()) => queue.pending.push_back(target),
+                Err(error) => {
+                    eprintln!("{}: {error:#}", target.name);
+                    queue.failed.push(target.name);
+                }
+            }
+        }
+    }
+
+    /// A turn can end before fuzzing starts if replay consumes the budget.
+    fn turn(&self, target: &mut Target, forks: usize) -> Result<()> {
+        let name = &target.name;
+        if target.first {
+            self.data.prepare_target(name)?;
+        }
+        let mut worker = prepare(self.project, &self.data, name, &self.sanitizer, false)?;
+        if target.first {
+            let timeout = prepare_replay(&mut worker.replay, &worker.corpus)?;
+            self.execute(name, "preflight", worker.replay, timeout)?;
+        }
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        target.first = false;
+        let seconds = self.seconds.min(remaining.as_secs().max(1));
+        println!(">>> fuzz {name} (fork={forks}, {seconds}s)");
+        worker
+            .command
+            .arg(format!("-fork={forks}"))
+            .arg(format!("-max_total_time={seconds}"));
+        self.execute(
+            name,
+            "fuzz",
+            worker.command,
+            Duration::from_secs(seconds + 60),
+        )
+    }
+
+    fn execute(&self, name: &str, phase: &str, command: Command, watchdog: Duration) -> Result<()> {
+        let remaining = self.remaining();
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        let output =
+            self.project
+                .runner
+                .run(command, Some(remaining.min(watchdog)), OutputMode::Capture)?;
+        self.project.runner.check_cancelled()?;
+        // The campaign's deadline is not a target timeout. A libFuzzer timeout
+        // still exits the binary unsuccessfully and leaves a diagnostic input.
+        if output.termination.success()
+            || (matches!(output.termination, Termination::TimedOut) && remaining <= watchdog)
+        {
+            return Ok(());
+        }
+        let log = self.logs.join(format!("{name}.log"));
+        std::fs::write(
+            &log,
+            format!(
+                "{phase}: {}\n{}\n{}",
+                output.termination,
+                output.stdout.text(),
+                output.stderr.text()
+            ),
+        )
+        .with_context(|| format!("write {}", log.display()))?;
+        bail!(
+            "{phase}: {}; see {} and {}",
+            output.termination,
+            log.display(),
+            self.data.artifacts(name).display()
+        )
+    }
+}

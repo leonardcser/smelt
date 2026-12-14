@@ -283,6 +283,81 @@ fn run_preflights_then_fuzzes_with_a_private_tmpdir_and_dictionary() {
 }
 
 #[test]
+fn campaign_rejects_invalid_budgets_before_building() {
+    for (flag, value) in [("--cpus", "0"), ("--duration", "0"), ("--duration", "1h")] {
+        let args = ["campaign", flag, value];
+        assert!(
+            super::Cli::parse(args.map(String::from)).is_err(),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn campaign_rotates_healthy_targets_and_retains_failures() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        &["campaign", "--cpus", "1", "--sanitizer", "none"],
+        "rotate",
+    );
+    assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
+    assert_eq!(
+        fixture.log(),
+        concat!(
+            "build none all\nreplay ansi_parser\nreplay smelt_loop\nturn smelt_loop\n",
+            "replay text_ops\nturn text_ops\nturn text_ops\n"
+        )
+    );
+    assert!(output
+        .stderr
+        .text()
+        .contains("campaign failures: ansi_parser, smelt_loop, text_ops"));
+    let logs = std::fs::read_dir(fixture.data().join("campaigns"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert!(std::fs::read_to_string(logs.join("campaign.txt"))
+        .unwrap()
+        .contains("HEAD 0123456789abcdef"));
+    assert!(std::fs::read_to_string(logs.join("text_ops.log"))
+        .unwrap()
+        .contains("diagnostic for text_ops"));
+    assert!(fixture
+        .data()
+        .join("artifacts/text_ops/crash-test")
+        .is_file());
+}
+
+#[test]
+fn campaign_shares_workers_and_stops_at_deadline() {
+    let fixture = Fixture::with_prefix("campaign path ");
+    let output = fixture.run(
+        &[
+            "campaign",
+            "--cpus",
+            "5",
+            "--duration",
+            "1",
+            "text_ops",
+            "smelt_loop",
+            "text_ops",
+        ],
+        "countdown",
+    );
+    output.success("bounded campaign").unwrap();
+    let log = fixture.log();
+    assert_eq!(log.matches("preflight").count(), 2, "{log}");
+    assert_eq!(log.matches("-fork=3").count(), 1, "{log}");
+    assert_eq!(log.matches("-fork=2").count(), 1, "{log}");
+    assert_eq!(log.matches("-max_total_time=1").count(), 2, "{log}");
+    for path in log.lines().filter_map(|line| line.strip_prefix("fuzz ")) {
+        assert!(!Path::new(path.split_whitespace().next().unwrap()).exists());
+    }
+}
+
+#[test]
 fn campaign_aliases_paths_with_spaces_for_workers() {
     let fixture = Fixture::with_prefix("smelt fuzz (test) ");
     let corpus = fixture.data().join("corpus/text_ops");
@@ -391,29 +466,39 @@ fn coverage_timeout_stops_descendants_and_records_the_failure() {
 #[test]
 fn signal_cancellation_cleans_up_the_tree_and_preserves_exit_code() {
     let fixture = Fixture::new();
-    let command = fixture.command(&["coverage", "text_ops"], "hang");
+    interrupt(&fixture, &["coverage", "text_ops"], libc::SIGTERM);
+    assert_eq!(fixture.metadata()[0]["targets"][0]["status"], "interrupted");
+}
+
+#[test]
+fn campaign_hangup_cleans_up_workers() {
+    let fixture = Fixture::new();
+    interrupt(&fixture, &["campaign", "text_ops"], libc::SIGHUP);
+}
+
+fn interrupt(fixture: &Fixture, args: &[&str], signal: i32) {
+    let command = fixture.command(args, "hang");
     let ready = fixture.root().join("grandchild.pid");
     let worker = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         while !ready.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(ready.exists(), "coverage did not start");
+        assert!(ready.exists(), "command did not launch its worker");
         let pid: i32 = std::fs::read_to_string(ready.with_file_name("cli.pid"))
             .unwrap()
             .parse()
             .unwrap();
         // SAFETY: signal the isolated CLI fixture, never the test runner.
-        assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+        assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
     });
     let output = fixture
         .runner
         .run(command, Some(Duration::from_secs(15)), OutputMode::Capture)
         .unwrap();
     worker.join().unwrap();
-    assert_eq!(output.termination.code(), 143);
+    assert_eq!(output.termination.code(), 128 + signal);
     fixture.assert_descendants_stopped();
-    assert_eq!(fixture.metadata()[0]["targets"][0]["status"], "interrupted");
 }
 
 #[test]
@@ -498,6 +583,19 @@ for arg in "$@"; do
     *) previous=$last; last=$arg ;;
   esac
 done
+if [ "$FUZZ_CLI_TEST_MODE" = rotate ]; then
+  name=${last##*/}
+  if [ -n "$preflight" ]; then
+    printf 'replay %s\n' "$name" >> "$FUZZ_CLI_TEST_ROOT/log"
+    if [ "$name" = ansi_parser ]; then exit 77; fi
+    exit 0
+  fi
+  printf 'turn %s\n' "$name" >> "$FUZZ_CLI_TEST_ROOT/log"
+  if [ "$name" = text_ops ] && mkdir "$FUZZ_CLI_TEST_ROOT/first" 2>/dev/null; then exit 0; fi
+  printf 'diagnostic for %s\n' "$name" >&2
+  printf seed > "$FUZZ_CLI_TEST_ROOT/invocation/relative-data/artifacts/$name/crash-test"
+  exit 43
+fi
 if [ -n "$preflight" ]; then
   printf 'preflight\n' >> "$FUZZ_CLI_TEST_ROOT/log"
   if [ "$FUZZ_CLI_TEST_MODE" = preflight-fail ]; then exit 77; fi
@@ -516,6 +614,12 @@ if [ -n "$merge" ]; then
 fi
 if [ -n "$fork" ]; then
   printf 'fuzz %s %s\n' "$TMPDIR" "$*" >> "$FUZZ_CLI_TEST_ROOT/log"
+  if [ "$FUZZ_CLI_TEST_MODE" = countdown ]; then sleep 30; fi
+  if [ "$FUZZ_CLI_TEST_MODE" = hang ]; then
+    sh "$FUZZ_CLI_TEST_ROOT/tools/descendants" &
+    printf '%s' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
+    wait
+  fi
   exit 43
 fi
 "#;
