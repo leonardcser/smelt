@@ -201,6 +201,10 @@ fn sync_retained_transcript_window(
     ui: &mut crate::smelt_edit::Ui,
     request: crate::smelt_edit::MaterializeRequest,
 ) {
+    // Reveal the cursor only in frames that resolve the tail. A selection or a
+    // scrollbar or pointer capture holds the viewport, as in
+    // `resolve_tail_scrolls`, so a reveal would move it with nothing to undo it.
+    let follow_tail = ui.should_follow_tail(request.win);
     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
     let (Some(win), Some(buf)) = (win, buf) else {
         return;
@@ -217,7 +221,7 @@ fn sync_retained_transcript_window(
                         .min(request.rect.height)
                 }
             });
-        if win.is_following_tail() {
+        if follow_tail {
             win.reveal_row_cursor(buf, viewport_rows);
         }
         if let Some(materialized) = win.materialized_rows() {

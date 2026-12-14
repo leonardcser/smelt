@@ -281,14 +281,9 @@ impl TestApp {
     }
 
     fn settle_transcript_loads(&mut self, out: &mut impl std::io::Write) {
-        const LOAD_SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-        let settle_deadline = std::time::Instant::now() + LOAD_SETTLE_TIMEOUT;
+        let deadline = super::wait_deadline();
         while self.background_load_is_pending() {
-            assert!(
-                std::time::Instant::now() < settle_deadline,
-                "background transcript loads did not settle within {LOAD_SETTLE_TIMEOUT:?}"
-            );
+            super::assert_before(deadline, "background transcript loads to settle");
             self.deliver_app_event(out);
         }
     }
@@ -308,17 +303,12 @@ impl TestApp {
     }
 
     fn deliver_app_event(&mut self, out: &mut impl std::io::Write) {
-        const LOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(5);
-
-        let idle_deadline = std::time::Instant::now() + LOAD_IDLE_TIMEOUT;
+        let deadline = super::wait_deadline();
         let event = loop {
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 break event;
             }
-            assert!(
-                std::time::Instant::now() < idle_deadline,
-                "background transcript loads did not make progress within {LOAD_IDLE_TIMEOUT:?}"
-            );
+            super::assert_before(deadline, "background transcript load progress");
             std::thread::sleep(super::POLL_INTERVAL);
         };
         self.tui.handle_app_event(event);

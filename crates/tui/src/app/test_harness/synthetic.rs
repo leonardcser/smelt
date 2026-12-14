@@ -258,8 +258,7 @@ impl TestApp {
     /// surface area (leaf, vbox, with static size, with keymap,
     /// named vs anonymous). Same-variant repeats land on the same
     /// NamedSlot name so the dedup path runs; different variants
-    /// allocate fresh slots. Best-effort: a Lua failure is swallowed
-    /// (the next op still runs against a consistent app).
+    /// allocate fresh slots.
     pub fn open_synthetic_overlay(&mut self, variant: u8) {
         const VARIANTS: &[&str] = &[
             // 0: named leaf
@@ -324,9 +323,13 @@ impl TestApp {
             })
             "#,
         ];
-        let snippet = VARIANTS[(variant as usize) % VARIANTS.len()];
+        let index = (variant as usize) % VARIANTS.len();
         let lua = self.tui.lua.lua().clone();
-        let _ = crate::lua::scope_app(&mut self.tui, || lua.load(snippet).exec());
+        if let Err(error) =
+            crate::lua::scope_app(&mut self.tui, || lua.load(VARIANTS[index]).exec())
+        {
+            panic!("synthetic overlay {index} Lua failed: {error}");
+        }
     }
 
     /// Append a canonical user turn and its transcript block without a real

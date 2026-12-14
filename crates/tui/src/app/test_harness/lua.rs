@@ -43,24 +43,18 @@ impl TestApp {
 
     /// Drive preparation wakeups until a requested workspace transition or reload finishes.
     pub fn wait_for_workspace(&mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         while self.tui.lua_transition_pending() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "workspace transition stalled"
-            );
+            super::assert_before(deadline, "workspace transition");
             self.tui.drain_idle_work();
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
 
     pub fn wait_for_project_context(&mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         while self.tui.project_context_pending() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "project context preparation stalled"
-            );
+            super::assert_before(deadline, "project context preparation");
             self.tui.drain_idle_work();
             std::thread::sleep(super::POLL_INTERVAL);
         }
@@ -73,9 +67,9 @@ impl TestApp {
     pub(crate) fn advance_lua(&mut self, deadline: std::time::Instant, what: &str) {
         if !self.lua_work_ready() {
             while !self.tui.try_receive_lua_wakeup() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "{what} stalled: no wakeup reached the main loop"
+                super::assert_before(
+                    deadline,
+                    format_args!("{what}: no wakeup reached the main loop"),
                 );
                 std::thread::sleep(super::POLL_INTERVAL);
             }
@@ -84,7 +78,7 @@ impl TestApp {
     }
 
     pub fn wait_for_tool_result(&mut self, call_id: &str) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         while !self.actions.iter().any(|action| {
             matches!(action,
             Action::EngineSend(command) if matches!(command.as_ref(),
@@ -96,7 +90,7 @@ impl TestApp {
 
     /// Waits for a Lua task to send an engine ask with response format `format`.
     pub(crate) fn wait_for_engine_ask(&mut self, format: &str) -> u64 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         loop {
             let ask = self.actions.iter().find_map(|action| match action {
                 Action::EngineSend(command) => match command.as_ref() {
@@ -118,7 +112,7 @@ impl TestApp {
 
     /// Wait until the host answers tool evaluation `request_id` and return its answer.
     pub fn wait_for_tool_evaluation(&mut self, request_id: u64) -> protocol::ToolEvaluation {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         loop {
             let evaluation = self.actions.iter().find_map(|action| match action {
                 Action::EngineSend(command) => match command.as_ref() {
@@ -154,10 +148,7 @@ impl TestApp {
             .clone();
         let deadline = std::time::Instant::now() + timeout;
         while source.is_pending() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{name}: background document work stalled"
-            );
+            super::assert_before(deadline, format_args!("{name}: background document work"));
             std::thread::sleep(super::POLL_INTERVAL);
             self.feed_one(SourceEvent::LuaWakeup);
             self.render_silent();
@@ -189,17 +180,14 @@ impl TestApp {
     /// wakeups, so a single pass leaves it unfinished on a loaded machine.
     /// Tasks parked on engine replies, dialogs or future timers stay parked.
     pub fn drive_lua_tasks(&mut self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         loop {
             self.tui.pump_lua();
             self.tui.drive_lua_tasks();
             if !self.lua_work_runnable() {
                 return;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "Lua work did not settle"
-            );
+            super::assert_before(deadline, "Lua work to settle");
             if self.tui.lua.shared().has_work_in_flight() {
                 self.advance_lua(deadline, "Lua work in flight");
             }

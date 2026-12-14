@@ -1491,12 +1491,17 @@ impl Buffer {
     /// [`Self::display_cursor_pos`], which converts that byte offset to a cell column.
     /// Used by callers that then project through `WrappedLayout` (which works in
     /// byte space).
+    ///
+    /// A projected source boundary can fall inside a display grapheme, as when
+    /// a control shown as U+FFFD joins a following ZWJ. The source position
+    /// follows what the glyph shows, so it lands after that display grapheme.
     pub fn display_byte_pos(&self, cpos: usize) -> (usize, usize) {
         if let Some(maps) = &self.projection_maps {
             let cpos = crate::text::snap_grapheme(&self.source, cpos);
             let (row, char_col) = maps.cursor_pos(&self.source, cpos);
             let line = self.lines.get(row).map(String::as_str).unwrap_or("");
-            return (row, crate::text::byte_of_char(line, char_col));
+            let byte_col = crate::text::byte_of_char(line, char_col);
+            return (row, crate::text::ceil_grapheme(line, byte_col));
         }
         if self.lines.is_empty() {
             return (0, 0);
@@ -1522,13 +1527,10 @@ impl Buffer {
     /// `col` is always in terminal cells, even though `ProjectionMaps` stores
     /// display-character indexes internally.
     pub fn display_cursor_pos(&self, cpos: usize) -> (usize, usize) {
-        if let Some(maps) = &self.projection_maps {
-            let cpos = crate::text::snap_grapheme(&self.source, cpos);
-            let (row, char_col) = maps.cursor_pos(&self.source, cpos);
+        if self.projection_maps.is_some() {
+            let (row, byte_col) = self.display_byte_pos(cpos);
             let line = self.lines.get(row).map(String::as_str).unwrap_or("");
-            let byte_col = crate::text::byte_of_char(line, char_col);
-            let col = crate::cell_width::text_width(crate::text::slice(line, 0..byte_col));
-            return (row, col);
+            return (row, crate::text::byte_to_cell(line, byte_col));
         }
         if self.lines.is_empty() {
             return (0, 0);
@@ -2789,5 +2791,19 @@ mod tests {
         assert_eq!(buf.display_byte_pos(3), (0, "a\0日".len()));
         assert_eq!(buf.byte_at_display_pos(0, 1), 1);
         assert_eq!(buf.byte_at_display_pos(0, 4), 3);
+    }
+
+    #[test]
+    fn projected_cursor_after_control_stays_after_its_joined_glyph() {
+        // The source breaks after a control, but its U+FFFD glyph joins the
+        // following ZWJ into one display grapheme.
+        let mut buf = make_buf();
+        buf.set_all_lines(vec!["a\u{FFFD}\u{200d}b".into()]);
+        buf.set_source("a\u{2}\u{200d}b".into());
+        buf.set_projection_maps(identity_rows(&[0]));
+
+        assert_eq!(buf.display_byte_pos(2), (0, "a\u{FFFD}\u{200d}".len()));
+        assert_eq!(buf.display_cursor_pos(2), (0, 2));
+        assert_eq!(buf.byte_at_display_pos(0, 2), "a\u{2}\u{200d}".len());
     }
 }

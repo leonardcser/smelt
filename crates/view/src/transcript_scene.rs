@@ -829,7 +829,12 @@ impl TranscriptScene {
 
     /// The first block to rebuild and the first node to drop when blocks from
     /// `changed_from` on may differ. Restarts at the beginning of any existing
-    /// node or group run that reaches into the changed suffix.
+    /// group run that reaches into the changed suffix.
+    ///
+    /// Only the window before `changed_from` is the same as when the nodes
+    /// were built, so the nodes to keep end with the node of the block just
+    /// before it: the block now at `changed_from` can be one that an earlier
+    /// node holds, or none does.
     fn rebuild_start(
         &self,
         history: &BlockHistory,
@@ -845,20 +850,20 @@ impl TranscriptScene {
             if start >= old_order_len {
                 return Some((old_order_len, self.nodes.len()));
             }
-            let node = self.index_for_block(*history.window().get(start)?)?;
-            let first = match self.nodes.get(node)? {
-                RenderNode::Block { .. } => start,
-                RenderNode::Group(group) => {
-                    let first_id = group.children.first()?.id;
-                    history.window()[..=start]
-                        .iter()
-                        .rposition(|id| *id == first_id)?
-                }
+            let Some(last_kept) = start.checked_sub(1) else {
+                return Some((0, 0));
             };
-            if first == start {
-                return Some((start, node));
+            let last_kept_id = *history.window().get(last_kept)?;
+            let node = self.index_for_block(last_kept_id)?;
+            match self.nodes.get(node)? {
+                RenderNode::Group(group) if group.children.last()?.id != last_kept_id => {
+                    let first_id = group.children.first()?.id;
+                    start = history.window()[..=last_kept]
+                        .iter()
+                        .rposition(|id| *id == first_id)?;
+                }
+                _ => return Some((start, node + 1)),
             }
-            start = first;
         }
     }
 
@@ -1825,6 +1830,28 @@ mod tests {
                 block_index: 2
             } if id == appended
         ));
+    }
+
+    #[test]
+    fn incremental_refresh_drops_block_removed_after_append() {
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        for content in ["first", "second", "third"] {
+            transcript.push(Block::Text {
+                content: content.into(),
+            });
+        }
+        let removed = transcript.history.window()[1];
+        let mut plan = TranscriptScene::for_history_with_groups(&transcript.history, &[], 0);
+
+        transcript.push(Block::Text {
+            content: "fourth".into(),
+        });
+        assert!(transcript.remove_block(removed));
+        plan.refresh_for_history_with_groups(&transcript.history, &[], 0);
+
+        let node_blocks: Vec<BlockId> = plan.nodes.iter().flat_map(RenderNode::block_ids).collect();
+        assert_eq!(node_blocks, transcript.history.window());
+        assert_eq!(plan.index_for_block(removed), None);
     }
 
     #[test]

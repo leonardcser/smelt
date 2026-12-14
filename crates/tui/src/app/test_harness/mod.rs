@@ -27,6 +27,32 @@ pub use driver::key_press;
 /// Pause between polls while a wait helper watches a background worker finish.
 const POLL_INTERVAL: Duration = Duration::from_micros(100);
 
+/// How long a wait helper polls for background work before giving up. Long
+/// enough for a sanitizer build on a loaded machine, many times slower than
+/// a normal test run.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The deadline of a wait that starts now.
+pub(crate) fn wait_deadline() -> Instant {
+    Instant::now() + WAIT_TIMEOUT
+}
+
+/// Fail a wait for background work once `deadline` passed. The message names
+/// it a harness timeout, so fuzz triage can tell a stalled worker on a slow
+/// machine from a failed app assertion.
+#[track_caller]
+pub(crate) fn assert_before(deadline: Instant, what: impl std::fmt::Display) {
+    assert!(Instant::now() < deadline, "harness wait timed out: {what}");
+}
+
+/// Unwrap a filesystem step of building the test app. It fails because of
+/// the machine (a full disk, an unwritable temp directory), not the app, and
+/// the message says so.
+#[track_caller]
+fn setup<T, E: std::fmt::Display>(result: Result<T, E>, what: &str) -> T {
+    result.unwrap_or_else(|error| panic!("test app setup failed: {what}: {error}"))
+}
+
 /// Time after which every received stream chunk is fully revealed.
 pub const STREAM_REVEAL_LIMIT: Duration = crate::app::stream_reveal::MAX_SPREAD;
 
@@ -37,6 +63,7 @@ mod probes;
 mod state;
 mod synthetic;
 mod transcript_scroll;
+mod transcript_selection;
 
 pub use transcript_scroll::{TranscriptScrollProbeCommand, TranscriptScrollProbeEdge};
 
@@ -391,10 +418,12 @@ impl TestAppBuilder {
         if let Some(home) = self.runtime_home.clone() {
             return self.build_with_runtime_home(home, None);
         }
-        let runtime_dir = tempfile::Builder::new()
-            .prefix("app-")
-            .tempdir_in(managed_harness_dir("apps"))
-            .expect("create isolated app runtime directory");
+        let runtime_dir = setup(
+            tempfile::Builder::new()
+                .prefix("app-")
+                .tempdir_in(managed_harness_dir("apps")),
+            "create isolated app runtime directory",
+        );
         let home = runtime_dir.path().to_path_buf();
         self.build_with_runtime_home(home, Some(runtime_dir))
     }
@@ -447,17 +476,28 @@ impl TestAppBuilder {
         // user declares would. A test that brings its own `early.lua` picks
         // its model itself.
         if let Some(source) = &self.init_source {
-            std::fs::create_dir_all(&config_dir).expect("create Lua config directory");
-            std::fs::write(config_dir.join("init.lua"), source).expect("write init.lua");
+            setup(
+                std::fs::create_dir_all(&config_dir),
+                "create Lua config directory",
+            );
+            setup(
+                std::fs::write(config_dir.join("init.lua"), source),
+                "write init.lua",
+            );
         }
         let early_lua = config_dir.join("early.lua");
         let model_available = self.model_available
             && std::fs::read_to_string(&early_lua)
                 .map_or(true, |source| source == TEST_PROVIDER_EARLY_LUA);
         if model_available {
-            std::fs::create_dir_all(&config_dir).expect("create Lua config directory");
-            std::fs::write(&early_lua, TEST_PROVIDER_EARLY_LUA)
-                .expect("write harness test provider");
+            setup(
+                std::fs::create_dir_all(&config_dir),
+                "create Lua config directory",
+            );
+            setup(
+                std::fs::write(&early_lua, TEST_PROVIDER_EARLY_LUA),
+                "write harness test provider",
+            );
         }
 
         let settings = smelt_core::config::ResolvedSettings {
@@ -549,7 +589,10 @@ impl TestAppBuilder {
             &app_runtime_dir,
             &cwd,
         ] {
-            std::fs::create_dir_all(path).expect("create isolated app runtime path");
+            setup(
+                std::fs::create_dir_all(path),
+                "create isolated app runtime path",
+            );
         }
         let env = Arc::new(smelt_core::env::RuntimeEnv::scripted(
             4242,
@@ -591,7 +634,10 @@ impl TestAppBuilder {
         lua.freeze_launch_inputs();
 
         let session_persistence = if self.ephemeral {
-            smelt_session::SessionPersistence::ephemeral().expect("ephemeral session directory")
+            setup(
+                smelt_session::SessionPersistence::ephemeral(),
+                "create ephemeral session directory",
+            )
         } else {
             smelt_session::SessionPersistence::Persistent
         };
@@ -632,14 +678,11 @@ impl TestAppBuilder {
         // sequential test runs would otherwise land on different frames and
         // colors. Freezing it makes storybook snapshots stable.
         let lua = app.lua.lua().clone();
-        let _ = crate::lua::scope_app(&mut app, || {
-            lua.load(
-                r#"
-                smelt.time.now_ms = function() return 0 end
-                "#,
-            )
-            .exec()
-        });
+        crate::lua::scope_app(&mut app, || {
+            lua.load("smelt.time.now_ms = function() return 0 end")
+                .exec()
+        })
+        .expect("pin Lua wall-clock time");
 
         // Production wires the Tui frontend to `Osc52Sink`, which writes
         // `\x1b]52;c;...` to real stdout on every kill-ring copy. Inside the
@@ -702,7 +745,7 @@ pub(crate) fn initialized_test_home_guard() -> ProcessEnvironmentGuard {
 pub(super) fn managed_harness_dir(kind: &str) -> PathBuf {
     let dir = harness_root(kind).join(process_dir_name());
     cleanup_stale_harness_dirs(kind, &dir);
-    std::fs::create_dir_all(&dir).expect("create managed harness dir");
+    setup(std::fs::create_dir_all(&dir), "create managed harness dir");
     dir
 }
 

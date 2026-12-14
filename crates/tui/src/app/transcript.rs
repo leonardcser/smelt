@@ -233,17 +233,16 @@ struct TranscriptRecordState {
     window_load_duration_us: u64,
 }
 
-/// The view's marks: the cursor, the selection start, the press of a drag,
-/// and the two ends of the word or line the drag selected.
+/// The view's active marks and the saved endpoints for `gv`.
 #[derive(Clone, Copy)]
-pub(super) struct Marks<T>([Option<T>; 5]);
+pub(super) struct Marks<T>([Option<T>; 7]);
 
 /// The view's marks, each with its content.
 pub(super) type ViewMarks = Marks<PositionMark>;
 
 impl<T> Default for Marks<T> {
     fn default() -> Self {
-        Self([None, None, None, None, None])
+        Self(std::array::from_fn(|_| None))
     }
 }
 
@@ -269,14 +268,18 @@ impl Marks<crate::smelt_edit::DocPosition> {
             marks.press,
             marks.unit_range.map(|range| range.start),
             marks.unit_range.map(|range| range.end),
+            marks.last_visual.map(|(anchor, _)| anchor),
+            marks.last_visual.map(|(_, cursor)| cursor),
         ])
     }
 
     /// The marks, with `cursor` where they hold none.
     fn into_doc(self, cursor: crate::smelt_edit::DocPosition) -> crate::smelt_edit::DocMarks {
-        let [own_cursor, selection_anchor, press, unit_start, unit_end] = self.0;
+        let [own_cursor, selection_anchor, press, unit_start, unit_end, last_anchor, last_cursor] =
+            self.0;
         crate::smelt_edit::DocMarks {
             cursor: own_cursor.unwrap_or(cursor),
+            last_visual: last_anchor.zip(last_cursor),
             selection_anchor,
             press,
             unit_range: unit_start
@@ -3751,8 +3754,7 @@ impl TranscriptDocument {
             shown.clear_cursor();
         }
         let kept = self.records.marks;
-        let followed: [_; 5] =
-            std::array::from_fn(|i| self.follow_mark(lua, width, shown.0[i], kept.0[i]));
+        let followed = std::array::from_fn(|i| self.follow_mark(lua, width, shown.0[i], kept.0[i]));
         self.records.marks = Marks(followed.map(|(_, kept)| kept));
         Marks(followed.map(|(position, _)| position)).into_doc(marks.cursor)
     }
@@ -10313,7 +10315,17 @@ mod tests {
             FoldActivation::AnyNodeRow
         ));
         let before = target_row(&mut document);
+        let last_visual = |row| {
+            Some((
+                DocPosition {
+                    row: row + 1,
+                    byte_col: 3,
+                },
+                DocPosition { row, byte_col: 2 },
+            ))
+        };
         let shown = crate::smelt_edit::DocMarks {
+            last_visual: last_visual(before),
             cursor: DocPosition {
                 row: before + 1,
                 byte_col: "drag".len(),
@@ -10355,6 +10367,7 @@ mod tests {
         assert_eq!(
             document.keep_marks(&lua, width, shown),
             crate::smelt_edit::DocMarks {
+                last_visual: last_visual(after),
                 cursor: DocPosition {
                     row: after + 1,
                     byte_col: "drag".len(),

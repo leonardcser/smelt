@@ -256,6 +256,7 @@ impl DocumentViewState {
                 .pointer_drag
                 .and_then(|drag| drag.unit)
                 .map(|unit| unit.range),
+            last_visual: self.last_visual.map(|last| (last.anchor, last.cursor)),
         }
     }
 
@@ -266,6 +267,10 @@ impl DocumentViewState {
         }
         self.cursor = marks.cursor;
         self.selection_anchor = marks.selection_anchor;
+        if let (Some(last), Some((anchor, cursor))) = (&mut self.last_visual, marks.last_visual) {
+            last.anchor = anchor;
+            last.cursor = cursor;
+        }
         if let Some(drag) = self.pointer_drag.as_mut() {
             if let Some(press) = marks.press {
                 drag.press = press;
@@ -1354,19 +1359,18 @@ impl DocumentViewExecutor {
             DocumentCommand::ReselectVisual => {
                 if let Some(last) = state.last_visual {
                     *vim_mode = last.mode;
-                    state.selection_anchor = Some(DocPosition {
-                        row: last.anchor.row.min(total_rows.saturating_sub(1)),
-                        byte_col: last.anchor.byte_col,
-                    });
-                    state.selection_includes_cursor_cell = last.includes_cursor_cell;
-                    next = clamp_to_row_text(
-                        document,
+                    // Reflow can change the text at either saved row.
+                    let mut restore = |pos: DocPosition| {
+                        let row = pos.row.min(total_rows.saturating_sub(1));
+                        let line = document_row_string(document, row).unwrap_or_default();
                         DocPosition {
-                            row: last.cursor.row.min(total_rows.saturating_sub(1)),
-                            byte_col: last.cursor.byte_col,
-                        },
-                        *vim_mode,
-                    );
+                            row,
+                            byte_col: text::snap_grapheme(&line, pos.byte_col.min(line.len())),
+                        }
+                    };
+                    state.selection_anchor = Some(restore(last.anchor));
+                    state.selection_includes_cursor_cell = last.includes_cursor_cell;
+                    next = restore(last.cursor);
                     sets_preferred_cell = true;
                 }
             }

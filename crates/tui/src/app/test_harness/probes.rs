@@ -1,5 +1,17 @@
 use super::*;
 
+/// `text` as a Lua string literal of decimal byte escapes, which hold any
+/// bytes, quotes and newlines alike.
+fn lua_string_literal(text: &str) -> String {
+    let mut literal = String::with_capacity(text.len() * 4 + 2);
+    literal.push('"');
+    for byte in text.bytes() {
+        literal.push_str(&format!("\\{byte}"));
+    }
+    literal.push('"');
+    literal
+}
+
 impl TestApp {
     pub fn window_lines_containing(&self, needle: &str) -> Option<Vec<String>> {
         self.tui.ui.iter_wins().find_map(|(_, win)| {
@@ -59,8 +71,10 @@ impl TestApp {
             end)
             "#,
         ];
-        let snippet = SNIPPETS[(variant as usize) % SNIPPETS.len()];
-        let _ = self.run_lua(snippet);
+        self.run_probe_lua(
+            "prompt cursor trap",
+            SNIPPETS[(variant as usize) % SNIPPETS.len()],
+        );
     }
 
     /// Side-channel: register a small Lua tool and begin a synthetic custom
@@ -84,7 +98,7 @@ impl TestApp {
             }})
             "#,
         );
-        let _ = self.run_lua(&snippet);
+        self.run_probe_lua("custom command tool", &snippet);
 
         let cmd = crate::app::custom_commands::CustomCommand {
             name: "fuzz-custom".to_string(),
@@ -113,7 +127,7 @@ impl TestApp {
     /// Side-channel: start a Lua `smelt.engine.ask` request so fuzzed
     /// `EngineAskResponsePending` ops can drive the callback path.
     pub fn start_engine_ask_probe(&mut self, question: &str) {
-        let question = serde_json::to_string(question).unwrap_or_else(|_| "\"\"".to_string());
+        let question = lua_string_literal(question);
         let snippet = format!(
             r#"
             smelt.engine.ask({{
@@ -123,8 +137,16 @@ impl TestApp {
             }})
             "#,
         );
-        let _ = self.run_lua(&snippet);
+        self.run_probe_lua("engine ask probe", &snippet);
         self.drain_cmd();
+    }
+
+    /// Run a side channel's Lua, which must succeed: one that silently
+    /// fails after an API change would stop exercising anything.
+    fn run_probe_lua(&mut self, what: &str, snippet: &str) {
+        if let Err(error) = self.run_lua_result(snippet) {
+            panic!("{what} Lua failed: {error}");
+        }
     }
 
     fn force_prompt_keyboard_focus(&mut self) {
@@ -157,30 +179,43 @@ impl TestApp {
         }
     }
 
-    fn drain_engine_ask_ids(&mut self) -> Vec<u64> {
+    /// Ids of the prompt prediction asks sent since the last drain that quote
+    /// `user_text`. Other plugins ask too after a turn: the session title
+    /// quotes the same user text but asks for a structured response.
+    fn drain_prediction_ask_ids(&mut self, user_text: &str) -> Vec<u64> {
         self.drain_engine_sends()
             .into_iter()
             .filter_map(|cmd| match cmd {
-                protocol::UiCommand::EngineAsk { id, .. } => Some(id),
+                protocol::UiCommand::EngineAsk {
+                    id,
+                    messages,
+                    response_format: None,
+                    ..
+                } if messages.iter().any(|message| {
+                    message
+                        .content
+                        .as_ref()
+                        .is_some_and(|content| content.text_content().contains(user_text))
+                }) =>
+                {
+                    Some(id)
+                }
                 _ => None,
             })
             .collect()
     }
 
-    /// Drive background work until a prediction `EngineAsk` is issued. The
-    /// prediction plugin reads the conversation from storage on a worker, so
-    /// the ask follows `turn_end` by a variable delay.
-    fn wait_for_engine_ask_ids(&mut self) -> Vec<u64> {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    /// Drive background work until the prompt prediction quoting `user_text`
+    /// is asked for. The prediction plugin reads the conversation from
+    /// storage on a worker, so the ask follows `turn_end` by a variable delay.
+    fn wait_for_prediction_ask_ids(&mut self, user_text: &str) -> Vec<u64> {
+        let deadline = super::wait_deadline();
         loop {
-            let ids = self.drain_engine_ask_ids();
+            let ids = self.drain_prediction_ask_ids(user_text);
             if !ids.is_empty() {
                 return ids;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "prediction probe should issue EngineAsk"
-            );
+            super::assert_before(deadline, "prediction probe EngineAsk");
             self.tui.drain_idle_work();
             self.tui.drive_lua_tasks();
             std::thread::sleep(super::POLL_INTERVAL);
@@ -255,10 +290,11 @@ impl TestApp {
 
     fn probe_stale_prompt_prediction_response(&mut self, variant: u8) {
         let seq = self.tui.conversation.history_len();
+        let user_text = format!("fuzz stale prompt prediction {variant}/{seq}");
         self.tui
             .conversation
             .append_history_item(protocol::HistoryItem::user(protocol::Content::text(
-                format!("fuzz stale prompt prediction {variant}/{seq}"),
+                user_text.clone(),
             )));
         {
             self.tui.bump_epoch("history_epoch");
@@ -266,7 +302,7 @@ impl TestApp {
         }
         self.publish_turn_end_for_probe();
         let prediction_id = *self
-            .wait_for_engine_ask_ids()
+            .wait_for_prediction_ask_ids(&user_text)
             .last()
             .expect("wait returns at least one ask");
 
@@ -279,10 +315,8 @@ impl TestApp {
         );
     }
 
-    fn prediction_history_for_probe(&self, variant: u8) -> Vec<protocol::HistoryItem> {
-        vec![protocol::HistoryItem::user(protocol::Content::text(
-            format!("fuzz prompt prediction history {variant}"),
-        ))]
+    fn prediction_user_text(variant: u8) -> String {
+        format!("fuzz prompt prediction history {variant}")
     }
 
     fn focus_prompt_without_clearing_transients(&mut self) {
@@ -352,6 +386,12 @@ impl TestApp {
         assert_eq!(self.prompt_cpos(), 5);
     }
 
+    /// Whether [`Self::probe_prompt_cursor_after_turn`] reloads Lua for
+    /// `variant`.
+    pub fn prompt_cursor_probe_reloads(variant: u8) -> bool {
+        variant % 8 >= 4
+    }
+
     /// Side-channel: drive the exact bug class from #15. After a turn lifecycle
     /// transition, typing must advance the prompt cursor; left motion must also
     /// move the insertion point. A stuck cursor reverses "ab" into "ba" and
@@ -362,7 +402,7 @@ impl TestApp {
         }
         self.force_prompt_keyboard_focus();
         self.tui.prompt.clear_queue();
-        let _ = self.run_lua(r#"smelt.prompt.set_text("")"#);
+        self.run_probe_lua("prompt reset", r#"smelt.prompt.set_text("")"#);
         if variant % 4 == 1 {
             self.install_prompt_cursor_trap(variant);
         }
@@ -392,7 +432,9 @@ impl TestApp {
             3 => self.cancel(),
             _ => {
                 let history = if prediction_probe {
-                    self.prediction_history_for_probe(variant)
+                    vec![protocol::HistoryItem::user(protocol::Content::text(
+                        Self::prediction_user_text(variant),
+                    ))]
                 } else {
                     vec![]
                 };
@@ -405,11 +447,12 @@ impl TestApp {
                     },
                 )));
                 if prediction_probe {
-                    prediction_ids = self.drain_engine_ask_ids();
+                    prediction_ids =
+                        self.drain_prediction_ask_ids(&Self::prediction_user_text(variant));
                 }
             }
         }
-        let reloaded = variant % 8 >= 4;
+        let reloaded = Self::prompt_cursor_probe_reloads(variant);
         if reloaded {
             self.reload_lua();
         }
@@ -434,7 +477,7 @@ impl TestApp {
             self.force_prompt_keyboard_focus();
             // Turn-end hooks can leave prompt-owned transients behind; clear after
             // they are quiesced so the typing oracle starts from a known buffer.
-            let _ = self.run_lua(r#"smelt.prompt.set_text("")"#);
+            self.run_probe_lua("prompt reset", r#"smelt.prompt.set_text("")"#);
             assert!(
                 self.prompt_text_input_ready(),
                 "prompt is not ready for plain insertion in probe variant {variant}"

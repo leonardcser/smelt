@@ -42,6 +42,8 @@ pub struct DocMarks {
     pub selection_anchor: Option<DocPosition>,
     pub press: Option<DocPosition>,
     pub unit_range: Option<DocRange>,
+    /// Anchor and cursor of the last visual selection, in selection order.
+    pub last_visual: Option<(DocPosition, DocPosition)>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

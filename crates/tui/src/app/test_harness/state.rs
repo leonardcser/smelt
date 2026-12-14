@@ -19,6 +19,8 @@ impl TestApp {
             return;
         }
         self.tui.conversation.begin_turn();
+        // Like `turn::start`, so an earlier cancel does not end this turn.
+        self.tui.conversation.runtime.turns.begin(turn_id);
         self.tui
             .core
             .session_control
@@ -62,14 +64,12 @@ impl TestApp {
     /// was dispatched, without advancing the virtual clock. Key dispatch and
     /// rendering never call this wait implicitly.
     pub fn wait_for_turn_dispatch(&mut self) {
-        self.wait_for_turn_dispatch_until(
-            std::time::Instant::now() + std::time::Duration::from_secs(10),
-        );
+        self.wait_for_turn_dispatch_until(super::wait_deadline());
     }
 
     /// Wait explicitly for a dialog whose contents are loaded by a Lua worker.
     pub fn wait_for_lua_dialog(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         while self.state().active_modal.is_none() {
             self.advance_lua(deadline, "Lua dialog");
         }
@@ -77,14 +77,14 @@ impl TestApp {
 
     /// Settle a selected stored rewind without making key dispatch wait for it.
     pub fn wait_for_rewind(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let deadline = super::wait_deadline();
         while self.tui.pending_rewind.is_some() {
             self.tui.drain_persist_reports();
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 self.tui.handle_app_event(event);
                 self.tui.pump_lua();
             }
-            assert!(std::time::Instant::now() < deadline, "rewind timed out");
+            super::assert_before(deadline, "rewind");
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
@@ -102,10 +102,7 @@ impl TestApp {
             if !self.tui.turn_submission_is_pending() {
                 break;
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "turn dispatch timed out"
-            );
+            super::assert_before(deadline, "turn dispatch");
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
@@ -203,6 +200,11 @@ impl TestApp {
     /// The steer ids of the request queue, oldest first.
     pub fn queued_steer_ids(&self) -> Vec<protocol::SteerId> {
         self.tui.prompt.queued_steer_ids()
+    }
+
+    /// Whether Lua registered a tool named `name`.
+    pub fn has_lua_tool(&self, name: &str) -> bool {
+        self.tui.lua.has_tool(name)
     }
 
     /// The id the app allocates to its next turn.
@@ -635,31 +637,23 @@ impl TestApp {
     }
 
     pub(super) fn wait_for_writer_startup(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = super::wait_deadline();
         while self.tui.conversation.open().writer_is_opening() {
             self.tui.drain_persist_reports();
-            assert!(
-                std::time::Instant::now() < deadline,
-                "writer startup timed out"
-            );
+            super::assert_before(deadline, "writer startup");
             std::thread::sleep(super::POLL_INTERVAL);
         }
     }
 
     pub(crate) fn wait_for_session_lifecycle(&mut self) {
-        let deadline = std::time::Instant::now()
-            + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE
-            + std::time::Duration::from_secs(5);
+        let deadline = super::wait_deadline() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE;
         while self.tui.session_load.is_pending() || self.tui.conversation.open().writer_is_opening()
         {
             self.tui.drain_persist_reports();
             if let Some(event) = self.tui.platform.try_recv_app_event() {
                 self.tui.handle_app_event(event);
             } else {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "session lifecycle timed out"
-                );
+                super::assert_before(deadline, "session lifecycle");
                 std::thread::sleep(super::POLL_INTERVAL);
             }
         }
@@ -1282,15 +1276,12 @@ impl TestApp {
     /// Applies app events until the live search has its worker result.
     #[cfg(test)]
     pub(crate) fn settle_live_search(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = super::wait_deadline();
         while self.tui.overlays.search_state().awaiting_worker() {
             match self.tui.platform.try_recv_app_event() {
                 Some(event) => self.tui.handle_app_event(event),
                 None => {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "live search worker did not answer"
-                    );
+                    super::assert_before(deadline, "live search worker");
                     std::thread::yield_now();
                 }
             }

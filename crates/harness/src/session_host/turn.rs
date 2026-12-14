@@ -117,6 +117,15 @@ impl SessionTurns {
         }
     }
 
+    /// A started turn owns no outcome, context reading or cancellation yet,
+    /// even when the previous turn or an idle cancel left some behind.
+    pub fn begin(&mut self, id: u64) {
+        self.set_active(Some(id));
+        self.meta = None;
+        self.context_updated = false;
+        self.cancelled = false;
+    }
+
     pub fn next_id(&self) -> u64 {
         self.last_issued.saturating_add(1)
     }
@@ -244,11 +253,7 @@ pub fn start<F: SessionFrontend>(
         tools,
         history,
     } = request;
-    let turns = frontend.turns();
-    turns.set_active(Some(turn_id));
-    turns.meta = None;
-    turns.context_updated = false;
-    turns.cancelled = false;
+    frontend.turns().begin(turn_id);
     let open = frontend.open_session_mut();
     open.document_mut().record_started_turn(turn_id);
     let session_id = open.session().id.clone();

@@ -65,6 +65,7 @@ pub(super) struct TranscriptScrollProbeState {
     pending_search_match_check: bool,
     selection_clearing_command: bool,
     fixture: Option<SparseTranscriptFixture>,
+    pub(super) selection: super::transcript_selection::TranscriptSelectionProbeState,
 }
 
 impl TranscriptScrollProbeState {
@@ -1627,6 +1628,30 @@ mod tests {
         app.transcript_scroll_probe_follow_tail();
         app.transcript_scroll_probe_render();
         assert!(app.transcript_window().following_tail);
+    }
+
+    #[test]
+    fn scrollbar_press_at_tail_keeps_tail_viewport_with_offscreen_cursor() {
+        let mut app = TestApp::builder().with_vim(true).build();
+        app.install_sparse_transcript_scroll_fixture(153, 83, 32);
+        let before = app.transcript_window();
+        let tail = before.scroll_top();
+        let cursor_row = before.document_view_state().cursor.row;
+        assert!(before.is_following_tail());
+        assert!(
+            cursor_row < tail,
+            "cursor {cursor_row} is above tail {tail}"
+        );
+        let lines_before = app.transcript_viewport_lines();
+
+        let last_row = before.viewport.expect("transcript viewport").rect.height - 1;
+        app.transcript_scroll_probe_start_scrollbar_drag(last_row);
+        app.render_unsettled_silent();
+
+        let after = app.transcript_window();
+        assert_eq!(after.scroll_top(), tail);
+        assert!(after.is_following_tail());
+        assert_eq!(app.transcript_viewport_lines(), lines_before);
     }
 
     #[test]

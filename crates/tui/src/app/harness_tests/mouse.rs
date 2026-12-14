@@ -886,10 +886,17 @@ fn transcript_visual_selection_keeps_its_text_across_a_width_change() {
     app.render_silent();
     app.type_char('y');
 
+    let expected = "kilo lima mike november oscar";
     assert_eq!(
         app.core_probe().clipboard.kill_ring.current().text(),
-        "kilo lima mike november oscar"
+        expected
     );
+
+    app.set_terminal_size(60, 20);
+    app.render_silent();
+    app.type_text("gggv");
+    app.render_silent();
+    assert_eq!(app.transcript_selection_copy().as_deref(), Some(expected));
 }
 
 #[test]
