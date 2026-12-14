@@ -2281,7 +2281,8 @@ mod tests {
         app.run_lua_result(
             r#"
             smelt.spawn(function()
-              smelt.process.run("true", {})
+              -- A fast process can finish during the initial paint.
+              repeat smelt.process.run("true", {}) until painted
               stepped = true
             end)
             "#,
@@ -2294,6 +2295,7 @@ mod tests {
         assert_eq!(app.tui.scheduled_frame_delay(), None);
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        app.eval_lua::<()>("painted = true").unwrap();
         while !app.eval_lua::<bool>("return stepped == true").unwrap() {
             assert!(
                 std::time::Instant::now() < deadline,
