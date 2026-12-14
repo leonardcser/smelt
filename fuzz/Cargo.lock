@@ -432,7 +432,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1886,7 +1886,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1942,7 +1942,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2186,7 +2186,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "smelt-ansi"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "smelt-style",
 ]
@@ -2427,7 +2427,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-perf"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "smelt-protocol"
@@ -2479,7 +2479,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-style"
-version = "0.6.2"
+version = "0.6.3"
 dependencies = [
  "unicode-segmentation",
  "unicode-width",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "smelt-term"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "crossterm",
  "libc",
@@ -2741,7 +2741,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3217,7 +3217,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
