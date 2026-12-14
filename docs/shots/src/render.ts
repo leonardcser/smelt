@@ -10,7 +10,7 @@ const fonts = path.join(root, "node_modules/jetbrains-mono/fonts/webfonts");
 /** Each frame of `docs/docs/assets/replays/<name>.json` with `cell` px wide columns, and how long it shows. */
 export async function renderReplay(name: string, cell = 9): Promise<{ pngs: Buffer[]; ms: number[] }> {
   const replay = await Bun.file(path.join(site, `assets/replays/${name}.json`)).json();
-  // The terminal alone, without the docs frame; the page is served beside the site so its relative URLs resolve.
+  // Frame the terminal on the wallpaper without reserving space for the docs keycaps.
   const page = `<!doctype html><meta charset="utf-8">
 <link rel="stylesheet" href="/stylesheets/extra.css">
 <style>
@@ -19,7 +19,11 @@ export async function renderReplay(name: string, cell = 9): Promise<{ pngs: Buff
   :root{--md-code-font-family:"JetBrains Mono"}
   body{margin:0}
   .term__keys{display:none}
-  .md-typeset figure.term{width:${replay.cols * cell}px;padding:0}
+  .md-typeset figure.term[data-replay]{
+    width:${replay.cols * cell}px;
+    padding:clamp(0.75rem,4vw,2.5rem);
+    background:#3a0f1e url(/assets/wallpaper.jpg) center / cover no-repeat;
+  }
 </style>
 <div class="md-typeset"><figure class="term" data-replay="/assets/replays/${name}.json"><pre class="term__screen"></pre></figure></div>
 <script src="/javascripts/replay.js"></script>`;
