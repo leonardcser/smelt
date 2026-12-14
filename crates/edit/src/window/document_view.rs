@@ -1346,7 +1346,8 @@ impl DocumentViewExecutor {
                 }
             },
             DocumentCommand::StartVisual => {
-                state.selection_anchor = Some(current);
+                next = restore_document_position(document, total_rows, current);
+                state.selection_anchor = Some(next);
                 state.selection_includes_cursor_cell = true;
             }
             DocumentCommand::StartVisualLine => {
@@ -1359,18 +1360,10 @@ impl DocumentViewExecutor {
             DocumentCommand::ReselectVisual => {
                 if let Some(last) = state.last_visual {
                     *vim_mode = last.mode;
-                    // Reflow can change the text at either saved row.
-                    let mut restore = |pos: DocPosition| {
-                        let row = pos.row.min(total_rows.saturating_sub(1));
-                        let line = document_row_string(document, row).unwrap_or_default();
-                        DocPosition {
-                            row,
-                            byte_col: text::snap_grapheme(&line, pos.byte_col.min(line.len())),
-                        }
-                    };
-                    state.selection_anchor = Some(restore(last.anchor));
+                    state.selection_anchor =
+                        Some(restore_document_position(document, total_rows, last.anchor));
                     state.selection_includes_cursor_cell = last.includes_cursor_cell;
-                    next = restore(last.cursor);
+                    next = restore_document_position(document, total_rows, last.cursor);
                     sets_preferred_cell = true;
                 }
             }
@@ -1690,6 +1683,20 @@ pub(super) fn atomic_object_bounds<D: DisplayDocument + ?Sized>(
             byte_col: text::cell_to_byte(&last_line, end_col),
         },
     ))
+}
+
+// Scroll and reflow can change the text under a saved byte column.
+fn restore_document_position<D: DisplayDocument + ?Sized>(
+    document: &mut D,
+    total_rows: RowIndex,
+    pos: DocPosition,
+) -> DocPosition {
+    let row = pos.row.min(total_rows.saturating_sub(1));
+    let line = document_row_string(document, row).unwrap_or_default();
+    DocPosition {
+        row,
+        byte_col: text::snap_grapheme(&line, pos.byte_col.min(line.len())),
+    }
 }
 
 fn move_document_cursor_to_row_preserving_cell<D: DisplayDocument + ?Sized>(

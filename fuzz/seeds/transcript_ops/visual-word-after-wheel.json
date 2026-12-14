@@ -1,0 +1,9 @@
+{
+  "_about": "Scroll onto a multibyte divider, then compare viw and yiw.",
+  "_fix": "Snap the visual anchor to a grapheme on the current row before selecting.",
+  "records": 0, "fixture": 0, "width": 0, "height": 0,
+  "ops": [
+    {"Wheel": {"down": false, "row": 1, "ticks": 0}},
+    {"Agreement": {"pair": 0, "count": 0}}
+  ]
+}
