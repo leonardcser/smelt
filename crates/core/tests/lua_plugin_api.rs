@@ -2500,6 +2500,7 @@ async fn process_spawn_reports_a_program_that_cannot_start() {
     assert!(get_global::<String>(&rt, "ERR").starts_with("smelt-test-no-such-program: "));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn process_spawn_remove_kills_the_child_without_calling_handlers() {
     let rt = fresh();
@@ -2528,6 +2529,7 @@ async fn process_spawn_remove_kills_the_child_without_calling_handlers() {
     assert!(!get_global::<bool>(&rt, "EXITED"));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "current_thread")]
 async fn process_spawn_child_dies_with_its_generation() {
     let rt = fresh();
