@@ -164,9 +164,12 @@ smelt.cmd.register("session", function()
   local info = smelt.session.info()
   local styled, plain = session_lines(info)
   smelt.dialog.new({
+    name = "session",
     title = "session",
     max_height = "70%",
-    panels = { { smelt.dialog.text({ lines = styled, interactive = true, wrap = false }) } },
+    panels = { { function()
+      return smelt.dialog.text({ lines = styled, interactive = true, wrap = false })
+    end, name = "info" } },
     scope = "session.info",
     actions = {
       copy_id = function()

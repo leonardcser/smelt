@@ -43,6 +43,7 @@ local function open()
   smelt.spawn(function()
     local ok, r = pcall(function()
       return smelt.picker.new({
+        name = "history_search",
         items = history_items(count),
         placement = "prompt_docked",
         rank = rank_history,

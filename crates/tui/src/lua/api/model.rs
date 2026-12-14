@@ -118,7 +118,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
     host.fn_(
         "capabilities",
-        "Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
+        "Resolved capabilities for the active model/provider as `{ provider, provider_type, model, api_base, input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.",
         &[],
         |lua, ()| -> LuaResult<Option<mlua::Table>> {
             let Some((active, runtime_context_window)) = smelt_core::host::try_with_core(|core| {
@@ -179,6 +179,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
             let t = lua.create_table()?;
             t.set("model", model)?;
+            t.set("provider", active.provider_name)?;
             t.set("provider_type", provider_type.clone())?;
             t.set("api_base", api_base.clone())?;
             t.set("input_modalities", modalities_table(lua, &modalities)?)?;

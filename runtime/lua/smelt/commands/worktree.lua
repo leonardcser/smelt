@@ -81,9 +81,12 @@ local function show_status()
   plain[#plain + 1] = "/wt <name> [-b <ref>]"
 
   smelt.dialog.new({
+    name = "worktree",
     title = "worktree",
     max_height = "70%",
-    panels = { { smelt.dialog.text({ lines = lines, interactive = true, wrap = false }) } },
+    panels = { { function()
+      return smelt.dialog.text({ lines = lines, interactive = true, wrap = false })
+    end, name = "status" } },
     scope = "worktree.status",
     actions = {
       copy = function()
@@ -184,6 +187,7 @@ end
 
 local function open_picker()
   local result = smelt.picker.new({
+    name = "worktree.picker",
     items = picker_items(),
     placement = "prompt_docked",
   }):wait()

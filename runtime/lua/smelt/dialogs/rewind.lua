@@ -37,6 +37,7 @@ smelt.cmd.register("rewind", function(args)
         shortcuts = "select",
       })
       local picked = smelt.dialog.new({
+        name = "rewind",
         title = "rewind", max_height = "100%", min_height = 0,
         panels = { { menu:win() } },
       }):wait()

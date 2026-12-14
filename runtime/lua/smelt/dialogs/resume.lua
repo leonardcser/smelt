@@ -395,6 +395,11 @@ smelt.cmd.register("resume", function()
       }))
     end
 
+    local views <close> = __smelt_internal.dialog.views()
+    local extra = views:layout("resume")
+    if extra then
+      root = smelt.ui.vbox({ { extra, height = "fit" }, { root, height = "fill" } })
+    end
     overlay = smelt.overlay.new({
       anchor = "center",
       border = "none",
@@ -410,6 +415,7 @@ smelt.cmd.register("resume", function()
         delete           = delete_selected,
       },
     })
+    views:mount(input_leaf)
     -- Populate once the overlay has resolved the list width.
     refilter()
     input_leaf:focus()

@@ -59,6 +59,31 @@ Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec), [`smelt.dialog.Dialog`](
 Open a dialog docked in place of the composer and return it at once. Read
 its result with `dialog:wait()` inside a task, or drive it from callbacks.
 
+## `smelt.dialog.remove`
+
+```lua
+fun(target: string, name: string): smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+Hide earlier registrations and the built-in for this name on future opens.
+Remove the returned registration to reveal them again.
+
+## `smelt.dialog.source`
+
+```lua
+fun(target: string, name: string, fn: fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order: number? }): smelt.Reg
+```
+
+Types: [`smelt.dialog.SourceContext`](types.md#smeltdialogsourcecontext), [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.Reg`](types.md#smeltreg)
+
+Add or replace a named body panel on future opens. Panels sort by ascending
+order, then registration order. Built-ins have orders 10, 20, ...; replacements
+inherit their position and additions default to the end, before pinned controls.
+For each name, try registrations newest first. Returning nil or throwing lets
+the next one run, down to the built-in. The handle removes just this registration.
+
 ## `smelt.dialog.text`
 
 ```lua

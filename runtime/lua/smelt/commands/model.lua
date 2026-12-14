@@ -11,7 +11,8 @@ local function build_items()
       label        = m.display_name or m.name,
       description  = m.provider,
       search_terms = (m.key or "") .. " " .. (m.name or "") .. " " .. (m.provider or ""),
-      _key         = m.key,
+      key          = m.key,
+      provider     = m.provider,
     }
   end
   return out
@@ -34,5 +35,5 @@ smelt.cmd.register_picker("model", {
   prepare  = function()
     if #models_list() == 0 then smelt.notify.error("no models available") end
   end,
-  on_enter = function(item) if item._key then smelt.cmd.run("/model " .. item._key) end end,
+  on_enter = function(item) if item.key then smelt.cmd.run("/model " .. item.key) end end,
 })

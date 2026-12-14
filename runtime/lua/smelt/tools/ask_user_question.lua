@@ -32,6 +32,7 @@ local function open(spec, strip)
   local panels = spec.panels
   if strip then table.insert(panels, 1, { strip, height = "fit" }) end
   return smelt.dialog.new({
+    name         = "ask_user_question",
     title        = spec.title,
     blocks_agent = true,
     max_height   = "fill",

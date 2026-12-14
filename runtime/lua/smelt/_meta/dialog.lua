@@ -31,6 +31,19 @@ dialog.menu = nil
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 dialog.new = nil
 
+--- Hide earlier registrations and the built-in for this name on future opens.
+--- Remove the returned registration to reveal them again.
+---@type fun(target: string, name: string): smelt.Reg
+dialog.remove = nil
+
+--- Add or replace a named body panel on future opens. Panels sort by ascending
+--- order, then registration order. Built-ins have orders 10, 20, ...; replacements
+--- inherit their position and additions default to the end, before pinned controls.
+--- For each name, try registrations newest first. Returning nil or throwing lets
+--- the next one run, down to the built-in. The handle removes just this registration.
+---@type fun(target: string, name: string, fn: fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order: number? }): smelt.Reg
+dialog.source = nil
+
 --- Build a read-only text window for a dialog panel from plain text, markdown,
 --- styled lines or a live buffer.
 ---@type fun(opts: smelt.dialog.TextOpts?): smelt.win.Win

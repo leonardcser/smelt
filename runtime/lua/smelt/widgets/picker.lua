@@ -80,6 +80,7 @@ function Picker:_finish(result, after_close)
   for i = #self._regs, 1, -1 do self._regs[i]:remove() end
   self._regs = {}
   if self._handle then self._handle:close() end
+  self._selection_listeners = {}
   if after_close then after_close() end
   local waiters = self._waiters
   self._waiters = {}
@@ -93,13 +94,22 @@ function Picker:_dismiss()
   end)
 end
 
+function Picker:_open(items, placement)
+  local views <close> = __smelt_internal.dialog.views()
+  local header = views:layout(self._spec.name, self._selection_listeners)
+  self._handle = internal.open({ items = items, placement = placement, header = header })
+  views:mount(self._handle:win())
+  return self._handle
+end
+
+function Picker:_select(item)
+  if item ~= nil then self:_call("on_select", self._spec.on_select, item) end
+  for _, fn in ipairs(self._selection_listeners) do self:_call("on_select", fn, item) end
+end
+
 local function open_static(picker, spec)
   local items = spec.items
-  local handle = internal.open({
-    items = spec.render and picker_rows(items, spec) or items,
-    placement = spec.placement,
-  })
-  picker._handle = handle
+  local handle = picker:_open(spec.render and picker_rows(items, spec) or items, spec.placement)
   handle:set_selected(math.max(1, math.min(#items, math.floor(tonumber(spec.selected) or 1))))
   local win = handle:win()
 
@@ -111,7 +121,7 @@ local function open_static(picker, spec)
 
   local function fire_on_select()
     local _, item = selected_item()
-    if item ~= nil then picker:_call("on_select", spec.on_select, item) end
+    picker:_select(item)
   end
 
   local function nav(delta)
@@ -143,6 +153,7 @@ end
 --- `items` and `placement`. Prompt-docked pickers also support ranking,
 --- providers, and persistent `on_enter` handling.
 ---@class smelt.picker.Spec
+---@field name? string Stable target for `smelt.dialog.source` panels above the list.
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
 ---@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.
@@ -174,6 +185,7 @@ function smelt.picker.new(spec)
   local picker = setmetatable({
     _spec     = spec,
     _regs     = {},
+    _selection_listeners = {},
     _waiters  = {},
     _finished = false,
   }, Picker)

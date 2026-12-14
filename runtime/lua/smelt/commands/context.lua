@@ -89,9 +89,12 @@ smelt.cmd.register("context", function()
   if #line > 0 then lines[#lines + 1] = line end
 
   smelt.dialog.new({
+    name = "context",
     title = "context",
     max_height = "85%",
-    panels = { { smelt.dialog.text({ lines = lines, interactive = true }) } },
+    panels = { { function()
+      return smelt.dialog.text({ lines = lines, interactive = true })
+    end, name = "grid" } },
     scope = "dialog.viewer",
   })
 end, { desc = "show context usage as a colored grid" })

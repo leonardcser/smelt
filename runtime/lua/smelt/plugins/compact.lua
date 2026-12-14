@@ -20,6 +20,7 @@ local function offer_context_recovery()
 				"Archive and continue",
 			})
 			return smelt.dialog.new({
+				name = "compact",
 				title = "context limit",
 				blocks_agent = true,
 				focus = choices:win(),

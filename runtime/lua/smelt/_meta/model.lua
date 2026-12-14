@@ -8,7 +8,7 @@
 local model = {}
 
 --- Tier: Host - Available in every runtime, including headless mode.
---- Resolved capabilities for the active model/provider as `{ input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.
+--- Resolved capabilities for the active model/provider as `{ provider, provider_type, model, api_base, input_modalities, supports_image, supports_pdf, supports_video, supports_reasoning, tool_calling, max_tokens, context_window, transport = { ... }, sources = { ... } }`.
 ---@type fun(): table?
 model.capabilities = nil
 

@@ -516,6 +516,7 @@ smelt.cmd.register("upgrade", function(args)
       buf:set_source("Reading upgrade status…")
       local text = smelt.dialog.text({ buf = buf })
       smelt.dialog.new({
+        name = "upgrade",
         title = "upgrade status",
         max_height = "50%",
         panels = { { text } },
@@ -578,6 +579,7 @@ smelt.cmd.register("changelog", function()
   buf:set_source(session.notes or "_Fetching release notes…_")
   local text = smelt.dialog.text({ buf = buf, interactive = true })
   smelt.dialog.new({
+    name = "changelog",
     title = "changelog",
     min_height = "30%",
     max_height = "70%",

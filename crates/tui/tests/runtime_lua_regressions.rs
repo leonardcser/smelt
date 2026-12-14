@@ -224,9 +224,13 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           notify = __smelt_notify_stub(nil, nil),
           spawn = function(fn) fn() end,
           task = {{ external = function(fn) return fn(1) end, resume = function() end }},
+          reg = {{ new = function(cleanup)
+            local close = smelt.__close
+            smelt.__close = function() cleanup(); close() end
+          end }},
           timer = {{ every = function(ms, fn)
             smelt.__tick = fn
-            return {{ remove = function() if smelt.__tick == fn then smelt.__tick = nil end end }}
+            smelt.reg.new(function() if smelt.__tick == fn then smelt.__tick = nil end end)
           end }},
           model = {{
             list = function() return {{ {{ key = "usage-model", provider = __USAGE_PROVIDER, api_base = "" }} }} end,
@@ -250,11 +254,10 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           ui = {{
             leaf = function(win) return win end,
             frame = function(node) return node end,
+            vbox = function(children) return children end,
           }},
           dialog = {{
-            text = function(opts)
-              return {{ buf = opts.buf, on = function(_, event, fn) if event == "close" then smelt.__close = fn end end }}
-            end,
+            text = function(opts) return opts end,
             menu = function(items, opts)
               smelt.__actions = items
               smelt.__submit = function(choice) return opts.on_submit(nil, choice) end
@@ -263,7 +266,10 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
                 set_items = function(_, value) smelt.__actions = value end,
               }}
             end,
-            new = function() end,
+            new = function(spec)
+              smelt.__close = function() end
+              for _, panel in ipairs(spec.panels) do panel[1]() end
+            end,
           }},
         }}
         smelt.auth.usage_scope = function() return "test-account" end
@@ -955,9 +961,15 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
     lua.load("smelt.style = __smelt_style_stub()")
         .exec()
         .unwrap();
+    let environment = bootstrap_fixture_environment(&lua, "dialog.lua");
+    environment
+        .raw_get::<mlua::Table>("__smelt_internal")
+        .unwrap()
+        .set("dialog", lua.create_table().unwrap())
+        .unwrap();
     lua.load(DIALOG_LUA)
         .set_name("dialog.lua")
-        .set_environment(bootstrap_fixture_environment(&lua, "dialog.lua"))
+        .set_environment(environment)
         .exec()
         .expect("load dialog module");
 

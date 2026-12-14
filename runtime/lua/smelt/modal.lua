@@ -170,11 +170,13 @@ function M.open(opts)
   })
   action_leaf:on("dismiss", close)
 
-  local layout = smelt.ui.frame(smelt.ui.vbox({
-    { smelt.ui.leaf(body), height = "fit" },
-    { smelt.ui.leaf(spacer), height = 1 },
-    { smelt.ui.leaf(action_leaf), height = 1 },
-  }), { padding = 1 })
+  local panels = { { smelt.ui.leaf(body), height = "fit" } }
+  local views <close> = __smelt_internal.dialog.views()
+  local extra = views:layout(opts.name)
+  if extra then panels[#panels + 1] = { extra, height = "fit" } end
+  panels[#panels + 1] = { smelt.ui.leaf(spacer), height = 1 }
+  panels[#panels + 1] = { smelt.ui.leaf(action_leaf), height = 1 }
+  local layout = smelt.ui.frame(smelt.ui.vbox(panels), { padding = 1 })
 
   layout = smelt.dialog.compose(layout, {
     title = opts.title,
@@ -190,6 +192,7 @@ function M.open(opts)
     height = opts.height or "fit",
     layout = layout,
   })
+  views:mount(action_leaf)
   handle.close = close
   handle.submit = submit
   handle.body = body

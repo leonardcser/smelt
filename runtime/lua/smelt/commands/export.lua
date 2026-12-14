@@ -119,6 +119,7 @@ smelt.cmd.register("export", function()
     local options = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
 
     local picked = smelt.dialog.new({
+      name   = "export",
       title  = "export",
       height = "30%",
       panels = { { options:win() } },

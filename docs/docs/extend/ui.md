@@ -141,6 +141,29 @@ to fit, capped). With neither, the dialog fits its content. Setting both is an
 error. All sizes, including integer cell counts, describe the complete view with
 its chrome, just like overlay sizes.
 
+### Add or replace dialog sections
+
+Use [`smelt.dialog.source`](../reference/api/dialog.md#smeltdialogsource) with a
+new panel name to add a section, or a built-in name to replace one. The factory
+runs each time the dialog opens. Return a fresh window or layout, or `nil` to
+keep the previous panel.
+
+```lua
+smelt.dialog.source("stats", "heading", function()
+  return smelt.dialog.text({ text = "My dashboard" })
+end, { order = 5 })
+```
+
+`/usage` and `/cost` share the `usage` target with `pricing` and `provider`
+panels. Other replaceable panels are `stats` / `overview`, `context` / `grid`,
+`session` / `info`, `messages` / `entries`, `worktree` / `status` and `output` / `body`.
+Use `ctx.builtin()` to wrap the original or
+[`smelt.dialog.remove`](../reference/api/dialog.md#smeltdialogremove) to hide it.
+
+Set `name` on your own dialog or picker to accept panels. Picker panels appear
+above the list. Use `ctx.on_select` to follow the selection as the user moves
+or filters the list.
+
 ### Replace presentation, keep behavior
 
 `smelt.dialog.compose(body, opts)` frames the body layout. Override this function

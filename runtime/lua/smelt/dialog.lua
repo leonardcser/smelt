@@ -577,7 +577,8 @@ end
 --- element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
 --- border or title.
 ---@class smelt.dialog.Panel
----@field [1] smelt.win.Win|smelt.ui.Node Panel content.
+---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node) Panel content. Use a factory for replaceable panels so skipped windows are never allocated.
+---@field name? string Expose this factory as a replaceable source in a named dialog. Leave required controls unnamed.
 ---@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size.
 
 --- Options accepted by `smelt.dialog.new`.
@@ -585,6 +586,7 @@ end
 --- Sizes describe the complete composed view, including chrome, just like overlays.
 --- Pick one of `height` or `max_height`; setting both raises.
 ---@class smelt.dialog.Spec
+---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
 ---@field title? string|table Title rendered in the chrome row.
 ---@field panels? smelt.dialog.Panel[] Ordered body panels.
 ---@field bottom_panels? smelt.dialog.Panel[] Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`.
@@ -698,8 +700,155 @@ local function panel_node(content)
   return content
 end
 
-local function build_body(spec)
+--- Context for one opening of a dialog or picker.
+---@class smelt.dialog.SourceContext
+---@field name string Dialog or picker name.
+---@field provider? string Configured provider name of the active model.
+---@field model? string Active model name.
+---@field builtin? fun(): smelt.win.Win|smelt.ui.Node Wrap or reorder the original panel. Calls within one factory share the same panel.
+---@field on_select? fun(fn: fun(item: any)) Pickers only. Subscribe to the initial selection and subsequent changes until close.
+
+local sources = {}
+
+local function register_source(target, name, fn, opts)
+  assert(type(target) == "string" and target ~= "", "expected a dialog name")
+  assert(type(name) == "string" and name ~= "", "expected a source name")
+  local order = opts and opts.order
+  assert(order == nil or (type(order) == "number" and order == order), "expected a numeric order")
+  local group = sources[target] or {}
+  sources[target] = group
+  local entry = { name = name, fn = fn, order = order }
+  group[#group + 1] = entry
+  return smelt.reg.new(function()
+    for i, candidate in ipairs(group) do
+      if candidate == entry then table.remove(group, i); break end
+    end
+    if #group == 0 then sources[target] = nil end
+  end)
+end
+
+--- Add or replace a named body panel on future opens. Panels sort by ascending
+--- order, then registration order. Built-ins have orders 10, 20, ...; replacements
+--- inherit their position and additions default to the end, before pinned controls.
+--- For each name, try registrations newest first. Returning nil or throwing lets
+--- the next one run, down to the built-in. The handle removes just this registration.
+---@type fun(target: string, name: string, fn: fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order: number? }): smelt.Reg
+function smelt.dialog.source(target, name, fn, opts)
+  assert(type(fn) == "function", "smelt.dialog.source: expected a function")
+  return register_source(target, name, fn, opts)
+end
+
+--- Hide earlier registrations and the built-in for this name on future opens.
+--- Remove the returned registration to reveal them again.
+---@type fun(target: string, name: string): smelt.Reg
+function smelt.dialog.remove(target, name)
+  return register_source(target, name, false)
+end
+
+-- A <close> guard owns constructed views until the host mounts successfully.
+-- After that, closing the host window releases them, including on external close.
+local Views = {}
+Views.__index = Views
+
+function __smelt_internal.dialog.views()
+  return setmetatable({}, Views)
+end
+
+function Views:__close()
+  if not self.mounted then
+    for _, owner in ipairs(self) do owner:remove() end
+  end
+end
+
+function Views:mount(win)
+  if #self == 0 then return end
+  local owner = smelt.reg.compose(table.unpack(self))
+  win:on("close", function() owner:remove() end)
+  self.mounted = true
+end
+
+local function build_source(entry, target, active, builtin, listeners)
+  local ctx = { name = target, provider = active.provider, model = active.model }
+  if builtin then
+    local original
+    ctx.builtin = function()
+      if not original then original = builtin(ctx) end
+      return original
+    end
+  end
+  local callbacks = {}
+  if listeners then
+    ctx.on_select = function(fn)
+      assert(type(fn) == "function", "on_select expects a function")
+      callbacks[#callbacks + 1] = fn
+    end
+  end
+  local ok, node, owner = pcall(__smelt_internal.ui.build_view, function()
+    local content = entry.fn(ctx)
+    if content ~= nil then return panel_node(content) end
+  end, ctx)
+  if not ok then
+    report_callback_error(target .. "." .. entry.name, node)
+  elseif node then
+    for _, fn in ipairs(callbacks) do listeners[#listeners + 1] = fn end
+    return node, owner
+  end
+end
+
+function Views:panels(target, panels, listeners)
+  local group = sources[target] or {}
+  local slots, named = {}, {}
+  for i, panel in ipairs(panels) do
+    local slot = { order = i * 10, sequence = i, height = panel.height }
+    if panel.name then
+      assert(type(panel[1]) == "function", "named panels require a factory")
+      assert(not named[panel.name], "duplicate panel name: " .. panel.name)
+      named[panel.name] = slot
+    end
+    if type(panel[1]) == "function" then
+      slot[1] = { name = panel.name or tostring(i), fn = panel[1] }
+      slot.builtin = panel[1]
+    else
+      slot.content = panel[1]
+    end
+    slots[i] = slot
+  end
+  for i, entry in ipairs(group) do
+    local slot = named[entry.name]
+    if not slot then
+      slot = { order = math.huge, sequence = #panels + i, height = "fit" }
+      named[entry.name] = slot
+      slots[#slots + 1] = slot
+    end
+    slot[#slot + 1] = entry
+  end
+
+  local active = smelt.model.capabilities() or {}
+  local out = {}
+  for _, slot in ipairs(slots) do
+    for i = #slot, 1, -1 do
+      local entry = slot[i]
+      if not entry.fn then break end
+      local node, owner = build_source(entry, target, active, i > 1 and slot.builtin, listeners)
+      if node then
+        self[#self + 1] = owner
+        slot.content = node
+        slot.order = entry.order or slot.order
+        break
+      end
+    end
+    if slot.content then out[#out + 1] = { slot.content, height = slot.height, order = slot.order, sequence = slot.sequence } end
+  end
+  table.sort(out, function(a, b)
+    if a.order == b.order then return a.sequence < b.sequence end
+    return a.order < b.order
+  end)
+  return out
+end
+
+local function build_body(spec, views)
   local top_panels = spec.panels or {}
+  if spec.name then top_panels = views:panels(spec.name, top_panels) end
   local bottom_panels = spec.bottom_panels or {}
   if #top_panels == 0 and #bottom_panels == 0 then
     error("smelt.dialog: panels or bottom_panels must be non-empty", 3)
@@ -733,6 +882,13 @@ local function build_body(spec)
   return smelt.ui.vbox(#top_items > 0 and top_items or bottom_items)
 end
 
+-- Pickers and centered modals keep their own controls and layout host.
+function Views:layout(name, listeners)
+  if not sources[name] then return end
+  local panels = self:panels(name, {}, listeners)
+  if #panels > 0 then return build_body({ panels = panels }) end
+end
+
 --- Open a dialog docked in place of the composer and return it at once. Read
 --- its result with `dialog:wait()` inside a task, or drive it from callbacks.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
@@ -744,7 +900,8 @@ function smelt.dialog.new(spec)
     error("smelt.dialog: use `height` (fixed) or `max_height` (fit to content), not both", 2)
   end
 
-  local body = build_body(spec)
+  local views <close> = __smelt_internal.dialog.views()
+  local body = build_body(spec, views)
   local required = windows(body)
   if #required == 0 then error("smelt.dialog: body must contain a window", 2) end
   local view = smelt.dialog.compose(body, spec)
@@ -827,6 +984,7 @@ function smelt.dialog.new(spec)
 
   -- The modal owns the dialog's scope, so its keys work in every panel.
   dialog._host:scope(scope, actions)
+  views:mount(required[1])
 
   return dialog
 end

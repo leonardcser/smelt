@@ -255,14 +255,24 @@
 --- element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
 --- border or title.
 ---@class smelt.dialog.Panel
----@field [1] smelt.win.Win|smelt.ui.Node Panel content.
+---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node) Panel content. Use a factory for replaceable panels so skipped windows are never allocated.
+---@field name? string Expose this factory as a replaceable source in a named dialog. Leave required controls unnamed.
 ---@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size.
+
+--- Context for one opening of a dialog or picker.
+---@class smelt.dialog.SourceContext
+---@field name string Dialog or picker name.
+---@field provider? string Configured provider name of the active model.
+---@field model? string Active model name.
+---@field builtin? fun(): smelt.win.Win|smelt.ui.Node Wrap or reorder the original panel. Calls within one factory share the same panel.
+---@field on_select? fun(fn: fun(item: any)) Pickers only. Subscribe to the initial selection and subsequent changes until close.
 
 --- Options accepted by `smelt.dialog.new`.
 --- Dialogs fit their content by default while preserving transcript context.
 --- Sizes describe the complete composed view, including chrome, just like overlays.
 --- Pick one of `height` or `max_height`; setting both raises.
 ---@class smelt.dialog.Spec
+---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
 ---@field title? string|table Title rendered in the chrome row.
 ---@field panels? smelt.dialog.Panel[] Ordered body panels.
 ---@field bottom_panels? smelt.dialog.Panel[] Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`.
@@ -798,6 +808,7 @@
 --- `items` and `placement`. Prompt-docked pickers also support ranking,
 --- providers, and persistent `on_enter` handling.
 ---@class smelt.picker.Spec
+---@field name? string Stable target for `smelt.dialog.source` panels above the list.
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
 ---@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.

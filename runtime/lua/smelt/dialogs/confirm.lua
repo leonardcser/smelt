@@ -211,6 +211,7 @@ function smelt.confirm.open(handle_id)
 
   local resolved_reg
   local handle = smelt.dialog.new({
+    name = "confirm",
     on_close = function()
       if resolved_reg then resolved_reg:remove() end
     end,

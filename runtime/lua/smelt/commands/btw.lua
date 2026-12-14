@@ -150,6 +150,7 @@ smelt.cmd.register("btw", function(args)
     local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
 
     smelt.dialog.new({
+      name       = "btw",
       title      = question,
       min_height = "50%",
       max_height = "70%",

@@ -560,6 +560,7 @@ impl TuiApp {
             0,
             crate::picker::PickerPlacement::CmdlineDocked { max_rows: 8 },
             crate::picker::PickerOptions {
+                header: None,
                 focusable: false,
                 blocks_agent: false,
                 owned_by: crate::smelt_edit::Owner::Host,

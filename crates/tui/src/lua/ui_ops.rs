@@ -923,12 +923,22 @@ pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, 
         crate::picker::PickerPlacement::PromptDocked { .. }
     );
 
+    let header = opts
+        .get::<Option<crate::lua::api::overlay_layout::LuaUiLayout>>("header")
+        .map_err(|e| format!("picker header: {e}"))?
+        .map(|node| {
+            let tree = build_layout_tree(app, &node.0, &mut Vec::new())?;
+            validate_split_mounts(&tree, app.ui.layout_trees(), |_| false)?;
+            Ok::<_, String>(tree)
+        })
+        .transpose()?;
     crate::picker::open(
         app,
         items,
         0,
         placement,
         crate::picker::PickerOptions {
+            header,
             focusable,
             blocks_agent: false,
             owned_by: crate::smelt_edit::Owner::Lua,

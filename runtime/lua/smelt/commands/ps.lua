@@ -139,6 +139,7 @@ local function show_logs(job)
   local timer = smelt.timer.every(1000, refresh)
 
   smelt.dialog.new({
+    name = "ps.logs",
     title  = "ps " .. tostring(job.id or ""),
     height = DIALOG_HEIGHT,
     panels = {
@@ -185,6 +186,7 @@ local function open_ps()
     local kill_key = smelt.keymap.label(smelt.keymap.key_for("ps", "kill", "i"))
     local timer = smelt.timer.every(1000, refresh_list)
     local picked = smelt.dialog.new({
+      name = "ps",
       title = kill_key and ("ps · " .. kill_key .. ": kill") or "ps",
       height = DIALOG_HEIGHT,
       panels = { { list:win(), height = "fill" } },

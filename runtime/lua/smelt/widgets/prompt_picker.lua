@@ -65,7 +65,6 @@ end
 -- Open a prompt-docked picker into `picker` (see `widgets/picker.lua`).
 -- Errors point at the caller of `smelt.picker.new`.
 function __smelt_internal.picker.open_prompt(picker, spec)
-  local on_select = spec.on_select
   local on_enter = spec.on_enter
   local rank = spec.rank
   if rank ~= nil and type(rank) ~= "function" then
@@ -104,11 +103,7 @@ function __smelt_internal.picker.open_prompt(picker, spec)
     local function original_index()
       return indices and indices[selected] or selected
     end
-    local handle = __smelt_internal.picker.open({
-      items     = picker_rows(current, spec),
-      placement = "prompt_docked",
-    })
-    picker._handle = handle
+    local handle = picker:_open(picker_rows(current, spec), "prompt_docked")
     handle:set_selected(selected)
 
     -- Claim modal ownership of the prompt so auto-completers (slash / @file /
@@ -117,7 +112,7 @@ function __smelt_internal.picker.open_prompt(picker, spec)
 
     local function fire_on_select()
       local item = current[selected]
-      if item and not synthetic(item) then picker:_call("on_select", on_select, item) end
+      picker:_select(not synthetic(item) and item or nil)
     end
     fire_on_select()
 

@@ -261,9 +261,12 @@ end
 
 smelt.cmd.register("stats", function()
   smelt.dialog.new({
+    name = "stats",
     title = "stats",
     max_height = "50%",
-    panels = { { smelt.dialog.text({ lines = stats_lines(), interactive = true, wrap = false }) } },
+    panels = { { function()
+      return smelt.dialog.text({ lines = stats_lines(), interactive = true, wrap = false })
+    end, name = "overview" } },
     scope = "dialog.viewer",
   })
 end, { desc = "show token usage statistics" })

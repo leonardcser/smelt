@@ -28,7 +28,7 @@ local function safe_dismiss(fn)
   if not ok then report_picker_error("on_dismiss", err) end
 end
 
-local function run_picker(opts)
+local function run_picker(name, opts)
   local selected = opts.selected
   if type(selected) == "function" then selected = selected() end
   -- A command picker starts unfiltered; leftover draft text must not narrow it.
@@ -36,6 +36,7 @@ local function run_picker(opts)
   if opts.stay_open then
     -- The picker owns repeated actions and keeps the cursor on the acted row.
     smelt.picker.new({
+      name       = name,
       placement  = "prompt_docked",
       items     = opts.items,
       selected  = selected,
@@ -59,6 +60,7 @@ local function run_picker(opts)
     return
   end
   local r = smelt.picker.new({
+    name      = name,
     placement = "prompt_docked",
     items     = items,
     selected  = selected,
@@ -100,7 +102,7 @@ function smelt.cmd.register_picker(name, opts)
       return
     end
     if opts.prepare then opts.prepare() end
-    run_picker(opts)
+    run_picker(name, opts)
   end, {
     desc       = opts.desc,
     args       = args,

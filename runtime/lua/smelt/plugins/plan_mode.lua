@@ -276,6 +276,7 @@ local function register_present_plan()
       })
 
       local action = smelt.dialog.new({
+        name = "plan",
         title = {
           { text = "plan", style = { fg = plan_mode_fg(), bold = true } },
         },

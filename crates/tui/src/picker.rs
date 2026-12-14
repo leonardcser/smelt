@@ -80,6 +80,8 @@ pub(crate) enum PickerPlacement {
 #[derive(Clone, Debug)]
 pub(crate) struct PickerState {
     pub(crate) overlay: OverlayId,
+    header: Option<LayoutTree>,
+    list_height: u16,
     pub(crate) placement: PickerPlacement,
     pub(crate) reversed: bool,
     pub(crate) items: Vec<PickerItem>,
@@ -94,6 +96,7 @@ const PICKER_OVERSCAN_ROWS: RowIndex = 32;
 
 /// How an opened picker behaves, and who owns it.
 pub(crate) struct PickerOptions {
+    pub(crate) header: Option<LayoutTree>,
     pub(crate) focusable: bool,
     pub(crate) blocks_agent: bool,
     pub(crate) owned_by: crate::smelt_edit::Owner,
@@ -109,6 +112,7 @@ pub(crate) fn open(
     options: PickerOptions,
 ) -> Option<WinId> {
     let PickerOptions {
+        header,
         focusable,
         blocks_agent,
         owned_by,
@@ -129,22 +133,22 @@ pub(crate) fn open(
     };
     config.set_list_selection_highlight(true);
     let leaf = app.ui.win_open_split_owned(buf, config, owned_by)?;
-    let height = picker_height(total, placement, &app.ui);
-    let overlay = Overlay::new(
-        layout_for(leaf, height),
-        anchor_for(&app.ui, placement, height),
-    )
-    .with_width(overlay_width(placement))
-    .with_anchor_width(matches!(placement, PickerPlacement::PromptDocked { .. }))
-    .with_z(overlay_z(placement))
-    .with_owner(owned_by)
-    .blocks_agent(blocks_agent);
+    let (layout, anchor, list_height) =
+        layout_for(&app.ui, leaf, total, placement, header.as_ref());
+    let overlay = Overlay::new(layout, anchor)
+        .with_width(overlay_width(placement))
+        .with_anchor_width(matches!(placement, PickerPlacement::PromptDocked { .. }))
+        .with_z(overlay_z(placement))
+        .with_owner(owned_by)
+        .blocks_agent(blocks_agent);
     let overlay_id = app.ui.overlay_open(overlay);
 
     app.overlays.install_picker(
         leaf,
         PickerState {
             overlay: overlay_id,
+            header,
+            list_height,
             placement,
             reversed,
             max_label: max_label_width(&items),
@@ -170,15 +174,24 @@ pub(crate) fn set_items(app: &mut TuiApp, leaf: WinId, items: Vec<PickerItem>, s
     state.items = items;
     state.selected = clamp_selected(selected, state.items.len());
     state.materialized = 0..0;
-    let height = picker_height(state.items.len(), state.placement, &app.ui);
-    let new_anchor = anchor_for(&app.ui, state.placement, height);
-    let overlay = state.overlay;
-    app.overlays.install_picker(leaf, state);
+    relayout(app, leaf, state);
+}
 
-    if let Some(ov) = app.ui.overlay_mut(overlay) {
-        ov.layout = layout_for(leaf, height);
-        ov.anchor = new_anchor;
+fn relayout(app: &mut TuiApp, leaf: WinId, mut state: PickerState) {
+    let (layout, anchor, list_height) = layout_for(
+        &app.ui,
+        leaf,
+        state.items.len(),
+        state.placement,
+        state.header.as_ref(),
+    );
+    state.list_height = list_height;
+    if let Some(ov) = app.ui.overlay_mut(state.overlay) {
+        ov.layout = layout;
+        ov.anchor = anchor;
     }
+    let selected = state.selected;
+    app.overlays.install_picker(leaf, state);
     sync_selected(app, leaf, selected);
 }
 
@@ -246,19 +259,13 @@ pub(crate) fn sync_layouts(app: &mut TuiApp) {
         if !matches!(
             state.placement,
             PickerPlacement::PromptDocked { .. } | PickerPlacement::CmdlineDocked { .. }
-        ) {
+        ) && state.header.is_none()
+        {
             continue;
         }
-        let total = state.items.len();
-        let height = picker_height(total, state.placement, &app.ui);
-        let new_anchor = anchor_for(&app.ui, state.placement, height);
-        if let Some(ov) = app.ui.overlay_mut(state.overlay) {
-            ov.layout = layout_for(leaf, height);
-            ov.anchor = new_anchor;
+        if let Some(state) = app.overlays.take_picker(leaf) {
+            relayout(app, leaf, state);
         }
-        // Re-materialize with the new size while keeping the current
-        // logical selection visible.
-        sync_selected(app, leaf, state.selected);
     }
 }
 
@@ -290,7 +297,7 @@ fn sync_to_view(app: &mut TuiApp, leaf: WinId, selected: usize, anchor: SyncAnch
     };
     let total = state.items.len();
     state.selected = clamp_selected(selected, total);
-    let height = picker_height(total, state.placement, &app.ui);
+    let height = state.list_height;
     let selected_visual = visual_cursor(state.selected, total, state.reversed);
     let prev_scroll = app.ui.win(leaf).map(|w| w.scroll_top()).unwrap_or(0);
     let scroll = match anchor {
@@ -434,11 +441,37 @@ fn overlay_z(placement: PickerPlacement) -> u16 {
     }
 }
 
-fn layout_for(leaf: WinId, height: u16) -> LayoutTree {
-    LayoutTree::vbox(vec![(
-        Constraint::Length(height),
+fn layout_for(
+    ui: &crate::smelt_edit::Ui,
+    leaf: WinId,
+    total: usize,
+    placement: PickerPlacement,
+    header: Option<&LayoutTree>,
+) -> (LayoutTree, Anchor, u16) {
+    let mut rows = Vec::new();
+    let mut list_height = picker_height(total, placement, ui);
+    let mut header_height = 0;
+    if let Some(header) = header {
+        // Reserve at least one selectable row, even in a short terminal.
+        let (width, height) = ui.terminal_size();
+        let available = match placement {
+            PickerPlacement::PromptDocked { .. } => {
+                crate::content::layout::available_rows_above_prompt_chrome(ui)
+            }
+            _ => height,
+        }
+        .max(1);
+        let cap = (picker_width(placement, ui).unwrap_or(width), available - 1);
+        header_height = ui.measure_layout(header, cap).1.min(available - 1);
+        list_height = list_height.min(available - header_height);
+        rows.push((Constraint::Length(header_height), header.clone()));
+    }
+    rows.push((
+        Constraint::Length(list_height),
         LayoutTree::hbox(vec![(Constraint::Percentage(100), LayoutTree::leaf(leaf))]),
-    )])
+    ));
+    let anchor = anchor_for(ui, placement, list_height + header_height);
+    (LayoutTree::vbox(rows), anchor, list_height)
 }
 
 fn anchor_for(ui: &crate::smelt_edit::Ui, placement: PickerPlacement, height: u16) -> Anchor {

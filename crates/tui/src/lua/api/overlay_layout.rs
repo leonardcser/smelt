@@ -627,14 +627,16 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         &["factory", "ctx", "previous"],
         |_,
          (factory, ctx, previous): (
-            smelt_core::lua::lua_type::LuaCallback<(mlua::Table,), LuaUiLayout>,
+            smelt_core::lua::lua_type::LuaCallback<(mlua::Table,), Option<LuaUiLayout>>,
             mlua::Table,
             Option<LuaUiLayout>,
         )|
-         -> LuaResult<(LuaUiLayout, smelt_core::lua::reg::LuaReg)> {
+         -> LuaResult<(Option<LuaUiLayout>, Option<smelt_core::lua::reg::LuaReg>)> {
             use smelt_core::lua::reg::RegistrationScope;
             let scope = RegistrationScope::new();
-            let node = factory.into_inner().call::<LuaUiLayout>(ctx)?;
+            let Some(node) = factory.into_inner().call::<Option<LuaUiLayout>>(ctx)? else {
+                return Ok((None, None));
+            };
             let leaves = crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))
                 .map_err(LuaError::external)?;
             for leaf in leaves {
@@ -652,7 +654,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
                 host.validate_view_layout(&node.0, previous.as_ref().map(|node| &node.0))
             })
             .map_err(LuaError::external)?;
-            Ok((node, scope.finish()))
+            Ok((Some(node), Some(scope.finish())))
         },
     )?;
 

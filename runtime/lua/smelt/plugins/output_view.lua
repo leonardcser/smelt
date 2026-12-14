@@ -17,9 +17,12 @@ function M.open(row)
   local buf = smelt.buf.new({ readonly = true, mode = output.mode })
   buf:set_source(output.text)
   smelt.dialog.new({
+    name = "output",
     title = output.title,
     max_height = "80%",
-    panels = { { smelt.dialog.text({ buf = buf, interactive = true }) } },
+    panels = { { function()
+      return smelt.dialog.text({ buf = buf, interactive = true })
+    end, name = "body" } },
     scope = "dialog.viewer",
   })
   return true

@@ -32,9 +32,12 @@ smelt.cmd.register("messages", function()
     local body_lines = format_lines(entries)
 
     smelt.dialog.new({
+      name       = "messages",
       title      = string.format("messages (%d)", #entries),
       max_height = "50%",
-      panels     = { { smelt.dialog.text({ lines = body_lines, interactive = true }) } },
+      panels     = { { function()
+        return smelt.dialog.text({ lines = body_lines, interactive = true })
+      end, name = "entries" } },
       scope      = "messages",
       actions    = {
         clear = function(dialog) smelt.messages.clear(); dialog:close() end,

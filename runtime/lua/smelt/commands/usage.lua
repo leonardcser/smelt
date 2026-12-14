@@ -256,10 +256,8 @@ local function loading_provider_lines(title)
   }
 end
 
-local function render_dialog(buf, entry, title, supported)
+local function render_provider(buf, entry, title, supported)
   local lines = {}
-  append(lines, cost_and_pricing_lines())
-  lines[#lines + 1] = blank()
   if not supported then
     lines[#lines + 1] = text_row("No subscription usage for active provider: " .. title, DIM)
   elseif entry and entry.report then
@@ -288,12 +286,10 @@ local function fetch_usage(provider, api_base, key)
   return report, err
 end
 
-local function open_usage()
+local function provider_panel()
   local provider, title, api_base = usage_provider()
   local key = provider and usage_key(provider, api_base)
-
   local buf = smelt.buf.new({ readonly = true })
-  local content_leaf = smelt.dialog.text({ buf = buf, wrap = false })
 
   local callback
   local closed = false
@@ -350,6 +346,7 @@ local function open_usage()
     lines[#lines + 1] = { span("This spends one of your available reset credits.", DIM) }
     lines[#lines + 1] = { span("Available: ", DIM), span(tostring(count), VALUE) }
     modal.open({
+      name = "usage.reset",
       title = "usage limit reset",
       lines = lines,
       actions = {
@@ -406,40 +403,49 @@ local function open_usage()
     end,
   })
 
+  callback = function(entry)
+    if closed then return end
+    if entry and entry.report then shown_credits = entry.report.reset_credits end
+    render_provider(buf, entry, title, provider ~= nil)
+    actions_menu:set_items(usage_actions())
+  end
+
+  callback(key and cache.get(key))
+  if key then
+    cache.subscribe(key, callback)
+    smelt.reg.new(function()
+      closed = true
+      cache.unsubscribe(key, callback)
+    end)
+    cache.prefetch(key, fetch)
+    smelt.timer.every(1000, function()
+      sync_scope()
+      cache.prefetch(key, fetch)
+    end)
+  end
+  local content = smelt.dialog.text({ buf = buf, wrap = false })
+  local actions = smelt.ui.frame(smelt.ui.leaf(actions_menu:win()), { border = { style = "dashed", top = "Comment" } })
+  return smelt.ui.vbox({ { smelt.ui.leaf(content), height = "fit" }, { actions, height = "fit" } }, { justify = "space-between" })
+end
+
+local function pricing_panel()
+  local lines = cost_and_pricing_lines()
+  lines[#lines + 1] = blank()
+  return smelt.dialog.text({ lines = lines, wrap = false })
+end
+
+local function open_usage()
   smelt.dialog.new({
+    name = "usage",
     title = "usage",
     max_height = "50%",
     min_height = 0,
     panels = {
-      { content_leaf, height = "fit" },
+      { pricing_panel, name = "pricing" },
+      { provider_panel, name = "provider" },
     },
-    bottom_panels = {
-      { smelt.ui.frame(smelt.ui.leaf(actions_menu:win()), { border = { style = "dashed", top = "Comment" } }), height = "fit" },
-    },
-    focus = actions_menu:win(),
     scope = "dialog.view",
   })
-
-  callback = function(entry)
-    if closed then return end
-    if entry and entry.report then shown_credits = entry.report.reset_credits end
-    render_dialog(buf, entry, title, provider ~= nil)
-    actions_menu:set_items(usage_actions())
-  end
-
-  if key then cache.subscribe(key, callback) end
-  callback(key and cache.get(key))
-  if key then cache.prefetch(key, fetch) end
-
-  local timer = provider and smelt.timer.every(1000, function()
-    sync_scope()
-    cache.prefetch(key, fetch)
-  end)
-  content_leaf:on("close", function()
-    closed = true
-    if timer then timer:remove() end
-    if key then cache.unsubscribe(key, callback) end
-  end)
 end
 
 -- ── Startup prefetch ───────────────────────────────────────────────────

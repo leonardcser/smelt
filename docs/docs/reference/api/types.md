@@ -363,8 +363,21 @@ border or title.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `[1]` | `smelt.win.Win\|smelt.ui.Node` | yes | Panel content. |
+| `[1]` | `smelt.win.Win\|smelt.ui.Node\|(fun(ctx: smelt.dialog.SourceContext): smelt.win.Win\|smelt.ui.Node)` | yes | Panel content. Use a factory for replaceable panels so skipped windows are never allocated. |
+| `name` | `string` |  | Expose this factory as a replaceable source in a named dialog. Leave required controls unnamed. |
 | `height` | `any` |  | Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size. |
+
+### `smelt.dialog.SourceContext`
+
+Context for one opening of a dialog or picker.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Dialog or picker name. |
+| `provider` | `string` |  | Configured provider name of the active model. |
+| `model` | `string` |  | Active model name. |
+| `builtin` | `fun(): smelt.win.Win\|smelt.ui.Node` |  | Wrap or reorder the original panel. Calls within one factory share the same panel. |
+| `on_select` | `fun(fn: fun(item: any))` |  | Pickers only. Subscribe to the initial selection and subsequent changes until close. |
 
 ### `smelt.dialog.Spec`
 
@@ -375,6 +388,7 @@ Pick one of `height` or `max_height`; setting both raises.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `name` | `string` |  | Stable source target, independent of the display title. Unnamed dialogs do not run sources. |
 | `title` | `string\|table` |  | Title rendered in the chrome row. |
 | `panels` | [smelt.dialog.Panel[]](types.md#smeltdialogpanel) |  | Ordered body panels. |
 | `bottom_panels` | [smelt.dialog.Panel[]](types.md#smeltdialogpanel) |  | Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`. |
@@ -1150,6 +1164,7 @@ providers, and persistent `on_enter` handling.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `name` | `string` |  | Stable target for `smelt.dialog.source` panels above the list. |
 | `items` | `(string\|smelt.picker.Item)[] \| fun(): (string\|smelt.picker.Item)[]` |  | Eager list or lazy producer. |
 | `placement` | `"center"\|"bottom"\|"cursor"\|"prompt_docked"` |  | Picker placement. Ranking, providers, and persistent mode use `prompt_docked`. |
 | `provider` | `fun(query: string, limit: integer): table` |  | Async provider returning `{ items, searching?, scanning?, message?, status? }`. |

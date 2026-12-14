@@ -261,6 +261,153 @@ fn picker_constructor_override_keeps_navigation_and_original_items() {
 }
 
 #[test]
+fn dialog_sources_wrap_replace_hide_and_restore_panels_per_open() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(72, 28);
+    app.run_lua_result(r#"
+        local d = smelt.dialog
+        local function text(s) return d.text({ text = s }) end
+        local function open()
+            return d.new({name = 'sample', panels = {
+                {function() return text('original') end, name = 'first'},
+                {function() return text('hidden') end, name = 'second'},
+            }})
+        end
+        local stale = d.source('sample', 'first', function() error('stale') end)
+        local replacement = d.source('sample', 'first', function(ctx)
+            assert(ctx.name == 'sample')
+            return smelt.ui.frame(smelt.ui.leaf(ctx.builtin()), {border = 'rounded', title = 'wrapped'})
+        end)
+        stale:remove()
+        local hide = d.remove('sample', 'second')
+        d.source('sample', 'before', function() return text('before') end, {order = 5})
+        d.source('sample', 'after', function() return text('after') end)
+        d.source('sample', 'broken', function()
+            failed = text('unmounted')
+            error('bad source')
+        end)
+        d.source('sample', 'skip', function() skipped = text('skipped'); return nil end)
+        local dialog = open()
+        assert(#dialog:leaves() == 3)
+        assert(not failed:buf() and not skipped:buf())
+        replacement:remove()
+        hide:remove()
+        reopen = function() dialog:close(); open() end
+    "#).unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("wrapped") && !frame.contains("hidden"),
+        "{frame}"
+    );
+    assert!(frame.find("before").unwrap() < frame.find("original").unwrap());
+    assert!(frame.find("original").unwrap() < frame.find("after").unwrap());
+    app.run_lua_result("reopen()").unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("hidden") && !frame.contains("wrapped"),
+        "{frame}"
+    );
+    app.press(KeyCode::Esc);
+    app.assert_invariants();
+}
+
+#[test]
+fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(85, 32);
+    app.core_probe()
+        .sessions
+        .store()
+        .record_usage(&smelt_store::UsageEntry {
+            model: "sample-model".into(),
+            calls: 7,
+            ..Default::default()
+        })
+        .unwrap();
+    app.run_lua_result(
+        r#"
+        smelt.model.capabilities = function()
+            return {provider = 'local', provider_type = 'openai-compatible', model = 'sample-model'}
+        end
+        smelt.dialog.remove('usage', 'pricing')
+        smelt.dialog.source('usage', 'provider', function(ctx)
+            if ctx.provider ~= 'local' then return end
+            local buf = smelt.buf.new({readonly = true})
+            local function refresh()
+                smelt.spawn(function()
+                    local db = smelt.sqlite.smelt()
+                    local rows = db:query('SELECT sum(calls) AS calls FROM usage WHERE model = ?', {ctx.model})
+                    db:close()
+                    buf:set_source(ctx.model .. ': ' .. rows[1].calls .. ' calls')
+                end)
+            end
+            local menu = smelt.dialog.menu({'Refresh totals'}, {on_submit = refresh})
+            return smelt.ui.vbox({
+                {smelt.ui.leaf(smelt.dialog.text({buf = buf})), height = 'fit'},
+                {smelt.ui.leaf(menu:win()), height = 'fit'},
+            })
+        end)
+        smelt.dialog.source('usage', 'provider', function(ctx)
+            if ctx.provider == 'another' then return smelt.dialog.text({text = 'other'}) end
+        end)
+    "#,
+    )
+    .unwrap();
+    for cmd in ["/usage", "/cost"] {
+        app.type_text(cmd);
+        app.press(KeyCode::Enter);
+        drive_lua_tasks(&mut app);
+        let frame = app.render_to_frame().text();
+        assert!(
+            frame.contains("Refresh totals") && !frame.contains("Refresh usage"),
+            "{frame}"
+        );
+        app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("sample-model: 7 calls"), "{frame}");
+        assert!(!frame.contains("cost $"), "{frame}");
+        app.press(KeyCode::Esc);
+        drive_lua_tasks(&mut app);
+        app.assert_invariants();
+    }
+}
+
+#[test]
+fn picker_source_tracks_selection_filter_resize_and_close() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(64, 24);
+    app.run_lua_result(r#"
+        smelt.dialog.source('sample', 'details', function(ctx)
+            local buf = smelt.buf.new({readonly = true})
+            ctx.on_select(function(item) buf:set_source('selected: ' .. (item or 'none')) end)
+            local win = smelt.dialog.text({buf = buf})
+            win:on('close', function() details_closed = true end)
+            return win
+        end)
+        smelt.spawn(function()
+            picked = smelt.picker.new({name = 'sample', placement = 'prompt_docked', items = {'alpha', 'beta'}}):wait()
+        end)
+    "#).unwrap();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("selected: alpha"), "{frame}");
+    app.press(KeyCode::Up);
+    app.set_terminal_size(48, 16);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("selected: beta"), "{frame}");
+    app.type_text("alph");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("selected: alpha"), "{frame}");
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    assert!(app
+        .eval_lua::<bool>("return details_closed and picked.item == 'alpha'")
+        .unwrap());
+    app.assert_invariants();
+}
+
+#[test]
 fn invalid_dialog_composition_keeps_existing_modal_and_caller_windows() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(
@@ -270,8 +417,13 @@ fn invalid_dialog_composition_keeps_existing_modal_and_caller_windows() {
         local compose = smelt.dialog.compose
         smelt.dialog.compose = function() return smelt.ui.vbox({}) end
         child_input = smelt.input.new({ placeholder = "child" }):win()
-        local ok, err = pcall(smelt.dialog.new, { panels = { { child_input } } })
+        smelt.dialog.source('child', 'extra', function()
+            extra = smelt.dialog.text({text = 'extra'})
+            return extra
+        end)
+        local ok, err = pcall(smelt.dialog.new, { name = 'child', panels = { { child_input } } })
         assert(not ok and tostring(err):find("retain every body window", 1, true))
+        assert(extra:buf() == nil)
         assert(smelt.dialog.current() == parent)
         assert(child_input:buf() ~= nil)
         child_input:close()
