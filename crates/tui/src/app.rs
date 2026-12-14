@@ -3728,9 +3728,10 @@ impl TuiApp {
                     {
                         use crate::term_input::TerminalReply;
                         match reply {
-                            TerminalReply::KittyGraphics(layers) => {
+                            TerminalReply::KittyGraphics(layers) | TerminalReply::TmuxGraphics { layers, .. } => {
                                 let supported = layers.is_some();
-                                if layers.is_some_and(smelt_term::kitty::set_tmux_layers) {
+                                if layers.is_some_and(smelt_term::kitty::set_tmux_layers)
+                                    || matches!(reply, TerminalReply::TmuxGraphics { attached: true, .. }) {
                                     self.ui.force_redraw();
                                 }
                                 smelt_view::display_layout::set_kitty_detected(supported);

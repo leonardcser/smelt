@@ -98,7 +98,9 @@ fn handle_reader_command(
 /// so the event loop can wait on input and replies at the same time.
 pub(crate) struct TerminalReplies {
     #[cfg(unix)]
-    probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
+    refresh: tokio::sync::mpsc::Sender<()>,
+    #[cfg(unix)]
+    tmux_rx: tokio::sync::mpsc::Receiver<TerminalReply>,
     #[cfg(unix)]
     probe_rx: tokio::sync::mpsc::UnboundedReceiver<Option<u8>>,
     #[cfg(unix)]
@@ -111,6 +113,10 @@ pub(crate) enum TerminalReply {
     /// When the terminal implements the kitty graphics protocol, how many
     /// tmux servers graphics pass through to reach it.
     KittyGraphics(Option<u8>),
+    TmuxGraphics {
+        layers: Option<u8>,
+        attached: bool,
+    },
     /// Cell width and height in pixels.
     CellPixels((u32, u32)),
 }
@@ -126,7 +132,7 @@ impl TerminalInput {
         #[cfg(unix)]
         let (geometry_tx, geometry_rx) = tokio::sync::mpsc::unbounded_channel();
         #[cfg(unix)]
-        let shutdown = platform::spawn_reader(pending, tx, probe_tx.clone(), geometry_tx)?;
+        let shutdown = platform::spawn_reader(pending, tx, probe_tx, geometry_tx)?;
         #[cfg(not(unix))]
         let shutdown = {
             drop(pending);
@@ -136,9 +142,19 @@ impl TerminalInput {
             rx,
             shutdown: Some(shutdown),
         };
+        #[cfg(unix)]
+        let (refresh, requests) = tokio::sync::mpsc::channel(1);
+        #[cfg(unix)]
+        let (answers, tmux_rx) = tokio::sync::mpsc::channel(1);
+        #[cfg(unix)]
+        if let Ok(pane) = std::env::var("TMUX_PANE") {
+            tokio::spawn(watch_tmux(pane, requests, answers));
+        }
         let replies = TerminalReplies {
             #[cfg(unix)]
-            probe_tx,
+            refresh,
+            #[cfg(unix)]
+            tmux_rx,
             #[cfg(unix)]
             probe_rx,
             #[cfg(unix)]
@@ -152,8 +168,7 @@ impl TerminalInput {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let (probe_tx, probe_rx) = tokio::sync::mpsc::unbounded_channel();
         let (geometry_tx, geometry_rx) = tokio::sync::mpsc::unbounded_channel();
-        let shutdown =
-            platform::spawn_reader_from_fd(fd, Vec::new(), tx, probe_tx.clone(), geometry_tx)?;
+        let shutdown = platform::spawn_reader_from_fd(fd, Vec::new(), tx, probe_tx, geometry_tx)?;
         let input = Self {
             rx,
             shutdown: Some(shutdown),
@@ -161,7 +176,8 @@ impl TerminalInput {
         Ok((
             input,
             TerminalReplies {
-                probe_tx,
+                refresh: tokio::sync::mpsc::channel(1).0,
+                tmux_rx: tokio::sync::mpsc::channel(1).1,
                 probe_rx,
                 geometry_rx,
             },
@@ -195,24 +211,19 @@ impl Drop for TerminalInput {
 }
 
 impl TerminalReplies {
-    /// Asks tmux about the attached client's terminal in the background. The
-    /// answer arrives from [`Self::recv`] as [`TerminalReply::KittyGraphics`].
+    /// Coalesce requests during a resize. A tmux reply can also arrive when
+    /// another terminal attaches without changing the pane size.
     #[cfg(unix)]
     fn detect_tmux_client(&self) {
-        let probe_tx = self.probe_tx.clone();
-        tokio::spawn(async move {
-            let _ = probe_tx.send(tmux_client_supports_kitty().await);
-        });
+        let _ = self.refresh.try_send(());
     }
 
-    /// Waits for the next reply. Only the first answer to [`kitty_probe_query`]
-    /// or [`Self::detect_tmux_client`] counts, and some terminals never answer
-    /// the probe, so it is awaited only while `kitty_probe_pending`. Never
-    /// resolves once the reader has stopped.
+    /// Only accept a direct terminal answer while a query is outstanding.
     pub(crate) async fn recv(&mut self, kitty_probe_pending: bool) -> TerminalReply {
         #[cfg(unix)]
         {
             tokio::select! {
+                Some(reply) = self.tmux_rx.recv() => reply,
                 Some(layers) = self.probe_rx.recv(), if kitty_probe_pending => {
                     TerminalReply::KittyGraphics(layers)
                 }
@@ -250,7 +261,7 @@ impl KittyProbe {
             let pending = if in_tmux {
                 replies.detect_tmux_client();
                 write(CELL_PIXEL_QUERY);
-                true
+                false
             } else {
                 write(&kitty_probe_query())
             };
@@ -292,9 +303,8 @@ impl KittyProbe {
     ) {
         #[cfg(unix)]
         {
-            if self.in_tmux && !self.pending {
+            if self.in_tmux {
                 replies.detect_tmux_client();
-                self.pending = true;
             }
             if self.in_tmux || self.supported {
                 write(CELL_PIXEL_QUERY);
@@ -315,6 +325,53 @@ fn kitty_probe_query() -> Vec<u8> {
     query
 }
 
+/// A second viewer can attach without changing either focus or pane size.
+/// tmux replays placeholder cells, but not graphics passthrough. Track client
+/// lifetimes, not activity timestamps (which change on every keystroke).
+#[cfg(unix)]
+async fn watch_tmux(
+    pane: String,
+    mut refresh: tokio::sync::mpsc::Receiver<()>,
+    replies: tokio::sync::mpsc::Sender<TerminalReply>,
+) {
+    let mut viewers = Vec::new();
+    loop {
+        let requested = tokio::select! {
+            request = refresh.recv() => match request { Some(()) => true, None => return },
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => false,
+        };
+        if !requested && !smelt_term::kitty::has_live_images() {
+            continue;
+        }
+        let Some(listing) = tmux_output(&tmux_clients_query(&pane)).await else {
+            continue;
+        };
+        let attached = update_viewers(&mut viewers, &listing);
+        if requested || attached {
+            let layers = tmux_client_supports_kitty(&pane, &listing).await;
+            if replies
+                .send(TerminalReply::TmuxGraphics { layers, attached })
+                .await
+                .is_err()
+            {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn update_viewers(viewers: &mut Vec<String>, listing: &str) -> bool {
+    let current: Vec<_> = listing
+        .lines()
+        .filter_map(|line| line.strip_prefix("0\t")?.rsplit('\t').next())
+        .map(str::to_owned)
+        .collect();
+    let added = current.iter().any(|client| !viewers.contains(client));
+    *viewers = current;
+    added
+}
+
 /// tmux commands that print the pane's passthrough mode, then each client of
 /// its session: whether it is a control-mode client, when it was last
 /// active, and its terminal.
@@ -331,7 +388,8 @@ fn tmux_clients_query(pane: &str) -> [&str; 11] {
         "-t",
         pane,
         "-F",
-        "#{client_control_mode}\t#{client_activity}\t#{client_termname}\t#{client_termtype}",
+        // A portal keeps its inner client alive when a new outer terminal attaches.
+        "#{client_control_mode}\t#{client_activity}\t#{client_termname}\t#{client_termtype}\t#{client_pid}:#{client_created}:#{@agent-mux-viewer}",
     ]
 }
 
@@ -342,12 +400,10 @@ fn tmux_clients_query(pane: &str) -> [&str; 11] {
 /// tmux pane, shows the terminal past that tmux only through the session's
 /// `TERM_PROGRAM`, which whoever attaches it can set.
 #[cfg(unix)]
-pub(crate) async fn tmux_client_supports_kitty() -> Option<u8> {
-    let pane = std::env::var("TMUX_PANE").ok()?;
-    let listing = tmux_output(&tmux_clients_query(&pane)).await?;
-    let client = tmux_viewing_client(&listing)?;
+async fn tmux_client_supports_kitty(pane: &str, listing: &str) -> Option<u8> {
+    let client = tmux_viewing_client(listing)?;
     let outer = if tmux_client_is_tmux(&client) {
-        tmux_output(&["show-environment", "-t", &pane, "TERM_PROGRAM"]).await
+        tmux_output(&["show-environment", "-t", pane, "TERM_PROGRAM"]).await
     } else {
         None
     };
@@ -1719,6 +1775,36 @@ mod tests {
             None
         );
         assert_eq!(tmux_kitty_layers("", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tmux_viewers_detect_additions_even_when_another_client_stays_attached() {
+        let mut viewers = Vec::new();
+        let first = "0\t10\txterm-kitty\t\t100:1";
+        let second = "0\t30\txterm-kitty\t\t300:3";
+        assert!(update_viewers(&mut viewers, &format!("all\n{first}")));
+        assert!(!update_viewers(
+            &mut viewers,
+            "all\n0\t20\txterm-kitty\t\t100:1\n1\t21\tunknown\t\t200:2"
+        ));
+        assert!(update_viewers(
+            &mut viewers,
+            &format!("all\n{first}\n{second}")
+        ));
+        assert!(!update_viewers(
+            &mut viewers,
+            &format!("all\n{second}\n{first}")
+        ));
+        assert!(!update_viewers(&mut viewers, &format!("all\n{first}")));
+        assert!(update_viewers(
+            &mut viewers,
+            "all\n0\t40\txterm-kitty\t\t100:4:"
+        ));
+        assert!(update_viewers(
+            &mut viewers,
+            "all\n0\t40\txterm-kitty\t\t100:4:outer"
+        ));
     }
 
     #[cfg(unix)]

@@ -77,6 +77,16 @@ pub fn image_generation() -> u64 {
     registry.generation
 }
 
+/// Whether a terminal change could invalidate any cached raster images.
+pub fn has_live_images() -> bool {
+    registry()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .images
+        .values()
+        .any(|image| image.strong_count() != 0)
+}
+
 pub fn image_exists(id: u32) -> bool {
     registry()
         .lock()
@@ -102,11 +112,14 @@ pub fn register_image(
 }
 
 /// Allocate an id for a new image. Ids are 24-bit because the placeholder
-/// foreground color carries them, and one counter serves every image source so
-/// registry entries never collide.
+/// foreground color carries them. Start at a random offset because processes
+/// behind the same multiplexer share the terminal's image and deletion IDs.
 pub fn next_image_id() -> u32 {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed) % 0x00ff_ffff + 1
+    use std::hash::{BuildHasher, RandomState};
+    static NEXT: OnceLock<AtomicU32> = OnceLock::new();
+    let next =
+        NEXT.get_or_init(|| AtomicU32::new((RandomState::new().hash_one(()) % 0x00ff_ffff) as u32));
+    next.fetch_add(1, Ordering::Relaxed) % 0x00ff_ffff + 1
 }
 
 /// Kitty's row and column diacritics (`gen/rowcolumn-diacritics.txt` in the
@@ -652,6 +665,38 @@ mod tests {
         let first = next_image_id();
         assert!((1..=0x00ff_ffff).contains(&first));
         assert_ne!(first, next_image_id());
+    }
+
+    #[test]
+    fn independent_processes_do_not_share_a_fixed_image_id_sequence() {
+        const CHILD: &str = "SMELT_TEST_FIRST_KITTY_ID";
+        if std::env::var_os(CHILD).is_some() {
+            println!("image-id={}", next_image_id());
+            return;
+        }
+        let first_id = || {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "independent_processes_do_not_share_a_fixed_image_id_sequence",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            stdout
+                .split_once("image-id=")
+                .unwrap()
+                .1
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<u32>()
+                .unwrap()
+        };
+        let first = first_id();
+        assert!(first_id() != first || first_id() != first);
     }
 
     #[test]
