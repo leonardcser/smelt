@@ -1,0 +1,11 @@
+{
+  "_about": "The first user message contains an embedded NUL.",
+  "_fix": "Limit the catalog preview in Rust so SQLite does not truncate at NUL.",
+  "ops": [
+    {"Open": {"by": "A", "id": "S1"}},
+    {"Commit": {"by": "A", "id": "S1", "commit": {
+      "history": [0, [{"Large": 0}]], "transcript": [], "side": null,
+      "title": null, "first_user_message": "before\u0000after", "at": 0
+    }}}
+  ]
+}

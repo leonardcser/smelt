@@ -189,8 +189,12 @@ fn apply(
     }
     if let Some(message) = &commit.first_user_message {
         write_value(tx, sid, "first_user_message", message.as_deref())?;
-        tx.prepare_cached("UPDATE sessions SET preview = substr(?2, 1, 512) WHERE sid = ?1")?
-            .execute(params![sid, message])?;
+        // SQLite's substr stops at embedded NULs.
+        let preview = message
+            .as_deref()
+            .map(|s| smelt_text::slice(s, 0..smelt_text::byte_of_char(s, 512)));
+        tx.prepare_cached("UPDATE sessions SET preview = ?2 WHERE sid = ?1")?
+            .execute(params![sid, preview])?;
     }
     if let Some(checkpoint) = &commit.checkpoint {
         let json = checkpoint.as_ref().map(serde_json::to_string).transpose()?;
