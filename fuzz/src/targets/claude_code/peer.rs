@@ -720,48 +720,26 @@ impl Sim {
             let Some(index) = self.pick_task(pick, |task| task.agent) else {
                 return;
             };
-            let peer = self.peer.as_mut().expect("live peer");
-            let task = &mut peer.tasks[index];
-            task.run += 1;
-            task.live = true;
-            task.tracked = true;
-            task.reported = false;
-            task.patched_terminal = false;
+            let task = &peer.tasks[index];
             let frame = json!({"type":"system", "subtype":"task_started", "task_id":task.id,
             "task_type":"local_agent", "tool_use_id":task.launch,
-            "run_id":format!("run-{:03}", task.run), "is_backgrounded":task.background});
+            "run_id":format!("run-{:03}", task.run + 1), "is_backgrounded":task.background});
             self.send(frame).await;
             return;
         }
         let tool = if agent { "Agent" } else { "Bash" };
-        let launches: Vec<(String, bool)> = peer
+        let launches: Vec<_> = peer
             .calls
             .iter()
             .filter(|call| call.name == tool)
-            .map(|call| (call.id.clone(), call.parent.is_none()))
+            .map(|call| &call.id)
             .collect();
-        let (launch, root_owned) = match pick_from(&launches, pick) {
-            Some((id, root)) => (Some(id.clone()), *root),
-            None => (None, true),
-        };
+        let launch = pick_from(&launches, pick).copied().cloned();
         let id = self.id(if agent { "agent" } else { "shell" });
         let frame = json!({"type":"system", "subtype":"task_started", "task_id":id,
         "task_type":if agent { "local_agent" } else { "local_bash" },
         "tool_use_id":launch, "description":format!("task {id}"),
         "is_backgrounded":background, "run_id":"run-000"});
-        let peer = self.peer.as_mut().expect("live peer");
-        peer.tasks.push(Task {
-            id,
-            agent,
-            launch,
-            background,
-            live: true,
-            tracked: true,
-            run: 0,
-            patched_terminal: false,
-            reported: false,
-            root_owned,
-        });
         self.send(frame).await;
     }
 

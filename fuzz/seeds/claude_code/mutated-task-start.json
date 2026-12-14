@@ -1,0 +1,10 @@
+{
+  "_about": "A mutated frame starts a background agent during a turn.",
+  "_fix": "Track tasks from sent frames so the peer finishes them before checking the turn.",
+  "setup": {"ephemeral": false, "headless": true, "no_tools": false},
+  "policy": {"native": "Ask", "smelt": "Hold", "permission": "Yes", "dispatch": "Yes"},
+  "ops": [
+    {"Start": {"kind": 0, "words": 0, "model": 0, "effort": 0, "fast": false}},
+    {"Mutate": {"base": 116, "key": 55, "value": {"Int": 0}}}
+  ]
+}

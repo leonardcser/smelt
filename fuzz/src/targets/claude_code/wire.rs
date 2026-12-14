@@ -32,6 +32,40 @@ impl Peer {
 
     pub(super) fn sent(&mut self, frame: &Value) {
         match frame["type"].as_str() {
+            // Mutated frames can start tasks too. Settle every task we announced.
+            Some("system") if frame["subtype"] == "task_started" => {
+                let Some(id) = frame["task_id"].as_str() else {
+                    return;
+                };
+                if let Some(task) = self.tasks.iter_mut().find(|task| task.id == id) {
+                    if frame["run_id"] == format!("run-{:03}", task.run + 1) {
+                        task.run += 1;
+                        task.live = true;
+                        task.tracked = true;
+                        task.reported = false;
+                        task.patched_terminal = false;
+                    }
+                    return;
+                }
+                let launch = frame["tool_use_id"].as_str();
+                let root_owned = self
+                    .calls
+                    .iter()
+                    .find(|call| Some(call.id.as_str()) == launch)
+                    .is_none_or(|call| call.parent.is_none());
+                self.tasks.push(super::Task {
+                    id: id.to_owned(),
+                    agent: frame["task_type"] == "local_agent",
+                    launch: launch.map(str::to_owned),
+                    background: frame["is_backgrounded"] == true,
+                    live: true,
+                    tracked: true,
+                    run: 0,
+                    patched_terminal: false,
+                    reported: false,
+                    root_owned,
+                });
+            }
             Some("control_request") => self.own.push(Own {
                 id: frame["request_id"].as_str().unwrap_or_default().to_owned(),
                 answers: 0,
