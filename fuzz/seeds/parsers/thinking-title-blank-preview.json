@@ -1,0 +1,8 @@
+{
+  "_about": "A chunk ends on four spaces after a thinking title. The next chunk starts the body after a blank line.",
+  "_fix": "Withhold whitespace-only paragraph lines until they are known to belong to the visible text.",
+  "parser": "MarkdownStream",
+  "text": "**Plan**\n    \nA🌱",
+  "cuts": [13],
+  "thinking": true
+}

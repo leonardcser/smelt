@@ -230,7 +230,9 @@ impl MarkdownStream {
         match self.state.active.as_mut() {
             Some(ActiveMarkdownBlock::Paragraph { content, visible }) => {
                 let line = self.state.current_line.as_str();
-                if line.is_empty()
+                // Blank lines can be discarded after a thinking title, so they
+                // are not yet part of the append-only preview.
+                if line.trim().is_empty()
                     || opening_fence_candidate(line) != Candidate::Not
                     || (kind.uses_thinking_section_policy()
                         && thinking_title_candidate(line) != Candidate::Not)
@@ -1137,6 +1139,15 @@ mod tests {
             thinking_at(&history, 0),
             "first paragraph\n\nsecond paragraph"
         );
+    }
+
+    #[test]
+    fn thinking_preview_waits_for_body_after_title() {
+        let (mut stream, mut history) = thinking_setup();
+        stream.append(&mut history, "**Plan**\n    ");
+        assert_eq!(thinking_at(&history, 0), "**Plan**");
+        stream.append(&mut history, "\nA🌱");
+        assert_eq!(thinking_at(&history, 0), "**Plan**\nA🌱");
     }
 
     #[test]
