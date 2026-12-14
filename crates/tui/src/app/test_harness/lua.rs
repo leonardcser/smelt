@@ -41,6 +41,14 @@ impl TestApp {
         panic!("Lua work did not settle");
     }
 
+    /// Finish background preparation before observing state, but leave reloads
+    /// deferred by an active turn or modal for the next safe point.
+    pub fn settle_ready_workspace(&mut self) {
+        if self.tui.lua_transition_can_run() {
+            self.wait_for_workspace();
+        }
+    }
+
     /// Drive preparation wakeups until a requested workspace transition or reload finishes.
     pub fn wait_for_workspace(&mut self) {
         let deadline = super::wait_deadline();

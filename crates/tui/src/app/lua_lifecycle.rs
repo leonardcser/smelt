@@ -390,6 +390,13 @@ impl TuiApp {
         self.lua.pending.is_some()
     }
 
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn lua_transition_can_run(&self) -> bool {
+        self.lua
+            .transition()
+            .is_some_and(|transition| self.lua_transition_at_safe_point(transition))
+    }
+
     #[cfg(test)]
     pub(crate) fn lua_reload_failure(&self) -> Option<&LuaBringUpError> {
         self.lua.failure()

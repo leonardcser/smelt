@@ -200,8 +200,11 @@ pub fn run_observed(scenario: Scenario, mut observe: impl FnMut(Option<usize>, &
         for (index, op) in scenario.ops.into_iter().take(take).enumerate() {
             let render_after = render_trigger(&op);
             apply(&mut app, op);
-            if render_after && !app.quit_requested() {
-                app.render_silent();
+            if !app.quit_requested() {
+                app.settle_ready_workspace();
+                if render_after {
+                    app.render_silent();
+                }
             }
             observe(Some(index), &app);
             if app.quit_requested() {
