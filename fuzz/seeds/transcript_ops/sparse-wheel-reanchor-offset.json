@@ -1,0 +1,20 @@
+{
+  "records": 0,
+  "fixture": 21,
+  "width": 21,
+  "height": 21,
+  "ops": [
+    {
+      "Reveal": {
+        "record": 5397
+      }
+    },
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 255,
+        "ticks": 1
+      }
+    }
+  ]
+}

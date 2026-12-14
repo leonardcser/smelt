@@ -1,0 +1,26 @@
+{
+  "policy": {
+    "evaluation": "Hold",
+    "permission": "Approve",
+    "dispatch": "Hold"
+  },
+  "replies": [
+    {
+      "body": {
+        "Text": {
+          "words": 255
+        }
+      },
+      "gated": true,
+      "thinking": null
+    }
+  ],
+  "ops": [
+    {
+      "Start": {
+        "words": 0
+      }
+    },
+    "Unsteer"
+  ]
+}

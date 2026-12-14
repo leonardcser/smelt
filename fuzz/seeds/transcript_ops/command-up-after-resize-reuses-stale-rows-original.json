@@ -1,0 +1,59 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 149,
+  "height": 21,
+  "ops": [
+    {
+      "Resize": {
+        "width": 137,
+        "height": 137
+      }
+    },
+    {
+      "Command": {
+        "kind": 89,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 89,
+        "repeat": 11
+      }
+    },
+    {
+      "Resize": {
+        "width": 137,
+        "height": 137
+      }
+    },
+    {
+      "Resize": {
+        "width": 137,
+        "height": 137
+      }
+    },
+    {
+      "Resize": {
+        "width": 121,
+        "height": 121
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 35193
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    }
+  ]
+}

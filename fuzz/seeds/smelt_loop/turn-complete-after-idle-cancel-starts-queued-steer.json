@@ -1,0 +1,26 @@
+{
+  "_about": "An idle cancel, a steer queued while idle, then a synthetic turn that completes: the queued steer must start a follow-up turn.",
+  "_fix": "The harness start_turn begins the turn through SessionTurns::begin, as turn::start does, so the idle cancel no longer marks the next turn interrupted.",
+  "vim": false,
+  "mode": "read",
+  "ops": [
+    {
+      "kind": "cancel"
+    },
+    {
+      "kind": "steer",
+      "data": {
+        "text": "g"
+      }
+    },
+    {
+      "kind": "macro_stream_turn",
+      "data": {
+        "text": "",
+        "thinking": "",
+        "chunks": 0,
+        "error": false
+      }
+    }
+  ]
+}

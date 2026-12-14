@@ -1,0 +1,70 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Command": {
+        "kind": 137,
+        "repeat": 11
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 65401
+      }
+    }
+  ]
+}

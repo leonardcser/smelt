@@ -1,0 +1,125 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 36,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "DragSelect": {
+        "from_row": 121,
+        "to_row": 121,
+        "col": 121
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Resize": {
+        "width": 134,
+        "height": 134
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

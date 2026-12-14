@@ -1,0 +1,21 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 110,
+  "ops": [
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    "NoInputRender",
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    }
+  ]
+}

@@ -1,0 +1,147 @@
+{
+  "records": 246,
+  "fixture": 1,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 23417
+      }
+    },
+    {
+      "Command": {
+        "kind": 121,
+        "repeat": 11
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 75
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    }
+  ]
+}

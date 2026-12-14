@@ -1,0 +1,39 @@
+{
+  "history": {
+    "system": [
+      ""
+    ],
+    "turns": []
+  },
+  "tools": [],
+  "model": {
+    "Known": 0
+  },
+  "effort": 0,
+  "config": {
+    "temperature": null,
+    "max_tokens": null,
+    "thinking_token_budget": null,
+    "supports_reasoning": null,
+    "supports_fast_mode": null,
+    "input_modalities": 0
+  },
+  "cache": {
+    "anthropic_markers": false,
+    "ttl_long": false,
+    "prompt_cache_key": null
+  },
+  "response_format": false,
+  "fast_mode": false,
+  "stream": false,
+  "api_base": "/go /\r",
+  "anthropic": "Anthropic",
+  "responses": "OpenAi",
+  "chat": "OpenAiCompatible",
+  "action": {
+    "ChangeEffort": 0
+  },
+  "provider_type": {
+    "Custom": "\u0000hrr"
+  }
+}

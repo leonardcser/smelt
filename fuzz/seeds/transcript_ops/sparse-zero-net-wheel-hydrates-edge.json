@@ -1,0 +1,143 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 7
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": false,
+        "row": 0,
+        "ticks": 2
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 42405
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    {
+      "Append": {
+        "variant": 147
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 31,
+        "ticks": 2
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 31,
+        "ticks": 2
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Resize": {
+        "width": 134,
+        "height": 134
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

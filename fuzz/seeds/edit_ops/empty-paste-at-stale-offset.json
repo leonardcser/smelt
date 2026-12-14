@@ -1,0 +1,12 @@
+{
+  "vim": true,
+  "initial": "ҏ",
+  "ops": [
+    {
+      "Insert": {
+        "pos": 1,
+        "text": ""
+      }
+    }
+  ]
+}

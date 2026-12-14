@@ -1,5 +1,4 @@
 use crate::{CancellationToken, ProviderError};
-use futures_util::StreamExt;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct StreamSummary {
@@ -47,7 +46,7 @@ impl Decoder {
         self.buf.len()
     }
 
-    fn diagnostic(&self) -> String {
+    pub fn diagnostic(&self) -> String {
         format!(
             "data_events={}, done={}, buffered_bytes={}",
             self.summary.data_events,
@@ -166,32 +165,6 @@ fn parse_event(frame: &[u8]) -> Option<Event> {
     })
 }
 
-pub async fn read_events(
-    resp: reqwest::Response,
-    cancel: &CancellationToken,
-    mut handler: impl FnMut(&Event) -> Result<(), ProviderError>,
-) -> Result<StreamSummary, ProviderError> {
-    let mut decoder = Decoder::default();
-    let mut stream = resp.bytes_stream();
-    loop {
-        let chunk = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            chunk = stream.next() => chunk,
-        };
-        match chunk {
-            Some(Ok(bytes)) => decoder.feed(&bytes, cancel, &mut handler)?,
-            Some(Err(_)) => {
-                return Err(ProviderError::Network(format!(
-                    "SSE network read failed ({})",
-                    decoder.diagnostic()
-                )))
-            }
-            None => return decoder.finish(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,88 +182,6 @@ mod tests {
                 .unwrap();
         }
         (decoder, events)
-    }
-
-    async fn response(body: &str) -> reqwest::Response {
-        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let response = format!(
-            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-            body.len()
-        );
-        tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut reader = tokio::io::BufReader::new(stream);
-            let mut line = Vec::new();
-            loop {
-                line.clear();
-                assert_ne!(reader.read_until(b'\n', &mut line).await.unwrap(), 0);
-                if line == b"\r\n" {
-                    break;
-                }
-            }
-            reader
-                .get_mut()
-                .write_all(response.as_bytes())
-                .await
-                .unwrap();
-        });
-        crate::http_client()
-            .get(format!("http://{addr}"))
-            .send()
-            .await
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn shared_reader_preserves_provider_completion_rules() {
-        for (wire, marker) in [
-            (
-                crate::WireApi::ChatCompletions,
-                json!({"choices": [{"finish_reason": "stop"}]}),
-            ),
-            (
-                crate::WireApi::OpenAiResponses,
-                json!({"type": "response.completed", "response": {"usage": {}}}),
-            ),
-            (
-                crate::WireApi::AnthropicMessages,
-                json!({"type": "message_stop"}),
-            ),
-        ] {
-            let cancel = CancellationToken::new();
-            let resp = response(&format!("data: {marker}\n\ndata: [DONE]\n\n")).await;
-            assert!(wire.read_stream(resp, &cancel, &|_| {}, 0).await.is_ok());
-            let resp = response("data: [DONE]\n\n").await;
-            assert!(wire.read_stream(resp, &cancel, &|_| {}, 0).await.is_err());
-        }
-    }
-
-    #[tokio::test]
-    async fn cancellation_precedes_malformed_data() {
-        let resp = response("data: {malformed}\n\n").await;
-        let cancel = CancellationToken::new();
-        cancel.cancel();
-        let result = read_events(resp, &cancel, |_| panic!("cancelled event dispatched")).await;
-        assert!(matches!(result, Err(ProviderError::Cancelled)));
-    }
-
-    #[tokio::test]
-    async fn cancellation_after_delta_precedes_parse_and_eof_errors() {
-        for tail in ["data: {", "data: {malformed}\n\n"] {
-            let resp = response(&format!("data: {{}}\n\n{tail}")).await;
-            let cancel = CancellationToken::new();
-            let mut events = 0;
-            let result = read_events(resp, &cancel, |_| {
-                events += 1;
-                cancel.cancel();
-                Ok(())
-            })
-            .await;
-            assert_eq!(events, 1);
-            assert!(matches!(result, Err(ProviderError::Cancelled)));
-        }
     }
 
     #[test]
@@ -364,7 +255,7 @@ mod tests {
                 let mut events = Vec::new();
                 let cancel = CancellationToken::new();
                 let mut handler = |event: &Event| {
-                    events.push(crate::error::parse_openai_stream_event(event)?);
+                    events.push(crate::error::parse_openai_stream_event(event, 0)?);
                     Ok(())
                 };
                 let result = decoder
@@ -403,85 +294,6 @@ mod tests {
             assert_eq!(events, 1);
             assert!(matches!(result, Err(ProviderError::Cancelled)));
             assert!(matches!(decoder.finish(), Err(ProviderError::Cancelled)));
-        }
-    }
-
-    #[tokio::test]
-    async fn provider_handlers_reject_safe_named_and_envelope_errors() {
-        for wire in [
-            crate::WireApi::ChatCompletions,
-            crate::WireApi::OpenAiResponses,
-            crate::WireApi::AnthropicMessages,
-        ] {
-            for raw in [
-                "data: {\"error\":{\"message\":\"sensitive-fixture\"}}\n\n",
-                "data: {\"type\":\"error\",\"message\":\"sensitive-fixture\"}\n\n",
-                "event: error\ndata: sensitive-fixture\n\n",
-                "event: error\ndata:\n\n",
-                "event: error\ndata: [DONE]\n\n",
-            ] {
-                let error = wire
-                    .read_stream(response(raw).await, &CancellationToken::new(), &|_| {}, 0)
-                    .await
-                    .err()
-                    .expect("upstream error must fail")
-                    .to_string();
-                assert!(error.contains("upstream error event"));
-                assert!(!error.contains("sensitive-fixture"));
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn provider_handlers_preserve_typed_failures_without_payloads() {
-        for wire in [
-            crate::WireApi::ChatCompletions,
-            crate::WireApi::OpenAiResponses,
-        ] {
-            for code in [
-                "insufficient_quota",
-                "rate_limit_exceeded",
-                "context_length_exceeded",
-                "cyber_policy",
-            ] {
-                let body = format!("event: error\ndata: {{\"error\":{{\"code\":\"{code}\",\"message\":\"sensitive-fixture\"}}}}\n\n");
-                let error = wire
-                    .read_stream(response(&body).await, &CancellationToken::new(), &|_| {}, 0)
-                    .await
-                    .err()
-                    .expect("upstream error must fail");
-                assert!(!format!("{error:?}").contains("sensitive-fixture"));
-                assert!(match code {
-                    "insufficient_quota" => matches!(error, ProviderError::QuotaExceeded { .. }),
-                    "rate_limit_exceeded" => matches!(error, ProviderError::RateLimited { .. }),
-                    "context_length_exceeded" =>
-                        error.to_string().contains("context_length_exceeded"),
-                    _ => matches!(error, ProviderError::CyberPolicy { .. }),
-                });
-            }
-        }
-        for kind in [
-            "rate_limit_error",
-            "authentication_error",
-            "permission_error",
-            "not_found_error",
-            "overloaded_error",
-            "api_error",
-        ] {
-            let body = format!("event: error\ndata: {{\"type\":\"error\",\"error\":{{\"type\":\"{kind}\",\"message\":\"sensitive-fixture\"}}}}\n\n");
-            let error = crate::WireApi::AnthropicMessages
-                .read_stream(response(&body).await, &CancellationToken::new(), &|_| {}, 0)
-                .await
-                .err()
-                .expect("upstream error must fail");
-            assert!(!format!("{error:?}").contains("sensitive-fixture"));
-            assert!(match kind {
-                "rate_limit_error" => matches!(error, ProviderError::RateLimited { .. }),
-                "authentication_error" | "permission_error" =>
-                    matches!(error, ProviderError::Auth(_)),
-                "not_found_error" => matches!(error, ProviderError::NotFound(_)),
-                _ => matches!(error, ProviderError::Server { .. }),
-            });
         }
     }
 }

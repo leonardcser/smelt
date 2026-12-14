@@ -1,0 +1,28 @@
+{
+  "ops": [
+    {
+      "Open": {
+        "by": "A",
+        "id": "S0"
+      }
+    },
+    {
+      "Commit": {
+        "by": "A",
+        "id": "S0",
+        "commit": {
+          "history": null,
+          "transcript": null,
+          "side": [
+            104,
+            100,
+            101
+          ],
+          "title": null,
+          "first_user_message": null,
+          "checkpoint": 104
+        }
+      }
+    }
+  ]
+}

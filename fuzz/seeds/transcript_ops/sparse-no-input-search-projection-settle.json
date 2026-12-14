@@ -1,0 +1,65 @@
+{
+  "records": 36608,
+  "fixture": 207,
+  "width": 207,
+  "height": 207,
+  "ops": [
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Scrollbar": {
+        "row": 133
+      }
+    },
+    {
+      "Click": {
+        "row": 133,
+        "col": 133
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": false
+      }
+    },
+    {
+      "Scrollbar": {
+        "row": 255
+      }
+    },
+    "UnsettledRender"
+  ]
+}

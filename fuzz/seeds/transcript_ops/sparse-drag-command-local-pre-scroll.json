@@ -1,0 +1,23 @@
+{
+  "records": 0,
+  "fixture": 171,
+  "width": 0,
+  "height": 156,
+  "ops": [
+    {
+      "StartEdgeDrag": {
+        "bottom": false
+      }
+    },
+    {
+      "Reveal": {
+        "record": 24441
+      }
+    },
+    {
+      "Reveal": {
+        "record": 25438
+      }
+    }
+  ]
+}

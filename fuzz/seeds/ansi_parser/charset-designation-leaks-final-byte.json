@@ -1,0 +1,50 @@
+{
+  "_about": "`tput sgr0` writes ESC ( B before its reset; the parser consumed one byte after ESC and showed the B, and showed DCS and APC payloads as text.",
+  "_fix": "Measure escapes by ECMA-48 structure: intermediates then a final byte, and control strings through ST.",
+  "width": 20,
+  "lines": [
+    [
+      {
+        "Sgr": [
+          {
+            "Code": 31
+          }
+        ]
+      },
+      {
+        "Text": "red"
+      },
+      {
+        "Escape": {
+          "intermediates": "(",
+          "final_byte": 66
+        }
+      },
+      {
+        "Sgr": []
+      },
+      {
+        "Text": "plain"
+      }
+    ],
+    [
+      {
+        "ControlString": {
+          "kind": 80,
+          "payload": "q#0;2;0;0;0#0~~"
+        }
+      },
+      {
+        "Text": "after"
+      },
+      {
+        "ControlString": {
+          "kind": 95,
+          "payload": "Gi=1;OK"
+        }
+      }
+    ]
+  ],
+  "text": "a\u001b(Bb\u001bPq\u001b\\c",
+  "bytes": []
+}

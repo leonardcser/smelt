@@ -1,0 +1,20 @@
+{
+  "records": 65280,
+  "fixture": 255,
+  "width": 255,
+  "height": 255,
+  "ops": [
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    }
+  ]
+}

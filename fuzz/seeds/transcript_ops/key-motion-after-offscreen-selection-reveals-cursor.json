@@ -1,0 +1,33 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 255,
+  "ops": [
+    {
+      "Search": {
+        "record": 28015
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 102,
+        "to_row": 117,
+        "col": 122
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 7,
+        "ticks": 6
+      }
+    },
+    {
+      "Command": {
+        "kind": 82,
+        "repeat": 0
+      }
+    }
+  ]
+}

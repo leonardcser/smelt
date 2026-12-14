@@ -6,10 +6,11 @@
 //!   - `-ignore_crashes=0`, `-ignore_ooms=0`, and `-ignore_timeouts=0` so
 //!     the first new fork-worker hard failure drops an artifact and exits.
 //!   - `-fork=N` for parallel workers (default 1).
+//!   - `-dict=fuzz/dicts/<target>.dict` when that dictionary exists.
 //!   - optional `--cmin` minimizes an independently replayed corpus snapshot.
 //!
 //! No time budget - runs until crash or Ctrl-C. To bound a session, pass
-//! `-max_total_time=<secs>` after the target. Only explicit tuning flags are forwarded.
+//! `-max_total_time=<secs>` after the target. Only numeric tuning flags pass through.
 
 use super::build::{path_arg, Project};
 use super::process::OutputMode;
@@ -17,7 +18,8 @@ use super::{copy_noclobber, files_equal, input_files, snapshot_corpus, FuzzData}
 use anyhow::{bail, Context, Result};
 use smelt_cli::{Flag, Matches, Operand};
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::Duration;
 
 const MAINTENANCE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -39,7 +41,7 @@ impl Options {
             target: super::required(matches, "target"),
             fork: matches.get("fork").expect("`--fork` has a default"),
             cmin: matches.flag("cmin"),
-            sanitizer: super::sanitizer_of(matches),
+            sanitizer: super::required(matches, "sanitizer"),
             extra: matches.values("extra"),
         }
     }
@@ -48,11 +50,7 @@ impl Options {
 pub(super) fn command() -> smelt_cli::Command {
     smelt_cli::Command::new("run")
         .about("Fuzz until crash, OOM, timeout, or cancellation")
-        .operand(
-            Operand::new("target", "TARGET")
-                .required()
-                .check(|name| super::parse_target(name).map(drop)),
-        )
+        .operand(Operand::new("target", "TARGET").required())
         .flag(
             Flag::new("fork")
                 .value("FORK")
@@ -65,8 +63,8 @@ pub(super) fn command() -> smelt_cli::Command {
         .operand(
             Operand::new("extra", "-flag=value")
                 .trailing()
-                .check(|arg| tuning_flag(arg).map(drop))
-                .help("Trailing libFuzzer tuning options; place wrapper options before these"),
+                .check(tuning_flag)
+                .help("Trailing libFuzzer options; place wrapper options before these"),
         )
 }
 
@@ -78,34 +76,57 @@ fn workers(value: &str) -> Result<(), String> {
     }
 }
 
-fn tuning_flag(arg: &str) -> Result<String, String> {
+fn tuning_flag(arg: &str) -> Result<(), String> {
     let Some((flag, value)) = arg.split_once('=') else {
         return Err(format!("expected a libFuzzer -flag=value, got `{arg}`"));
     };
-    // Only tuning is forwarded. Mode, parser, signal, output and exit-code
-    // controls must not bypass campaign supervision, even in newer libFuzzer versions.
+    // Fork workers receive an unquoted shell command. Accept only numeric
+    // tuning options, never arbitrary strings, modes, exit codes or paths.
     let valid = match flag {
-        "-runs" => value.parse::<i32>().is_ok_and(|value| value >= -1),
+        "-runs" => value.parse::<i32>().is_ok_and(|n| n >= -1),
         "-seed" => value.parse::<u32>().is_ok(),
-        "-mutate_depth" => value.parse::<i32>().is_ok_and(|value| value > 0),
-        "-max_total_time" | "-max_len" | "-len_control" | "-timeout"
-        | "-rss_limit_mb" | "-malloc_limit_mb" | "-reload" | "-report_slow_units"
-        | "-verbosity" | "-print_funcs" | "-entropic_feature_frequency_threshold"
-        | "-entropic_number_of_rarest_features" => {
-            value.parse::<i32>().is_ok_and(|value| value >= 0)
+        "-mutate_depth" | "-timeout" | "-max_total_time" => {
+            value.parse::<i32>().is_ok_and(|n| n > 0)
         }
-        "-cross_over" | "-cross_over_uniform_dist" | "-reduce_inputs" | "-keep_seed"
-        | "-shuffle" | "-prefer_small" | "-only_ascii" | "-use_counters"
-        | "-use_memmem" | "-use_value_profile" | "-use_cmp" | "-entropic"
-        | "-entropic_scale_per_exec_time" | "-fork_corpus_groups" | "-print_pcs"
-        | "-print_final_stats" | "-print_corpus_stats" | "-print_coverage"
+        "-max_len"
+        | "-len_control"
+        | "-rss_limit_mb"
+        | "-malloc_limit_mb"
+        | "-reload"
+        | "-report_slow_units"
+        | "-verbosity"
+        | "-print_funcs"
+        | "-entropic_feature_frequency_threshold"
+        | "-entropic_number_of_rarest_features" => value.parse::<i32>().is_ok_and(|n| n >= 0),
+        "-cross_over"
+        | "-cross_over_uniform_dist"
+        | "-reduce_inputs"
+        | "-keep_seed"
+        | "-shuffle"
+        | "-prefer_small"
+        | "-only_ascii"
+        | "-use_counters"
+        | "-use_memmem"
+        | "-use_value_profile"
+        | "-use_cmp"
+        | "-entropic"
+        | "-entropic_scale_per_exec_time"
+        | "-fork_corpus_groups"
+        | "-print_pcs"
+        | "-print_final_stats"
+        | "-print_corpus_stats"
+        | "-print_coverage"
         | "-print_full_coverage" => matches!(value, "0" | "1"),
-        _ => return Err(format!("unsupported campaign tuning flag `{flag}`; use --fork for parallelism; see fuzz/README.md")),
+        _ => {
+            return Err(format!(
+                "unsupported campaign tuning flag `{flag}`; use --fork for parallelism"
+            ))
+        }
     };
     if !valid {
         return Err(format!("invalid value for campaign tuning flag `{arg}`"));
     }
-    Ok(arg.to_string())
+    Ok(())
 }
 
 pub fn run(project: &Project, options: Options) -> Result<()> {
@@ -116,52 +137,77 @@ pub fn run(project: &Project, options: Options) -> Result<()> {
         sanitizer,
         extra,
     } = options;
+    let target = project.select(vec![target])?.remove(0);
     let data = FuzzData::for_repo(project)?;
     data.prepare_target(&target)?;
-    let corpus = data.corpus(&target);
     project.build_targets(std::slice::from_ref(&target), &sanitizer)?;
+    let scratch = data.scratch()?;
+    // libFuzzer passes its argv to a shell without quoting. Use private
+    // aliases for paths that cannot be passed literally, never copied data.
+    let worker_path = |path: PathBuf, name: &str| -> Result<PathBuf> {
+        if super::ensure_shell_safe(&path).is_ok() {
+            return Ok(path);
+        }
+        let alias = scratch.path().join(name);
+        super::ensure_shell_safe(&alias)?;
+        std::os::unix::fs::symlink(path, &alias)?;
+        Ok(alias)
+    };
+    let binary = worker_path(project.binary(&sanitizer, "release", &target)?, "worker")?;
+    let worker_data = FuzzData {
+        root: worker_path(data.root.clone(), "data")?,
+    };
+    let corpus = worker_data.corpus(&target);
+    let fuzzer = || -> Result<Command> {
+        let mut command = project.target_command(&target, &sanitizer, &worker_data, &binary)?;
+        command.env("TMPDIR", scratch.path());
+        Ok(command)
+    };
 
     if cmin {
-        minimize_corpus(project, &data, &target, &sanitizer)?;
+        minimize_corpus(project, &worker_data, &target, &fuzzer)?;
     }
-    preflight(project, &data, &target, &sanitizer, &corpus)?;
+    preflight(project, &data, &target, &corpus, fuzzer()?)?;
 
     println!(">>> fuzz {target} (fork={fork}, sanitizer={sanitizer})");
-    let mut command = project.target_command(&target, &sanitizer, &data)?;
+    let mut command = fuzzer()?;
     command
         .arg(&corpus)
         .arg(format!("-fork={fork}"))
-        .args(FAIL_FAST)
-        .args(extra);
+        .args(FAIL_FAST);
+    let dict = project
+        .root
+        .join("fuzz/dicts")
+        .join(format!("{target}.dict"));
+    if dict.is_file() {
+        command.arg(path_arg("-dict=", &worker_path(dict, "tokens.dict")?));
+    }
+    command.args(extra);
     project
         .runner
         .run(command, None, OutputMode::Inherit)?
         .success(&format!(
-            "fuzz {target}; inspect {} for failure artifacts",
+            "fuzz {target}; triage the artifact in {}",
             data.artifacts(&target).display()
         ))?;
     Ok(())
 }
 
-/// Replay limit that grows with the corpus by the target's per-input allowance.
-fn replay_timeout(floor: Duration, target: &str, inputs: usize) -> Duration {
-    let per_input = super::target_named(target)
-        .expect("registered target")
-        .replay_per_input();
+/// Replay limit that grows with the corpus by the per-input allowance.
+fn replay_timeout(floor: Duration, inputs: usize) -> Duration {
     let inputs = u32::try_from(inputs).unwrap_or(u32::MAX);
-    floor.max(per_input.saturating_mul(inputs))
+    floor.max(super::REPLAY_PER_INPUT.saturating_mul(inputs))
 }
 
 fn preflight(
     project: &Project,
     data: &FuzzData,
     target: &str,
-    sanitizer: &str,
     corpus: &Path,
+    mut command: Command,
 ) -> Result<()> {
     println!("xtask fuzz: preflight corpus {target}");
-    let timeout = replay_timeout(PREFLIGHT_TIMEOUT, target, input_files(corpus)?.len());
-    let mut command = project.target_command(target, sanitizer, data)?;
+    let timeout = replay_timeout(PREFLIGHT_TIMEOUT, input_files(corpus)?.len());
     command.arg(corpus).arg("-runs=0").args(FAIL_FAST);
     project
         .runner
@@ -177,7 +223,7 @@ fn minimize_corpus(
     project: &Project,
     data: &FuzzData,
     target: &str,
-    sanitizer: &str,
+    fuzzer: &impl Fn() -> Result<Command>,
 ) -> Result<()> {
     let corpus = data.corpus(target);
     let lock = std::fs::OpenOptions::new()
@@ -197,9 +243,9 @@ fn minimize_corpus(
     let originals = snapshot_corpus(&corpus, &snapshot, &project.runner)?;
     // libFuzzer's merge mode can skip crashing inputs. Replay exactly the snapshot
     // being minimized before allowing it to remove anything from the live corpus.
-    preflight(project, data, target, sanitizer, &snapshot)?;
+    preflight(project, data, target, &snapshot, fuzzer()?)?;
     println!(">>> cmin {target}");
-    let mut command = project.target_command(target, sanitizer, data)?;
+    let mut command = fuzzer()?;
     command
         .arg("-merge=1")
         .arg(&minimized)
@@ -212,7 +258,7 @@ fn minimize_corpus(
         .runner
         .run(
             command,
-            Some(replay_timeout(MAINTENANCE_TIMEOUT, target, originals.len())),
+            Some(replay_timeout(MAINTENANCE_TIMEOUT, originals.len())),
             OutputMode::Inherit,
         )?
         .success("minimize corpus")?;
@@ -255,40 +301,34 @@ mod tests {
     }
 
     #[test]
-    fn replay_timeout_grows_with_the_corpus_by_target_kind() {
+    fn replay_timeout_grows_with_the_corpus() {
         for floor in [MAINTENANCE_TIMEOUT, PREFLIGHT_TIMEOUT] {
-            for target in ["text_ops", "lua_loop"] {
-                assert_eq!(replay_timeout(floor, target, 0), floor);
-                assert_eq!(replay_timeout(floor, target, 10), floor);
-            }
+            assert_eq!(replay_timeout(floor, 0), floor);
+            assert_eq!(replay_timeout(floor, 10), floor);
         }
         assert_eq!(
-            replay_timeout(MAINTENANCE_TIMEOUT, "text_ops", 7684),
-            Duration::from_secs(15368)
-        );
-        assert_eq!(
-            replay_timeout(PREFLIGHT_TIMEOUT, "lua_loop", 1111),
+            replay_timeout(PREFLIGHT_TIMEOUT, 1111),
             Duration::from_secs(6666)
         );
         assert_eq!(
-            replay_timeout(PREFLIGHT_TIMEOUT, "text_ops", usize::MAX),
-            Duration::from_secs(2).saturating_mul(u32::MAX)
+            replay_timeout(PREFLIGHT_TIMEOUT, usize::MAX),
+            super::super::REPLAY_PER_INPUT.saturating_mul(u32::MAX)
         );
     }
 
     #[test]
-    fn rejects_zero_forks_and_operational_overrides() {
+    fn rejects_zero_forks_and_supervised_flags() {
         for flags in [
             vec!["--fork", "0"],
             vec!["--fork", "-1"],
             vec!["--fork", "4294967295"],
-            vec!["-max_len=-1"],
-            vec!["-max_total_time=2147483648"],
-            vec!["-seed=4294967296"],
-            vec!["-mutate_depth=0"],
-            vec!["-use_value_profile=2"],
             vec!["-fork=0"],
             vec!["-ignore_crashes=1"],
+            vec!["-timeout_exitcode=0"],
+            vec!["-seed=1;echo"],
+            vec!["-max_total_time=1 -help=1"],
+            vec!["-unknown=1"],
+            vec!["-dict=other.dict"],
             vec!["--", "-artifact_prefix=/tmp/"],
             vec!["other-corpus"],
             vec!["--sanitizer", "bogus"],
@@ -302,7 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn preserves_non_operational_fuzzer_flags() {
+    fn passes_tuning_flags_through() {
         let options = parse(
             [
                 "text_ops",
@@ -312,7 +352,7 @@ mod tests {
                 "none",
                 "--",
                 "-max_total_time=10",
-                "-max_len=512",
+                "-use_value_profile=1",
             ]
             .map(str::to_string)
             .to_vec(),
@@ -320,6 +360,9 @@ mod tests {
         .unwrap();
         assert_eq!(options.fork, 2);
         assert_eq!(options.sanitizer, "none");
-        assert_eq!(options.extra, ["-max_total_time=10", "-max_len=512"]);
+        assert_eq!(
+            options.extra,
+            ["-max_total_time=10", "-use_value_profile=1"]
+        );
     }
 }

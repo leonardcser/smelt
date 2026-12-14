@@ -1,0 +1,72 @@
+{
+  "records": 246,
+  "fixture": 1,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 43385
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Resize": {
+        "width": 121,
+        "height": 143
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 9,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 143,
+        "ticks": 7
+      }
+    },
+    {
+      "Resize": {
+        "width": 143,
+        "height": 143
+      }
+    },
+    {
+      "Resize": {
+        "width": 143,
+        "height": 143
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 0
+      }
+    }
+  ]
+}

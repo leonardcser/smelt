@@ -1,0 +1,6 @@
+{
+  "_about": "The canvas gave the emoji and its skin-tone modifier two cells each, but a terminal draws them as one two-cell cluster, so the box border after the label moved two columns left.",
+  "_fix": "The canvas places text by grapheme cluster, so the emoji and its modifier share one two-cell cluster as in the terminal.",
+  "source": "flowchart LR\n  A[👍🏽 ok] --> B",
+  "width": 80
+}

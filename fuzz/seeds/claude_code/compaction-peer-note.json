@@ -1,0 +1,12 @@
+{
+  "_about": "A peer message arrives during compaction and the process exits with an error before the boundary.",
+  "_fix": "End compaction during process release so queued notes join history.",
+  "setup": { "ephemeral": false, "headless": false, "no_tools": false },
+  "policy": { "native": "Yes", "smelt": "Yes", "permission": "Hold", "dispatch": "No" },
+  "ops": [
+    { "Start": { "kind": 0, "words": 0, "model": 0, "effort": 0, "fast": false } },
+    { "Compact": { "phase": 0, "tokens": 0 } },
+    { "PeerMessage": { "words": 0, "repeat": false } },
+    { "Result": { "kind": 2 } }
+  ]
+}

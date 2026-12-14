@@ -3,8 +3,8 @@ use crate::sse;
 use crate::{
     non_empty, non_empty_blocks,
     tool::{tool_result_media, ToolResultMedia},
-    unix_now, CancellationToken, CompletedReasoningPart, Ending, ModelConfig, ParsedResponse,
-    ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
+    CompletedReasoningPart, Ending, ModelConfig, ParsedResponse, ProviderError,
+    ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
 };
 use protocol::{
     FunctionCall, Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage,
@@ -374,7 +374,7 @@ pub fn parse_response(data: &serde_json::Value) -> Result<ParsedResponse, Provid
 
 /// Accumulator for one streaming response. Mutated by `apply_sse_event`.
 #[derive(Default)]
-struct StreamState {
+pub(crate) struct StreamState {
     content: String,
     reasoning: String,
     /// Verbatim reasoning items captured via `response.output_item.done`.
@@ -397,7 +397,21 @@ struct StreamState {
 }
 
 impl StreamState {
-    fn finalize(self) -> Result<ParsedResponse, ProviderError> {
+    pub(crate) fn apply(
+        &mut self,
+        event: &sse::Event,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+        now_secs: u64,
+    ) -> Result<(), ProviderError> {
+        let ev = crate::error::parse_openai_stream_event(event, now_secs)?;
+        apply_sse_event(self, &ev, on_delta, now_secs);
+        match self.error.take() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<ParsedResponse, ProviderError> {
         if let Some(err) = self.error {
             return Err(err);
         }
@@ -456,23 +470,6 @@ impl StreamState {
     }
 }
 
-#[cfg_attr(not(any(test, feature = "fuzz")), allow(dead_code))]
-pub fn parse_stream_events<'a>(
-    events: impl IntoIterator<Item = &'a serde_json::Value>,
-    on_delta: &mut dyn FnMut(ProviderStreamEvent),
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-    for ev in events {
-        crate::error::check_openai_stream_error(ev)?;
-        apply_sse_event(&mut state, ev, on_delta, unix_now());
-        if let Some(error) = state.error.take() {
-            return Err(error);
-        }
-    }
-    state.finalize()
-}
-
-/// Apply one SSE event to the accumulator. Pure (modulo the on_delta callback).
 fn reasoning_item_id<'a>(state: &'a StreamState, ev: &'a serde_json::Value) -> &'a str {
     ev["item_id"]
         .as_str()
@@ -480,6 +477,7 @@ fn reasoning_item_id<'a>(state: &'a StreamState, ev: &'a serde_json::Value) -> &
         .unwrap_or("reasoning")
 }
 
+/// Apply one SSE event to the accumulator. Pure (modulo the on_delta callback).
 fn apply_sse_event(
     state: &mut StreamState,
     ev: &serde_json::Value,
@@ -720,27 +718,6 @@ fn incomplete_ending(reason: &str) -> Result<Ending, ProviderError> {
     } else {
         ProviderError::Stream(message)
     })
-}
-
-pub async fn read_stream(
-    resp: reqwest::Response,
-    cancel: &CancellationToken,
-    on_delta: &(dyn Fn(ProviderStreamEvent) + Send + Sync),
-    now_secs: u64,
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-
-    sse::read_events(resp, cancel, |event| {
-        let ev = crate::error::parse_openai_stream_event(event)?;
-        apply_sse_event(&mut state, &ev, &mut |d| on_delta(d), now_secs);
-        if let Some(error) = state.error.take() {
-            return Err(error);
-        }
-        Ok(())
-    })
-    .await?;
-
-    state.finalize()
 }
 
 #[cfg(test)]
@@ -1480,7 +1457,7 @@ mod tests {
                 "finish:i1:c1:first:{\"n\":1}",
             ]
         );
-        let response = state.finalize().unwrap();
+        let response = state.finish().unwrap();
         assert_eq!(
             response
                 .tool_calls
@@ -1538,7 +1515,7 @@ mod tests {
         );
 
         assert_eq!(got, vec!["start:i1:None:None", "finish:i1:c1:bash:{}",]);
-        let response = state.finalize().unwrap();
+        let response = state.finish().unwrap();
         assert_eq!(response.tool_calls.len(), 1);
         assert_eq!(response.tool_calls[0].id, "c1");
     }
@@ -1583,7 +1560,7 @@ mod tests {
             },
             1_000,
         );
-        let parsed = state.finalize().unwrap();
+        let parsed = state.finish().unwrap();
         parsed.validate().unwrap();
         let call = &parsed.tool_calls[0];
         assert_eq!(call.id, "final-id");
@@ -1640,7 +1617,7 @@ mod tests {
                     "usage": {"input_tokens": 7, "output_tokens": 4}
                 }}),
             );
-            let parsed = state.finalize().unwrap();
+            let parsed = state.finish().unwrap();
             let error = parsed
                 .validate()
                 .expect_err("invalid terminal field must reject draft");
@@ -1674,7 +1651,7 @@ mod tests {
                 "type": "response.output_item.done", "item": {"type": "function_call", "id": "i1"}
             }),
         );
-        let parsed = state.finalize().unwrap();
+        let parsed = state.finish().unwrap();
         parsed.validate().unwrap();
         assert_eq!(parsed.tool_calls[0].id, "c1");
         assert_eq!(parsed.tool_calls[0].function.name, "test");
@@ -1705,7 +1682,7 @@ mod tests {
                 "item_id": "i1", "delta": "1}"
             }),
         );
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         assert_eq!(r.tool_calls.len(), 1);
         assert_eq!(r.tool_calls[0].id, "c1");
         assert_eq!(r.tool_calls[0].function.name, "f");
@@ -1736,7 +1713,7 @@ mod tests {
                 "item_id": "i1", "arguments": "{\"final\":true}"
             }),
         );
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         assert_eq!(r.tool_calls[0].function.arguments, "{\"final\":true}");
     }
 
@@ -1758,7 +1735,7 @@ mod tests {
             }),
         );
         assert!(matches!(
-            state.finalize(),
+            state.finish(),
             Err(ProviderError::MalformedResponse { .. })
         ));
     }
@@ -1806,7 +1783,7 @@ mod tests {
                 "item_id": "i1"
             }),
         );
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         assert!(r.tool_calls[0].function.arguments.is_empty());
         assert!(matches!(
             r.validate(),
@@ -2059,7 +2036,7 @@ mod tests {
     #[test]
     fn sse_failed_rate_limit_sets_rate_limited_error() {
         let mut state = StreamState::default();
-        let resets_at = unix_now() + 30;
+        let resets_at = crate::unix_now() + 30;
         step(
             &mut state,
             json!({
@@ -2222,7 +2199,7 @@ mod tests {
                 }),
             );
             if reason == "max_output_tokens" {
-                assert_eq!(state.finalize().unwrap().ending, Ending::OutputLimit);
+                assert_eq!(state.finish().unwrap().ending, Ending::OutputLimit);
             } else {
                 let error = state.error.unwrap();
                 assert!(error.to_string().contains(reason));
@@ -2243,16 +2220,16 @@ mod tests {
         assert!(state.error.is_none());
     }
 
-    // ---- finalize ----
+    // ---- finish ----
 
     #[test]
-    fn finalize_returns_stream_error_without_completed() {
+    fn finish_returns_stream_error_without_completed() {
         let state = StreamState::default();
-        assert!(matches!(state.finalize(), Err(ProviderError::Stream(_))));
+        assert!(matches!(state.finish(), Err(ProviderError::Stream(_))));
     }
 
     #[test]
-    fn finalize_returns_error_when_state_error_set() {
+    fn finish_returns_error_when_state_error_set() {
         let state = StreamState {
             error: Some(ProviderError::QuotaExceeded {
                 body: "x".into(),
@@ -2261,13 +2238,13 @@ mod tests {
             ..Default::default()
         };
         assert!(matches!(
-            state.finalize(),
+            state.finish(),
             Err(ProviderError::QuotaExceeded { .. })
         ));
     }
 
     #[test]
-    fn finalize_preserves_entire_tool_batch_for_validation() {
+    fn finish_preserves_entire_tool_batch_for_validation() {
         let mut state = StreamState {
             saw_completed: true,
             ..Default::default()
@@ -2281,7 +2258,7 @@ mod tests {
         state
             .tool_calls
             .insert("i3".into(), ("c3".into(), "n3".into(), "{}".into()));
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         assert_eq!(r.tool_calls.len(), 3);
         assert_eq!(r.tool_calls[2].id, "c3");
         assert!(matches!(
@@ -2305,7 +2282,7 @@ mod tests {
                 &mut state,
                 json!({"type": "response.completed", "response": {"usage": {"input_tokens": 7, "output_tokens": 4}}}),
             );
-            let error = state.finalize().err().expect("missing item id must fail");
+            let error = state.finish().expect_err("missing item id must fail");
             assert!(!format!("{error:?}").contains("private-argument"));
             assert!(
                 matches!(error, ProviderError::MalformedResponse { usage, .. }
@@ -2315,12 +2292,12 @@ mod tests {
     }
 
     #[test]
-    fn finalize_empty_content_and_reasoning_become_none() {
+    fn finish_empty_content_and_reasoning_become_none() {
         let state = StreamState {
             saw_completed: true,
             ..Default::default()
         };
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         assert!(r.content.is_none());
         assert!(r.reasoning.is_none());
         assert!(r.tool_calls.is_empty());
@@ -2368,7 +2345,7 @@ mod tests {
                 "item": {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc", "summary": []}
             }),
         );
-        let r = state.finalize().unwrap();
+        let r = state.finish().unwrap();
         let blocks = r.reasoning_blocks.expect("blocks");
         assert!(blocks[0].data.get("id").is_none());
         assert_eq!(blocks[0].data["encrypted_content"], "enc");

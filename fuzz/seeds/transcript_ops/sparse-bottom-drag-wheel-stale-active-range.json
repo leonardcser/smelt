@@ -1,0 +1,114 @@
+{
+  "records": 230,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 65401
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Search": {
+        "record": 31077
+      }
+    },
+    {
+      "Reveal": {
+        "record": 1
+      }
+    }
+  ]
+}

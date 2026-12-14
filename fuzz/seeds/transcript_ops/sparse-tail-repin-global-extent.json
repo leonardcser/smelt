@@ -1,0 +1,22 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": false,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    }
+  ]
+}

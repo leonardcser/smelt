@@ -1034,11 +1034,6 @@ impl InputDecoder {
     pub fn flush_timeout(&mut self) -> Vec<Event> {
         self.0.flush_escape_timeout()
     }
-
-    /// Bytes held for a sequence that has not completed yet.
-    pub fn pending_len(&self) -> usize {
-        self.0.buf.len()
-    }
 }
 
 /// Append `input` to a bracketed-paste payload. When the end marker completes,

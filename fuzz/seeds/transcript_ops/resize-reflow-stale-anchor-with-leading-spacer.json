@@ -1,0 +1,29 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 1
+      }
+    },
+    {
+      "Resize": {
+        "width": 143,
+        "height": 143
+      }
+    },
+    "UnsettledRender",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

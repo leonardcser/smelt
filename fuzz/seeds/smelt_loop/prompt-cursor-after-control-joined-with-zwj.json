@@ -1,0 +1,52 @@
+{
+  "_about": "A queued control character restored before a ZWJ: the prompt shows the control as U+FFFD, which joins the ZWJ into one display grapheme while the source breaks between them.",
+  "_fix": "Buffer::display_byte_pos rounds a projected source boundary inside a display grapheme up to its end, so the cursor after the control is drawn after its glyph.",
+  "vim": false,
+  "mode": "plan",
+  "ops": [
+    {
+      "kind": "key_unicode",
+      "data": "‍"
+    },
+    {
+      "kind": "key_unicode",
+      "data": "z"
+    },
+    {
+      "kind": "push_queued_message",
+      "data": "\u0016"
+    },
+    {
+      "kind": "push_queued_message",
+      "data": "\\h\u0002"
+    },
+    {
+      "kind": "macro_stream_turn",
+      "data": {
+        "text": "",
+        "thinking": "",
+        "chunks": 0,
+        "error": false
+      }
+    },
+    {
+      "kind": "cancel"
+    },
+    {
+      "kind": "key_unicode",
+      "data": "❤"
+    },
+    {
+      "kind": "key_unicode",
+      "data": "I"
+    },
+    {
+      "kind": "key_special",
+      "data": 63
+    },
+    {
+      "kind": "key_special",
+      "data": 119
+    }
+  ]
+}

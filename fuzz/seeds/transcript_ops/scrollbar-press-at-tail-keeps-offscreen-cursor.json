@@ -1,0 +1,22 @@
+{
+  "_about": "Pressing the scrollbar thumb at the tail with the vim cursor above the viewport scrolled the view up to the cursor, so the next net-zero wheel burst moved content.",
+  "_fix": "Reveal the cursor in a retained tail frame only when the frame resolves the tail; a scrollbar or pointer capture freezes the viewport.",
+  "records": 19353,
+  "fixture": 1,
+  "width": 235,
+  "height": 50,
+  "ops": [
+    {
+      "StartScrollbarDrag": {
+        "row": 46
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

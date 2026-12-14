@@ -360,7 +360,9 @@ pub(crate) fn provider_client(
     client: &reqwest::Client,
     config: &EngineConfig,
 ) -> smelt_llm::ProviderClient {
-    smelt_llm::ProviderClient::new(client.clone()).with_transport(config.transport.clone())
+    smelt_llm::ProviderClient::new(client.clone())
+        .with_transport(config.transport.clone())
+        .with_clock(config.clock.clone())
 }
 
 #[cfg(test)]

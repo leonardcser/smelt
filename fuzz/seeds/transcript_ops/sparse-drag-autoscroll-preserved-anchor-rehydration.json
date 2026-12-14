@@ -1,0 +1,47 @@
+{
+  "records": 60909,
+  "fixture": 237,
+  "width": 237,
+  "height": 237,
+  "ops": [
+    {
+      "FinishScrollbarDrag": {
+        "row": 237
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 63
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "Command": {
+        "kind": 93,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 93,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 93,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 128,
+        "repeat": 11
+      }
+    }
+  ]
+}

@@ -1,9 +1,10 @@
 //! `cargo xtask fuzz status` - compact status for local fuzzing state.
 
 use super::build::Project;
-use super::replay_regression::regression_files;
-use super::{input_files, input_files_filtered, FuzzData, TARGETS};
+use super::{input_files, FuzzData};
 use anyhow::Result;
+use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub fn run(project: &Project) -> Result<()> {
@@ -14,79 +15,198 @@ pub fn run(project: &Project) -> Result<()> {
     println!("data: {}", data.root.display());
     println!();
 
-    print_processes(&project.runner)?;
+    print_processes(project)?;
     println!();
 
+    let coverage = Coverage::load(&data.coverage_history())?;
     println!(
-        "{:<28} {:>8} {:>8} {:>12} {:>10}",
-        "target", "corpus", "size", "regressions", "artifacts"
+        "{:<24} {:>7} {:>8} {:>6} {:>10} {:>16}",
+        "target", "corpus", "size", "seeds", "artifacts", "covered lines"
     );
-    for target in TARGETS {
-        let corpus = input_files(&data.corpus(target.name))?;
-        let seeds = root.join("fuzz/seeds").join(target.name).join("regression");
-        let seed_files = regression_files(&seeds, target.kind)?.len();
-        let artifact_files = input_files(&data.artifacts(target.name))?.len();
+    for target in &project.targets {
+        let corpus = input_files(&data.corpus(target))?;
+        let seeds = input_files(&root.join("fuzz/seeds").join(target))?.len();
+        let artifacts = Artifacts::scan(&data.artifacts(target))?;
         println!(
-            "{:<28} {:>8} {:>8} {:>12} {:>10}",
-            target.name,
+            "{:<24} {:>7} {:>8} {:>6} {:>10} {:>16}",
+            target,
             corpus.len(),
-            corpus_size(&corpus)?,
-            seed_files,
-            artifact_files
+            human_size(&corpus)?,
+            seeds,
+            artifacts.summary(),
+            coverage.cell(target),
         );
     }
     println!();
-    print_latest_coverage(&data)
-}
-
-fn print_processes(_runner: &super::process::Runner) -> Result<()> {
-    #[cfg(unix)]
-    {
-        use super::process::{OutputMode, QUERY_TIMEOUT};
-        let mut command = std::process::Command::new("ps");
-        command.args(["-eo", "pid=,comm=,args="]);
-        let output = _runner
-            .run(command, Some(QUERY_TIMEOUT), OutputMode::Capture)?
-            .success("list fuzz processes")?;
-        let bytes = output.stdout.complete()?;
-        let text = String::from_utf8_lossy(&bytes);
-        let mut rows = Vec::new();
-        for line in text
-            .lines()
-            .filter(|line| !line.contains("xtask fuzz status"))
-        {
-            let mut words = line.split_whitespace();
-            let (Some(pid), Some(name)) = (words.next(), words.next()) else {
-                continue;
-            };
-            if line.contains("xtask fuzz")
-                || name == "cargo-fuzz"
-                || line.contains("/smelt-fuzz/")
-                || TARGETS.iter().any(|target| target.name == name)
-            {
-                // Arguments can contain unrelated sensitive data. Display identity only.
-                rows.push(format!("  {pid} {name}"));
-            }
-        }
-        if rows.is_empty() {
-            println!("processes: none");
-        } else {
-            println!("processes (PID, executable):\n{}", rows.join("\n"));
-        }
+    match &coverage.latest {
+        Some(path) => println!(
+            "coverage: {} (change since the previous snapshot in parentheses)",
+            path.display()
+        ),
+        None => println!("coverage: no snapshots"),
     }
-    #[cfg(not(unix))]
-    println!("processes: unavailable on this platform");
     Ok(())
 }
 
-fn corpus_size(files: &[PathBuf]) -> Result<String> {
+/// Failure artifacts and their triage outputs (`<artifact>.json`,
+/// `<artifact>.min.json`). An artifact is triaged once it has a minimized seed.
+struct Artifacts {
+    total: usize,
+    untriaged: usize,
+}
+
+impl Artifacts {
+    fn scan(dir: &Path) -> Result<Self> {
+        let files = input_files(dir)?;
+        let artifacts: Vec<_> = files
+            .iter()
+            .filter(|path| path.extension().is_none_or(|ext| ext != "json"))
+            .collect();
+        let untriaged = artifacts
+            .iter()
+            .filter(|path| {
+                let mut minimized = path.as_os_str().to_owned();
+                minimized.push(".min.json");
+                !files.contains(&PathBuf::from(minimized))
+            })
+            .count();
+        Ok(Self {
+            total: artifacts.len(),
+            untriaged,
+        })
+    }
+
+    fn summary(&self) -> String {
+        match (self.total, self.untriaged) {
+            (0, _) => "0".into(),
+            (total, 0) => format!("{total}"),
+            (total, untriaged) => format!("{total} ({untriaged} new)"),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Snapshot {
+    targets: Vec<TargetCoverage>,
+}
+
+#[derive(Deserialize)]
+struct TargetCoverage {
+    target: String,
+    totals: Option<Totals>,
+}
+
+#[derive(Deserialize)]
+struct Totals {
+    lines: Metric,
+}
+
+#[derive(Deserialize)]
+struct Metric {
+    covered: u64,
+}
+
+/// Covered lines per target in the latest snapshot that measured it, and in the
+/// snapshot before that. Growth marks targets still finding new behavior.
+#[derive(Default)]
+struct Coverage {
+    latest: Option<PathBuf>,
+    /// Covered lines per target, oldest snapshot first.
+    lines: BTreeMap<String, Vec<u64>>,
+}
+
+impl Coverage {
+    fn load(history: &Path) -> Result<Self> {
+        let mut snapshots = Vec::new();
+        for path in input_files(history)? {
+            // Staging directories start with a dot until they are published.
+            let staged = path
+                .strip_prefix(history)?
+                .components()
+                .any(|part| part.as_os_str().as_encoded_bytes().starts_with(b"."));
+            if path.file_name().is_some_and(|name| name == "metadata.json") && !staged {
+                snapshots.push(path);
+            }
+        }
+        // Snapshot directories start with a sortable UTC stamp.
+        snapshots.sort();
+        let mut coverage = Self {
+            latest: snapshots.last().cloned(),
+            ..Self::default()
+        };
+        for path in snapshots {
+            let Ok(snapshot) = serde_json::from_slice::<Snapshot>(&std::fs::read(&path)?) else {
+                continue;
+            };
+            for target in snapshot.targets {
+                if let Some(totals) = target.totals {
+                    coverage
+                        .lines
+                        .entry(target.target)
+                        .or_default()
+                        .push(totals.lines.covered);
+                }
+            }
+        }
+        Ok(coverage)
+    }
+
+    fn cell(&self, target: &str) -> String {
+        match self.lines.get(target).map(Vec::as_slice) {
+            None | Some([]) => "-".into(),
+            Some([covered]) => covered.to_string(),
+            Some([.., previous, covered]) => {
+                format!("{covered} ({:+})", *covered as i64 - *previous as i64)
+            }
+        }
+    }
+}
+
+fn print_processes(project: &Project) -> Result<()> {
+    use super::process::{OutputMode, QUERY_TIMEOUT};
+    let mut command = std::process::Command::new("ps");
+    // Linux truncates `comm` at 15 bytes. Use the full executable name in argv.
+    command.args(["-eo", "pid=,etime=,args="]);
+    let output = project
+        .runner
+        .run(command, Some(QUERY_TIMEOUT), OutputMode::Capture)?
+        .success("list fuzz processes")?;
+    let bytes = output.stdout.complete()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let mut rows = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let (Some(pid), Some(elapsed), Some(name)) = (words.next(), words.next(), words.next())
+        else {
+            continue;
+        };
+        // A campaign is one fuzz binary running the shared corpus in fork mode.
+        let name = name.rsplit('/').next().unwrap_or(name);
+        let Some(workers) = words.find_map(|word| word.strip_prefix("-fork=")) else {
+            continue;
+        };
+        if project.targets.iter().any(|target| target == name) {
+            rows.push(format!(
+                "  {name} (pid {pid}, {workers} workers, up {elapsed})"
+            ));
+        }
+    }
+    if rows.is_empty() {
+        println!("campaigns: none");
+    } else {
+        println!("campaigns:\n{}", rows.join("\n"));
+    }
+    Ok(())
+}
+
+fn human_size(files: &[PathBuf]) -> Result<String> {
     let mut bytes = 0u64;
     for path in files {
         bytes = bytes.saturating_add(std::fs::metadata(path)?.len());
     }
     let mut size = bytes as f64;
-    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
-        if size < 1024.0 || unit == "TiB" {
+    for unit in ["B", "KiB", "MiB", "GiB"] {
+        if size < 1024.0 || unit == "GiB" {
             return Ok(format!("{size:.0}{unit}"));
         }
         size /= 1024.0;
@@ -94,61 +214,52 @@ fn corpus_size(files: &[PathBuf]) -> Result<String> {
     unreachable!()
 }
 
-fn latest_coverage(history: &Path) -> Result<Option<PathBuf>> {
-    // Staging directories are private until the complete report is renamed.
-    let files = input_files_filtered(history, |entry| {
-        !entry.file_name().as_encoded_bytes().starts_with(b".")
-    })?;
-    let mut reports = Vec::new();
-    for path in files {
-        if path.extension().is_some_and(|extension| extension == "txt") {
-            reports.push((std::fs::metadata(&path)?.modified()?, path));
-        }
-    }
-    Ok(reports.into_iter().max().map(|(_, path)| path))
-}
-
-fn print_latest_coverage(data: &FuzzData) -> Result<()> {
-    let Some(path) = latest_coverage(&data.coverage_history())? else {
-        println!("coverage: no snapshots");
-        return Ok(());
-    };
-    println!("coverage: {}", path.display());
-    for line in std::fs::read_to_string(&path)?
-        .lines()
-        .skip(5)
-        .filter(|line| !line.trim().is_empty())
-    {
-        println!("  {line}");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn coverage_status_only_discovers_published_reports() {
-        let history = tempfile::tempdir().unwrap();
-        let staging = history.path().join(".pending/result");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("summary.txt"), "incomplete").unwrap();
-        assert!(latest_coverage(history.path()).unwrap().is_none());
-        let published = history.path().join("completed");
-        std::fs::rename(&staging, &published).unwrap();
-        assert_eq!(
-            latest_coverage(history.path()).unwrap(),
-            Some(published.join("summary.txt"))
-        );
+    fn artifacts_count_triage_outputs_once() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "crash-a",
+            "crash-a.json",
+            "crash-a.min.json",
+            "crash-b",
+            "crash-b.json",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        let artifacts = Artifacts::scan(dir.path()).unwrap();
+        assert_eq!((artifacts.total, artifacts.untriaged), (2, 1));
+        assert_eq!(artifacts.summary(), "2 (1 new)");
     }
 
     #[test]
-    fn coverage_status_reads_standalone_text_reports() {
+    fn coverage_reports_growth_since_the_previous_snapshot() {
         let history = tempfile::tempdir().unwrap();
-        let summary = history.path().join("snapshot.txt");
-        std::fs::write(&summary, "report").unwrap();
-        std::fs::write(history.path().join("snapshot.json"), "{}").unwrap();
-        assert_eq!(latest_coverage(history.path()).unwrap(), Some(summary));
+        let write = |stamp: &str, covered: &[(&str, u64)]| {
+            let dir = history.path().join(stamp);
+            std::fs::create_dir_all(&dir).unwrap();
+            let targets: Vec<_> = covered
+                .iter()
+                .map(|(name, lines)| {
+                    serde_json::json!({"target": name, "totals": {"lines": {"covered": lines}}})
+                })
+                .collect();
+            std::fs::write(
+                dir.join("metadata.json"),
+                serde_json::json!({ "targets": targets }).to_string(),
+            )
+            .unwrap();
+        };
+        write("20260101-000000-a", &[("one", 100), ("two", 50)]);
+        write("20260102-000000-b", &[("one", 130)]);
+        std::fs::create_dir_all(history.path().join(".staging")).unwrap();
+        std::fs::write(history.path().join(".staging/metadata.json"), "{}").unwrap();
+        let coverage = Coverage::load(history.path()).unwrap();
+        assert_eq!(coverage.cell("one"), "130 (+30)");
+        assert_eq!(coverage.cell("two"), "50");
+        assert_eq!(coverage.cell("three"), "-");
     }
 }

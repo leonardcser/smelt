@@ -70,7 +70,7 @@ jobs:
         run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
       - name: Lint fuzz crate
-        run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets -- -D warnings
+        run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
 
       - name: Check transcript benchmark target
         run: cargo clippy -p smelt-tui --tests --features "harness transcript-bench" -- -D warnings
@@ -357,15 +357,11 @@ jobs:
           cargo install --path . --locked --debug --root $installRoot
           & (Join-Path $binDir "smelt.exe") --version
 
-  fuzz-tooling-integration:
-    name: Fuzz tooling integration
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+  fuzz-seeds:
+    name: Fuzz regression seeds
+    if: github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    env:
-      CARGO_BUILD_JOBS: 2
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -373,31 +369,19 @@ jobs:
       - name: Install pinned Rust
         run: rustup toolchain install
 
-      - name: Set up Rust (nightly for cargo-fuzz)
-        uses: dtolnay/rust-toolchain@nightly
-
       - name: Cache dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          key: fuzz-tooling-integration
+          workspaces: fuzz
 
-      - name: Install fuzz tooling
-        run: |
-          cargo install cargo-fuzz --version 0.13.2 --locked
-          rustup component add llvm-tools-preview --toolchain nightly
+      - name: Replay every regression seed in-process
+        run: cargo test --locked --release --manifest-path fuzz/Cargo.toml --lib
 
-      - name: Check isolated fixture formatting
-        run: cargo fmt --manifest-path crates/xtask/tests/fixtures/fuzz-triage/Cargo.toml -- --check
-
-      - name: Exercise real libFuzzer subprocesses
-        run: |
-          cargo test --locked -p xtask fuzz::real_cli_tests:: -- \
-            --ignored --nocapture --test-threads=1
-
-  fuzz-regression:
-    name: Fuzz regression replay
+  fuzz-smoke:
+    name: Fuzz smoke
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -416,7 +400,29 @@ jobs:
             fuzz
 
       - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
 
-      - name: Build fuzz targets and replay regressions
-        run: cargo xtask fuzz verify
+      - name: Build every target under AddressSanitizer
+        run: cargo xtask fuzz build
+
+      - name: Fuzz each target briefly
+        env:
+          SMELT_FUZZ_HOME: ${{ runner.temp }}/smelt-fuzz
+        run: |
+          targets=$(cargo xtask fuzz list)
+          test -n "$targets"
+          failed=()
+          for target in $targets; do
+            cargo xtask fuzz run "$target" --fork 2 -max_total_time=60 || failed+=("$target")
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed fuzz targets: ${failed[*]}"
+            exit 1
+          fi
+
+      - name: Preserve failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: ${{ runner.temp }}/smelt-fuzz/artifacts

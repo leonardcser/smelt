@@ -1,0 +1,20 @@
+{
+  "records": 246,
+  "fixture": 11,
+  "width": 45,
+  "height": 213,
+  "ops": [
+    {
+      "StartScrollbarDrag": {
+        "row": 0
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

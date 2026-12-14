@@ -1,0 +1,60 @@
+{
+  "policy": {
+    "evaluation": "Ask",
+    "permission": "Approve",
+    "dispatch": "Succeed"
+  },
+  "replies": [
+    {
+      "body": {
+        "Tools": {
+          "words": null,
+          "calls": []
+        }
+      },
+      "gated": false,
+      "thinking": null
+    },
+    {
+      "body": {
+        "Text": {
+          "words": 72
+        }
+      },
+      "gated": false,
+      "thinking": null
+    },
+    {
+      "body": {
+        "Text": {
+          "words": 6
+        }
+      },
+      "gated": true,
+      "thinking": null
+    }
+  ],
+  "ops": [
+    {
+      "Start": {
+        "words": 255
+      }
+    },
+    {
+      "Steer": {
+        "words": 245
+      }
+    },
+    {
+      "Advance": {
+        "millis": 17850
+      }
+    },
+    {
+      "Steer": {
+        "words": 69
+      }
+    },
+    "Unsteer"
+  ]
+}

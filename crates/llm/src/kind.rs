@@ -1,7 +1,4 @@
-use crate::{
-    anthropic, chat_completions, openai, CancellationToken, ParsedResponse, ProviderError,
-    ProviderStreamEvent,
-};
+use crate::{anthropic, chat_completions, openai, ParsedResponse, ProviderError};
 
 /// Execution owner. Only HTTP backends have a wire protocol and host
 /// authentication; an agent backend runs its own loop, tools and login.
@@ -321,20 +318,6 @@ impl WireApi {
             Self::ChatCompletions => chat_completions::parse_response(data),
             Self::OpenAiResponses => openai::parse_response(data),
             Self::AnthropicMessages => anthropic::parse_response(data),
-        }
-    }
-
-    pub async fn read_stream(
-        self,
-        resp: reqwest::Response,
-        cancel: &CancellationToken,
-        on_event: &(dyn Fn(ProviderStreamEvent<'_>) + Send + Sync),
-        now_secs: u64,
-    ) -> Result<ParsedResponse, ProviderError> {
-        match self {
-            Self::ChatCompletions => chat_completions::read_stream(resp, cancel, on_event).await,
-            Self::OpenAiResponses => openai::read_stream(resp, cancel, on_event, now_secs).await,
-            Self::AnthropicMessages => anthropic::read_stream(resp, cancel, on_event).await,
         }
     }
 }

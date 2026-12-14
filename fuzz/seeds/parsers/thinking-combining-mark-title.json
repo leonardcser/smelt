@@ -1,0 +1,10 @@
+{
+  "_about": "`**` around a lone combining mark is no title to the stream, but block creation dropped the blank line after it, so streaming whole and in pieces differed.",
+  "_fix": "Thinking title spacing confirms titles with thinking_title.",
+  "parser": "MarkdownStream",
+  "text": "b\n**́**\n\nafter",
+  "cuts": [
+    1
+  ],
+  "thinking": true
+}

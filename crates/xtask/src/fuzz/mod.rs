@@ -1,17 +1,20 @@
 //! `cargo xtask fuzz <subcommand>` - fuzz tooling.
+//!
+//! Targets are the `fuzz/fuzz_targets/*.rs` binaries. Every target decodes
+//! libFuzzer bytes into a serde-serializable input, so one helper binary,
+//! `fuzz_tool`, decodes artifacts to JSON, replays and shrinks them for all of
+//! them, and every regression seed is JSON replayed in-process by the fuzz
+//! crate's `regression` test.
 
 mod build;
 mod coverage;
 mod process;
-mod replay_regression;
 mod run;
 mod status;
 mod triage;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod cli_tests;
-#[cfg(all(test, unix))]
-mod real_cli_tests;
 
 use anyhow::{bail, Context, Result};
 use smelt_cli::{Flag, Matches, Operand};
@@ -32,15 +35,16 @@ struct Cli {
 enum FuzzCommand {
     Run(run::Options),
     Status,
+    List,
     Build {
         targets: Vec<String>,
         sanitizer: String,
     },
-    Prepare,
-    Verify(replay_regression::Options),
+    Verify {
+        targets: Vec<String>,
+    },
     Triage(triage::Options),
-    ReplayRegression(replay_regression::Options),
-    CoverageSnapshot(coverage::Options),
+    Coverage(coverage::Options),
 }
 
 impl Cli {
@@ -51,17 +55,16 @@ impl Cli {
         let command = match name {
             "run" => FuzzCommand::Run(run::Options::read(options)),
             "status" => FuzzCommand::Status,
+            "list" => FuzzCommand::List,
             "build" => FuzzCommand::Build {
                 targets: options.values("targets"),
-                sanitizer: sanitizer_of(options),
+                sanitizer: required(options, "sanitizer"),
             },
-            "prepare" => FuzzCommand::Prepare,
-            "verify" => FuzzCommand::Verify(replay_regression::Options::read(options)),
+            "verify" => FuzzCommand::Verify {
+                targets: options.values("targets"),
+            },
             "triage" => FuzzCommand::Triage(triage::Options::read(options)),
-            "replay-regression" => {
-                FuzzCommand::ReplayRegression(replay_regression::Options::read(options))
-            }
-            _ => FuzzCommand::CoverageSnapshot(coverage::Options::read(options)),
+            _ => FuzzCommand::Coverage(coverage::Options::read(options)),
         };
         Ok(Self {
             build_timeout: seconds(&matches, "build-timeout"),
@@ -77,13 +80,14 @@ fn command() -> smelt_cli::Command {
         .flag(
             seconds_flag("build-timeout", "1800")
                 .global()
-                .help("Watchdog for each target or scenario-helper build"),
+                .help("Watchdog for each target or helper build"),
         )
         .command(run::command())
         .command(
             smelt_cli::Command::new("status")
-                .about("Summarize corpora, seeds, artifacts, and coverage"),
+                .about("Summarize campaigns, corpora, seeds, artifacts, and coverage"),
         )
+        .command(smelt_cli::Command::new("list").about("Print every fuzz target name"))
         .command(
             smelt_cli::Command::new("build")
                 .about("Build all targets or the selected targets")
@@ -91,17 +95,11 @@ fn command() -> smelt_cli::Command {
                 .flag(sanitizer().help("Sanitizer to build for; matches the `run` default")),
         )
         .command(
-            smelt_cli::Command::new("prepare").about("Initialize shared data for every target"),
+            smelt_cli::Command::new("verify")
+                .about("Build targets, then replay their regression seeds")
+                .operand(targets()),
         )
-        .command(replay_regression::command(
-            "verify",
-            "Prepare, build, and replay regressions",
-        ))
         .command(triage::command())
-        .command(replay_regression::command(
-            "replay-regression",
-            "Replay tracked seeds with an independent watchdog per input",
-        ))
         .command(coverage::command())
 }
 
@@ -121,9 +119,7 @@ fn seconds(matches: &Matches, id: &str) -> Duration {
 
 /// The fuzz targets to act on, every one when none is named.
 fn targets() -> Operand {
-    Operand::new("targets", "TARGETS")
-        .multiple()
-        .check(|name| parse_target(name).map(drop))
+    Operand::new("targets", "TARGETS").multiple()
 }
 
 fn sanitizer() -> Flag {
@@ -131,10 +127,6 @@ fn sanitizer() -> Flag {
         .value("SANITIZER")
         .choices(&SANITIZERS)
         .default_value("address")
-}
-
-fn sanitizer_of(matches: &Matches) -> String {
-    required(matches, "sanitizer")
 }
 
 /// The value of `id`, which is required or has a default.
@@ -164,20 +156,39 @@ fn dispatch(root: PathBuf, cli: Cli) -> Result<()> {
     let project = build::Project::load(root, cli.build_timeout)?;
     let result = (|| match cli.command {
         FuzzCommand::Run(options) => run::run(&project, options),
-        FuzzCommand::Build { targets, sanitizer } => project.build_targets(&targets, &sanitizer),
-        FuzzCommand::Verify(options) => {
-            prepare(&project)?;
-            project.build_targets(&options.targets, "none")?;
-            replay_regression::run_prebuilt(&project, options)
+        FuzzCommand::Build { targets, sanitizer } => {
+            project.build_targets(&project.select(targets)?, &sanitizer)
         }
+        FuzzCommand::Verify { targets } => verify(&project, targets),
         FuzzCommand::Triage(options) => triage::run(&project, options),
-        FuzzCommand::ReplayRegression(options) => replay_regression::run(&project, options),
-        FuzzCommand::CoverageSnapshot(options) => coverage::run(&project, options),
+        FuzzCommand::Coverage(options) => coverage::run(&project, options),
         FuzzCommand::Status => status::run(&project),
-        FuzzCommand::Prepare => prepare(&project),
+        FuzzCommand::List => {
+            project.targets.iter().for_each(|name| println!("{name}"));
+            Ok(())
+        }
     })();
     project.runner.check_cancelled()?;
     result
+}
+
+/// Prove the selected targets build under cargo-fuzz, then replay their
+/// regression seeds in-process. The seed replay needs no nightly toolchain; CI
+/// runs it on its own for every change.
+fn verify(project: &build::Project, targets: Vec<String>) -> Result<()> {
+    let targets = project.select(targets)?;
+    project.build_targets(&targets, "none")?;
+    let mut command = Command::new("cargo");
+    command
+        .args(["test", "--release", "--lib", "--manifest-path"])
+        .arg(project.root.join("fuzz/Cargo.toml"))
+        .arg("regression")
+        .current_dir(&project.root);
+    command.env_remove("SMELT_FUZZ_TARGETS");
+    if targets.len() != project.targets.len() {
+        command.env("SMELT_FUZZ_TARGETS", targets.join(","));
+    }
+    project.run_build(command, "build and replay regression seeds")
 }
 
 fn parse_seconds(value: &str) -> Result<Duration, String> {
@@ -187,27 +198,18 @@ fn parse_seconds(value: &str) -> Result<Duration, String> {
         .map_err(|_| "expected a positive 32-bit integer in seconds".to_string())
 }
 
-fn parse_target(name: &str) -> Result<String, String> {
-    if target_named(name).is_none() {
-        return Err(format!(
-            "unknown target `{name}`. Known: {}",
-            all_target_names().join(", ")
-        ));
+/// libFuzzer's fork and merge modes run workers through a shell command line
+/// without quoting, so every path they receive must survive word splitting.
+pub(super) fn ensure_shell_safe(path: &Path) -> Result<()> {
+    let text = path.to_string_lossy();
+    if let Some(bad) = text
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || "/._-+@:,=%~".contains(*c)))
+    {
+        bail!(
+            "fuzzing paths must not contain {bad:?}, which libFuzzer passes to a shell unquoted: {text}"
+        );
     }
-    Ok(name.to_string())
-}
-
-fn prepare(project: &build::Project) -> Result<()> {
-    let data = FuzzData::for_repo(project)?;
-    for target in TARGETS {
-        project.runner.check_cancelled()?;
-        data.prepare_target(target.name)?;
-    }
-    println!(
-        "prepared {} target corpora at {}",
-        TARGETS.len(),
-        data.root.display()
-    );
     Ok(())
 }
 
@@ -333,137 +335,9 @@ fn git_text(project: &build::Project, args: &[&str]) -> Result<String> {
         .to_string())
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum TargetKind {
-    Json,
-    Bytes,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) struct FuzzTarget {
-    pub name: &'static str,
-    pub kind: TargetKind,
-    /// Whether each input drives a whole app, which makes replays slow.
-    pub builds_app: bool,
-}
-
-impl FuzzTarget {
-    /// Average time one input may take when a corpus replays.
-    pub(super) fn replay_per_input(&self) -> Duration {
-        Duration::from_secs(if self.builds_app { 6 } else { 2 })
-    }
-}
-
-/// Operational source of truth for fuzz targets. Cargo still needs matching
-/// `[[bin]]` declarations; `Project::load` verifies the two sets before any fuzz
-/// command runs so target-local build, replay, status, and coverage cannot drift.
-pub(super) const TARGETS: &[FuzzTarget] = &[
-    FuzzTarget {
-        name: "smelt_loop",
-        kind: TargetKind::Json,
-        builds_app: true,
-    },
-    FuzzTarget {
-        name: "lua_loop",
-        kind: TargetKind::Json,
-        builds_app: true,
-    },
-    FuzzTarget {
-        name: "text_ops",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "attached_ops",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "cache_invariance",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "openai_cache_invariance",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "snapshot_roundtrip",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "grid_invariants",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "ansi_parser",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "term_input",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "edit_ops",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "provider_body",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "transcript_render",
-        kind: TargetKind::Bytes,
-        builds_app: true,
-    },
-    FuzzTarget {
-        name: "transcript_scroll_ops",
-        kind: TargetKind::Bytes,
-        builds_app: true,
-    },
-    FuzzTarget {
-        name: "provider_stream",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "store_state",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-    FuzzTarget {
-        name: "engine_events",
-        kind: TargetKind::Bytes,
-        builds_app: true,
-    },
-    FuzzTarget {
-        name: "engine_turns",
-        kind: TargetKind::Bytes,
-        builds_app: false,
-    },
-];
-
-pub(super) fn all_targets() -> &'static [FuzzTarget] {
-    TARGETS
-}
-
-pub(super) fn all_target_names() -> Vec<String> {
-    all_targets()
-        .iter()
-        .map(|target| target.name.to_string())
-        .collect()
-}
-
-pub(super) fn target_named(name: &str) -> Option<&'static FuzzTarget> {
-    all_targets().iter().find(|target| target.name == name)
-}
+/// Average time one input may take when a corpus replays. App-driving targets
+/// build a whole app per input, so the allowance covers the slowest target.
+pub(super) const REPLAY_PER_INPUT: Duration = Duration::from_secs(6);
 
 fn metadata_target_is_fuzz_bin(target: &serde_json::Value) -> bool {
     let is_bin = target
@@ -531,6 +405,30 @@ impl FuzzData {
 
     pub fn coverage_history(&self) -> PathBuf {
         self.root.join("coverage-history")
+    }
+
+    /// A private `TMPDIR` for one invocation's fuzz processes. Targets create
+    /// scratch directories and SQLite files per input, and libFuzzer keeps its
+    /// fork and merge directories there, leaving them behind when stopped. It
+    /// lives on tmpfs when the host has one, since per-input fsyncs otherwise
+    /// dominate the cost of storage-backed targets. Only remove our own directory.
+    pub fn scratch(&self) -> Result<tempfile::TempDir> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut builder = tempfile::Builder::new();
+        builder
+            .prefix("smelt-fuzz-")
+            .permissions(std::fs::Permissions::from_mode(0o700));
+        if let Ok(dir) = builder.tempdir_in("/dev/shm") {
+            return Ok(dir);
+        }
+        // Worker argv may include TMPDIR, even when the data path needs quoting.
+        let tmp = if ensure_shell_safe(&self.root).is_ok() {
+            self.root.join("tmp")
+        } else {
+            PathBuf::from("/tmp")
+        };
+        std::fs::create_dir_all(&tmp)?;
+        Ok(builder.tempdir_in(tmp)?)
     }
 
     pub fn prepare_target(&self, target: &str) -> Result<()> {
@@ -688,87 +586,29 @@ mod tests {
         );
     }
 
-    fn parse(args: &[&str]) -> Result<Cli, smelt_cli::Error> {
-        Cli::parse(args.iter().map(|arg| arg.to_string()))
+    #[test]
+    fn shell_safe_paths_reject_word_splitting_and_expansion() {
+        ensure_shell_safe(Path::new("/home/dev/.cache/smelt/fuzz/smelt-0a1b/corpus")).unwrap();
+        for bad in ["/a b", "/a;b", "/a$b", "/a'b", "/a\"b", "/a*b"] {
+            assert!(ensure_shell_safe(Path::new(bad)).is_err(), "{bad}");
+        }
     }
 
     #[test]
-    fn build_timeout_defaults_validates_values_and_respects_the_fuzzer_separator() {
+    fn campaigns_have_independent_private_scratch() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let data = FuzzData {
+            root: directory.path().to_owned(),
+        };
+        let first = data.scratch().unwrap();
+        let second = data.scratch().unwrap();
+        assert_ne!(first.path(), second.path());
+        drop(first);
         assert_eq!(
-            parse(&["build", "text_ops"]).unwrap().build_timeout,
-            Duration::from_secs(1800)
+            second.path().metadata().unwrap().permissions().mode() & 0o077,
+            0
         );
-        for value in ["0", "-1", "1.5", "invalid", "4294967296", ""] {
-            assert!(
-                parse(&["build", "--build-timeout", value]).is_err(),
-                "accepted {value}"
-            );
-        }
-        for args in [
-            vec!["build", "--build-timeout"],
-            vec!["build", "--build-timeout", "0", "--build-timeout=20"],
-            vec!["--build-timeout=0", "build", "--build-timeout=20"],
-            vec!["run", "text_ops", "--", "--build-timeout", "10"],
-            vec!["run", "text_ops", "-runs=1", "--build-timeout=3600"],
-        ] {
-            assert!(parse(&args).is_err(), "accepted {args:?}");
-        }
-        for args in [
-            vec!["build", "--build-timeout=3600", "text_ops"],
-            vec!["--build-timeout", "3600", "build", "text_ops"],
-            vec!["run", "text_ops", "--build-timeout=3600", "-runs=1"],
-            vec!["build", "--build-timeout=10", "--build-timeout=3600"],
-            vec!["--build-timeout=10", "build", "--build-timeout=3600"],
-        ] {
-            assert_eq!(
-                parse(&args).unwrap().build_timeout,
-                Duration::from_secs(3600)
-            );
-        }
-    }
-
-    #[test]
-    fn every_timed_command_uses_the_same_validation_and_help() {
-        for (command, default) in [
-            ("triage", 300),
-            ("coverage-snapshot", 300),
-            ("replay-regression", 30),
-            ("verify", 30),
-        ] {
-            let mut args = vec![command, "text_ops"];
-            if command == "triage" {
-                args.push("artifact");
-            }
-            let timeout = |cli: Cli| match cli.command {
-                FuzzCommand::Triage(options) => options.timeout,
-                FuzzCommand::CoverageSnapshot(options) => options.timeout,
-                FuzzCommand::ReplayRegression(options) | FuzzCommand::Verify(options) => {
-                    options.timeout
-                }
-                _ => unreachable!(),
-            };
-            assert_eq!(timeout(parse(&args).unwrap()), Duration::from_secs(default));
-            let mut valid = args.clone();
-            valid.push("--timeout=60");
-            assert_eq!(timeout(parse(&valid).unwrap()), Duration::from_secs(60));
-            valid.push("--timeout=45");
-            assert_eq!(timeout(parse(&valid).unwrap()), Duration::from_secs(45));
-            for values in [
-                vec!["--timeout"],
-                vec!["--timeout=0"],
-                vec!["--timeout=4294967296"],
-                vec!["--timeout=-1"],
-                vec!["--timeout=0", "--timeout=2"],
-            ] {
-                let mut invalid = args.clone();
-                invalid.extend(values);
-                assert!(parse(&invalid).is_err(), "accepted {invalid:?}");
-            }
-            let help = parse(&[command, "--help"]).err().unwrap();
-            assert_eq!(help.kind(), smelt_cli::ErrorKind::Help);
-            assert!(help.to_string().contains("--timeout"));
-            assert!(help.to_string().contains("--build-timeout"));
-        }
     }
 
     #[test]
@@ -782,7 +622,6 @@ mod tests {
         assert!(input_files(&file).is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn inputs_reject_symlinks_and_special_files() {
         let directory = tempfile::tempdir().unwrap();

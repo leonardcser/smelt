@@ -8,6 +8,7 @@ mod bench_session_search;
 mod bench_store;
 mod bench_support;
 mod bench_transcript_layout;
+#[cfg(unix)]
 mod fuzz;
 mod gen_file_icons;
 mod gen_lua_docs;
@@ -131,6 +132,7 @@ fn main() {
         Some("prepare-release") => prepare_release::run(args.collect()),
         Some("synth") => synth::run(),
         Some("update-model-catalog") => update_model_catalog::run(args.collect()),
+        #[cfg(unix)]
         Some("fuzz") => fuzz::run(args.collect()),
         Some(other) => {
             eprintln!("xtask: unknown command `{other}`");
@@ -174,9 +176,7 @@ fn print_usage() {
     );
     eprintln!("  update-model-catalog [API_JSON]       refresh the embedded models.dev snapshot");
     eprintln!("  fuzz run <target> [--fork N] [--cmin] fuzz a target until crash or Ctrl-C");
-    eprintln!(
-        "  fuzz triage <target> <artifact>       shrink a crash and print the minimal scenario"
-    );
-    eprintln!("  fuzz replay-regression                replay every committed regression seed");
-    eprintln!("  fuzz coverage-snapshot [target...]    per-target source coverage snapshot");
+    eprintln!("  fuzz triage <target> <artifact>       shrink a crash into a JSON regression seed");
+    eprintln!("  fuzz verify [target...]               build targets and replay regression seeds");
+    eprintln!("  fuzz status | list | build | coverage see `cargo xtask fuzz --help`");
 }

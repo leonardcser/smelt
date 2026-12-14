@@ -1,0 +1,22 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

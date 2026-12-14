@@ -1,0 +1,18 @@
+{
+  "vim": false,
+  "mode": "read",
+  "ops": [
+    {
+      "kind": "key_unicode",
+      "data": "\u0d00"
+    },
+    {
+      "kind": "key_special",
+      "data": 255
+    },
+    {
+      "kind": "key_unicode",
+      "data": "v"
+    }
+  ]
+}

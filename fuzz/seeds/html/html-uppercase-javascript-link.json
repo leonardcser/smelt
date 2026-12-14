@@ -1,0 +1,6 @@
+{
+  "_about": "Outbound links skipped javascript:, mailto: and tel: targets by a case-sensitive prefix, so JavaScript: links were kept.",
+  "_fix": "Outbound links are filtered by the scheme of the resolved URL, and Markdown link text reads the scheme the same way.",
+  "html": "<a href=\"JavaScript:void(0)\">x</a>",
+  "base": "https://example.com"
+}

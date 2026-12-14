@@ -1,0 +1,6 @@
+{
+  "_about": "A mindmap root wrapped to one column still drew a two-column character, so the diagram came back wider than the width it was asked to fit.",
+  "_fix": "render rejects any drawn diagram wider than max_width with TooWide.",
+  "source": "mindmap\n  中",
+  "width": 1
+}

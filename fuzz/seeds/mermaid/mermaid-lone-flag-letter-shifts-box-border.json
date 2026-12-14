@@ -1,0 +1,6 @@
+{
+  "_about": "A lone regional indicator took one canvas cell but two terminal cells, so the box border after it moved one column right.",
+  "_fix": "The canvas places text by grapheme cluster and measures each with the terminal width model, which gives a lone regional indicator two cells.",
+  "source": "flowchart LR\n  A[🇫x] --> B",
+  "width": 80
+}

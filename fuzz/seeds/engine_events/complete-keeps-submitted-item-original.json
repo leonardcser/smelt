@@ -1,0 +1,62 @@
+{
+  "ops": [
+    {
+      "Steered": {
+        "texts": [
+          "''''''''''''''''''''''''''''''''''''''''\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+          "''''''''''''''''''''''''''''''''''''''''\u0000\u0000\u0000\u0000\u0000\u0000\u0000"
+        ],
+        "commit": 0,
+        "withdraw": false
+      }
+    },
+    {
+      "Steered": {
+        "texts": [
+          "",
+          ""
+        ],
+        "commit": 0,
+        "withdraw": false
+      }
+    },
+    {
+      "Steered": {
+        "texts": [
+          "'''",
+          "'''"
+        ],
+        "commit": 0,
+        "withdraw": false
+      }
+    },
+    {
+      "Steered": {
+        "texts": [
+          "'''''''''''''''''''''''''''''''''"
+        ],
+        "commit": 0,
+        "withdraw": false
+      }
+    },
+    {
+      "CoreToolResult": {
+        "content": "olors+\u000e",
+        "is_error": true
+      }
+    },
+    {
+      "Complete": {
+        "first": 99,
+        "items": [
+          {
+            "User": "\b\u0000\t\u0000\u0000"
+          },
+          {
+            "User": ""
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,75 @@
+{
+  "ops": [
+    {
+      "Complete": {
+        "first": 173,
+        "items": [
+          {
+            "User": "@@@@@@@@@@@@@@@@@"
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "User": "\u0000\u0000\u0005\u0000"
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": "@@@@@@@@@@@@@@@@@@@"
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          },
+          {
+            "Assistant": ""
+          }
+        ]
+      }
+    },
+    {
+      "AskRoundTrip": {
+        "question": "",
+        "delta": "",
+        "response": "",
+        "fail": true
+      }
+    },
+    {
+      "StartTurn": {
+        "text": ""
+      }
+    }
+  ]
+}

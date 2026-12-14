@@ -1,0 +1,42 @@
+{
+  "_about": "Cancel a tool running between turns.",
+  "_fix": "Close outstanding tool events before dropping the cancelled step.",
+  "setup": {
+    "ephemeral": false,
+    "headless": false,
+    "no_tools": false
+  },
+  "policy": {
+    "native": "No",
+    "smelt": "Ask",
+    "permission": "No",
+    "dispatch": "Hold"
+  },
+  "ops": [
+    {
+      "Start": {
+        "kind": 0,
+        "words": 0,
+        "model": 0,
+        "effort": 0,
+        "fast": false
+      }
+    },
+    "Cancel",
+    {
+      "Assistant": {
+        "text": null,
+        "thinking": null,
+        "tools": [
+          {
+            "tool": 0,
+            "arg": 0,
+            "reuse": false
+          }
+        ],
+        "usage": false
+      }
+    },
+    "Cancel"
+  ]
+}

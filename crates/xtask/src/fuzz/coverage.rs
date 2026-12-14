@@ -1,11 +1,11 @@
-//! `cargo xtask fuzz coverage-snapshot [target...]` - per-target source-code
+//! `cargo xtask fuzz coverage [target...]` - per-target source-code
 //! coverage snapshot. Runs each target against its shared corpus and writes a
 //! timestamped result directory under the shared fuzz-data root. With no args it
 //! prepares and snapshots every registered target.
 
 use super::build::{path_arg, Project};
 use super::process::{CommandFailure, Output, OutputMode, Termination, QUERY_TIMEOUT};
-use super::{all_target_names, corpus_digest, git_text, iso_utc, snapshot_corpus, stamp, FuzzData};
+use super::{corpus_digest, git_text, iso_utc, snapshot_corpus, stamp, FuzzData};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,7 +29,7 @@ impl Options {
 }
 
 pub(super) fn command() -> smelt_cli::Command {
-    smelt_cli::Command::new("coverage-snapshot")
+    smelt_cli::Command::new("coverage")
         .about("Snapshot source coverage for each selected target")
         .flag(
             super::seconds_flag("timeout", "300").help(
@@ -128,13 +128,7 @@ impl CoverageReport {
 }
 
 pub fn run(project: &Project, options: Options) -> Result<()> {
-    let mut targets = if options.targets.is_empty() {
-        all_target_names()
-    } else {
-        options.targets
-    };
-    targets.sort();
-    targets.dedup();
+    let targets = project.select(options.targets)?;
     let llvm_cov = project.llvm_cov()?;
     let data = FuzzData::for_repo(project)?;
     let history = data.coverage_history();
@@ -316,7 +310,9 @@ fn snapshot_target(
         .arg("-ignore-filename-regex=/.cargo/|/rustc/|/.rustup/|/fuzz/")
         .current_dir(&project.root);
     let output = logged_command(project, command, QUERY_TIMEOUT, log, "llvm-cov export")?;
-    parse_totals(&output.stdout.complete()?)
+    let totals = parse_totals(&output.stdout.complete()?);
+    std::fs::remove_dir_all(&profiles).context("remove coverage profiles")?;
+    totals
 }
 
 fn parse_totals(bytes: &[u8]) -> Result<CoverageTotals> {

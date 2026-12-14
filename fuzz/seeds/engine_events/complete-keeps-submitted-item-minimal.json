@@ -1,0 +1,23 @@
+{
+  "ops": [
+    {
+      "Steered": {
+        "texts": [
+          ""
+        ],
+        "commit": 0,
+        "withdraw": false
+      }
+    },
+    {
+      "Complete": {
+        "first": 99,
+        "items": [
+          {
+            "User": ""
+          }
+        ]
+      }
+    }
+  ]
+}

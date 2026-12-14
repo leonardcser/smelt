@@ -6,7 +6,6 @@ rust-version = "1.95"
 publish = false
 
 [workspace]
-exclude = ["vendor/libfuzzer-sys"]
 
 [package.metadata]
 cargo-fuzz = true
@@ -18,7 +17,6 @@ path = "src/lib.rs"
 scenario-tools = []
 
 [dependencies]
-libfuzzer-sys = { version = "0.4.13", path = "vendor/libfuzzer-sys" }
 arbitrary = { version = "1", features = ["derive"] }
 smelt-tui = { path = "../crates/tui", features = ["harness"] }
 smelt-edit = { path = "../crates/edit" }
@@ -30,11 +28,11 @@ smelt-style = { path = "../crates/style" }
 smelt-ansi = { path = "../crates/ansi" }
 smelt-term = { path = "../crates/term" }
 smelt-protocol = { path = "../crates/protocol" }
-smelt-engine = { path = "../crates/engine", features = ["fuzz"] }
-smelt-llm = { path = "../crates/llm", features = ["fuzz"] }
+smelt-engine = { path = "../crates/engine" }
+smelt-llm = { path = "../crates/llm" }
 crossterm = { version = "0.29", features = ["event-stream", "bracketed-paste"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1.0.157", features = ["float_roundtrip"] }
 tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread", "sync", "test-util", "time"] }
 smelt-store = { path = "../crates/store" }
 tempfile = "3.27.0"
@@ -43,6 +41,13 @@ bytes = "1.12.1"
 tokio-stream = "0.1.19"
 reqwest = { version = "0.13", default-features = false, features = ["stream"] }
 smelt-kernel = { version = "0.0.0-dev", path = "../crates/kernel" }
+libfuzzer-sys = "0.4.13"
+smelt-mermaid = { version = "0.0.0-dev", path = "../crates/mermaid" }
+smelt-view = { version = "0.0.0-dev", path = "../crates/view" }
+vt100 = "0.18.1"
+smelt-tools = { version = "0.0.0-dev", path = "../crates/tools" }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+smelt-test-support = { version = "0.0.0-dev", path = "../crates/test-support" }
 
 [[bin]]
 name = "smelt_loop"
@@ -68,27 +73,6 @@ bench = false
 [[bin]]
 name = "attached_ops"
 path = "fuzz_targets/attached_ops.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "cache_invariance"
-path = "fuzz_targets/cache_invariance.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "openai_cache_invariance"
-path = "fuzz_targets/openai_cache_invariance.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "snapshot_roundtrip"
-path = "fuzz_targets/snapshot_roundtrip.rs"
 test = false
 doc = false
 bench = false
@@ -136,8 +120,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "transcript_scroll_ops"
-path = "fuzz_targets/transcript_scroll_ops.rs"
+name = "transcript_ops"
+path = "fuzz_targets/transcript_ops.rs"
 test = false
 doc = false
 bench = false
@@ -149,10 +133,16 @@ test = false
 doc = false
 bench = false
 
-
 [[bin]]
 name = "store_state"
 path = "fuzz_targets/store_state.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "claude_code"
+path = "fuzz_targets/claude_code.rs"
 test = false
 doc = false
 bench = false
@@ -172,32 +162,36 @@ doc = false
 bench = false
 
 [[bin]]
-name = "crash_to_scenario"
-path = "src/bin/crash_to_scenario.rs"
-required-features = ["scenario-tools"]
+name = "mermaid"
+path = "fuzz_targets/mermaid.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "replay_scenario"
-path = "src/bin/replay_scenario.rs"
-required-features = ["scenario-tools"]
+name = "html"
+path = "fuzz_targets/html.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "play_scenario"
-path = "src/bin/play_scenario.rs"
-required-features = ["scenario-tools"]
+name = "notebook"
+path = "fuzz_targets/notebook.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "shrink_scenario"
-path = "src/bin/shrink_scenario.rs"
+name = "parsers"
+path = "fuzz_targets/parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_tool"
+path = "src/bin/fuzz_tool.rs"
 required-features = ["scenario-tools"]
 test = false
 doc = false

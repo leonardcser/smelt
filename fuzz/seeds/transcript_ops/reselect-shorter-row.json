@@ -1,0 +1,14 @@
+{
+  "_about": "Restore a visual selection after revealing another transcript record changes the text at the saved anchor row.",
+  "_fix": "Snap the restored anchor to its current row just like the cursor.",
+  "records": 57086,
+  "fixture": 33,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    { "Search": { "record": 43956 } },
+    { "Agreement": { "pair": 0, "count": 0 } },
+    { "Reveal": { "record": 25334 } },
+    "ReselectYank"
+  ]
+}

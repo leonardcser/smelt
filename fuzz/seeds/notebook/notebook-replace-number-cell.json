@@ -1,0 +1,18 @@
+{
+  "_about": "Replacing the source of a cell that is a number indexed it as an object, which panics.",
+  "_fix": "Replace rejects a cell that is not a JSON object.",
+  "cells": [
+    {
+      "Number": 66
+    }
+  ],
+  "edit": {
+    "mode": "replace",
+    "cell_id": null,
+    "cell_number": 0,
+    "cell_type": null,
+    "new_source": "x"
+  },
+  "offset": 1,
+  "limit": null
+}

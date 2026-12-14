@@ -1,0 +1,29 @@
+{
+  "_about": "A submitted prompt starts a real turn, so the next turn's end sends a session title ask beside the prompt prediction ask: the probe must answer the prediction, which then shows as the placeholder.",
+  "_fix": "The prompt cursor probe answers only the prediction ask quoting its own history item, instead of the last ask sent.",
+  "vim": false,
+  "mode": "plan",
+  "ops": [
+    {
+      "kind": "probe_prompt_cursor_after_turn",
+      "data": {
+        "variant": 0
+      }
+    },
+    {
+      "kind": "macro_prompt_edit",
+      "data": {
+        "text": "",
+        "repetitions": 0,
+        "movement": 0,
+        "submit": true
+      }
+    },
+    {
+      "kind": "probe_prompt_cursor_after_turn",
+      "data": {
+        "variant": 160
+      }
+    }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "records": 52992,
+  "fixture": 207,
+  "width": 207,
+  "height": 207,
+  "ops": [
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 7
+      }
+    },
+    {
+      "Click": {
+        "row": 20,
+        "col": 0
+      }
+    }
+  ]
+}

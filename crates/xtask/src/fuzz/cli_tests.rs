@@ -1,12 +1,13 @@
 //! Subprocess tests exercise the CLI dispatcher with real Cargo metadata and
-//! controlled tools. Each test owns a repository, build directory and data root.
+//! scripted tools. Each test owns a repository, build directory and data root.
 
 use super::process::{self, Output, OutputMode};
-use super::TARGETS;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
+
+const TARGETS: [&str; 3] = ["ansi_parser", "smelt_loop", "text_ops"];
 
 #[test]
 fn cli_entry() {
@@ -22,66 +23,6 @@ fn cli_entry() {
     super::run_at(root.into(), args);
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn cli_reexec_survives_replacement_of_the_running_test_executable() {
-    if let Some(root) = std::env::var_os("FUZZ_CLI_REEXEC_ROOT") {
-        let root = PathBuf::from(root);
-        let executable = std::env::current_exe().unwrap();
-        assert_eq!(executable, root.join("test-launcher"));
-        std::fs::remove_file(executable).unwrap();
-        process::Runner::new()
-            .unwrap()
-            .run(
-                cli_command(&root, &["--help"]),
-                Some(Duration::from_secs(20)),
-                OutputMode::Capture,
-            )
-            .unwrap()
-            .success("re-execute the CLI from an unlinked test image")
-            .unwrap();
-        return;
-    }
-    let fixture = Fixture::new();
-    let executable = fixture.root().join("test-launcher");
-    std::fs::copy("/proc/self/exe", &executable).unwrap();
-    let mut command = Command::new(executable);
-    command
-        .args([
-            "--exact",
-            "fuzz::cli_tests::cli_reexec_survives_replacement_of_the_running_test_executable",
-            "--nocapture",
-        ])
-        .env("FUZZ_CLI_REEXEC_ROOT", fixture.root());
-    fixture
-        .runner
-        .run(command, Some(Duration::from_secs(30)), OutputMode::Capture)
-        .unwrap()
-        .success("run the isolated executable-replacement probe")
-        .unwrap();
-}
-
-pub(super) fn cli_command(root: &Path, args: &[&str]) -> Command {
-    // /proc keeps the running image available when Cargo replaces its pathname.
-    #[cfg(target_os = "linux")]
-    let executable = if Path::new("/proc/self/exe").is_file() {
-        PathBuf::from("/proc/self/exe")
-    } else {
-        std::env::current_exe().unwrap()
-    };
-    #[cfg(not(target_os = "linux"))]
-    let executable = std::env::current_exe().unwrap();
-    let mut command = Command::new(executable);
-    command
-        .args(["--exact", "fuzz::cli_tests::cli_entry", "--nocapture"])
-        .current_dir(root.join("invocation"))
-        .env("FUZZ_CLI_TEST_ROOT", root)
-        .env("FUZZ_CLI_TEST_ARGS", serde_json::to_string(args).unwrap())
-        .env("CARGO_TARGET_DIR", "relative build")
-        .env("SMELT_FUZZ_HOME", "relative data");
-    command
-}
-
 struct Fixture {
     directory: tempfile::TempDir,
     runner: process::Runner,
@@ -89,7 +30,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let directory = tempfile::tempdir().unwrap();
+        Self::with_prefix("smelt-fuzz-cli-")
+    }
+
+    fn with_prefix(prefix: &str) -> Self {
+        let directory = tempfile::Builder::new().prefix(prefix).tempdir().unwrap();
         let root = directory.path();
         for name in [
             "fuzz/fuzz_targets",
@@ -104,11 +49,10 @@ impl Fixture {
                 .to_string();
         for target in TARGETS {
             manifest.push_str(&format!(
-                "[[bin]]\nname = '{}'\npath = 'fuzz_targets/{}.rs'\n",
-                target.name, target.name
+                "[[bin]]\nname = '{target}'\npath = 'fuzz_targets/{target}.rs'\n"
             ));
             std::fs::write(
-                root.join(format!("fuzz/fuzz_targets/{}.rs", target.name)),
+                root.join(format!("fuzz/fuzz_targets/{target}.rs")),
                 "fn main() {}\n",
             )
             .unwrap();
@@ -116,8 +60,8 @@ impl Fixture {
         std::fs::write(root.join("fuzz/Cargo.toml"), manifest).unwrap();
         script(&root.join("tools/cargo"), CARGO);
         script(&root.join("tools/rustc"), RUSTC);
-        script(&root.join("tools/git"), "if [ \"$FUZZ_CLI_TEST_MODE\" = metadata-fail ]; then echo fixture-metadata-failed >&2; exit 51; fi\nprintf '0123456789abcdef\\n'\n");
-        script(&root.join("tools/helper"), HELPER);
+        script(&root.join("tools/git"), "printf '0123456789abcdef\\n'\n");
+        script(&root.join("tools/fuzz_tool"), FUZZ_TOOL);
         script(&root.join("tools/target"), TARGET);
         script(
             &root.join("tools/descendants"),
@@ -134,51 +78,47 @@ impl Fixture {
         self.directory.path()
     }
 
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = cli_command(self.root(), args);
+    fn data(&self) -> PathBuf {
+        self.root().join("invocation/relative-data")
+    }
+
+    fn command(&self, args: &[&str], mode: &str) -> Command {
+        let executable = std::env::current_exe().unwrap();
+        let mut command = Command::new(executable);
         let path = std::env::join_paths(
             std::iter::once(self.root().join("tools"))
                 .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
         )
         .unwrap();
         command
+            .args(["--exact", "fuzz::cli_tests::cli_entry", "--nocapture"])
+            .current_dir(self.root().join("invocation"))
+            .env("FUZZ_CLI_TEST_ROOT", self.root())
+            .env("FUZZ_CLI_TEST_ARGS", serde_json::to_string(args).unwrap())
+            .env("FUZZ_CLI_TEST_MODE", mode)
+            .env("CARGO_TARGET_DIR", "relative-build")
+            .env("SMELT_FUZZ_HOME", "relative-data")
             .env("REAL_CARGO", env!("CARGO"))
-            .env("PATH", path)
-            .env("FUZZ_CLI_TEST_MODE", "ok");
+            .env("PATH", path);
         command
     }
 
     fn run(&self, args: &[&str], mode: &str) -> Output {
-        let mut command = self.command(args);
-        command.env("FUZZ_CLI_TEST_MODE", mode);
         self.runner
-            .run(command, Some(Duration::from_secs(20)), OutputMode::Capture)
+            .run(
+                self.command(args, mode),
+                Some(Duration::from_secs(20)),
+                OutputMode::Capture,
+            )
             .unwrap()
     }
 
-    fn seed(&self, target: &str, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = self
-            .root()
-            .join("fuzz/seeds")
-            .join(target)
-            .join("regression")
-            .join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, bytes).unwrap();
-        path
-    }
-
-    fn artifact(&self) -> PathBuf {
-        let path = self.root().join("invocation/crash with spaces");
-        std::fs::write(&path, b"original").unwrap();
-        path
+    fn log(&self) -> String {
+        std::fs::read_to_string(self.root().join("log")).unwrap_or_default()
     }
 
     fn coverage_results(&self) -> Vec<PathBuf> {
-        let history = self
-            .root()
-            .join("invocation/relative data/coverage-history");
-        let mut paths: Vec<_> = std::fs::read_dir(history)
+        let mut paths: Vec<_> = std::fs::read_dir(self.data().join("coverage-history"))
             .unwrap()
             .map(|entry| entry.unwrap().path())
             .filter(|path| {
@@ -202,21 +142,6 @@ impl Fixture {
             .collect()
     }
 
-    fn triage_results(&self) -> Vec<PathBuf> {
-        let mut results: Vec<_> = std::fs::read_dir(self.root().join("invocation"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                path.file_name()
-                    .unwrap()
-                    .to_string_lossy()
-                    .starts_with("crash with spaces.triage-")
-            })
-            .collect();
-        results.sort();
-        results
-    }
-
     fn assert_descendants_stopped(&self) {
         for name in ["child.pid", "grandchild.pid"] {
             let pid: i32 = std::fs::read_to_string(self.root().join(name))
@@ -235,13 +160,14 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         for name in ["child.pid", "grandchild.pid"] {
-            if let Ok(text) = std::fs::read_to_string(self.root().join(name)) {
-                if let Ok(pid) = text.parse::<i32>() {
-                    if live(pid) {
-                        // SAFETY: the fixture records only its own subprocess IDs.
-                        unsafe {
-                            libc::kill(pid, libc::SIGKILL);
-                        }
+            if let Ok(pid) = std::fs::read_to_string(self.root().join(name))
+                .unwrap_or_default()
+                .parse::<i32>()
+            {
+                if live(pid) {
+                    // SAFETY: the fixture records only its own subprocess IDs.
+                    unsafe {
+                        libc::kill(pid, libc::SIGKILL);
                     }
                 }
             }
@@ -250,7 +176,6 @@ impl Drop for Fixture {
 }
 
 fn live(pid: i32) -> bool {
-    #[cfg(target_os = "linux")]
     if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         if stat
             .rsplit_once(')')
@@ -269,234 +194,204 @@ fn script(path: &Path, body: &str) {
 }
 
 #[test]
-fn triage_uses_cargo_paths_and_independently_checks_failure_identity() {
+fn triage_writes_decoded_and_minimized_seeds_with_one_identity() {
     let fixture = Fixture::new();
-    fixture.artifact();
-    let args = ["triage", "smelt_loop", "crash with spaces"];
-    fixture
-        .run(&args, "ok")
-        .success("structured triage")
+    let artifact = fixture.root().join("invocation/crash-1");
+    std::fs::write(&artifact, b"original").unwrap();
+    let output = fixture
+        .run(&["triage", "text_ops", "crash-1"], "ok")
+        .success("triage")
         .unwrap();
-    let results = fixture.triage_results();
-    assert_eq!(results.len(), 1);
-    let minimized = results[0].join("minimized.json");
-    assert_eq!(std::fs::read(&minimized).unwrap(), b"original");
-    let metadata: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(results[0].join("metadata.json")).unwrap()).unwrap();
-    assert_eq!(metadata["minimized"], "minimized.json");
-    assert_eq!(std::fs::read_dir(&results[0]).unwrap().count(), 2);
-    assert!(metadata["failure_fingerprint"]
-        .as_str()
-        .unwrap()
-        .contains("example.rs:42:7"));
-    let output = fixture.run(&args, "changed-identity");
-    assert_eq!(output.termination.code(), 2);
-    assert!(output.stderr.text().contains("changed failure identity"));
-    assert_eq!(std::fs::read(&minimized).unwrap(), b"original");
+    assert!(output
+        .stderr
+        .text()
+        .contains("fingerprint: example.rs:42:7: value # failed"));
+    assert_eq!(
+        std::fs::read_to_string(fixture.root().join("invocation/crash-1.json")).unwrap(),
+        "{\"decoded\":\"original\"}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.root().join("invocation/crash-1.min.json")).unwrap(),
+        "{\"decoded\":\"original\"}"
+    );
     assert!(fixture
         .root()
-        .join("invocation/relative build/smelt-fuzz/tools/test-host/debug/replay_scenario")
+        .join("invocation/relative-build/smelt-fuzz/tools/test-host/release/fuzz_tool")
         .is_file());
-}
 
-#[test]
-fn byte_triage_rejects_build_failures_and_stale_minimized_artifacts() {
-    let fixture = Fixture::new();
-    let artifact = fixture.artifact();
-    let minimized = artifact.with_file_name("crash with spaces.min");
-    std::fs::write(&minimized, b"stale").unwrap();
-    let output = fixture.run(&["triage", "text_ops", "crash with spaces"], "build-fail");
-    assert_eq!(output.termination.code(), 41);
-    assert!(!fixture.root().join("replays").exists());
-    let output = fixture.run(
-        &["triage", "text_ops", "crash with spaces"],
-        "missing-minimized",
-    );
+    let output = fixture.run(&["triage", "text_ops", "crash-1"], "changed-identity");
     assert_eq!(output.termination.code(), 2);
-    assert!(output.stderr.text().contains("minimizer did not write"));
-    assert_eq!(std::fs::read(&minimized).unwrap(), b"stale");
-}
+    assert!(output
+        .stderr
+        .text()
+        .contains("changed the failure identity"));
 
-#[test]
-fn replay_continues_after_failure_and_times_out_each_nested_seed() {
-    let fixture = Fixture::new();
-    fixture.seed("text_ops", "a-fail", b"fail");
-    fixture.seed("text_ops", "nested/b-hang", b"hang");
-    fixture.seed("text_ops", "nested/c-pass", b"pass");
-    let output = fixture.run(&["replay-regression", "--timeout", "1", "text_ops"], "ok");
-    assert_eq!(output.termination.code(), 77);
-    assert!(output.stdout.text().contains("nested/c-pass"));
-    assert!(output.stderr.text().contains("nested/b-hang: timed out"));
-    let replays = std::fs::read_to_string(fixture.root().join("replays")).unwrap();
-    assert!(
-        replays.contains("a-fail")
-            && replays.contains("nested/b-hang")
-            && replays.contains("nested/c-pass")
+    assert_eq!(
+        std::fs::read_to_string(artifact.with_extension("min.json")).unwrap(),
+        "{\"decoded\":\"original\"}"
     );
 }
 
 #[test]
-fn coverage_timeout_kills_descendants_and_publishes_failure_metadata() {
+fn triage_keeps_decoded_input_when_replay_passes() {
     let fixture = Fixture::new();
-    let stale = fixture.root().join("fuzz/coverage/text_ops");
-    std::fs::create_dir_all(&stale).unwrap();
-    std::fs::write(stale.join("coverage.profdata"), b"stale").unwrap();
-    let unrelated = fixture.root().join("crash-unrelated");
-    std::fs::write(&unrelated, b"other target").unwrap();
-    let output = fixture.run(&["coverage-snapshot", "--timeout", "1", "text_ops"], "hang");
-    assert_eq!(output.termination.code(), 124);
-    fixture.assert_descendants_stopped();
-    assert!(!stale.join("coverage.profdata").exists());
-    assert_eq!(std::fs::read(unrelated).unwrap(), b"other target");
-    let metadata = fixture.metadata();
-    assert_eq!(metadata.len(), 1);
-    assert_eq!(metadata[0]["targets"][0]["status"], "timeout");
+    let artifact = fixture.root().join("invocation/crash-1");
+    std::fs::write(&artifact, b"original").unwrap();
+    let output = fixture.run(&["triage", "text_ops", "crash-1"], "passes");
+    assert_eq!(output.termination.code(), 2);
+    assert!(output.stderr.text().contains("does not fail in-process"));
+    assert_eq!(
+        std::fs::read_to_string(artifact.with_extension("json")).unwrap(),
+        r#"{"decoded":"original"}"#
+    );
+    assert!(!artifact.with_extension("min.json").exists());
 }
 
 #[test]
-fn coverage_honors_cargo_config_and_keeps_same_second_reports_distinct() {
+fn run_preflights_then_fuzzes_with_a_private_tmpdir_and_dictionary() {
     let fixture = Fixture::new();
-    std::fs::create_dir(fixture.root().join(".cargo")).unwrap();
-    std::fs::write(
-        fixture.root().join(".cargo/config.toml"),
-        "[build]\ntarget-dir = 'configured build'\ntarget = 'deliberately-not-the-host'\n",
-    )
-    .unwrap();
+    let args = ["run", "text_ops", "-max_total_time=1"];
+    let output = fixture.run(&args, "preflight-fail");
+    assert_eq!(output.termination.code(), 77);
+    assert_eq!(fixture.log(), "preflight\n");
+
+    std::fs::create_dir_all(fixture.root().join("fuzz/dicts")).unwrap();
+    std::fs::write(fixture.root().join("fuzz/dicts/text_ops.dict"), "\"a\"\n").unwrap();
+    let output = fixture.run(&args, "ok");
+    assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
+    let log = fixture.log();
+    let campaign = log.lines().last().unwrap();
+    assert!(campaign.starts_with("fuzz "), "{log}");
+    for expected in [
+        "-fork=1",
+        "-ignore_crashes=0",
+        "-max_total_time=1",
+        "/fuzz/dicts/text_ops.dict",
+    ] {
+        assert!(campaign.contains(expected), "{campaign}");
+    }
+    let tmpdir = campaign.split_whitespace().nth(1).unwrap();
+    assert!(
+        tmpdir.starts_with("/dev/shm/smelt-fuzz-")
+            || Path::new(tmpdir).starts_with(fixture.data().join("tmp")),
+        "{tmpdir}"
+    );
+    assert!(!Path::new(tmpdir).exists(), "scratch outlived the campaign");
+
+    let output = fixture.run(&["run", "text_ops", "-ignore_crashes=1"], "ok");
+    assert_eq!(output.termination.code(), 2);
+}
+
+#[test]
+fn campaign_aliases_paths_with_spaces_for_workers() {
+    let fixture = Fixture::with_prefix("smelt fuzz (test) ");
+    let corpus = fixture.data().join("corpus/text_ops");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::write(corpus.join("input"), b"seed").unwrap();
+    let dict = fixture.root().join("fuzz/dicts");
+    std::fs::create_dir(&dict).unwrap();
+    std::fs::write(dict.join("text_ops.dict"), "\"a\"\n").unwrap();
+    let output = fixture.run(&["run", "text_ops", "--cmin", "-max_total_time=1"], "ok");
+    assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
+    let log = fixture.log();
+    let campaign = log.lines().last().unwrap();
+    assert!(campaign.starts_with("fuzz "), "{log}");
+    assert!(!campaign.contains("smelt fuzz"), "{campaign}");
+    assert!(campaign.contains("/tokens.dict"), "{campaign}");
+    assert_eq!(std::fs::read(corpus.join("selected")).unwrap(), b"seed");
+}
+
+#[test]
+fn cmin_preserves_inputs_on_failure_and_concurrent_corpus_updates() {
+    let fixture = Fixture::new();
+    let corpus = fixture.data().join("corpus/text_ops");
+    std::fs::create_dir_all(&corpus).unwrap();
+    std::fs::write(corpus.join("a"), b"seed").unwrap();
+    std::fs::write(corpus.join("b"), b"redundant").unwrap();
+    let args = [
+        "run",
+        "text_ops",
+        "--cmin",
+        "--sanitizer",
+        "none",
+        "-max_total_time=1",
+    ];
+    let output = fixture.run(&args, "merge-fail");
+    assert_eq!(output.termination.code(), 64, "{}", output.stderr.text());
+    assert_eq!(std::fs::read(corpus.join("a")).unwrap(), b"seed");
+    assert_eq!(std::fs::read(corpus.join("b")).unwrap(), b"redundant");
+    assert!(!fixture.log().contains("fuzz"));
+
+    let output = fixture.run(&args, "merge-updates");
+    assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
+    assert!(!corpus.join("a").exists());
+    assert_eq!(std::fs::read(corpus.join("selected")).unwrap(), b"seed");
+    assert_eq!(std::fs::read(corpus.join("b")).unwrap(), b"changed");
+    assert_eq!(std::fs::read(corpus.join("new")).unwrap(), b"new seed");
+}
+
+#[test]
+fn verify_builds_then_replays_seeds_for_the_selected_targets() {
+    let fixture = Fixture::new();
+    fixture
+        .run(&["verify", "text_ops"], "ok")
+        .success("verify one target")
+        .unwrap();
+    fixture
+        .run(&["verify"], "ok")
+        .success("verify every target")
+        .unwrap();
+    assert_eq!(
+        fixture.log(),
+        "build none text_ops\ntest text_ops\nbuild none all\ntest all\n"
+    );
+    let output = fixture.run(&["verify", "unknown"], "ok");
+    assert_eq!(output.termination.code(), 2);
+    assert!(output
+        .stderr
+        .text()
+        .contains("unknown fuzz target `unknown`"));
+}
+
+#[test]
+fn coverage_publishes_typed_results_that_status_compares() {
+    let fixture = Fixture::new();
     for _ in 0..2 {
-        let mut command = fixture.command(&["coverage-snapshot", "text_ops"]);
-        command.env_remove("CARGO_TARGET_DIR");
         fixture
-            .runner
-            .run(command, Some(Duration::from_secs(20)), OutputMode::Capture)
-            .unwrap()
+            .run(&["coverage", "text_ops"], "ok")
             .success("coverage")
             .unwrap();
     }
-    assert!(fixture
-        .root()
-        .join("configured build/smelt-fuzz/coverage/test-host/release/text_ops")
-        .is_file());
-    assert_eq!(fixture.metadata().len(), 2);
-}
-
-#[test]
-fn coverage_renders_and_publishes_one_typed_result_per_target() {
-    let fixture = Fixture::new();
-    let output = fixture
-        .run(&["coverage-snapshot", "text_ops", "text_ops"], "ok")
-        .success("coverage report")
-        .unwrap();
-    let results = fixture.coverage_results();
-    assert_eq!(results.len(), 1);
-    let result = &results[0];
-    assert_eq!(std::fs::read_dir(result).unwrap().count(), 3);
     let metadata = fixture.metadata();
-    assert_eq!(metadata[0]["schema"], 4);
-    assert_eq!(metadata[0]["targets"].as_array().unwrap().len(), 1);
-    let record = &metadata[0]["targets"][0];
+    assert_eq!(metadata.len(), 2);
+    let record = &metadata[1]["targets"][0];
     assert_eq!(record["corpus_files"], 1);
     assert_eq!(record["totals"]["lines"]["covered"], 95);
-    assert_eq!(record["totals"]["instantiations"]["count"], 10);
-    assert_eq!(record["log"], "text_ops.log");
-    let summary = std::fs::read_to_string(result.join("summary.txt")).unwrap();
-    let expected = "text_ops (1f): lines 95.00%, functions 80.00%, regions 50.00%, branches 0.00%";
-    assert!(summary.contains(expected), "{summary}");
-    assert!(output.stdout.text().contains(expected));
-    let commands = std::fs::read_to_string(fixture.root().join("llvm-commands")).unwrap();
-    assert_eq!(commands.lines().count(), 1);
-    assert!(commands.starts_with("export --summary-only "));
-    let status = fixture
-        .run(&["status"], "ok")
-        .success("coverage status")
-        .unwrap();
-    assert!(status.stdout.text().contains(expected));
-}
-
-#[test]
-fn coverage_status_reads_nested_history() {
-    let fixture = Fixture::new();
-    let history = fixture
-        .root()
-        .join("invocation/relative data/coverage-history");
-    let nested = history.join("archived");
-    std::fs::create_dir_all(&nested).unwrap();
-    std::fs::write(
-        nested.join("snapshot.txt"),
-        "# fuzz coverage snapshot\ndate: fixture\ncommit: fixture\nbranch: fixture\n\ntext_ops: nested coverage\n",
-    )
-    .unwrap();
-    let staging = history.join(".pending/result");
-    std::fs::create_dir_all(&staging).unwrap();
-    std::os::unix::fs::symlink(staging.join("not-ready"), staging.join("summary.txt")).unwrap();
-    let output = fixture
-        .run(&["status"], "ok")
-        .success("read nested history")
-        .unwrap();
-    assert!(output.stdout.text().contains("text_ops: nested coverage"));
-}
-
-#[test]
-fn coverage_status_rejects_symlinked_reports() {
-    for relative in [
-        "coverage-history",
-        "coverage-history/completed",
-        "coverage-history/completed/summary.txt",
-    ] {
-        let fixture = Fixture::new();
-        let outside = fixture.root().join("outside");
-        std::fs::create_dir(&outside).unwrap();
-        let summary = outside.join("summary.txt");
-        std::fs::write(
-            &summary,
-            "header\ndate\ncommit\nbranch\n\nunrelated report\n",
-        )
-        .unwrap();
-        let link = fixture
-            .root()
-            .join("invocation/relative data")
-            .join(relative);
-        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
-        std::os::unix::fs::symlink(
-            if relative.ends_with(".txt") {
-                &summary
-            } else {
-                &outside
-            },
-            &link,
-        )
-        .unwrap();
-        let output = fixture.run(&["status"], "ok");
-        assert_eq!(
-            output.termination.code(),
-            2,
-            "accepted {relative}: {}",
-            output.stdout.text()
-        );
-        assert!(!output.stdout.text().contains("unrelated report"));
-    }
-}
-
-#[test]
-fn coverage_records_invalid_llvm_output_as_a_failure() {
-    let fixture = Fixture::new();
-    let output = fixture.run(&["coverage-snapshot", "text_ops"], "llvm-invalid");
-    assert_eq!(output.termination.code(), 2);
-    let metadata = fixture.metadata();
-    let record = &metadata[0]["targets"][0];
-    assert_eq!(record["status"], "failed");
-    assert!(record["totals"].is_null());
-    assert_eq!(record["corpus_files"], 1);
-    assert!(record["error"]
-        .as_str()
+    assert!(!fixture.root().join("fuzz/coverage/text_ops").exists());
+    let status = fixture.run(&["status"], "ok").success("status").unwrap();
+    let row = status
+        .stdout
+        .text()
+        .lines()
+        .find(|line| line.starts_with("text_ops"))
         .unwrap()
-        .contains("parse llvm-cov export"));
+        .to_string();
+    assert!(row.ends_with("95 (+0)"), "{row}");
+}
+
+#[test]
+fn coverage_timeout_stops_descendants_and_records_the_failure() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&["coverage", "--timeout", "1", "text_ops"], "hang");
+    assert_eq!(output.termination.code(), 124);
+    fixture.assert_descendants_stopped();
+    assert_eq!(fixture.metadata()[0]["targets"][0]["status"], "timeout");
 }
 
 #[test]
 fn signal_cancellation_cleans_up_the_tree_and_preserves_exit_code() {
     let fixture = Fixture::new();
-    let mut command = fixture.command(&["coverage-snapshot", "text_ops"]);
-    command.env("FUZZ_CLI_TEST_MODE", "hang");
+    let command = fixture.command(&["coverage", "text_ops"], "hang");
     let ready = fixture.root().join("grandchild.pid");
     let worker = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -504,21 +399,6 @@ fn signal_cancellation_cleans_up_the_tree_and_preserves_exit_code() {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(ready.exists(), "coverage did not start");
-        let history = ready
-            .parent()
-            .unwrap()
-            .join("invocation/relative data/coverage-history");
-        let entries: Vec<_> = std::fs::read_dir(history).unwrap().collect();
-        assert_eq!(entries.len(), 1);
-        assert!(
-            entries[0]
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .as_encoded_bytes()
-                .starts_with(b"."),
-            "in-progress coverage must not be published"
-        );
         let pid: i32 = std::fs::read_to_string(ready.with_file_name("cli.pid"))
             .unwrap()
             .parse()
@@ -537,369 +417,11 @@ fn signal_cancellation_cleans_up_the_tree_and_preserves_exit_code() {
 }
 
 #[test]
-fn successful_launcher_cannot_leave_descendants_holding_the_pipes() {
+fn build_watchdog_bounds_each_build() {
     let fixture = Fixture::new();
-    let output = fixture.run(
-        &["coverage-snapshot", "--timeout", "10", "text_ops"],
-        "parent-exits",
-    );
-    assert_eq!(output.termination.code(), 2);
-    assert!(output
-        .stderr
-        .text()
-        .contains("did not produce a binary and fresh profile"));
-    fixture.assert_descendants_stopped();
-}
-
-#[test]
-fn run_stops_at_preflight_failure_and_preserves_the_direct_fuzzer_exit() {
-    let fixture = Fixture::new();
-    let args = [
-        "run",
-        "text_ops",
-        "--sanitizer",
-        "none",
-        "-max_total_time=1",
-    ];
-    let output = fixture.run(&args, "preflight-fail");
-    assert_eq!(output.termination.code(), 77);
-    assert_eq!(
-        std::fs::read_to_string(fixture.root().join("replays")).unwrap(),
-        "preflight\n"
-    );
-    let output = fixture.run(&args, "ok");
-    assert_eq!(output.termination.code(), 43);
-    assert_eq!(
-        std::fs::read_to_string(fixture.root().join("replays")).unwrap(),
-        "preflight\npreflight\nfuzz\n"
-    );
-}
-
-#[test]
-fn cmin_preserves_inputs_on_failure_and_concurrent_corpus_updates() {
-    let fixture = Fixture::new();
-    let corpus = fixture
-        .root()
-        .join("invocation/relative data/corpus/text_ops");
-    std::fs::create_dir_all(&corpus).unwrap();
-    std::fs::write(corpus.join("a"), b"seed").unwrap();
-    std::fs::write(corpus.join("b"), b"redundant").unwrap();
-    let args = [
-        "run",
-        "text_ops",
-        "--cmin",
-        "--sanitizer",
-        "none",
-        "-max_total_time=1",
-    ];
-    let output = fixture.run(&args, "merge-fail");
-    assert_eq!(output.termination.code(), 64, "{}", output.stderr.text());
-    assert_eq!(std::fs::read(corpus.join("a")).unwrap(), b"seed");
-    assert_eq!(std::fs::read(corpus.join("b")).unwrap(), b"redundant");
-    assert!(!std::fs::read_to_string(fixture.root().join("replays"))
-        .unwrap()
-        .contains("fuzz"));
-
-    let output = fixture.run(&args, "merge-updates");
-    assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
-    assert!(!corpus.join("a").exists());
-    assert_eq!(std::fs::read(corpus.join("selected")).unwrap(), b"seed");
-    assert_eq!(std::fs::read(corpus.join("b")).unwrap(), b"changed");
-    assert_eq!(std::fs::read(corpus.join("new")).unwrap(), b"new seed");
-    assert!(
-        !std::fs::read_dir(corpus.parent().unwrap().parent().unwrap())
-            .unwrap()
-            .any(|entry| entry
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .starts_with(".cmin-"))
-    );
-}
-
-#[test]
-fn cmin_rejects_competing_minimizers_empty_results_and_publication_conflicts() {
-    let fixture = Fixture::new();
-    let corpus = fixture
-        .root()
-        .join("invocation/relative data/corpus/text_ops");
-    std::fs::create_dir_all(&corpus).unwrap();
-    std::fs::write(corpus.join("a"), b"seed").unwrap();
-    std::fs::write(corpus.join("selected"), b"other input").unwrap();
-    let args = ["run", "text_ops", "--cmin", "--sanitizer", "none"];
-    let lock = std::fs::File::create(
-        corpus
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(".text_ops.cmin.lock"),
-    )
-    .unwrap();
-    lock.try_lock().unwrap();
-    let output = fixture.run(&args, "ok");
-    assert_eq!(output.termination.code(), 2);
-    assert!(output
-        .stderr
-        .text()
-        .contains("minimization already running"));
-    assert!(!fixture.root().join("replays").exists());
-    drop(lock);
-    for mode in ["merge-empty", "ok"] {
-        let output = fixture.run(&args, mode);
-        assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
-        assert_eq!(std::fs::read(corpus.join("a")).unwrap(), b"seed");
-        assert_eq!(
-            std::fs::read(corpus.join("selected")).unwrap(),
-            b"other input"
-        );
-    }
-}
-
-#[test]
-fn default_build_path_and_missing_llvm_are_reported_correctly() {
-    let fixture = Fixture::new();
-    let mut command = fixture.command(&["build", "text_ops"]);
-    command.env_remove("CARGO_TARGET_DIR");
-    fixture
-        .runner
-        .run(command, Some(Duration::from_secs(20)), OutputMode::Capture)
-        .unwrap()
-        .success("default build")
-        .unwrap();
-    assert!(fixture
-        .root()
-        .join("fuzz/target/smelt-fuzz/address/test-host/release/text_ops")
-        .is_file());
-    std::fs::remove_file(
-        fixture
-            .root()
-            .join("llvm/lib/rustlib/test-host/bin/llvm-cov"),
-    )
-    .unwrap();
-    let output = fixture.run(&["coverage-snapshot", "text_ops"], "ok");
-    assert_eq!(output.termination.code(), 2);
-    assert!(output
-        .stderr
-        .text()
-        .contains("rustup component add llvm-tools-preview --toolchain nightly"));
-}
-
-#[test]
-fn build_timeout_override_bounds_target_and_helper_builds() {
-    for (args, mode) in [
-        (
-            vec!["build", "text_ops", "--build-timeout", "1"],
-            "slow-target-build",
-        ),
-        (vec!["build", "--build-timeout=1"], "slow-target-build"),
-        (
-            vec!["replay-regression", "smelt_loop", "--build-timeout", "1"],
-            "slow-helper-build",
-        ),
-    ] {
-        let fixture = Fixture::new();
-        let output = fixture.run(&args, mode);
-        assert_eq!(output.termination.code(), 124, "{}", output.stderr.text());
-        assert!(output.stderr.text().contains("1s build watchdog"));
-        assert!(output.stderr.text().contains("--build-timeout"));
-    }
-    let fixture = Fixture::new();
-    fixture
-        .run(
-            &["--build-timeout", "10", "build", "text_ops"],
-            "slow-target-build",
-        )
-        .success("build with extended watchdog")
-        .unwrap();
-    fixture
-        .run(&["build", "text_ops"], "slow-target-build")
-        .success("build with default watchdog")
-        .unwrap();
-}
-
-#[test]
-fn help_uses_the_full_cargo_invocation_without_loading_the_project() {
-    let fixture = Fixture::new();
-    for (args, usage) in [
-        (
-            vec!["--help"],
-            "Usage: cargo xtask fuzz [OPTIONS] <COMMAND>",
-        ),
-        (vec!["run", "--help"], "Usage: cargo xtask fuzz run"),
-        (vec!["help", "triage"], "Usage: cargo xtask fuzz triage"),
-    ] {
-        let mut command = fixture.command(&args);
-        command.env("PATH", fixture.root().join("no-tools"));
-        let output = fixture
-            .runner
-            .run(command, Some(Duration::from_secs(20)), OutputMode::Capture)
-            .unwrap()
-            .success("show fuzz help without tools")
-            .unwrap();
-        assert!(
-            output.stdout.text().contains(usage),
-            "{}",
-            output.stdout.text()
-        );
-    }
-}
-
-#[test]
-fn all_commands_validate_arguments_before_loading_cargo_metadata() {
-    let fixture = Fixture::new();
-    for args in [
-        vec!["build", "unknown"],
-        vec!["prepare", "unexpected"],
-        vec!["status", "unexpected"],
-        vec!["run", "text_ops", "--fork=0"],
-        vec!["run", "text_ops", "-error_exitcode=0"],
-        vec!["triage", "text_ops", "missing-artifact", "--timeout=0"],
-        vec!["replay-regression", "text_ops", "--timeout=0"],
-        vec!["verify", "unknown"],
-        vec!["coverage-snapshot", "text_ops", "--timeout=0"],
-    ] {
-        let mut command = fixture.command(&args);
-        command.env("PATH", fixture.root().join("no-tools"));
-        let output = fixture
-            .runner
-            .run(command, Some(Duration::from_secs(20)), OutputMode::Capture)
-            .unwrap();
-        assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
-        assert!(
-            !output.stderr.text().contains("spawn cargo"),
-            "{}",
-            output.stderr.text()
-        );
-        assert!(!fixture.root().join("invocation/relative build").exists());
-    }
-}
-
-#[test]
-fn build_timeout_does_not_replace_replay_or_coverage_deadlines() {
-    let fixture = Fixture::new();
-    fixture.seed("text_ops", "hang", b"hang");
-    let output = fixture.run(
-        &[
-            "replay-regression",
-            "text_ops",
-            "--build-timeout",
-            "10",
-            "--timeout",
-            "1",
-        ],
-        "ok",
-    );
+    let output = fixture.run(&["build", "text_ops", "--build-timeout", "1"], "slow-build");
     assert_eq!(output.termination.code(), 124, "{}", output.stderr.text());
-    assert!(output.stderr.text().contains("hang: timed out"));
-    fixture
-        .run(
-            &[
-                "coverage-snapshot",
-                "text_ops",
-                "--build-timeout",
-                "1",
-                "--timeout",
-                "10",
-            ],
-            "slow-coverage",
-        )
-        .success("coverage has its own combined deadline")
-        .unwrap();
-}
-
-#[test]
-fn byte_triage_bounds_the_entire_shrink_loop_and_rejects_nonshrinking_outputs() {
-    let fixture = Fixture::new();
-    let artifact = fixture.artifact();
-    let args = ["triage", "text_ops", "crash with spaces", "--timeout", "3"];
-    let output = fixture.run(&args, "slow-minimize");
-    assert_eq!(output.termination.code(), 124, "{}", output.stderr.text());
-    assert!(output
-        .stderr
-        .text()
-        .contains("minimize byte artifact: timed out"));
-    let output = fixture.run(&args, "non-shrinking");
-    assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
-    assert!(output.stderr.text().contains("minimizer did not shrink"));
-    assert!(fixture.triage_results().is_empty());
-    assert_eq!(std::fs::read(artifact).unwrap(), b"original");
-}
-
-#[test]
-fn campaign_rejects_success_exit_codes_for_failures() {
-    let fixture = Fixture::new();
-    for flag in [
-        "-error_exitcode=0",
-        "-timeout_exitcode=0",
-        "-ignore_remaining_args=1",
-        "-set_cover_merge=1",
-        "-close_fd_mask=3",
-        "-future_unknown_flag=1",
-    ] {
-        let output = fixture.run(&["run", "text_ops", "--sanitizer", "none", flag], "ok");
-        assert_eq!(output.termination.code(), 2, "accepted {flag}");
-    }
-}
-
-#[test]
-fn coverage_preserves_results_when_a_later_corpus_is_invalid() {
-    let fixture = Fixture::new();
-    let corpus = fixture
-        .root()
-        .join("invocation/relative data/corpus/text_ops");
-    std::fs::create_dir_all(&corpus).unwrap();
-    std::os::unix::fs::symlink("missing", corpus.join("invalid-seed")).unwrap();
-    let output = fixture.run(&["coverage-snapshot", "ansi_parser", "text_ops"], "ok");
-    assert_eq!(output.termination.code(), 2);
-    let metadata = fixture.metadata();
-    assert_eq!(metadata.len(), 1, "successful target report was lost");
-    assert_eq!(metadata[0]["targets"][0]["status"], "ok");
-    assert_eq!(metadata[0]["targets"][1]["status"], "failed");
-    assert!(metadata[0]["targets"][1]["corpus_files"].is_null());
-    assert!(metadata[0]["targets"][1]["corpus_digest"].is_null());
-    let log = metadata[0]["targets"][1]["log"].as_str().unwrap();
-    assert!(
-        std::fs::read_to_string(fixture.coverage_results()[0].join(log))
-            .unwrap()
-            .contains("invalid-seed")
-    );
-}
-
-#[test]
-fn coverage_logs_llvm_failure_diagnostics() {
-    let fixture = Fixture::new();
-    let output = fixture.run(&["coverage-snapshot", "text_ops"], "llvm-fail");
-    assert_eq!(output.termination.code(), 52);
-    let metadata = fixture.metadata();
-    let log = metadata[0]["targets"][0]["log"].as_str().unwrap();
-    assert!(
-        std::fs::read_to_string(fixture.coverage_results()[0].join(log))
-            .unwrap()
-            .contains("fixture-llvm-export-failed")
-    );
-}
-
-#[test]
-fn triage_does_not_publish_before_metadata_succeeds() {
-    let fixture = Fixture::new();
-    let artifact = fixture.artifact();
-    let minimized = artifact.with_file_name("crash with spaces.min.json");
-    std::fs::write(&minimized, b"previous result").unwrap();
-    let output = fixture.run(
-        &["triage", "smelt_loop", "crash with spaces"],
-        "metadata-fail",
-    );
-    assert_eq!(output.termination.code(), 51);
-    assert_eq!(std::fs::read(minimized).unwrap(), b"previous result");
-    assert!(fixture.triage_results().is_empty());
-    assert!(!std::fs::read_dir(artifact.parent().unwrap())
-        .unwrap()
-        .any(|entry| entry
-            .unwrap()
-            .file_name()
-            .to_string_lossy()
-            .starts_with(".triage-")));
+    assert!(output.stderr.text().contains("--build-timeout"));
 }
 
 const RUSTC: &str = r#"
@@ -911,118 +433,94 @@ esac
 
 const CARGO: &str = r#"
 if [ "$1" = metadata ]; then exec "$REAL_CARGO" "$@"; fi
-mode=; directory=; host=; target=; helpers=
+if [ "$1" = test ]; then
+  printf 'test %s\n' "${SMELT_FUZZ_TARGETS:-all}" >> "$FUZZ_CLI_TEST_ROOT/log"
+  exit 0
+fi
+mode=; directory=; host=; target=all; sanitizer=; tool=
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    build|coverage|cmin) mode=$1 ;;
+    build|coverage) mode=$1 ;;
     --target-dir) shift; directory=$1 ;;
     --target) shift; host=$1 ;;
-    --bin) shift; helpers="$helpers $1" ;;
+    --sanitizer) shift; sanitizer=$1 ;;
+    --bin) shift; tool=$1 ;;
     text_ops|smelt_loop|ansi_parser) target=$1 ;;
   esac
   shift
 done
-if [ "$FUZZ_CLI_TEST_MODE" = build-fail ]; then echo 'ERROR: build failed' >&2; exit 41; fi
-if [ "$FUZZ_CLI_TEST_MODE" = slow-target-build ] && [ "$mode" = build ] && [ -z "$helpers" ]; then sleep 2; fi
-if [ "$FUZZ_CLI_TEST_MODE" = slow-helper-build ] && [ -n "$helpers" ]; then sleep 2; fi
-if [ "$FUZZ_CLI_TEST_MODE" = slow-coverage ] && [ "$mode" = coverage ]; then sleep 2; fi
-if [ "$mode" = coverage ]; then
-  case "$FUZZ_CLI_TEST_MODE" in
-    hang|parent-exits)
-      sh "$FUZZ_CLI_TEST_ROOT/tools/descendants" &
-      printf '%s' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
-      while [ ! -f "$FUZZ_CLI_TEST_ROOT/grandchild.pid" ]; do sleep 0.01; done
-      if [ "$FUZZ_CLI_TEST_MODE" = parent-exits ]; then exit 0; fi
-      wait
-      exit 0 ;;
-  esac
+if [ "$FUZZ_CLI_TEST_MODE" = slow-build ]; then sleep 2; fi
+if [ "$mode" = coverage ] && [ "$FUZZ_CLI_TEST_MODE" = hang ]; then
+  sh "$FUZZ_CLI_TEST_ROOT/tools/descendants" &
+  printf '%s' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
+  wait
 fi
-if [ -n "$helpers" ]; then
-  directory="$directory/$host/debug"
-  mkdir -p "$directory"
-  for name in $helpers; do cp "$FUZZ_CLI_TEST_ROOT/tools/helper" "$directory/$name"; done
-else
-  directory="$directory/$host/release"
-  mkdir -p "$directory"
-  cp "$FUZZ_CLI_TEST_ROOT/tools/target" "$directory/$target"
+directory="$directory/$host/release"
+mkdir -p "$directory"
+if [ -n "$tool" ]; then
+  cp "$FUZZ_CLI_TEST_ROOT/tools/fuzz_tool" "$directory/fuzz_tool"
+  exit 0
 fi
+if [ "$mode" = build ] && [ "$sanitizer" = none ]; then
+  printf 'build none %s\n' "$target" >> "$FUZZ_CLI_TEST_ROOT/log"
+fi
+for name in text_ops smelt_loop ansi_parser; do
+  cp "$FUZZ_CLI_TEST_ROOT/tools/target" "$directory/$name"
+done
 if [ "$mode" = coverage ]; then
   mkdir -p "$FUZZ_CLI_TEST_ROOT/fuzz/coverage/$target"
   printf fresh > "$FUZZ_CLI_TEST_ROOT/fuzz/coverage/$target/coverage.profdata"
 fi
 "#;
 
-const HELPER: &str = r#"
-case "${0##*/}" in
-  crash_to_scenario) cp "$3" "$4" ;;
-  shrink_scenario)
+const FUZZ_TOOL: &str = r#"
+case "$1" in
+  decode) printf '{"decoded":"%s"}' "$(cat "$3")" ;;
+  shrink)
     if [ "$FUZZ_CLI_TEST_MODE" = changed-identity ]; then printf changed > "$4"; else cp "$3" "$4"; fi ;;
-  replay_scenario)
+  replay)
+    if [ "$FUZZ_CLI_TEST_MODE" = passes ]; then exit 0; fi
     line=42
     if [ "$(cat "$3")" = changed ]; then line=43; fi
-    printf "thread 'main' panicked at example.rs:%s:7:\nvalue 42 failed\n" "$line" >&2
-    exit 77 ;;
+    printf 'fingerprint: example.rs:%s:7: value # failed\n' "$line" >&2
+    exit 1 ;;
 esac
 "#;
 
 const TARGET: &str = r#"
-minimize=; candidate=; last=; previous=; merge=; preflight=; fork=; error_exitcode=43
+last=; previous=; merge=; preflight=; fork=
 for arg in "$@"; do
   case "$arg" in
-    -minimize_crash_internal_step=1) minimize=yes ;;
     -merge=1) merge=yes ;;
-    -exact_artifact_path=*) candidate=${arg#*=} ;;
     -runs=0) preflight=yes ;;
     -fork=*) fork=yes ;;
-    -error_exitcode=*|-timeout_exitcode=*) error_exitcode=${arg#*=} ;;
     -*) ;;
     *) previous=$last; last=$arg ;;
   esac
 done
 if [ -n "$preflight" ]; then
-  printf 'preflight\n' >> "$FUZZ_CLI_TEST_ROOT/replays"
+  printf 'preflight\n' >> "$FUZZ_CLI_TEST_ROOT/log"
   if [ "$FUZZ_CLI_TEST_MODE" = preflight-fail ]; then exit 77; fi
   exit 0
 fi
 if [ -n "$merge" ]; then
-  printf 'merge\n' >> "$FUZZ_CLI_TEST_ROOT/replays"
+  printf 'merge\n' >> "$FUZZ_CLI_TEST_ROOT/log"
   if [ "$FUZZ_CLI_TEST_MODE" = merge-fail ]; then exit 64; fi
-  if [ "$FUZZ_CLI_TEST_MODE" = merge-empty ]; then exit 0; fi
   cp "$last/00000000" "$previous/selected"
   if [ "$FUZZ_CLI_TEST_MODE" = merge-updates ]; then
-    live="$FUZZ_CLI_TEST_ROOT/invocation/relative data/corpus/text_ops"
+    live="$FUZZ_CLI_TEST_ROOT/invocation/relative-data/corpus/text_ops"
     printf changed > "$live/b"
     printf 'new seed' > "$live/new"
   fi
   exit 0
 fi
-if [ -n "$fork" ]; then printf 'fuzz\n' >> "$FUZZ_CLI_TEST_ROOT/replays"; exit "$error_exitcode"; fi
-if [ -n "$minimize" ]; then
-  case "$FUZZ_CLI_TEST_MODE" in
-    missing-minimized) exit 77 ;;
-    non-shrinking) cp "$last" "$candidate"; exit 77 ;;
-    slow-minimize)
-      sleep 2
-      size=$(wc -c < "$last")
-      if [ "$size" -gt 1 ]; then
-        dd if="$last" of="$candidate" bs=1 count=$((size - 1)) 2>/dev/null
-        exit 77
-      fi ;;
-  esac
-  exit 0
+if [ -n "$fork" ]; then
+  printf 'fuzz %s %s\n' "$TMPDIR" "$*" >> "$FUZZ_CLI_TEST_ROOT/log"
+  exit 43
 fi
-printf '%s\n' "$last" >> "$FUZZ_CLI_TEST_ROOT/replays"
-case "$(cat "$last")" in
-  pass) exit 0 ;;
-  hang) exec sleep 60 ;;
-  *) printf "thread 'main' panicked at example.rs:42:7:\nvalue 42 failed\n" >&2; exit 77 ;;
-esac
 "#;
 
 const LLVM: &str = r#"
-printf '%s\n' "$*" >> "$FUZZ_CLI_TEST_ROOT/llvm-commands"
 if [ "$1" != export ] || [ "$2" != --summary-only ]; then echo unexpected-llvm-command >&2; exit 53; fi
-if [ "$FUZZ_CLI_TEST_MODE" = llvm-fail ]; then echo fixture-llvm-export-failed >&2; exit 52; fi
-if [ "$FUZZ_CLI_TEST_MODE" = llvm-invalid ]; then printf '{"data":[{"totals":{}}]}\n'; exit 0; fi
-printf '{"data":[{"totals":{"lines":{"count":100,"covered":95,"percent":95.0},"functions":{"count":10,"covered":8,"percent":80.0},"regions":{"count":50,"covered":25,"percent":50.0},"branches":{"count":0,"covered":0,"percent":0.0},"instantiations":{"count":10,"covered":8,"percent":80.0}}}]}\n'
+printf '{"data":[{"totals":{"lines":{"count":100,"covered":95,"percent":95.0},"functions":{"count":10,"covered":8,"percent":80.0},"regions":{"count":50,"covered":25,"percent":50.0},"branches":{"count":0,"covered":0,"percent":0.0}}}]}\n'
 "#;

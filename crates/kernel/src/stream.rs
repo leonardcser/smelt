@@ -428,10 +428,19 @@ mod tests {
         let tx = |event| rx.push(event);
         let provider_stream = ProviderStreamState::default();
 
-        smelt_llm::parse_openai_stream_events(&stream_events, &mut |event| {
-            provider_stream.apply(event, &tx);
-        })
-        .expect("valid Codex response stream");
+        let body: String = stream_events
+            .iter()
+            .map(|event| format!("data: {event}\n\n"))
+            .collect();
+        let mut parser = smelt_llm::StreamParser::new(smelt_llm::WireApi::OpenAiResponses, 0);
+        parser
+            .feed(
+                body.as_bytes(),
+                &smelt_llm::CancellationToken::new(),
+                &mut |event| provider_stream.apply(event, &tx),
+            )
+            .and_then(|()| parser.finish())
+            .expect("valid Codex response stream");
         let _ = provider_stream.finish(&tx);
 
         let mut emitted = Vec::new();

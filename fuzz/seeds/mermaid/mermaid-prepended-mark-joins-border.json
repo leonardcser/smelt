@@ -1,0 +1,6 @@
+{
+  "_about": "A label ending in a prepended mark before a trimmed space left the mark last, so the terminal joined it with the box border drawn after it.",
+  "_fix": "Label sanitizing turns clusters with whitespace into a space, trims, then drops end clusters that would join the text beside them.",
+  "source": "mindmap\n    {{ൎ <br/>}}\n",
+  "width": 84
+}

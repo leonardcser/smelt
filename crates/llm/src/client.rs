@@ -1,9 +1,10 @@
 use crate::{
     anthropic, api_key_auth, apply_response_format, chat_completions, clamp_prompt_cache_key,
-    codex, copilot, endpoint_url, kimi_code, openai, retry_delay_for, unix_now, ApiKeyAuth,
-    CacheConfig, CancellationToken, ChatResponse, ChatResponseMetadata, ModelConfig, ProviderError,
-    ProviderKind, ProviderStreamEvent, ResponseFormat, ToolDefinition, WireApi,
+    codex, copilot, endpoint_url, kimi_code, openai, retry_delay_for, ApiKeyAuth, CacheConfig,
+    CancellationToken, ChatResponse, ChatResponseMetadata, ModelConfig, ProviderError,
+    ProviderKind, ProviderStreamEvent, ResponseFormat, StreamParser, ToolDefinition, WireApi,
 };
+use protocol::clock::{Clock, RealClock};
 use protocol::{Message, ReasoningEffort};
 use serde_json::Value;
 use std::future::Future;
@@ -25,6 +26,7 @@ pub trait ChatTransport: Send + Sync {
 pub struct ProviderClient {
     client: reqwest::Client,
     transport: Option<Arc<dyn ChatTransport>>,
+    clock: Arc<dyn Clock>,
 }
 
 impl ProviderClient {
@@ -32,12 +34,27 @@ impl ProviderClient {
         Self {
             client,
             transport: None,
+            clock: Arc::new(RealClock),
         }
     }
 
     pub fn with_transport(mut self, transport: Option<Arc<dyn ChatTransport>>) -> Self {
         self.transport = transport;
         self
+    }
+
+    /// Time request attempts and retry deadlines with `clock`.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    fn now_secs(&self) -> u64 {
+        protocol::clock::unix_time_ms(self.clock.as_ref()) / 1000
+    }
+
+    fn elapsed_since(&self, start: std::time::Instant) -> Duration {
+        self.clock.instant_now().saturating_duration_since(start)
     }
 
     async fn send_chat(
@@ -112,115 +129,19 @@ impl ProviderClient {
         request: ChatRequest<'_>,
         opts: &ChatOptions<'_>,
     ) -> Result<ChatResponse, ProviderError> {
-        let provider_kind = request.provider.kind();
-        let mut wire_api = provider_kind.wire_api();
-        let mut reasoning_origin = None;
-        let (url, mut body) = {
+        let prepared = {
             let _perf = smelt_perf::perf::begin("provider:request:build_body");
-            match provider_kind {
-                ProviderKind::OpenAiCompatible => {
-                    let url = endpoint_url(request.api_base, "chat/completions");
-                    let target = chat_completions::Target::new(provider_kind, &url, request.model);
-                    let body = chat_completions::build_body(
-                        request.messages,
-                        request.tools,
-                        &target,
-                        request.effort,
-                        request.config,
-                    );
-                    reasoning_origin = Some(target.origin);
-                    (url, body)
-                }
-                ProviderKind::OpenAi => {
-                    let url = endpoint_url(request.api_base, "responses");
-                    let body = openai::build_body(
-                        request.messages,
-                        request.tools,
-                        request.model,
-                        request.effort,
-                        request.config,
-                    );
-                    (url, body)
-                }
-                ProviderKind::AnthropicCompatible
-                | ProviderKind::Anthropic
-                | ProviderKind::KimiCode => {
-                    let url = endpoint_url(request.api_base, "messages");
-                    let body = anthropic::build_body(
-                        request.messages,
-                        request.tools,
-                        request.model,
-                        request.effort,
-                        request.config,
-                        &request.cache,
-                    );
-                    (url, body)
-                }
-                ProviderKind::Codex => {
-                    let url = endpoint_url(request.api_base, "responses");
-                    let body = openai::build_codex_body(
-                        request.messages,
-                        request.tools,
-                        request.model,
-                        request.effort,
-                        request.config,
-                    );
-                    (url, body)
-                }
-                ProviderKind::Copilot => {
-                    let Some((tokens, wire)) = request.provider.copilot_transport() else {
-                        return Err(ProviderError::InvalidResponse(
-                            "copilot chat requires Copilot credentials".to_string(),
-                        ));
-                    };
-                    wire_api = wire;
-                    let url = wire.copilot_url(&tokens.api_base);
-                    let target = chat_completions::Target::new(provider_kind, &url, request.model);
-                    let body = copilot_body(
-                        wire,
-                        request.messages,
-                        request.tools,
-                        &target,
-                        request.effort,
-                        request.config,
-                        &request.cache,
-                    );
-                    if wire == WireApi::ChatCompletions {
-                        reasoning_origin = Some(target.origin);
-                    }
-                    (url, body)
-                }
-            }
+            request.prepare(opts.on_delta.is_some())?
         };
-
-        if let Some(fmt) = request.response_format.as_ref() {
-            apply_response_format(&mut body, wire_api, fmt);
-        }
-        let prompt_cache_key = request
-            .cache
-            .prompt_cache_key
-            .as_deref()
-            .filter(|_| matches!(provider_kind, ProviderKind::OpenAi | ProviderKind::Codex))
-            .map(clamp_prompt_cache_key);
-        if let Some(ref key) = prompt_cache_key {
-            body["prompt_cache_key"] = serde_json::json!(key);
-        }
-        let service_tier = (provider_kind == ProviderKind::Codex
-            && request.fast_mode
-            && request.config.supports_fast_mode == Some(true))
-        .then_some(codex::FAST_SERVICE_TIER);
-        apply_service_tier(&mut body, service_tier);
-
-        let use_stream = opts.on_delta.is_some() || provider_kind == ProviderKind::Codex;
-        if use_stream {
-            body["stream"] = serde_json::json!(true);
-            if provider_kind == ProviderKind::OpenAiCompatible {
-                body["stream_options"] = serde_json::json!({"include_usage": true});
-            }
-        }
-
-        let mut transport = HttpChatRequest::new(url, provider_kind, wire_api, request.model, body);
-        transport.use_stream = use_stream;
+        let provider_kind = request.provider.kind();
+        let mut transport = HttpChatRequest::new(
+            prepared.url,
+            provider_kind,
+            prepared.wire_api,
+            request.model,
+            prepared.body,
+        );
+        transport.use_stream = prepared.stream;
 
         match request.provider.kind {
             ChatProviderKind::ApiKey { kind, api_key } => {
@@ -239,9 +160,9 @@ impl ProviderClient {
                 transport.headers = codex_request_headers(
                     Some(tokens),
                     turn_state,
-                    prompt_cache_key.as_deref(),
+                    prepared.prompt_cache_key.as_deref(),
                     request.model,
-                    service_tier,
+                    prepared.service_tier,
                 );
             }
             ChatProviderKind::Copilot {
@@ -256,7 +177,7 @@ impl ProviderClient {
         }
 
         let mut response = self.chat_http(transport, opts).await?;
-        if let Some(origin) = reasoning_origin {
+        if let Some(origin) = prepared.reasoning_origin {
             for block in response.reasoning_details.iter_mut().flatten() {
                 if block.provider == protocol::ReasoningBlock::CHAT_COMPLETIONS {
                     block.data["origin"] = origin.clone();
@@ -396,7 +317,7 @@ impl ProviderClient {
         let mut retry_state = RetryState::default();
         loop {
             let attempt = retry_state.request_attempt;
-            let request_start = std::time::Instant::now();
+            let request_start = self.clock.instant_now();
             let mut req = self
                 .client
                 .post(&request.url)
@@ -424,7 +345,7 @@ impl ProviderClient {
                     let err = ProviderError::Cancelled;
                     emit_attempt(AttemptEvent {
                         attempt: attempt as u32,
-                        elapsed_ms: request_start.elapsed().as_millis() as u64,
+                        elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
                         result: Err(&err),
                         raw_response: None,
                         http_status: None,
@@ -438,7 +359,7 @@ impl ProviderClient {
                         let err = ProviderError::Network(message);
                         emit_attempt(AttemptEvent {
                             attempt: attempt as u32,
-                            elapsed_ms: request_start.elapsed().as_millis() as u64,
+                            elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
                             result: Err(&err),
                             raw_response: None,
                             http_status: None,
@@ -448,7 +369,7 @@ impl ProviderClient {
                             &err,
                             max_retries,
                             None,
-                            unix_now(),
+                            self.now_secs(),
                         ) {
                             emit_retry(opts, delay, attempt);
                             wait_retry(opts, delay).await?;
@@ -463,19 +384,23 @@ impl ProviderClient {
                 let code = resp.status().as_u16();
                 let retry_after = crate::parse_retry_after(&resp);
                 let text = resp.text().await.unwrap_or_default();
-                let err = ProviderError::from_http_at(code, text.clone(), retry_after, unix_now());
+                let err =
+                    ProviderError::from_http_at(code, text.clone(), retry_after, self.now_secs());
                 emit_attempt(AttemptEvent {
                     attempt: attempt as u32,
-                    elapsed_ms: request_start.elapsed().as_millis() as u64,
+                    elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
                     result: Err(&err),
                     raw_response: None,
                     http_status: Some(code),
                     error_body: Some(&text),
                 });
 
-                if let Some(delay) =
-                    retry_state.schedule_provider_retry(&err, max_retries, retry_after, unix_now())
-                {
+                if let Some(delay) = retry_state.schedule_provider_retry(
+                    &err,
+                    max_retries,
+                    retry_after,
+                    self.now_secs(),
+                ) {
                     emit_retry(opts, delay, attempt);
                     wait_retry(opts, delay).await?;
                     continue;
@@ -499,9 +424,8 @@ impl ProviderClient {
 
             let parsed_result = if request.use_stream {
                 (
-                    request
-                        .wire_api
-                        .read_stream(resp, opts.cancel, &tracked_delta, unix_now())
+                    StreamParser::new(request.wire_api, self.now_secs())
+                        .read(resp, opts.cancel, &tracked_delta)
                         .await,
                     None,
                     http_status,
@@ -543,7 +467,7 @@ impl ProviderClient {
                 (Err(err), _, status, error_body) => {
                     emit_attempt(AttemptEvent {
                         attempt: attempt as u32,
-                        elapsed_ms: request_start.elapsed().as_millis() as u64,
+                        elapsed_ms: self.elapsed_since(request_start).as_millis() as u64,
                         result: Err(&err),
                         raw_response: None,
                         http_status: status,
@@ -562,7 +486,7 @@ impl ProviderClient {
                         &err,
                         max_stream_retries,
                         None,
-                        unix_now(),
+                        self.now_secs(),
                     ) {
                         emit_retry(opts, delay, attempt);
                         wait_retry(opts, delay).await?;
@@ -572,7 +496,7 @@ impl ProviderClient {
                 }
             };
 
-            let elapsed = request_start.elapsed();
+            let elapsed = self.elapsed_since(request_start);
             let tokens_per_sec = parsed.usage.completion_tokens.and_then(|c| {
                 if c > 0 && elapsed.as_secs_f64() >= 0.001 {
                     Some(c as f64 / elapsed.as_secs_f64())
@@ -598,12 +522,6 @@ impl ProviderClient {
             });
             return Ok(response);
         }
-    }
-}
-
-fn apply_service_tier(body: &mut Value, service_tier: Option<&str>) {
-    if let Some(service_tier) = service_tier {
-        body["service_tier"] = serde_json::json!(service_tier);
     }
 }
 
@@ -719,6 +637,144 @@ pub struct ChatRequest<'a> {
     pub response_format: Option<ResponseFormat>,
     /// Accelerated-inference preference, filtered against provider and model capabilities.
     pub fast_mode: bool,
+}
+
+/// A [`ChatRequest`] as [`ProviderClient::chat`] sends it.
+#[derive(Debug, Clone)]
+pub struct PreparedRequest {
+    pub url: String,
+    pub wire_api: WireApi,
+    pub body: Value,
+    /// Whether the response streams as server-sent events.
+    pub stream: bool,
+    /// The clamped `prompt_cache_key`, which Codex also sends as its session header.
+    pub prompt_cache_key: Option<String>,
+    pub service_tier: Option<&'static str>,
+    /// Recorded on Chat Completions reasoning in the reply, so it is replayed
+    /// only to the same provider, endpoint and model.
+    pub reasoning_origin: Option<Value>,
+}
+
+impl ChatRequest<'_> {
+    /// Build the URL and finished body. `stream` asks for a streamed
+    /// response; Codex always streams.
+    pub fn prepare(&self, stream: bool) -> Result<PreparedRequest, ProviderError> {
+        let provider_kind = self.provider.kind();
+        let mut wire_api = provider_kind.wire_api();
+        let mut reasoning_origin = None;
+        let (url, mut body) = match provider_kind {
+            ProviderKind::OpenAiCompatible => {
+                let url = endpoint_url(self.api_base, "chat/completions");
+                let target = chat_completions::Target::new(provider_kind, &url, self.model);
+                let body = chat_completions::build_body(
+                    self.messages,
+                    self.tools,
+                    &target,
+                    self.effort.clone(),
+                    self.config,
+                );
+                reasoning_origin = Some(target.origin);
+                (url, body)
+            }
+            ProviderKind::OpenAi => {
+                let url = endpoint_url(self.api_base, "responses");
+                let body = openai::build_body(
+                    self.messages,
+                    self.tools,
+                    self.model,
+                    self.effort.clone(),
+                    self.config,
+                );
+                (url, body)
+            }
+            ProviderKind::AnthropicCompatible
+            | ProviderKind::Anthropic
+            | ProviderKind::KimiCode => {
+                let url = endpoint_url(self.api_base, "messages");
+                let body = anthropic::build_body(
+                    self.messages,
+                    self.tools,
+                    self.model,
+                    self.effort.clone(),
+                    self.config,
+                    &self.cache,
+                );
+                (url, body)
+            }
+            ProviderKind::Codex => {
+                let url = endpoint_url(self.api_base, "responses");
+                let body = openai::build_codex_body(
+                    self.messages,
+                    self.tools,
+                    self.model,
+                    self.effort.clone(),
+                    self.config,
+                );
+                (url, body)
+            }
+            ProviderKind::Copilot => {
+                let Some((tokens, wire)) = self.provider.copilot_transport() else {
+                    return Err(ProviderError::InvalidResponse(
+                        "copilot chat requires Copilot credentials".to_string(),
+                    ));
+                };
+                wire_api = wire;
+                let url = wire.copilot_url(&tokens.api_base);
+                let target = chat_completions::Target::new(provider_kind, &url, self.model);
+                let body = copilot_body(
+                    wire,
+                    self.messages,
+                    self.tools,
+                    &target,
+                    self.effort.clone(),
+                    self.config,
+                    &self.cache,
+                );
+                if wire == WireApi::ChatCompletions {
+                    reasoning_origin = Some(target.origin);
+                }
+                (url, body)
+            }
+        };
+
+        if let Some(fmt) = self.response_format.as_ref() {
+            apply_response_format(&mut body, wire_api, fmt);
+        }
+        let prompt_cache_key = self
+            .cache
+            .prompt_cache_key
+            .as_deref()
+            .filter(|_| matches!(provider_kind, ProviderKind::OpenAi | ProviderKind::Codex))
+            .map(clamp_prompt_cache_key);
+        if let Some(ref key) = prompt_cache_key {
+            body["prompt_cache_key"] = serde_json::json!(key);
+        }
+        let service_tier = (provider_kind == ProviderKind::Codex
+            && self.fast_mode
+            && self.config.supports_fast_mode == Some(true))
+        .then_some(codex::FAST_SERVICE_TIER);
+        if let Some(service_tier) = service_tier {
+            body["service_tier"] = serde_json::json!(service_tier);
+        }
+
+        let stream = stream || provider_kind == ProviderKind::Codex;
+        if stream {
+            body["stream"] = serde_json::json!(true);
+            if provider_kind == ProviderKind::OpenAiCompatible {
+                body["stream_options"] = serde_json::json!({"include_usage": true});
+            }
+        }
+
+        Ok(PreparedRequest {
+            url,
+            wire_api,
+            body,
+            stream,
+            prompt_cache_key,
+            service_tier,
+            reasoning_origin,
+        })
+    }
 }
 
 #[derive(Clone, Copy)]

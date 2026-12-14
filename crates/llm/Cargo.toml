@@ -39,7 +39,6 @@ rustls-native-certs = "0.8.5"
 webpki-root-certs = "1.0.11"
 
 [features]
-fuzz = []
 test-support = []
 
 [dev-dependencies]

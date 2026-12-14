@@ -1,0 +1,10 @@
+{
+  "_about": "Thinking text streamed whole had the blank line after a bold line inside a code fence removed when its block was created, while streamed in pieces it kept it.",
+  "_fix": "Thinking title spacing skips fenced code and treats a line as a title exactly when the stream does.",
+  "parser": "MarkdownStream",
+  "text": "b\n```\n**e**\n\ns",
+  "cuts": [
+    1
+  ],
+  "thinking": true
+}

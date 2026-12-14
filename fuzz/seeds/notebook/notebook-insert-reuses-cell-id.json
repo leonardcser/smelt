@@ -1,0 +1,26 @@
+{
+  "_about": "Inserted cells took ids from a process-wide counter starting at 1, so the first insert of a session reused the id of a cell an earlier session had inserted.",
+  "_fix": "An inserted cell takes the first counter id no cell in the notebook has.",
+  "cells": [
+    {
+      "Cell": {
+        "cell_type": "code",
+        "id": "0000000000000001",
+        "source": {
+          "Text": "x"
+        },
+        "execution_count": null,
+        "outputs": []
+      }
+    }
+  ],
+  "edit": {
+    "mode": "insert",
+    "cell_id": null,
+    "cell_number": null,
+    "cell_type": "code",
+    "new_source": "y"
+  },
+  "offset": 1,
+  "limit": null
+}

@@ -1,0 +1,163 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "DragScrollbar": {
+        "row": 165
+      }
+    },
+    {
+      "Search": {
+        "record": 65535
+      }
+    },
+    "UnsettledRender",
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Click": {
+        "row": 11,
+        "col": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 11,
+        "ticks": 7
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "Search": {
+        "record": 42349
+      }
+    },
+    "UnsettledRender",
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    "NoInputRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "SearchCommon"
+  ]
+}

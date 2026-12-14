@@ -1,0 +1,39 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 143,
+  "ops": [
+    {
+      "Reveal": {
+        "record": 50297
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 7
+      }
+    },
+    {
+      "MixedWheelBurst": {
+        "down": true,
+        "row": 45,
+        "ticks": 2
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 121,
+        "col": 121
+      }
+    },
+    {
+      "Reveal": {
+        "record": 50297
+      }
+    }
+  ]
+}

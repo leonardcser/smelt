@@ -1,0 +1,59 @@
+{
+  "policy": {
+    "evaluation": "Hold",
+    "permission": "Approve",
+    "dispatch": "Hold"
+  },
+  "replies": [
+    {
+      "body": {
+        "Tools": {
+          "words": null,
+          "calls": [
+            {
+              "tool": 0,
+              "id_reuse": false,
+              "args": []
+            }
+          ]
+        }
+      },
+      "gated": true,
+      "thinking": null
+    },
+    {
+      "body": "Garbage",
+      "gated": true,
+      "thinking": null
+    }
+  ],
+  "ops": [
+    {
+      "Start": {
+        "words": 135
+      }
+    },
+    {
+      "Pump": {
+        "chunks": 135
+      }
+    },
+    {
+      "Steer": {
+        "words": 0
+      }
+    },
+    {
+      "Resolve": {
+        "slot": 167,
+        "outcome": 167
+      }
+    },
+    "Unsteer",
+    {
+      "Start": {
+        "words": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+{
+  "records": 246,
+  "fixture": 250,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "DragScrollbar": {
+        "row": 229
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": false
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    "UnsettledRender",
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 221
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    }
+  ]
+}

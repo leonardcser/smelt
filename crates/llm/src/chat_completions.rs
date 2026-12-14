@@ -2,9 +2,9 @@ use crate::extract::extract_tool_calls_from_text;
 use crate::sse;
 use crate::tool::{tool_result_media, ToolResultMedia};
 use crate::{
-    collect_indexed_tool_calls, non_empty, sanitize_tool_call_arguments, CancellationToken,
-    CompletedReasoningPart, Ending, ModelConfig, ParsedResponse, ProviderError,
-    ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
+    collect_indexed_tool_calls, non_empty, sanitize_tool_call_arguments, CompletedReasoningPart,
+    Ending, ModelConfig, ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent,
+    ToolCallStreamEvent, ToolDefinition,
 };
 use base64::Engine as _;
 use protocol::{
@@ -13,7 +13,7 @@ use protocol::{
 };
 use sha2::{Digest, Sha256};
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 fn add_tokens(a: Option<u32>, b: Option<u32>) -> Option<u32> {
     match (a, b) {
@@ -345,12 +345,12 @@ fn ending(finish_reason: Option<&str>) -> Ending {
 
 /// Accumulator for one streaming response. Mutated by `apply_sse_event`.
 #[derive(Default)]
-struct StreamState {
+pub(crate) struct StreamState {
     content: String,
     reasoning: String,
     reasoning_field: Option<&'static str>,
     /// content block index -> (id, name, args-json)
-    tool_calls: HashMap<usize, (String, String, String)>,
+    tool_calls: BTreeMap<usize, (String, String, String)>,
     usage: TokenUsage,
     finish_reason: Option<String>,
     stop_reason: Option<protocol::request_log::StopReason>,
@@ -403,34 +403,32 @@ impl StreamState {
     }
 }
 
-fn finish_stream_state(
-    state: StreamState,
-    summary: sse::StreamSummary,
-) -> Result<ParsedResponse, ProviderError> {
-    if state.finish_reason.is_none() {
-        return Err(ProviderError::InvalidResponse(format!(
-            "stream ended without finish_reason (data_events={}, done={})",
-            summary.data_events, summary.saw_done
-        )));
+impl StreamState {
+    pub(crate) fn apply(
+        &mut self,
+        event: &sse::Event,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+        now_secs: u64,
+    ) -> Result<(), ProviderError> {
+        let ev = crate::error::parse_openai_stream_event(event, now_secs)?;
+        apply_sse_event(self, &ev, on_delta);
+        Ok(())
     }
-    let parsed = state.finalize();
-    parsed.validate()?;
-    Ok(parsed)
-}
 
-#[cfg_attr(not(any(test, feature = "fuzz")), allow(dead_code))]
-pub fn parse_stream_events<'a>(
-    events: impl IntoIterator<Item = &'a serde_json::Value>,
-    on_delta: &mut dyn FnMut(ProviderStreamEvent),
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-    let mut summary = sse::StreamSummary::default();
-    for ev in events {
-        summary.data_events += 1;
-        crate::error::check_openai_stream_error(ev)?;
-        apply_sse_event(&mut state, ev, on_delta);
+    pub(crate) fn finish(
+        self,
+        summary: sse::StreamSummary,
+    ) -> Result<ParsedResponse, ProviderError> {
+        if self.finish_reason.is_none() {
+            return Err(ProviderError::InvalidResponse(format!(
+                "stream ended without finish_reason (data_events={}, done={})",
+                summary.data_events, summary.saw_done
+            )));
+        }
+        let parsed = self.finalize();
+        parsed.validate()?;
+        Ok(parsed)
     }
-    finish_stream_state(state, summary)
 }
 
 /// Apply one SSE event to the accumulator. Pure (modulo `on_delta`).
@@ -575,29 +573,19 @@ fn emit_tool_finishes(
     }
 }
 
-pub async fn read_stream(
-    resp: reqwest::Response,
-    cancel: &CancellationToken,
-    on_delta: &(dyn Fn(ProviderStreamEvent) + Send + Sync),
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-
-    let summary = sse::read_events(resp, cancel, |event| {
-        let ev = crate::error::parse_openai_stream_event(event)?;
-        apply_sse_event(&mut state, &ev, &mut |d| on_delta(d));
-        Ok(())
-    })
-    .await?;
-
-    finish_stream_state(state, summary)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::FunctionSchema;
     use protocol::{Content, FunctionCall, Message, Role, ToolCall};
     use serde_json::json;
+
+    fn parse_stream_events<'a>(
+        events: impl IntoIterator<Item = &'a serde_json::Value>,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+    ) -> Result<ParsedResponse, ProviderError> {
+        crate::stream::parse_events(crate::WireApi::ChatCompletions, events, on_delta)
+    }
 
     #[test]
     fn stop_diagnostics_survive_stream_and_batch_validation() {
@@ -1704,8 +1692,7 @@ mod tests {
                 finishes += 1;
             }
         })
-        .err()
-        .expect("stream must fail")
+        .expect_err("stream must fail")
         .to_string();
         assert_eq!(finishes, 0);
         assert!(error.contains("tool-call arguments"));
@@ -1753,8 +1740,7 @@ mod tests {
             json!({"error": {"message": "sensitive-fixture"}}),
         ];
         let error = parse_stream_events(&events, &mut |_| {})
-            .err()
-            .expect("stream must fail")
+            .expect_err("stream must fail")
             .to_string();
         assert!(error.contains("upstream error event"));
         assert!(!error.contains("sensitive-fixture"));

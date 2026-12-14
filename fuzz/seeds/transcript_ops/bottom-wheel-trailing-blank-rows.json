@@ -1,0 +1,14 @@
+{
+  "records": 52992,
+  "fixture": 207,
+  "width": 207,
+  "height": 15,
+  "ops": [
+    {
+      "Scrollbar": {
+        "row": 255
+      }
+    },
+    "UnsettledRender"
+  ]
+}

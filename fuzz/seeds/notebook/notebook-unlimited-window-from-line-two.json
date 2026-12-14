@@ -1,0 +1,18 @@
+{
+  "_about": "Rendering a notebook from line 2 with no line limit overflowed offset plus limit, so the window ended before it started and slicing panicked.",
+  "_fix": "The notebook text window end saturates.",
+  "cells": [
+    {
+      "Number": 1
+    }
+  ],
+  "edit": {
+    "mode": "delete",
+    "cell_id": null,
+    "cell_number": 9,
+    "cell_type": null,
+    "new_source": ""
+  },
+  "offset": 2,
+  "limit": null
+}

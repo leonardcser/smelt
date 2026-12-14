@@ -9,7 +9,7 @@ Use this skill for requests like "start fuzzing", "run the fuzzers", "continue
 fuzzing", "triage fuzzing", or any instruction to drive the Smelt fuzz suite
 unattended.
 
-The operating model is: launch fuzzers in the background, stop responding, wait
+The operating model: launch fuzzers in the background, stop responding, wait
 for a background-process exit notification, fix exactly one crash, commit it,
 relaunch the crashed target, and repeat until the user gives different
 instructions.
@@ -17,212 +17,101 @@ instructions.
 Do not ask the user what to run. Do not poll, sleep, or schedule wakeups. A
 fuzzer exit notification is the wake signal.
 
-## Source of truth
+`fuzz/README.md` is the source of truth for targets and commands. Read it at the
+start of each session; keep this skill about the operating loop.
 
-Do not rely on memorized target lists. At the start of each fuzzing session,
-read `fuzz/README.md` and use it as the source of truth for:
+## Startup
 
-- the current fuzz targets,
-- which targets use structured JSON scenarios versus raw bytes,
-- the supported `cargo xtask fuzz ...` commands,
-- regression-seed conventions.
-
-If a detail belongs in durable project documentation, prefer updating
-`fuzz/README.md`; keep this skill focused on the operating loop and decision
-process.
-
-## Startup checklist
-
-Run these before launching fuzzers.
-
-### 1. Check CPU budget
-
-```sh
-CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc --all)
-echo "cores=$CORES"
-```
-
-Use the online CPU count as the total fork budget unless the user explicitly
-supplied another budget. Reserve one core only if the machine is struggling;
-otherwise spend the full budget on fuzzing.
-
-### 2. Check current fuzzing status
-
-Before launching anything, inspect the current state:
-
-- already-running fuzz processes,
-- corpus size per target,
-- existing artifacts under `fuzz/artifacts/<target>/`,
-- recent logs under `/tmp/fuzz-loop/`, if present.
-
-If any target has an untriaged artifact, triage and fix that before starting new
-fuzzing. Do not bury old crashes under new runs.
-
-### 3. Decide whether corpus minimization is needed
-
-`cargo xtask fuzz run <target> --cmin --fork N` runs corpus minimization before
-fuzzing. Use `--cmin` selectively when the status check indicates it is useful:
-
-- a target has a large or stale corpus,
-- corpus preflight crashes before fork mode starts,
-- coverage has plateaued while corpus size keeps growing,
-- many seeds were just added or imported,
-- duplicate corpus entries appear to be wasting workers.
-
-Do not run `--cmin` for every target by default; targeted minimization is
-usually better.
-
-### 4. Check which targets are increasing coverage
-
-Use `cargo xtask fuzz coverage-snapshot` when coverage data is needed. Compare
-the new file in `fuzz/coverage-history/` with the previous snapshot.
-
-Targets whose line/function/region coverage increased are worth more
-exploration. Targets with no corpus or no coverage movement should still get
-occasional runs, but they do not deserve the extra forks until they start
-producing signal.
+1. **CPU budget.** `getconf _NPROCESSORS_ONLN` is the total fork budget unless
+   the user gave another. Reserve one core only if the machine is struggling.
+2. **State.** Run `cargo xtask fuzz status`. It lists running campaigns, and per
+   target the corpus, committed seeds, artifacts (`N new` means not yet
+   triaged), and covered lines with the change since the previous coverage
+   snapshot.
+3. **Untriaged artifacts first.** Triage and fix every `new` artifact before
+   starting campaigns. Do not bury old crashes under new runs.
+4. **Coverage signal.** Run `cargo xtask fuzz coverage` when the latest snapshot
+   is older than the last few fixes or missing. This is fuzz-corpus coverage,
+   not the workspace coverage gate.
+5. **Minimization.** Add `--cmin` to a launch only when the corpus is large or
+   stale, preflight failed, or coverage plateaued while the corpus kept growing.
 
 ## Fork allocation
 
-Use the CPU count as the total fork budget unless the user provided a different
-number.
+Give every target at least one fork when possible. Put extra forks on targets
+whose covered lines grew since the previous snapshot, on targets with no
+snapshot yet, and on app-driving targets (`smelt_loop`, `lua_loop`,
+`transcript_*`, `engine_events`), which execute slowly. Give saturated targets
+(no growth over two snapshots) one fork. With fewer cores than targets, run the
+most valuable subset and rotate the rest after the next fix.
 
-Allocate by judgment, not by a fixed table:
+## Launch
 
-- give every active target at least one fork when possible,
-- put more forks on expensive / high-surface-area / large-corpus targets,
-- put extra forks on targets whose coverage is still increasing,
-- reduce forks for targets that are tiny, saturated, or failing immediately in
-  preflight,
-- if there are fewer cores than targets, run the most valuable subset now and
-  rotate the rest after the next crash/fix cycle.
-
-The split should be explicit in your launch plan, but it should be derived from
-the current README, corpus sizes, artifact state, and coverage snapshots rather
-than baked into the skill.
-
-## Launch fuzzers in background
-
-Create a stable log directory and launch each selected target with its allocated
-fork count. Redirect stdout and stderr to `/tmp/fuzz-loop/fuzz-<target>.log`.
-
-Use Smelt's background process mode for each command: call the `bash` tool with
-`background: true`. Do not shell-background with `&`.
-
-When launching multiple targets, use parallel tool calls so they start together.
-Each command should have this shape:
+Launch each target with the background mode of the shell tool, all in parallel
+tool calls, never with `&`:
 
 ```sh
-cargo xtask fuzz run <target> --fork <N> > /tmp/fuzz-loop/fuzz-<target>.log 2>&1
+mkdir -p /tmp/fuzz-loop
+cargo xtask fuzz run <target> --fork <N> > /tmp/fuzz-loop/<target>.log 2>&1
 ```
 
-Add `--cmin` only for targets selected by the minimization check.
+Then stop. Do not read logs for progress and do not schedule a wakeup.
 
-After launching, stop. Do not read logs for progress. Do not schedule a wakeup.
-The background-process completion notification is the next action trigger.
+## On exit
 
-## On background-process exit
+A campaign exits only on a crash, timeout, OOM, failed corpus preflight,
+cancellation, or a tooling failure. Handle one failing target per cycle:
 
-A fuzzer should exit only on crash, failed corpus preflight, explicit
-cancellation, or environment/tooling failure.
+1. Read the end of `/tmp/fuzz-loop/<target>.log`. It names the artifact under
+   the shared data directory (`cargo xtask fuzz status` prints that root).
+2. A tooling or setup failure is not a product bug: fix it and relaunch; no seed.
+3. Otherwise triage:
 
-Handle one failing target per cycle:
+   ```sh
+   cargo xtask fuzz triage <target> <artifact>
+   ```
 
-1. Read `/tmp/fuzz-loop/fuzz-<target>.log`.
-2. Identify the artifact path. New artifacts are under
-   `fuzz/artifacts/<target>/`.
-3. If the exit was tooling/setup failure, fix the setup problem and relaunch the
-   same target. Do not create a regression seed for non-product failures.
-4. If it is a product crash, triage and minimize.
+   This writes `<artifact>.json` (decoded) and `<artifact>.min.json` (shrunk with
+   the same failure fingerprint) and prints the fingerprint. Debug with
+   `fuzz_tool replay <target> <case.json>` (see `fuzz/README.md`); `smelt_loop`
+   also has `replay --trace` and `play`. If triage says the input does not fail in-process, the
+   failure needs the sanitizer build or depends on timing: replay the raw
+   artifact with the fuzz binary it prints. Timeouts cannot be shrunk in-process;
+   investigate the decoded JSON.
 
-## Triage and minimization
-
-Use the current README/xtask behavior to choose the right path.
-
-For structured JSON scenario targets, use the xtask triage wrapper:
-
-```sh
-cargo xtask fuzz triage <target> fuzz/artifacts/<target>/crash-<hex>
-```
-
-This performs crash-to-scenario conversion, shrinking, and prints a minimal
-scenario. Replay the shrunk scenario directly while debugging. Use visual replay
-only for targets that support it.
-
-For raw-byte targets, minimize bytes directly with `cargo fuzz tmin`, then
-replay the minimized artifact once to confirm it still reproduces.
-
-Use the minimized scenario or artifact as the regression seed once the bug is
-fixed.
-
-## Fixing rules
+## Fixing
 
 Diagnose first, fix once.
 
 - Form a concrete root-cause hypothesis before editing.
-- Do not suppress the panic, widen invariants, add broad tolerance, or paper
-  over the symptom.
-- For UTF-8 boundary issues, follow `AGENTS.md`: use `smelt_buffer::text` /
-  `smelt_edit::text` helpers instead of raw slicing or duplicated snapping
-  logic.
-- For attached text, mutate through `Buffer::text_mut()` / `AttachedTextMut`
-  entry points so source and attachment IDs stay in lockstep.
-- For cache invariance targets, preserve prompt-cache prefix stability; inspect
-  the provider cache tests and serialization code before changing expectations.
+- Do not suppress the panic, widen invariants, add broad tolerance, or paper over
+  the symptom. If the oracle is wrong, fix the oracle and say why.
+- Follow `AGENTS.md`: UTF-8 boundaries go through `smelt_text` helpers, attached
+  text through `AttachedTextMut`.
 
-## Regression seed convention
+## Regression seed
 
-Every product bug fixed from fuzzing gets a committed regression seed under:
+Copy the minimized input to `fuzz/seeds/<target>/<bug-slug>.json` and add
+`_about` (what the input does) and `_fix` (what the fix changed) fields. The seed
+must fail before the fix and pass after it. Then delete the artifact and its
+`.json` and `.min.json` files.
 
-```text
-fuzz/seeds/<target>/regression/
-```
+## Verify and commit
 
-For structured JSON targets, commit the minimized JSON scenario and include
-`_about` and `_fix` fields as described in `fuzz/seeds/README.md`.
-
-For raw-byte targets, commit the minimized artifact directly under the target's
-`regression/` directory. No extension is required unless the README says
-otherwise.
-
-## Verification before commit
-
-Run focused checks first while debugging, then full checks before committing:
+Run the checks for the changed files from `AGENTS.md` (and `AGENTS.local.md`
+when present). Fuzz-side checks:
 
 ```sh
-cargo xtask fuzz replay-regression
-set -o pipefail; cargo fmt && cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -120
-set -o pipefail; cargo nextest run --workspace 2>&1 | tail -120
+cargo test --release --manifest-path fuzz/Cargo.toml --lib
+cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
 ```
 
-If `cargo nextest` is unavailable, use the repository's targeted `cargo test`
-fallback and keep output bounded.
+One focused commit in the repository's conventional style, such as
+`fix(tui): clamp visual anchor after paste`. No co-author lines. Never push,
+force-push, or rebase onto a remote unless the user asks.
 
-## Commit style
+## Relaunch
 
-Use the repository's existing conventional style, e.g.:
-
-```text
-fix(tui): clamp visual anchor after paste
-fix(buffer): preserve attachment ids on replace
-fix(cache): keep prompt cache key stable
-```
-
-One focused commit is preferred. A separate regression-seed commit is acceptable
-only when it makes review clearer. Do not add co-author lines. Do not mention
-internal agent plans.
-
-Never push, force-push, or rebase onto remote unless the user explicitly asks.
-
-## Relaunch loop
-
-After the fix and seed are committed:
-
-1. Relaunch only the target that crashed, using its previous fork count and
-   `--cmin` only if minimization is now warranted.
-2. Stop again and wait for the next background-process exit notification.
-3. Repeat indefinitely until the user gives different instructions.
-
-The other fuzzers should keep running while one crash is being triaged. Do not
-stop healthy fuzzers unless they block the fix or the user tells you to stop
-them.
+Relaunch only the target that crashed, with its previous fork count, then stop
+and wait for the next exit notification. Keep healthy campaigns running.

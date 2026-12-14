@@ -1,0 +1,6 @@
+{
+  "_about": "A class name with generics became its label without cleanup, and a skin-tone modifier in it misaligned the class box.",
+  "_fix": "Class names, annotations, ER attributes and git branch names are cleaned like other labels, and the canvas places text by grapheme cluster at its terminal width.",
+  "source": "classDiagram\nAnimal~👍🏽~",
+  "width": 80
+}

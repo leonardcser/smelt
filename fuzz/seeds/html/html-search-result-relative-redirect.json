@@ -1,0 +1,6 @@
+{
+  "_about": "A search result kept any decoded uddg redirect target as its link, so a relative path or an empty-host URL came back as the page to open.",
+  "_fix": "Search result links must parse as absolute http(s) URLs; others skip the row.",
+  "html": "<div class=\"result\"><a class=\"result__a\" href=\"//duckduckgo.com/l/?uddg=../up\">Up</a></div>",
+  "base": null
+}

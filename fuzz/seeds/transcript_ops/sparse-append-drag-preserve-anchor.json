@@ -1,0 +1,77 @@
+{
+  "records": 44288,
+  "fixture": 0,
+  "width": 255,
+  "height": 255,
+  "ops": [
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "Render",
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    {
+      "StartEdgeDrag": {
+        "bottom": true
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon",
+    "SearchCommon"
+  ]
+}

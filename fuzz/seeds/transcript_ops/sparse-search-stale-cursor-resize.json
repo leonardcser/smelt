@@ -1,0 +1,61 @@
+{
+  "records": 0,
+  "fixture": 21,
+  "width": 21,
+  "height": 21,
+  "ops": [
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 21,
+        "ticks": 1
+      }
+    },
+    {
+      "WheelBurst": {
+        "down": true,
+        "row": 121,
+        "ticks": 1
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    "NoInputRender"
+  ]
+}

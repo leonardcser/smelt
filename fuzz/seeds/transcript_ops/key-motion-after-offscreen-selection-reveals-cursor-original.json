@@ -1,0 +1,117 @@
+{
+  "records": 246,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 121,
+        "ticks": 7
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "Reveal": {
+        "record": 35961
+      }
+    },
+    {
+      "Search": {
+        "record": 28015
+      }
+    },
+    {
+      "Reveal": {
+        "record": 11823
+      }
+    },
+    {
+      "Search": {
+        "record": 29487
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 102,
+        "to_row": 117,
+        "col": 122
+      }
+    },
+    "UnsettledRender",
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 7,
+        "ticks": 6
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 7,
+        "ticks": 6
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 7,
+        "ticks": 6
+      }
+    },
+    {
+      "Command": {
+        "kind": 82,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 91,
+        "repeat": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 7,
+        "ticks": 6
+      }
+    },
+    {
+      "Command": {
+        "kind": 91,
+        "repeat": 11
+      }
+    },
+    {
+      "Command": {
+        "kind": 91,
+        "repeat": 11
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "vim": true,
+  "initial": "ҏ",
+  "ops": [
+    {
+      "ReplaceCurated": {
+        "start": 1,
+        "end": 0,
+        "grapheme": 0
+      }
+    }
+  ]
+}

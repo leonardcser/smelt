@@ -1,0 +1,36 @@
+{
+  "response": {
+    "reasoning": [],
+    "signature": "",
+    "text": [],
+    "calls": [
+      {
+        "tool": 0,
+        "args": {
+          "Object": []
+        },
+        "splits": [],
+        "defect": "NoId"
+      },
+      {
+        "tool": 1,
+        "args": {
+          "Object": []
+        },
+        "splits": [],
+        "defect": "NoName"
+      }
+    ],
+    "input_tokens": 0,
+    "cached_tokens": 0,
+    "output_tokens": 0,
+    "end": "Natural"
+  },
+  "framing": {
+    "styles": [],
+    "done": false
+  },
+  "splits": [],
+  "raw": [],
+  "markup": []
+}

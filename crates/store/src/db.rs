@@ -12,7 +12,6 @@ pub const SCHEMA_VERSION: i32 = 3;
 /// `PRAGMA application_id` of a smelt database: "smlt".
 pub(crate) const APPLICATION_ID: i32 = 0x736d_6c74;
 const SCHEMA: &str = include_str!("schema.sql");
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// SQLite keeps a checkpointed WAL at its largest size unless this caps it.
 const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
 /// Checkpoint before the WAL outgrows its size limit, in 4 KiB pages.
@@ -31,7 +30,7 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
         | OpenFlags::SQLITE_OPEN_NOFOLLOW;
     let conn = Connection::open_with_flags(path, flags)?;
     restrict_permissions(path)?;
-    conn.busy_timeout(BUSY_TIMEOUT)?;
+    conn.busy_timeout(store.busy_timeout)?;
     conn.set_prepared_statement_cache_capacity(64);
     match schema_of(&conn)? {
         (APPLICATION_ID, SCHEMA_VERSION) => {}
@@ -47,7 +46,7 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
             })
         }
     }
-    enable_wal(&conn)?;
+    enable_wal(&conn, store.busy_timeout)?;
     conn.execute_batch(
         "PRAGMA synchronous = FULL;
          PRAGMA foreign_keys = ON;
@@ -111,9 +110,9 @@ fn create(conn: &Connection) -> Result<()> {
 /// Switches a new database to WAL. The switch upgrades a read lock to an
 /// exclusive one, so two processes making it at once deadlock and SQLite fails
 /// one of them at once instead of calling the busy handler. That one released
-/// its lock, so it retries until the winner finishes or the busy timeout ends.
-fn enable_wal(conn: &Connection) -> Result<()> {
-    let deadline = std::time::Instant::now() + BUSY_TIMEOUT;
+/// its lock, so it retries until the winner finishes or `busy_timeout` ends.
+fn enable_wal(conn: &Connection, busy_timeout: Duration) -> Result<()> {
+    let deadline = std::time::Instant::now() + busy_timeout;
     loop {
         match conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(())) {
             Err(rusqlite::Error::SqliteFailure(err, _))

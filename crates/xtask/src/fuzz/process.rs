@@ -1,5 +1,5 @@
 //! Owned subprocess execution for fuzz tooling. Every exit path stops the process
-//! group/job, drains bounded output, and reaps the direct child.
+//! session, drains bounded output, and reaps the direct child.
 
 use anyhow::{bail, Context, Result};
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
@@ -34,15 +34,10 @@ impl Termination {
     pub fn code(&self) -> i32 {
         match self {
             Self::Exited(status) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::process::ExitStatusExt;
-                    status
-                        .code()
-                        .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
-                }
-                #[cfg(not(unix))]
-                status.code().unwrap_or(1)
+                use std::os::unix::process::ExitStatusExt;
+                status
+                    .code()
+                    .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
             }
             Self::TimedOut => 124,
             Self::Interrupted(signal) => 128 + signal,
@@ -154,7 +149,6 @@ impl OwnedChild {
     fn stop(&mut self) -> std::io::Result<()> {
         if !self.stopped {
             match self.child.start_kill() {
-                #[cfg(unix)]
                 Err(error) if error.raw_os_error() == Some(libc::ESRCH) => {}
                 result => result?,
             }
@@ -241,10 +235,7 @@ impl Runner {
         tokio::pin!(cancelled);
         let mut wrapped = CommandWrap::from(tokio::process::Command::from(command));
         wrapped.wrap(KillOnDrop);
-        #[cfg(unix)]
         wrapped.wrap(process_wrap::tokio::ProcessSession);
-        #[cfg(windows)]
-        wrapped.wrap(process_wrap::tokio::JobObject);
         let mut child = OwnedChild {
             child: wrapped
                 .spawn()
@@ -331,13 +322,11 @@ async fn capture(
     }
 }
 
-#[cfg(unix)]
 struct Signals {
     interrupt: tokio::signal::unix::Signal,
     terminate: tokio::signal::unix::Signal,
 }
 
-#[cfg(unix)]
 impl Signals {
     fn new() -> std::io::Result<Self> {
         use tokio::signal::unix::{signal, SignalKind};
@@ -352,21 +341,6 @@ impl Signals {
             _ = self.interrupt.recv() => libc::SIGINT,
             _ = self.terminate.recv() => libc::SIGTERM,
         }
-    }
-}
-
-#[cfg(not(unix))]
-struct Signals;
-
-#[cfg(not(unix))]
-impl Signals {
-    fn new() -> std::io::Result<Self> {
-        Ok(Self)
-    }
-
-    async fn recv(&mut self) -> i32 {
-        let _ = tokio::signal::ctrl_c().await;
-        2
     }
 }
 
@@ -393,7 +367,6 @@ mod tests {
         assert_eq!(output.complete().unwrap(), vec![0, 255, 10]);
     }
 
-    #[cfg(unix)]
     #[test]
     fn captures_both_pipes_without_deadlocking_and_preserves_exit_code() {
         let mut command = Command::new("sh");
@@ -407,7 +380,6 @@ mod tests {
         assert_eq!(output.stderr.text(), "error");
     }
 
-    #[cfg(unix)]
     #[test]
     fn drains_more_than_a_pipe_buffer_from_both_streams_with_bounded_memory() {
         let mut command = Command::new("sh");
@@ -425,7 +397,6 @@ mod tests {
         assert!(output.stderr.complete().is_err());
     }
 
-    #[cfg(unix)]
     #[test]
     fn watchdog_terminates_a_stuck_process_and_keeps_its_output() {
         let mut command = Command::new("sh");

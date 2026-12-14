@@ -1,0 +1,19 @@
+{
+  "vim": false,
+  "mode": "read",
+  "ops": [
+    {
+      "kind": "macro_stream_turn",
+      "data": {
+        "text": "",
+        "thinking": "",
+        "chunks": 0,
+        "error": false
+      }
+    },
+    {
+      "kind": "key_special",
+      "data": 0
+    }
+  ]
+}

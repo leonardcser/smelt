@@ -1,0 +1,45 @@
+{
+  "_about": "In `38:2:10:20:30;1` the parser read colons and semicolons alike, took 20, 30 and the 1 as the color and lost the bold.",
+  "_fix": "Split SGR parameters on `;` and read `:` subparameters within each one.",
+  "width": 20,
+  "lines": [
+    [
+      {
+        "Sgr": [
+          {
+            "FgRgb": {
+              "r": 10,
+              "g": 20,
+              "b": 30,
+              "colon": true
+            }
+          },
+          {
+            "Code": 1
+          }
+        ]
+      },
+      {
+        "Text": "bold"
+      },
+      {
+        "Sgr": [
+          {
+            "Bg256": {
+              "index": 9,
+              "colon": true
+            }
+          },
+          {
+            "Code": 4
+          }
+        ]
+      },
+      {
+        "Text": "under"
+      }
+    ]
+  ],
+  "text": "",
+  "bytes": []
+}

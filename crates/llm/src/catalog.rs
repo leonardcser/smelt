@@ -15,7 +15,7 @@ mod compiler;
 #[path = "catalog/tests.rs"]
 mod service_tests;
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs::File;
@@ -49,27 +49,24 @@ pub struct ModelEntry {
     pub input_modalities: Option<Vec<String>>,
 }
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 #[derive(Debug, Default, PartialEq)]
 struct Catalog {
     entries: Vec<ModelEntry>,
     providers: HashMap<String, HashMap<String, usize>>,
 }
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 impl Catalog {
-    #[cfg(test)]
     fn get(&self, provider: &str, model: &str) -> Option<&ModelEntry> {
         let index = self.providers.get(provider)?.get(model)?;
         self.entries.get(*index)
     }
 
-    #[cfg(any(test, feature = "fuzz"))]
     fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    #[cfg(any(test, feature = "fuzz"))]
     fn len(&self) -> usize {
         self.providers.values().map(HashMap::len).sum()
     }
@@ -566,10 +563,10 @@ fn model_slug(name: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 type CatalogRoot = BTreeMap<String, compiler::Provider>;
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 fn deserialize(json: &str) -> Option<CatalogRoot> {
     serde_json::from_str(json).ok()
 }
@@ -579,12 +576,12 @@ fn trim(json: &str) -> Option<String> {
     serde_json::to_string(&deserialize(json)?).ok()
 }
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 fn parse(json: &str) -> Option<Catalog> {
     deserialize(json).map(index)
 }
 
-#[cfg(any(test, feature = "fuzz"))]
+#[cfg(test)]
 fn index(root: CatalogRoot) -> Catalog {
     let mut catalog = Catalog::default();
     for (id, mut provider) in root {
@@ -604,29 +601,6 @@ fn index(root: CatalogRoot) -> Catalog {
         }
     }
     catalog
-}
-
-#[cfg(any(test, feature = "fuzz"))]
-pub(crate) fn fuzz_parse_len(json: &str) -> Option<usize> {
-    let indexed = parse(json)?;
-    if indexed.is_empty() {
-        return Some(0);
-    }
-    let archive = Archive::open(Cursor::new(write_snapshot(json).ok()?)).ok()?;
-    for (provider, model, index) in indexed
-        .providers
-        .iter()
-        .flat_map(|(provider, models)| {
-            models
-                .iter()
-                .map(move |(model, index)| (provider, model, index))
-        })
-        .take(8)
-    {
-        let actual = archive.lookup(std::slice::from_ref(provider), model).ok()?;
-        assert_eq!(actual.as_ref(), Some(&indexed.entries[*index]));
-    }
-    Some(indexed.len())
 }
 
 #[cfg(test)]

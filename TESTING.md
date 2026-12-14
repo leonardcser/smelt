@@ -40,7 +40,9 @@ flaky test is fixed, repeat it under load with `--stress-count <n>`.
 - Storybook: appearance and interactions; review snapshot diffs before accepting.
 - Subprocess tests: CLI and real terminal behavior, with an independent parser.
 - Protocol tests: `smelt-llm`; engine tests cover orchestration/persistence.
-- Fuzz seeds: `fuzz/seeds/<target>/regression/`; see the [fuzz guide](fuzz/README.md).
+- Fuzz seeds: `fuzz/seeds/<target>/<bug-slug>.json`, replayed by
+  `cargo test --release --manifest-path fuzz/Cargo.toml --lib`; see the
+  [fuzz guide](fuzz/README.md).
 
 ## Async tests
 

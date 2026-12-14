@@ -1,0 +1,12 @@
+{
+  "vim": true,
+  "initial": "ҏ",
+  "ops": [
+    {
+      "InsertCurated": {
+        "pos": 1,
+        "grapheme": 0
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 21,
+  "height": 21,
+  "ops": [
+    {
+      "Resize": {
+        "width": 137,
+        "height": 137
+      }
+    },
+    "Render"
+  ]
+}

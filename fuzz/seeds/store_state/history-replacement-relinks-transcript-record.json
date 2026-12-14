@@ -1,0 +1,43 @@
+{
+  "ops": [
+    {
+      "Open": {
+        "by": "A",
+        "id": "S0"
+      }
+    },
+    {
+      "Commit": {
+        "by": "A",
+        "id": "S0",
+        "commit": {
+          "history": null,
+          "transcript": [
+            {
+              "Insert": [
+                0,
+                {
+                  "User": ""
+                }
+              ]
+            },
+            {
+              "Put": [
+                119,
+                {
+                  "User": ""
+                }
+              ]
+            }
+          ],
+          "side": [
+            49,
+            0,
+            0
+          ],
+          "title": null
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "_about": "A tool draft, a later block, then a denied permission: ending the turn removes the draft while a new block was appended since the last frame.",
+  "_fix": "TranscriptScene's incremental refresh kept nodes up to the block now at the first changed window index, so it kept the removed draft's node; it now keeps nodes up to the last unchanged block.",
+  "ops": [
+    {
+      "ToolDraftRoundTrip": {
+        "name": "",
+        "deltas": [],
+        "arguments": ""
+      }
+    },
+    {
+      "ToolRejected": {
+        "name": "",
+        "message": "",
+        "is_error": false
+      }
+    },
+    {
+      "Permission": {
+        "name": "",
+        "approve": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "ops": [
+    {
+      "StartTurn": 255
+    },
+    {
+      "TranscriptGroups": 220
+    },
+    {
+      "ToolFinish": {
+        "id": 121,
+        "is_error": true,
+        "text": "yyyyyyyyy"
+      }
+    },
+    {
+      "ToolStart": {
+        "id": 121,
+        "name": "",
+        "arg": ""
+      }
+    }
+  ]
+}

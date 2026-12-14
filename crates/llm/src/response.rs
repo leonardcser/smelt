@@ -1,5 +1,5 @@
 use protocol::{FunctionCall, ReasoningBlock, ReasoningKind, TokenUsage, ToolCall};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompletedReasoningPart {
@@ -75,6 +75,7 @@ impl ChatResponse {
 }
 
 /// Internal parsed fields from an API response.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParsedResponse {
     pub ending: Ending,
     /// The finish reason as the provider sent it.
@@ -157,24 +158,11 @@ pub fn non_empty_blocks(v: Vec<ReasoningBlock>) -> Option<Vec<ReasoningBlock>> {
     }
 }
 
-pub fn collect_indexed_tool_calls(map: HashMap<usize, (String, String, String)>) -> Vec<ToolCall> {
-    let mut vec: Vec<(usize, ToolCall)> = map
-        .into_iter()
-        .map(|(idx, (id, name, args))| {
-            (
-                idx,
-                ToolCall::new(
-                    id,
-                    FunctionCall {
-                        name,
-                        arguments: args,
-                    },
-                ),
-            )
-        })
-        .collect();
-    vec.sort_by_key(|(idx, _)| *idx);
-    vec.into_iter().map(|(_, tc)| tc).collect()
+/// Tool calls accumulated by stream index, in index order.
+pub fn collect_indexed_tool_calls(map: BTreeMap<usize, (String, String, String)>) -> Vec<ToolCall> {
+    map.into_values()
+        .map(|(id, name, arguments)| ToolCall::new(id, FunctionCall { name, arguments }))
+        .collect()
 }
 
 /// Ensure `tool_calls[].function.arguments` is valid JSON; some models emit malformed strings.

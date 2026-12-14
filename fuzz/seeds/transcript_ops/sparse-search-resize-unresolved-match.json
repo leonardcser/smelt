@@ -1,0 +1,22 @@
+{
+  "records": 246,
+  "fixture": 128,
+  "width": 255,
+  "height": 255,
+  "ops": [
+    {
+      "FinishScrollbarDrag": {
+        "row": 121
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

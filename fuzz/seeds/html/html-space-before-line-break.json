@@ -1,0 +1,6 @@
+{
+  "_about": "Page text kept the space that ended a paragraph before the line break that closed it.",
+  "_fix": "Whitespace collapsing replaces a pending space with the line break of the same run.",
+  "html": "<p>one </p>two",
+  "base": null
+}

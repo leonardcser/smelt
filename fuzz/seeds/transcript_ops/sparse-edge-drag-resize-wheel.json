@@ -1,0 +1,33 @@
+{
+  "records": 0,
+  "fixture": 89,
+  "width": 89,
+  "height": 89,
+  "ops": [
+    {
+      "Command": {
+        "kind": 89,
+        "repeat": 11
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 255,
+        "ticks": 7
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 0,
+        "to_row": 0,
+        "col": 0
+      }
+    }
+  ]
+}

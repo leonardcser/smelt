@@ -23,6 +23,7 @@ mod usage;
 mod writer;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub use catalog::{CatalogCursor, CatalogPage, CatalogQuery, CatalogSession, SEARCH_MIN_CHARS};
 pub use db::{create_private_dir_all, SCHEMA_VERSION};
@@ -42,16 +43,30 @@ pub use types::{
 pub use usage::UsageEntry;
 pub use writer::{SessionBatch, SessionWriter};
 
+/// How long an operation waits for another process's database lock by default.
+const DEFAULT_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// The database and session files under the state directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Store {
     root: PathBuf,
+    busy_timeout: Duration,
 }
 
 impl Store {
     pub fn new(state_root: impl Into<PathBuf>) -> Self {
         Self {
             root: state_root.into(),
+            busy_timeout: DEFAULT_BUSY_TIMEOUT,
+        }
+    }
+
+    /// Waits up to `timeout` for a database lock another connection holds
+    /// before failing with a transient busy error. Zero fails at once.
+    pub fn with_busy_timeout(self, timeout: Duration) -> Self {
+        Self {
+            busy_timeout: timeout,
+            ..self
         }
     }
 

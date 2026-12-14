@@ -1,0 +1,50 @@
+{
+  "_about": "Changing effort replaces a session with an unfinished tool.",
+  "_fix": "Carry the pending step into the history used by the replacement.",
+  "setup": {
+    "ephemeral": false,
+    "headless": false,
+    "no_tools": false
+  },
+  "policy": {
+    "native": "No",
+    "smelt": "Ask",
+    "permission": "No",
+    "dispatch": "Hold"
+  },
+  "ops": [
+    {
+      "Start": {
+        "kind": 0,
+        "words": 0,
+        "model": 0,
+        "effort": 0,
+        "fast": false
+      }
+    },
+    "Cancel",
+    {
+      "Assistant": {
+        "text": 0,
+        "thinking": 0,
+        "tools": [
+          {
+            "tool": 0,
+            "arg": 0,
+            "reuse": false
+          }
+        ],
+        "usage": false
+      }
+    },
+    {
+      "Start": {
+        "kind": 0,
+        "words": 163,
+        "model": 0,
+        "effort": 205,
+        "fast": false
+      }
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+{
+  "records": 1285,
+  "fixture": 5,
+  "width": 5,
+  "height": 5,
+  "ops": [
+    {
+      "Wheel": {
+        "down": true,
+        "row": 5,
+        "ticks": 4
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 5,
+        "ticks": 4
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "DragAutoscroll": {
+        "ticks": 15
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    {
+      "FinishScrollbarDrag": {
+        "row": 241
+      }
+    },
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    "FollowTail",
+    {
+      "Reveal": {
+        "record": 5397
+      }
+    },
+    {
+      "Search": {
+        "record": 103
+      }
+    },
+    {
+      "RepeatSearch": {
+        "reverse": true
+      }
+    },
+    {
+      "Search": {
+        "record": 65375
+      }
+    },
+    "UnsettledRender",
+    "UnsettledRender",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 186,
+        "ticks": 7
+      }
+    },
+    "UnsettledRender"
+  ]
+}

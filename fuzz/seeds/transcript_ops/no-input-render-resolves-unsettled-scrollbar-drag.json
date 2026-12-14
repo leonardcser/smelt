@@ -1,0 +1,73 @@
+{
+  "records": 246,
+  "fixture": 11,
+  "width": 11,
+  "height": 165,
+  "ops": [
+    {
+      "Search": {
+        "record": 42349
+      }
+    },
+    {
+      "Wheel": {
+        "down": true,
+        "row": 45,
+        "ticks": 7
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    "FinishDrag",
+    {
+      "DragSelect": {
+        "from_row": 45,
+        "to_row": 45,
+        "col": 45
+      }
+    },
+    {
+      "Reveal": {
+        "record": 31097
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 213
+      }
+    },
+    "NoInputRender",
+    {
+      "Wheel": {
+        "down": false,
+        "row": 0,
+        "ticks": 0
+      }
+    }
+  ]
+}

@@ -26,12 +26,6 @@ http-body-util = "0.1.5"
 smelt-kernel.workspace = true
 smelt-jsonrpc.workspace = true
 
-[features]
-# Exposes `fuzz_build_anthropic_body` / `fuzz_build_openai_body` for the
-# `cache_invariance` fuzz target. Not for production use - these bypass
-# the network layer and let fuzzers byte-compare cached prefixes.
-fuzz = []
-
 [dev-dependencies]
 smelt-llm = { workspace = true, features = ["test-support"] }
 smelt-store.workspace = true

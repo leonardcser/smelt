@@ -502,8 +502,8 @@ mod tests {
         parse_retry_from_body,
     };
     use crate::{
-        api_key_auth, collect_indexed_tool_calls, quota_exceeded_message, retry_delay_for,
-        sanitize_tool_call_arguments, unix_now, AgentKind, ApiKeyAuth, CancellationToken, WireApi,
+        api_key_auth, quota_exceeded_message, retry_delay_for, sanitize_tool_call_arguments,
+        unix_now, AgentKind, ApiKeyAuth, CancellationToken, WireApi,
     };
     use protocol::{Content, Role};
     use serde_json::json;
@@ -638,21 +638,6 @@ mod tests {
         );
 
         assert_eq!(provider.api_base(), "https://api.cerebras.ai/v1");
-    }
-
-    // ---- non_empty ----
-
-    // ---- collect_indexed_tool_calls ----
-
-    #[test]
-    fn collect_indexed_tool_calls_returns_sorted_by_index() {
-        let mut map = std::collections::HashMap::new();
-        map.insert(2, ("c".into(), "C".into(), "{}".into()));
-        map.insert(0, ("a".into(), "A".into(), "{}".into()));
-        map.insert(1, ("b".into(), "B".into(), "{}".into()));
-        let calls = collect_indexed_tool_calls(map);
-        let names: Vec<_> = calls.iter().map(|c| c.function.name.clone()).collect();
-        assert_eq!(names, vec!["A", "B", "C"]);
     }
 
     // ---- json_as_u64 ----

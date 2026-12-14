@@ -1,0 +1,203 @@
+{
+  "policy": {
+    "evaluation": "Hold",
+    "permission": "Hold",
+    "dispatch": "Succeed"
+  },
+  "replies": [
+    {
+      "body": {
+        "Text": {
+          "words": 37
+        }
+      },
+      "gated": true,
+      "thinking": null
+    },
+    {
+      "body": {
+        "Text": {
+          "words": 37
+        }
+      },
+      "gated": true,
+      "thinking": null
+    },
+    {
+      "body": {
+        "Tools": {
+          "words": null,
+          "calls": [
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": true,
+              "args": []
+            },
+            {
+              "tool": 75,
+              "id_reuse": false,
+              "args": []
+            }
+          ]
+        }
+      },
+      "gated": false,
+      "thinking": null
+    }
+  ],
+  "ops": [
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Start": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "SetMode": {
+        "mode": 220
+      }
+    },
+    {
+      "Steer": {
+        "words": 42
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    "Settle",
+    "Settle",
+    {
+      "Pump": {
+        "chunks": 133
+      }
+    },
+    {
+      "Pump": {
+        "chunks": 133
+      }
+    },
+    {
+      "Pump": {
+        "chunks": 133
+      }
+    },
+    {
+      "Start": {
+        "words": 0
+      }
+    },
+    {
+      "Pump": {
+        "chunks": 61
+      }
+    },
+    "Settle",
+    "Settle",
+    "Unsteer",
+    "Settle",
+    "Settle",
+    {
+      "Start": {
+        "words": 25
+      }
+    },
+    "Unsteer",
+    {
+      "Start": {
+        "words": 25
+      }
+    },
+    {
+      "Steer": {
+        "words": 37
+      }
+    },
+    {
+      "Steer": {
+        "words": 25
+      }
+    },
+    {
+      "Start": {
+        "words": 25
+      }
+    },
+    {
+      "Start": {
+        "words": 25
+      }
+    },
+    {
+      "Start": {
+        "words": 25
+      }
+    }
+  ]
+}

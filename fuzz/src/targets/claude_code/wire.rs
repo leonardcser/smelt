@@ -1,0 +1,62 @@
+//! Peer state transitions for frames actually exchanged, including mutations.
+
+use super::{Own, Peer};
+use serde_json::Value;
+
+impl Peer {
+    pub(super) fn receive_request(&mut self, message: &Value) {
+        let id = message["request_id"]
+            .as_str()
+            .expect("smelt's control requests have IDs");
+        let request = &message["request"];
+        // Settings, interrupts and context refreshes use a stable ID per
+        // operation. Only actions correlate a reply with a unique caller.
+        if id.starts_with("smelt-action-") {
+            assert!(
+                !self.requests.iter().any(|(pending, _)| pending == id),
+                "smelt reused pending action ID {id}"
+            );
+        }
+        match request["subtype"].as_str() {
+            Some("set_cwd") => self.move_request = Some(id.to_owned()),
+            Some("interrupt") => {
+                self.interrupted = true;
+                if request["cancel_queued"] == true {
+                    self.inbox.clear();
+                }
+            }
+            _ => {}
+        }
+        self.requests.push((id.to_owned(), request.clone()));
+    }
+
+    pub(super) fn sent(&mut self, frame: &Value) {
+        match frame["type"].as_str() {
+            Some("control_request") => self.own.push(Own {
+                id: frame["request_id"].as_str().unwrap_or_default().to_owned(),
+                answers: 0,
+                cancelled: false,
+            }),
+            // A trust challenge also completes this request. The trusted
+            // retry, if any, arrives as a separate request.
+            Some("control_response")
+                if self
+                    .move_request
+                    .as_ref()
+                    .is_some_and(|id| frame["response"]["request_id"] == *id) =>
+            {
+                self.move_request = None;
+            }
+            Some("assistant" | "stream_event") if frame["parent_tool_use_id"].is_null() => {
+                self.busy = true;
+            }
+            // A move emits its own result, not the answer to the prompt.
+            Some("result") if self.move_request.is_none() => {
+                self.busy = false;
+                self.interrupted = false;
+                self.stream = None;
+            }
+            _ => {}
+        }
+    }
+}

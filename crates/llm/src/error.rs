@@ -188,24 +188,28 @@ pub(crate) fn classify_openai_stream_error(
     }
 }
 
-pub(crate) fn check_openai_stream_error(value: &serde_json::Value) -> Result<(), ProviderError> {
+fn check_openai_stream_error(
+    value: &serde_json::Value,
+    now_secs: u64,
+) -> Result<(), ProviderError> {
     if value.get("error").is_some_and(|error| !error.is_null())
         || value["type"].as_str() == Some("error")
     {
-        return Err(classify_openai_stream_error(value, crate::unix_now()));
+        return Err(classify_openai_stream_error(value, now_secs));
     }
     Ok(())
 }
 
 pub(crate) fn parse_openai_stream_event(
     event: &crate::sse::Event,
+    now_secs: u64,
 ) -> Result<serde_json::Value, ProviderError> {
     if event.name == "error" {
         let value = serde_json::from_slice(&event.data).unwrap_or_default();
-        return Err(classify_openai_stream_error(&value, crate::unix_now()));
+        return Err(classify_openai_stream_error(&value, now_secs));
     }
     let value = event.json()?;
-    check_openai_stream_error(&value)?;
+    check_openai_stream_error(&value, now_secs)?;
     Ok(value)
 }
 

@@ -1,0 +1,20 @@
+{
+  "records": 0,
+  "fixture": 0,
+  "width": 149,
+  "height": 21,
+  "ops": [
+    {
+      "Resize": {
+        "width": 137,
+        "height": 137
+      }
+    },
+    {
+      "Command": {
+        "kind": 89,
+        "repeat": 11
+      }
+    }
+  ]
+}

@@ -2,9 +2,8 @@ use crate::sse;
 use crate::{
     collect_indexed_tool_calls, non_empty, non_empty_blocks, parse_claude_model_version,
     tool::{tool_result_media, ToolResultMedia},
-    CacheConfig, CancellationToken, ClaudeModelFamily, CompletedReasoningPart, Ending, ModelConfig,
-    ParsedResponse, ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent,
-    ToolDefinition,
+    CacheConfig, ClaudeModelFamily, CompletedReasoningPart, Ending, ModelConfig, ParsedResponse,
+    ProviderError, ProviderStreamEvent, ReasoningStreamEvent, ToolCallStreamEvent, ToolDefinition,
 };
 use protocol::{
     FunctionCall, Message, ReasoningBlock, ReasoningEffort, ReasoningKind, Role, TokenUsage,
@@ -317,8 +316,7 @@ pub fn build_body(
     body["messages"] = serde_json::Value::Array(content);
     body["max_tokens"] = max_tokens.into();
 
-    if let Some(sys) = system_content {
-        let mut sys_block = serde_json::json!({"type": "text", "text": sys});
+    if let Some(mut sys_block) = system_content.as_deref().and_then(anthropic_text_block) {
         if cache.anthropic_markers {
             stamp_cache_control(&mut sys_block, cache);
         }
@@ -478,13 +476,13 @@ struct ThinkingAccum {
 
 /// Accumulator for one streaming response. Mutated by `apply_sse_event`.
 #[derive(Default)]
-struct StreamState {
+pub(crate) struct StreamState {
     content: String,
     reasoning: String,
     /// content block index -> verbatim thinking block, replayed on next turn.
     thinking_blocks: BTreeMap<usize, ThinkingAccum>,
     /// content block index -> (id, name, args-json)
-    tool_calls: HashMap<usize, (String, String, String)>,
+    tool_calls: BTreeMap<usize, (String, String, String)>,
     initial_tool_inputs: HashMap<usize, String>,
     usage: TokenUsage,
     saw_message_stop: bool,
@@ -538,24 +536,36 @@ fn ending(stop_reason: Option<&str>) -> Ending {
     }
 }
 
-fn finish_stream_state(state: StreamState) -> Result<ParsedResponse, ProviderError> {
-    if !state.saw_message_stop {
-        return Err(ProviderError::InvalidResponse(
-            "stream ended without message_stop".into(),
-        ));
+impl StreamState {
+    pub(crate) fn apply(
+        &mut self,
+        event: &sse::Event,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+    ) -> Result<(), ProviderError> {
+        let ev = parse_stream_event(event)?;
+        apply_sse_event(self, &ev, on_delta);
+        Ok(())
     }
-    if state.invalid_tool_metadata {
-        return Err(ProviderError::MalformedResponse {
-            issue: "incomplete tool-call stream metadata".into(),
-            finish_reason: state.finish_reason,
-            stop_reason: None,
-            system_fingerprint: None,
-            usage: Box::new(state.usage),
-        });
+
+    pub(crate) fn finish(self) -> Result<ParsedResponse, ProviderError> {
+        if !self.saw_message_stop {
+            return Err(ProviderError::InvalidResponse(
+                "stream ended without message_stop".into(),
+            ));
+        }
+        if self.invalid_tool_metadata {
+            return Err(ProviderError::MalformedResponse {
+                issue: "incomplete tool-call stream metadata".into(),
+                finish_reason: self.finish_reason,
+                stop_reason: None,
+                system_fingerprint: None,
+                usage: Box::new(self.usage),
+            });
+        }
+        let parsed = self.finalize();
+        parsed.validate()?;
+        Ok(parsed)
     }
-    let parsed = state.finalize();
-    parsed.validate()?;
-    Ok(parsed)
 }
 
 fn stream_error(value: &serde_json::Value) -> ProviderError {
@@ -582,7 +592,7 @@ fn stream_error(value: &serde_json::Value) -> ProviderError {
     }
 }
 
-pub(crate) fn parse_stream_event(event: &sse::Event) -> Result<serde_json::Value, ProviderError> {
+fn parse_stream_event(event: &sse::Event) -> Result<serde_json::Value, ProviderError> {
     if event.name == "error" {
         let value = serde_json::from_slice(&event.data).unwrap_or_default();
         return Err(stream_error(&value));
@@ -599,19 +609,6 @@ fn check_stream_error(value: &serde_json::Value) -> Result<(), ProviderError> {
         return Err(stream_error(value));
     }
     Ok(())
-}
-
-#[cfg_attr(not(any(test, feature = "fuzz")), allow(dead_code))]
-pub fn parse_stream_events<'a>(
-    events: impl IntoIterator<Item = &'a serde_json::Value>,
-    on_delta: &mut dyn FnMut(ProviderStreamEvent),
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-    for ev in events {
-        check_stream_error(ev)?;
-        apply_sse_event(&mut state, ev, on_delta);
-    }
-    finish_stream_state(state)
 }
 
 /// Apply one SSE event to the accumulator. Pure (modulo `on_delta`).
@@ -830,29 +827,19 @@ fn apply_sse_event(
     }
 }
 
-pub async fn read_stream(
-    resp: reqwest::Response,
-    cancel: &CancellationToken,
-    on_delta: &(dyn Fn(ProviderStreamEvent) + Send + Sync),
-) -> Result<ParsedResponse, ProviderError> {
-    let mut state = StreamState::default();
-
-    sse::read_events(resp, cancel, |event| {
-        let ev = parse_stream_event(event)?;
-        apply_sse_event(&mut state, &ev, &mut |d| on_delta(d));
-        Ok(())
-    })
-    .await?;
-
-    finish_stream_state(state)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::FunctionSchema;
     use protocol::{Content, ContentPart, FunctionCall, Message, Role, ToolCall};
     use serde_json::json;
+
+    fn parse_stream_events<'a>(
+        events: impl IntoIterator<Item = &'a serde_json::Value>,
+        on_delta: &mut dyn FnMut(ProviderStreamEvent),
+    ) -> Result<ParsedResponse, ProviderError> {
+        crate::stream::parse_events(crate::WireApi::AnthropicMessages, events, on_delta)
+    }
 
     #[test]
     fn malformed_stream_batch_preserves_finish_reason_and_usage() {
@@ -868,9 +855,8 @@ mod tests {
                 json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 4}}),
                 json!({"type": "message_stop"}),
             ];
-            let error = parse_stream_events(&events, &mut |_| {})
-                .err()
-                .expect("invalid batch must fail");
+            let error =
+                parse_stream_events(&events, &mut |_| {}).expect_err("invalid batch must fail");
             assert!(
                 matches!(error, ProviderError::MalformedResponse { finish_reason, usage, .. }
                 if finish_reason.as_deref() == Some("tool_use") && usage.prompt_tokens == Some(7) && usage.completion_tokens == Some(4))
@@ -1172,16 +1158,18 @@ mod tests {
     }
 
     #[test]
-    fn build_body_omits_system_field_when_no_system_messages() {
-        let body = build_body(
-            &[user("hi")],
-            &[],
-            "m",
-            ReasoningEffort::Off,
-            &cfg(),
-            &CacheConfig::default(),
-        );
-        assert!(body.get("system").is_none());
+    fn build_body_omits_system_field_when_no_system_text() {
+        for messages in [vec![user("hi")], vec![system(""), system(" "), user("hi")]] {
+            let body = build_body(
+                &messages,
+                &[],
+                "m",
+                ReasoningEffort::Off,
+                &cfg(),
+                &CacheConfig::default(),
+            );
+            assert!(body.get("system").is_none());
+        }
     }
 
     // ---- cache_control ----

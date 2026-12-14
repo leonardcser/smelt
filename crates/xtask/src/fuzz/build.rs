@@ -1,7 +1,7 @@
 //! Cargo-aware paths shared by builds, replay, triage, and coverage.
 
 use super::process::{self, OutputMode, Termination, QUERY_TIMEOUT};
-use super::{metadata_target_is_fuzz_bin, FuzzData, TARGETS};
+use super::{ensure_shell_safe, metadata_target_is_fuzz_bin, FuzzData};
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::ffi::OsString;
@@ -12,6 +12,8 @@ use std::time::Duration;
 
 pub(super) struct Project {
     pub root: PathBuf,
+    /// Sorted fuzz target names: the `fuzz/fuzz_targets/*.rs` binaries.
+    pub targets: Vec<String>,
     target_dir: PathBuf,
     host: OnceLock<String>,
     pub runner: process::Runner,
@@ -61,19 +63,19 @@ impl Project {
         let targets = package["targets"]
             .as_array()
             .context("Cargo metadata missing fuzz targets")?;
-        let mut manifest = targets
+        let mut names = targets
             .iter()
             .filter(|target| metadata_target_is_fuzz_bin(target))
-            .map(|target| target["name"].as_str().context("fuzz target missing name"))
+            .map(|target| {
+                target["name"]
+                    .as_str()
+                    .map(str::to_string)
+                    .context("fuzz target missing name")
+            })
             .collect::<Result<Vec<_>>>()?;
-        manifest.sort_unstable();
-        let mut registered: Vec<_> = TARGETS.iter().map(|target| target.name).collect();
-        registered.sort_unstable();
-        if registered.windows(2).any(|pair| pair[0] == pair[1]) {
-            bail!("duplicate entry in fuzz target registry");
-        }
-        if manifest != registered {
-            bail!("fuzz target registry does not match fuzz/Cargo.toml\n  registry: {}\n  manifest: {}", registered.join(", "), manifest.join(", "));
+        names.sort_unstable();
+        if names.is_empty() {
+            bail!("fuzz/Cargo.toml declares no fuzz targets");
         }
         let target_dir = PathBuf::from(
             metadata["target_directory"]
@@ -86,13 +88,37 @@ impl Project {
                 target_dir.display()
             );
         }
+        for name in &names {
+            ensure_shell_safe(Path::new(name))?;
+        }
         Ok(Self {
             root,
+            targets: names,
             target_dir,
             host: OnceLock::new(),
             runner,
             build_timeout,
         })
+    }
+
+    /// Validate target names; none selects every target.
+    pub fn select(&self, names: Vec<String>) -> Result<Vec<String>> {
+        if names.is_empty() {
+            return Ok(self.targets.clone());
+        }
+        let mut selected = Vec::new();
+        for name in names {
+            if !self.targets.contains(&name) {
+                bail!(
+                    "unknown fuzz target `{name}`. Known: {}",
+                    self.targets.join(", ")
+                );
+            }
+            if !selected.contains(&name) {
+                selected.push(name);
+            }
+        }
+        Ok(selected)
     }
 
     pub fn host(&self) -> Result<&str> {
@@ -118,7 +144,7 @@ impl Project {
         self.target_dir.join("smelt-fuzz").join(mode)
     }
 
-    fn binary(&self, mode: &str, profile: &str, name: &str) -> Result<PathBuf> {
+    pub(super) fn binary(&self, mode: &str, profile: &str, name: &str) -> Result<PathBuf> {
         Ok(self
             .build_dir(mode)
             .join(self.host()?)
@@ -126,16 +152,20 @@ impl Project {
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
     }
 
-    pub fn helper(&self, name: &str) -> Result<PathBuf> {
-        self.binary("tools", "debug", name)
+    /// `fuzz_tool`, which decodes, replays and shrinks inputs of every target.
+    pub fn tool(&self) -> Result<PathBuf> {
+        self.binary("tools", "release", "fuzz_tool")
     }
 
-    pub fn build_helpers(&self, names: &[&str]) -> Result<()> {
+    pub fn build_tool(&self) -> Result<()> {
         let mut command = Command::new("cargo");
         command
             .args(["build", "--manifest-path"])
             .arg(self.root.join("fuzz/Cargo.toml"))
             .args([
+                "--release",
+                "--bin",
+                "fuzz_tool",
                 "--features",
                 "scenario-tools",
                 "--target",
@@ -144,10 +174,7 @@ impl Project {
             ])
             .arg(self.build_dir("tools"))
             .current_dir(&self.root);
-        for name in names {
-            command.args(["--bin", name]);
-        }
-        self.run_build(command, "build scenario tools")
+        self.run_build(command, "build fuzz_tool")
     }
 
     pub fn cargo_fuzz(&self, subcommand: &str, sanitizer: &str) -> Result<Command> {
@@ -172,11 +199,11 @@ impl Project {
     }
 
     pub fn build_targets(&self, targets: &[String], sanitizer: &str) -> Result<()> {
-        if targets.is_empty() {
+        if targets.len() == self.targets.len() {
             let command = self.cargo_fuzz("build", sanitizer)?;
             self.run_build(command, "build all fuzz targets")?;
         } else {
-            for target in targets.iter().collect::<std::collections::BTreeSet<_>>() {
+            for target in targets {
                 let mut command = self.cargo_fuzz("build", sanitizer)?;
                 command.arg(target);
                 self.run_build(command, &format!("build {target}"))?;
@@ -185,7 +212,7 @@ impl Project {
         Ok(())
     }
 
-    fn run_build(&self, command: Command, label: &str) -> Result<()> {
+    pub(super) fn run_build(&self, command: Command, label: &str) -> Result<()> {
         let output = self
             .runner
             .run(command, Some(self.build_timeout), OutputMode::Inherit)?;
@@ -208,8 +235,8 @@ impl Project {
         target: &str,
         sanitizer: &str,
         data: &FuzzData,
+        binary: &Path,
     ) -> Result<Command> {
-        let binary = self.binary(sanitizer, "release", target)?;
         if !binary.is_file() {
             bail!("built fuzz target not found: {}", binary.display());
         }
@@ -270,66 +297,58 @@ pub(super) fn path_arg(prefix: &str, path: &Path) -> OsString {
 mod tests {
     use super::*;
 
-    fn metadata(target_dir: &Path) -> Value {
+    fn metadata(target_dir: &Path, names: &[&str]) -> Value {
         serde_json::json!({
             "target_directory": target_dir,
-            "packages": [{"name": "smelt-fuzz", "targets": TARGETS.iter().map(|target| {
-                serde_json::json!({"name": target.name, "kind": ["bin"],
-                    "src_path": format!("/repo/fuzz/fuzz_targets/{}.rs", target.name)})
-            }).collect::<Vec<_>>()}]
+            "packages": [{"name": "smelt-fuzz", "targets": names.iter().map(|name| {
+                serde_json::json!({"name": name, "kind": ["bin"],
+                    "src_path": format!("/repo/fuzz/fuzz_targets/{name}.rs")})
+            }).chain([serde_json::json!({"name": "fuzz_tool", "kind": ["bin"],
+                "src_path": "/repo/fuzz/src/bin/fuzz_tool.rs"})]).collect::<Vec<_>>()}]
         })
     }
 
-    #[test]
-    fn resolves_every_build_mode_from_cargo_metadata() {
-        let dir = tempfile::tempdir().unwrap();
-        let configured = dir.path().join("custom build directory");
-        let project = Project::from_metadata(
-            dir.path().into(),
-            &metadata(&configured),
+    fn project(metadata: &Value, root: &Path) -> Result<Project> {
+        Project::from_metadata(
+            root.into(),
+            metadata,
             process::Runner::new().unwrap(),
             Duration::from_secs(1800),
         )
-        .unwrap();
-        project.host.set("test-host".into()).unwrap();
-        let name = format!("replay_scenario{}", std::env::consts::EXE_SUFFIX);
-        assert_eq!(
-            project.helper("replay_scenario").unwrap(),
-            configured
-                .join("smelt-fuzz/tools/test-host/debug")
-                .join(name)
-        );
-        assert_ne!(project.build_dir("none"), project.build_dir("address"));
-        assert_ne!(project.build_dir("address"), project.build_dir("coverage"));
     }
 
     #[test]
-    fn rejects_missing_or_duplicate_manifest_targets() {
+    fn targets_are_the_fuzz_target_binaries_and_build_modes_stay_apart() {
         let dir = tempfile::tempdir().unwrap();
-        let mut value = metadata(dir.path());
-        value["packages"][0]["targets"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        assert!(Project::from_metadata(
-            dir.path().into(),
-            &value,
-            process::Runner::new().unwrap(),
-            Duration::from_secs(1800)
+        let configured = dir.path().join("custom-target");
+        let project = project(
+            &metadata(&configured, &["b_target", "a_target"]),
+            dir.path(),
         )
-        .is_err());
-        let mut value = metadata(dir.path());
-        let duplicate = value["packages"][0]["targets"][0].clone();
-        value["packages"][0]["targets"]
-            .as_array_mut()
-            .unwrap()
-            .push(duplicate);
-        assert!(Project::from_metadata(
-            dir.path().into(),
-            &value,
-            process::Runner::new().unwrap(),
-            Duration::from_secs(1800)
-        )
-        .is_err());
+        .unwrap();
+        assert_eq!(project.targets, ["a_target", "b_target"]);
+        project.host.set("test-host".into()).unwrap();
+        assert_eq!(
+            project.tool().unwrap(),
+            configured
+                .join("smelt-fuzz/tools/test-host/release")
+                .join(format!("fuzz_tool{}", std::env::consts::EXE_SUFFIX))
+        );
+        assert_ne!(project.build_dir("none"), project.build_dir("address"));
+        assert_ne!(project.build_dir("address"), project.build_dir("coverage"));
+        assert_eq!(
+            project
+                .select(vec!["b_target".into(), "b_target".into()])
+                .unwrap(),
+            ["b_target"]
+        );
+        assert!(project.select(vec!["fuzz_tool".into()]).is_err());
+        assert_eq!(project.select(Vec::new()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn metadata_queries_do_not_need_shell_safe_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(project(&metadata(&dir.path().join("a b"), &["t"]), dir.path()).is_ok());
     }
 }

@@ -1,0 +1,71 @@
+{
+  "_about": "F15-F20 arrive as CSI 28~, 29~ and 31~-34~, which decoded as F13-F17.",
+  "_fix": "Map the VT220 codes past F14 to F15-F20.",
+  "stream": [],
+  "cuts": [],
+  "events": [
+    {
+      "Function": {
+        "n": 13,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 14,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 15,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 16,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 17,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 18,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 19,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 20,
+        "mods": 0,
+        "letter": false
+      }
+    },
+    {
+      "Function": {
+        "n": 15,
+        "mods": 5,
+        "letter": false
+      }
+    }
+  ]
+}
