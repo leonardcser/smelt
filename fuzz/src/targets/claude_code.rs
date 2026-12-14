@@ -480,7 +480,14 @@ struct SteerRecord {
 /// A note that must join history once: smelt took it, or Claude Code sent it.
 struct Expected {
     marker: String,
-    what: &'static str,
+    kind: NoteKind,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum NoteKind {
+    PeerMessage,
+    SentNote,
+    BackgroundReport,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

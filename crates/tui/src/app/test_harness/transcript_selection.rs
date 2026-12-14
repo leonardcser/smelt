@@ -495,29 +495,33 @@ impl TestApp {
         });
     }
 
-    /// `gv` then `y`: the reselected text is the text the last Visual `y`
-    /// copied.
-    pub fn transcript_selection_reselect_yank(&mut self) {
-        if self.transcript_vim_mode() != VimMode::Normal
-            || self.tui.transcript_win().vim_has_pending_input()
-            || self
+    fn ready_for_transcript_motion(&self) -> bool {
+        self.transcript_vim_mode() == VimMode::Normal
+            && !self.tui.transcript_win().vim_has_pending_input()
+            && self
                 .transcript_scroll_probe
                 .selection
                 .pointer
                 .cell
-                .is_some()
-        {
-            return;
+                .is_none()
+    }
+
+    /// Return whether `gv` restored a selection. If the previous Visual `y`
+    /// copied text, verify that selecting it again copies the same text.
+    pub fn transcript_selection_reselect_yank(&mut self) -> bool {
+        if !self.ready_for_transcript_motion() {
+            return false;
         }
         let yanked = self.transcript_scroll_probe.selection.yanked.take();
         self.transcript_selection_focus();
         self.transcript_selection_type("gv");
         self.transcript_scroll_probe_render();
+        let restored = self.transcript_visual();
         let Some(yanked) = yanked else {
-            return;
+            return restored;
         };
         if yanked.resized && yanked.mode == VimMode::VisualLine {
-            return;
+            return restored;
         }
         assert_eq!(
             self.transcript_vim_mode(),
@@ -530,22 +534,14 @@ impl TestApp {
             "`gv` reselected other text than the last Visual `y` copied"
         );
         self.transcript_selection_yank_visual();
+        restored
     }
 
-    /// An operator and its Visual counterpart from the same cursor take the
-    /// same text.
-    pub fn transcript_selection_agreement(&mut self, pair: u8, count: u8) {
+    /// Return the operator only when its copy matched the Visual selection.
+    pub fn transcript_selection_agreement(&mut self, pair: u8, count: u8) -> Option<&'static str> {
         self.transcript_selection_forget_yank();
-        if self.transcript_vim_mode() != VimMode::Normal
-            || self.tui.transcript_win().vim_has_pending_input()
-            || self
-                .transcript_scroll_probe
-                .selection
-                .pointer
-                .cell
-                .is_some()
-        {
-            return;
+        if !self.ready_for_transcript_motion() {
+            return None;
         }
         self.transcript_selection_focus();
         let (operator, visual) = AGREEMENT_PAIRS[usize::from(pair) % AGREEMENT_PAIRS.len()];
@@ -581,13 +577,13 @@ impl TestApp {
             .yank_flash
             .and_then(|_| self.transcript_last_copy());
         self.transcript_scroll_probe_render();
-        if let Some(yanked) = yanked {
-            assert_eq!(
-                selected.as_deref(),
-                Some(yanked.as_str()),
-                "`y{count}{operator}` took other text than `{mode}{count}{keys}`"
-            );
-        }
+        let yanked = yanked?;
+        assert_eq!(
+            selected.as_deref(),
+            Some(yanked.as_str()),
+            "`y{count}{operator}` took other text than `{mode}{count}{keys}`"
+        );
+        Some(operator)
     }
 
     fn transcript_mark(&mut self, position: DocPosition) -> crate::app::transcript::PositionMark {

@@ -97,8 +97,8 @@ impl Sim {
             assert_eq!(
                 count(&expected.marker),
                 1,
-                "{} {} joined history {} times",
-                expected.what,
+                "{:?} {} joined history {} times",
+                expected.kind,
                 expected.marker,
                 count(&expected.marker)
             );

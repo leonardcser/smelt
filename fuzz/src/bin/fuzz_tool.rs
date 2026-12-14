@@ -136,7 +136,10 @@ fn replay_traced(value: Value) -> Replay {
         .collect();
     let outcome = capture::run(|| {
         smelt_loop::run_observed(scenario, |index, app| {
-            eprintln!("--- op{index} {} ---", labels[index]);
+            match index {
+                Some(index) => eprintln!("--- op{index} {} ---", labels[index]),
+                None => eprintln!("--- final render ---"),
+            }
             for wid in [tui::app::PROMPT_WIN, tui::app::TRANSCRIPT_WIN] {
                 let Some(win) = app.window_snapshot(wid) else {
                     continue;

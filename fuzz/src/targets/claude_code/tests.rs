@@ -116,6 +116,26 @@ fn tool_calls_through_gates_settle() {
 }
 
 #[test]
+fn mutated_task_start_announces_one_background_agent_and_delivers_its_report() {
+    let _guard = crate::serial_test_guard();
+    let input = serde_json::from_str(include_str!(
+        "../../../seeds/claude_code/mutated-task-start.json"
+    ))
+    .expect("read background agent scenario");
+    simulate(input, false, |sim| {
+        assert_eq!(sim.agent_generations.len(), 1);
+        // check_history verifies exactly one delivery for each expected marker.
+        assert_eq!(
+            sim.expected
+                .iter()
+                .filter(|note| note.kind == NoteKind::BackgroundReport)
+                .count(),
+            1
+        );
+    });
+}
+
+#[test]
 fn background_work_outlives_the_turn_and_reports() {
     let _guard = crate::serial_test_guard();
     run(scripted(vec![

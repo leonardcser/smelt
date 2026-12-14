@@ -122,6 +122,17 @@ failures, and list every failing seed with its fingerprint. CI runs them on ever
 change. The same tests check that `TARGETS`, `fuzz/fuzz_targets/` and the seed
 directories agree.
 
+For `smelt_loop`, `engine_turns` and `claude_code`, tests also replay saved
+scenarios in filename order and then in reverse order in the same process.
+They compare UI state after each operation and the final render, or normalized
+engine events, and report the first differing step. This checks replay stability,
+not whether two campaigns generate the same inputs.
+
+A `transcript_ops` seed can require an outcome from its last operation.
+`"expect": {"Agreement": "iw"}` requires `yiw` and `viw` to copy the same text.
+`"expect": "Reselected"` requires `gv` to restore a Visual selection. A skipped
+operation or a different motion fails the expectation.
+
 ## `fuzz_tool`
 
 ```sh

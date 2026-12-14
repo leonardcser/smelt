@@ -6,6 +6,7 @@ use super::*;
 /// Cheap snapshot of state needed by event-specific post-checks. Captured
 /// before dispatch so a `PostCheck` can compare pre/post without re-deriving
 /// what it cares about from scratch.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(crate) struct Snapshot {
     pub(crate) agent_running: bool,
     pending: Vec<protocol::InvocationId>,

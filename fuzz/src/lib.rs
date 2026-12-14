@@ -71,10 +71,9 @@ fn decode<I: for<'a> Arbitrary<'a> + Serialize>(bytes: &[u8]) -> Result<Value, S
     serde_json::to_value(&input).map_err(|e| e.to_string())
 }
 
-fn run_json<I: DeserializeOwned>(value: Value, run: fn(I)) -> Result<(), String> {
+fn run_json<I: DeserializeOwned, R>(value: Value, run: fn(I) -> R) -> Result<R, String> {
     let input = serde_json::from_value(value).map_err(|e| e.to_string())?;
-    run(input);
-    Ok(())
+    Ok(run(input))
 }
 
 macro_rules! targets {

@@ -3,7 +3,9 @@
 //! Seeds live at `seeds/<target>/<slug>.json`. Set `SMELT_FUZZ_TARGETS=a,b`
 //! to replay only some targets.
 
-use crate::{Replay, JSON_ROUND_TRIPS, TARGETS};
+use crate::targets::{claude_code, engine_turns, smelt_loop};
+use crate::{run_json, JSON_ROUND_TRIPS, TARGETS};
+use serde_json::Value;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,31 +57,19 @@ fn regression_seeds_pass() {
     let mut replayed = 0;
     let mut failures = Vec::new();
     for target in TARGETS.iter().filter(|t| selected.contains(t.name)) {
-        for path in seed_files(&seeds_dir().join(target.name)) {
-            let label = path.strip_prefix(crate_dir()).unwrap_or(&path).display();
-            if path.extension().is_none_or(|ext| ext != "json") || !path.is_file() {
-                failures.push(format!("{label}: not a JSON seed file"));
-                continue;
-            }
-            let value = match fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|text| serde_json::from_str(&text).map_err(|e| e.to_string()))
-            {
-                Ok(value) => value,
-                Err(error) => {
-                    failures.push(format!("{label}: unreadable: {error}"));
-                    continue;
-                }
-            };
-            replayed += 1;
-            match target.replay(value) {
-                Replay::Passed => {}
-                Replay::Failed(fingerprint) => {
-                    failures.push(format!("{label}: fingerprint: {fingerprint}"));
-                }
-                Replay::Invalid(error) => failures.push(format!("{label}: invalid input: {error}")),
-            }
-        }
+        let name = target.name;
+        replayed += match name {
+            "claude_code" => check_seeds(name, &mut failures, |v| {
+                run_json(v, claude_code::trace).map(Some)
+            }),
+            "engine_turns" => check_seeds(name, &mut failures, |v| {
+                run_json(v, engine_turns::trace).map(Some)
+            }),
+            "smelt_loop" => check_seeds(name, &mut failures, |v| {
+                run_json(v, smelt_loop::trace).map(Some)
+            }),
+            _ => check_seeds::<()>(name, &mut failures, |v| (target.run_json)(v).map(|()| None)),
+        };
     }
     assert!(
         failures.is_empty(),
@@ -87,6 +77,63 @@ fn regression_seeds_pass() {
         failures.len(),
         failures.join("\n")
     );
+}
+
+fn check_seeds<T: PartialEq + std::fmt::Debug>(
+    name: &str,
+    failures: &mut Vec<String>,
+    run: impl Fn(Value) -> Result<Option<Vec<T>>, String>,
+) -> usize {
+    let replay = |value| {
+        crate::capture::run(|| run(value))
+            .map_err(|fingerprint| format!("fingerprint: {fingerprint}"))?
+            .map_err(|error| format!("invalid input: {error}"))
+    };
+    let files = seed_files(&seeds_dir().join(name));
+    let mut traces = Vec::new();
+    for path in &files {
+        let label = path.strip_prefix(crate_dir()).unwrap_or(path).display();
+        if path.extension().is_none_or(|ext| ext != "json") || !path.is_file() {
+            failures.push(format!("{label}: not a JSON seed file"));
+            continue;
+        }
+        let value: Value = match fs::read(path)
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(std::io::Error::other))
+        {
+            Ok(value) => value,
+            Err(error) => {
+                failures.push(format!("{label}: unreadable: {error}"));
+                continue;
+            }
+        };
+        match replay(value.clone()) {
+            Ok(Some(trace)) => traces.push((label, value, trace)),
+            Ok(None) => {}
+            Err(error) => failures.push(format!("{label}: {error}")),
+        }
+    }
+    // Reverse the second pass to expose state left behind by other scenarios.
+    for (label, value, expected) in traces.into_iter().rev() {
+        match replay(value) {
+            Ok(Some(actual)) => {
+                if let Some(step) = expected.iter().zip(&actual).position(|(a, b)| a != b) {
+                    failures.push(format!(
+                        "{label}: trace diverged at step {step}: {:?} vs {:?}",
+                        expected[step], actual[step]
+                    ));
+                } else if actual.len() != expected.len() {
+                    failures.push(format!(
+                        "{label}: trace length changed from {} to {}",
+                        expected.len(),
+                        actual.len()
+                    ));
+                }
+            }
+            Ok(None) => failures.push(format!("{label}: missing trace on replay")),
+            Err(error) => failures.push(format!("{label}: reverse replay: {error}")),
+        }
+    }
+    files.len()
 }
 
 #[test]

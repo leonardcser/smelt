@@ -30,6 +30,15 @@ pub struct Input {
     width: u8,
     height: u8,
     ops: Vec<Op>,
+    /// Optional postcondition on the last operation of a saved scenario.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expect: Option<Outcome>,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+enum Outcome {
+    Agreement(String),
+    Reselected,
 }
 
 #[derive(Arbitrary, Debug, Serialize, Deserialize)]
@@ -383,6 +392,7 @@ impl<'a> Arbitrary<'a> for Input {
             width,
             height,
             ops,
+            expect: None,
         })
     }
 }
@@ -404,13 +414,23 @@ fn run_with_app(input: Input) {
     let mut app = crate::app::app_builder().with_vim(true).build();
     app.install_sparse_transcript_scroll_fixture(record_count, width, height);
 
+    let mut last = None;
+    if input.expect.is_some() {
+        assert!(
+            input.ops.len() <= op_limit,
+            "expected operation exceeds scenario limit"
+        );
+    }
     for op in input.ops.into_iter().take(op_limit) {
-        run_op(&mut app, op);
+        last = run_op(&mut app, op);
         app.transcript_selection_check();
+    }
+    if let Some(expected) = input.expect {
+        assert_eq!(last, Some(expected), "unexpected final transcript outcome");
     }
 }
 
-fn run_op(app: &mut tui::app::test_harness::TestApp, op: Op) {
+fn run_op(app: &mut tui::app::test_harness::TestApp, op: Op) -> Option<Outcome> {
     match op {
         Op::Wheel { down, row, ticks } => {
             for _ in 0..1 + ticks % 8 {
@@ -553,9 +573,18 @@ fn run_op(app: &mut tui::app::test_harness::TestApp, op: Op) {
         Op::Release => app.transcript_selection_release(),
         Op::VimKeys(tokens) => app.transcript_selection_keys(&tokens),
         Op::YankVisual => app.transcript_selection_yank_visual(),
-        Op::ReselectYank => app.transcript_selection_reselect_yank(),
-        Op::Agreement { pair, count } => app.transcript_selection_agreement(pair, count),
+        Op::ReselectYank => {
+            return app
+                .transcript_selection_reselect_yank()
+                .then_some(Outcome::Reselected)
+        }
+        Op::Agreement { pair, count } => {
+            return app
+                .transcript_selection_agreement(pair, count)
+                .map(|operator| Outcome::Agreement(operator.to_owned()))
+        }
     }
+    None
 }
 
 fn command(kind: u8) -> TranscriptScrollProbeCommand {

@@ -10,5 +10,6 @@
     { "Agreement": { "pair": 0, "count": 0 } },
     { "Reveal": { "record": 25334 } },
     "ReselectYank"
-  ]
+  ],
+  "expect": "Reselected"
 }

@@ -174,6 +174,13 @@ pub fn apply_n(app: &mut TestApp, scenario: &Scenario, n: usize) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn trace(input: Input) -> Vec<Snapshot> {
+    let mut steps = Vec::new();
+    run_observed(input, |_, app| steps.push(Snapshot::capture(app)));
+    steps
+}
+
 /// Drive a fresh `TestApp` through a scenario from start to finish.
 /// Returns when the scenario is exhausted or the app requests quit.
 pub fn run(scenario: Scenario) {
@@ -181,8 +188,9 @@ pub fn run(scenario: Scenario) {
 }
 
 /// Replay with the same runtime isolation, render scheduling, and invariants as
-/// fuzzing. Observers can inspect each applied operation without a second driver.
-pub fn run_observed(scenario: Scenario, mut observe: impl FnMut(usize, &TestApp)) {
+/// fuzzing. `Some(index)` follows the operation and its scheduled render;
+/// `None` follows the final render, even for an empty scenario.
+pub fn run_observed(scenario: Scenario, mut observe: impl FnMut(Option<usize>, &TestApp)) {
     crate::runtime::with_app_runtime("smelt_loop", || {
         let mut app = build_app(&scenario);
         let theme_baseline = smelt_style::theme::registry_len();
@@ -192,18 +200,19 @@ pub fn run_observed(scenario: Scenario, mut observe: impl FnMut(usize, &TestApp)
         for (index, op) in scenario.ops.into_iter().take(take).enumerate() {
             let render_after = render_trigger(&op);
             apply(&mut app, op);
-            observe(index, &app);
+            if render_after && !app.quit_requested() {
+                app.render_silent();
+            }
+            observe(Some(index), &app);
             if app.quit_requested() {
                 break;
-            }
-            if render_after {
-                app.render_silent();
             }
         }
         // Always render once at the end so the final state passes through the
         // projection - covers scenarios that end on a `Tick` and would
         // otherwise skip the renderer entirely.
         app.render_silent();
+        observe(None, &app);
 
         let theme_end = smelt_style::theme::registry_len();
         let ns_end = smelt_buffer::buffer::namespace_count();

@@ -255,7 +255,7 @@ impl Sim {
                 "origin":{"kind":"peer", "from":"uds:/peer.sock", "name":"worker", "body":body}});
                 self.expected.push(Expected {
                     marker,
-                    what: "another agent's message",
+                    kind: NoteKind::PeerMessage,
                 });
                 self.send(frame.clone()).await;
                 if repeat {
@@ -441,7 +441,7 @@ impl Sim {
                 } else if marker.starts_with("[note-") {
                     self.expected.push(Expected {
                         marker: marker.clone(),
-                        what: "a note smelt sent",
+                        kind: NoteKind::SentNote,
                     });
                 }
             }
@@ -786,7 +786,7 @@ impl Sim {
                 task.reported = true;
                 self.expected.push(Expected {
                     marker,
-                    what: "a background agent's report",
+                    kind: NoteKind::BackgroundReport,
                 });
             }
             if waiting == 0 {
