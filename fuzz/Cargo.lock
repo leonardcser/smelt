@@ -2413,7 +2413,7 @@ dependencies = [
 name = "smelt-mermaid"
 version = "0.0.0-dev"
 dependencies = [
- "unicode-width",
+ "smelt-style",
 ]
 
 [[package]]

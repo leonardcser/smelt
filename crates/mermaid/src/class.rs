@@ -150,7 +150,7 @@ fn class(g: &mut Graph, members: &mut Vec<Members>, decl: &str) -> Result<usize,
     if let Some(label) = label {
         g.nodes[i].set_label(label_lines(label));
     } else if name.contains('~') {
-        g.nodes[i].set_label(vec![generics(name)]);
+        g.nodes[i].set_label(vec![sanitize(&generics(name))]);
     }
     Ok(i)
 }
@@ -158,7 +158,7 @@ fn class(g: &mut Graph, members: &mut Vec<Members>, decl: &str) -> Result<usize,
 fn add_member(m: &mut Members, raw: &str) {
     let raw = raw.trim();
     if let Some(a) = raw.strip_prefix("<<").and_then(|r| r.strip_suffix(">>")) {
-        m.annotation = Some(format!("«{}»", a.trim()));
+        m.annotation = Some(format!("«{}»", sanitize(a)));
         return;
     }
     let text = sanitize(&generics(raw.trim_end_matches(['$', '*'])));

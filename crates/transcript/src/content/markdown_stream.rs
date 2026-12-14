@@ -92,6 +92,7 @@ pub(crate) fn normalize_thinking_title_spacing(content: TranscriptContent) -> Tr
     let line_count = read.split_line_count();
     let mut kept_runs = Vec::<std::ops::Range<usize>>::new();
     let mut drop_blank_after_title = false;
+    let mut fence: Option<MarkdownFence> = None;
     let mut changed = false;
 
     for line in 0..line_count {
@@ -99,11 +100,23 @@ pub(crate) fn normalize_thinking_title_spacing(content: TranscriptContent) -> Tr
             continue;
         };
         let trimmed = read.trimmed_range(range.clone());
-        if drop_blank_after_title && trimmed.is_empty() {
+        let fence_line = || {
+            matches!(read.byte_at(trimmed.start), Some(b'`' | b'~'))
+                .then(|| read.slice(range.clone()))
+        };
+        if let Some(opening) = &fence {
+            if fence_line().is_some_and(|line| markdown_closes_fence(opening, &line)) {
+                fence = None;
+            }
+            drop_blank_after_title = false;
+        } else if drop_blank_after_title && trimmed.is_empty() {
             changed = true;
             continue;
+        } else {
+            fence = fence_line().and_then(|line| markdown_opening_fence(&line));
+            drop_blank_after_title =
+                fence.is_none() && retained_thinking_title(&read, trimmed.clone());
         }
-        drop_blank_after_title = retained_thinking_title(&read, trimmed);
         if let Some(run) = kept_runs
             .last_mut()
             .filter(|run| run.end.saturating_add(1) == range.start)
@@ -130,9 +143,7 @@ fn retained_thinking_title(read: &ContentRead<'_>, trimmed: std::ops::Range<usiz
     {
         return false;
     }
-    !read
-        .trimmed_range(trimmed.start.saturating_add(2)..trimmed.end.saturating_sub(2))
-        .is_empty()
+    thinking_title(&read.slice(trimmed)).is_some()
 }
 
 enum ActiveMarkdownBlock {
@@ -969,6 +980,8 @@ mod tests {
                 MarkdownStreamKind::Thinking,
                 "first paragraph\n\n**Assessing 世界**\n\nbody café",
             ),
+            (MarkdownStreamKind::Thinking, "b\n```\n**code**\n\nafter"),
+            (MarkdownStreamKind::Thinking, "b\n**\u{301}**\n\nafter"),
             (
                 MarkdownStreamKind::Text,
                 "price $p' = p - \\lfloor x \\rfloor$ for 東京 at $5\n\n$$\n\\frac{α}{2}\n$$\nafter",
@@ -1172,6 +1185,11 @@ mod tests {
         assert_eq!(normalize("body\n"), "body\n");
         assert_eq!(normalize("**title**\r\n\r\nbody"), "**title**\r\nbody");
         assert_eq!(normalize("**title**\n"), "**title**");
+        assert_eq!(
+            normalize("```\n**code**\n\nx\n```\n**title**\n\nbody"),
+            "```\n**code**\n\nx\n```\n**title**\nbody"
+        );
+        assert_eq!(normalize("**\u{301}**\n\nbody"), "**\u{301}**\n\nbody");
     }
 
     #[test]

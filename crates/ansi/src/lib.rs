@@ -1,10 +1,10 @@
 //! ANSI SGR parser for transcript-style terminal output.
 //!
 //! Only SGR (Select Graphic Rendition) sequences are interpreted. Cursor
-//! movement, screen clearing, OSC title strings, and other control sequences
-//! are dropped because they are meaningless in a captured transcript. This is
-//! not a terminal emulator; it maps ANSI style escapes onto Smelt's native
-//! [`Style`] values.
+//! movement, screen clearing, charset designations, OSC titles, device control
+//! strings, and every other escape sequence are dropped whole because they are
+//! meaningless in a captured transcript. This is not a terminal emulator; it
+//! maps ANSI style escapes onto Smelt's native [`Style`] values.
 
 use smelt_style::style::{Color, Style};
 
@@ -45,45 +45,13 @@ pub fn parse_ansi_with_state(text: &str, state: &mut AnsiState) -> Vec<AnsiSpan>
 /// ignores text and non-SGR control sequences, matching [`parse_ansi_with_state`]
 /// while performing no allocation.
 pub fn advance_ansi_state(text: &str, state: &mut AnsiState) {
-    let bytes = text.as_bytes();
     let mut offset = 0usize;
-    while let Some(relative) = bytes[offset..].iter().position(|byte| *byte == b'\x1b') {
-        let escape = offset + relative;
-        let Some(kind) = bytes.get(escape + 1).copied() else {
-            break;
-        };
-        match kind {
-            b'[' => {
-                let params_start = escape + 2;
-                let mut end = params_start;
-                while let Some(byte) = bytes.get(end).copied() {
-                    if (b'@'..=b'~').contains(&byte) {
-                        if byte == b'm' {
-                            state.style = apply_sgr(&text[params_start..end], state.style);
-                        }
-                        end += 1;
-                        break;
-                    }
-                    end += 1;
-                }
-                offset = end;
-            }
-            b']' => {
-                let mut end = escape + 2;
-                while let Some(byte) = bytes.get(end).copied() {
-                    end += 1;
-                    if byte == b'\x07' {
-                        break;
-                    }
-                    if byte == b'\x1b' && bytes.get(end) == Some(&b'\\') {
-                        end += 1;
-                        break;
-                    }
-                }
-                offset = end;
-            }
-            _ => offset = escape + 2,
+    while let Some(relative) = text.as_bytes()[offset..].iter().position(|&b| b == ESC) {
+        let escape = scan_escape(&text[offset + relative..]);
+        if let Some(params) = escape.sgr {
+            state.style = apply_sgr(params, state.style);
         }
+        offset += relative + escape.len;
     }
 }
 
@@ -114,60 +82,31 @@ struct Parser {
 
 impl Parser {
     fn parse(&mut self, text: &str, crlf_is_newline: bool, mut newline: impl FnMut(&mut Self)) {
-        let mut chars = text.chars().peekable();
-        while let Some(ch) = chars.next() {
+        let mut rest = text;
+        while let Some(ch) = rest.chars().next() {
             if ch == '\x1b' {
-                self.flush_current();
-                match chars.next() {
-                    Some('[') => {
-                        let mut params = String::new();
-                        while let Some(&c) = chars.peek() {
-                            if ('@'..='~').contains(&c) {
-                                let cmd = chars.next().unwrap();
-                                if cmd == 'm' {
-                                    self.style = apply_sgr(&params, self.style);
-                                }
-                                break;
-                            }
-                            params.push(chars.next().unwrap());
-                        }
-                    }
-                    Some(']') => {
-                        // OSC sequence - skip until BEL or ST (ESC \\).
-                        while let Some(c) = chars.next() {
-                            if c == '\u{7}' {
-                                break;
-                            }
-                            if c == '\x1b' && chars.peek() == Some(&'\\') {
-                                chars.next();
-                                break;
-                            }
-                        }
-                    }
-                    Some(_) | None => {}
+                let escape = scan_escape(rest);
+                if let Some(params) = escape.sgr {
+                    self.flush_current();
+                    self.style = apply_sgr(params, self.style);
                 }
+                rest = &rest[escape.len..];
                 continue;
             }
-            if ch == '\n' {
-                newline(self);
-                continue;
-            }
-            if ch == '\r' {
-                if crlf_is_newline && chars.peek() == Some(&'\n') {
-                    chars.next();
+            rest = &rest[ch.len_utf8()..];
+            match ch {
+                '\n' => newline(self),
+                '\r' if crlf_is_newline && rest.starts_with('\n') => {
+                    rest = &rest[1..];
                     newline(self);
-                } else {
+                }
+                '\r' => {
                     self.current.clear();
                     self.spans.clear();
                 }
-                continue;
-            }
-            if ch == '\x08' {
-                self.backspace();
-                continue;
-            }
-            if ch == '\t' || !ch.is_control() {
-                self.current.push(ch);
+                '\x08' => self.backspace(),
+                ch if ch == '\t' || !ch.is_control() => self.current.push(ch),
+                _ => {}
             }
         }
     }
@@ -212,26 +151,94 @@ impl Parser {
     }
 }
 
+const BEL: u8 = 0x07;
+const CAN: u8 = 0x18;
+const SUB: u8 = 0x1a;
+const ESC: u8 = 0x1b;
+
+/// The escape sequence at the start of a text that begins with ESC.
+struct Escape<'a> {
+    /// Bytes the sequence spans, ESC included.
+    len: usize,
+    /// The parameters of a `CSI ... m` that selects graphic rendition.
+    sgr: Option<&'a str>,
+}
+
+/// Measure the escape sequence `text` starts with, following the ECMA-48
+/// structure: a control sequence (CSI) runs through its final byte, a control
+/// string (OSC, DCS, SOS, PM, APC) through ST, or BEL for OSC as xterm allows,
+/// and any other escape through its intermediate bytes and final byte. A byte
+/// that cannot continue a sequence ends it unconsumed, as ESC, CAN and SUB
+/// end a control string, so a malformed escape never swallows text. A line
+/// feed ends every sequence, so each transcript line parses the same on its
+/// own as inside the whole text.
+fn scan_escape(text: &str) -> Escape<'_> {
+    let bytes = text.as_bytes();
+    debug_assert_eq!(bytes.first(), Some(&ESC));
+    let at = |index: usize| bytes.get(index).copied();
+    let other = |len: usize| Escape { len, sgr: None };
+    match at(1) {
+        Some(b'[') => {
+            let mut end = 2;
+            while let Some(byte) = at(end) {
+                match byte {
+                    0x20..=0x3f => end += 1,
+                    0x40..=0x7e => {
+                        let params = &text[2..end];
+                        let sgr = (byte == b'm'
+                            && params
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || b == b';' || b == b':'))
+                        .then_some(params);
+                        return Escape { len: end + 1, sgr };
+                    }
+                    _ => break,
+                }
+            }
+            other(end)
+        }
+        Some(kind @ (b']' | b'P' | b'X' | b'^' | b'_')) => {
+            let mut end = 2;
+            while let Some(byte) = at(end) {
+                match byte {
+                    BEL if kind == b']' => return other(end + 1),
+                    ESC if at(end + 1) == Some(b'\\') => return other(end + 2),
+                    ESC | b'\n' | CAN | SUB => break,
+                    _ => end += 1,
+                }
+            }
+            other(end)
+        }
+        Some(0x20..=0x2f) => {
+            let mut end = 2;
+            while let Some(0x20..=0x2f) = at(end) {
+                end += 1;
+            }
+            if let Some(0x30..=0x7e) = at(end) {
+                end += 1;
+            }
+            other(end)
+        }
+        Some(0x30..=0x7e) => other(2),
+        _ => other(1),
+    }
+}
+
+/// Apply SGR parameters: `;` separates parameters and `:` separates the
+/// subparameters of one, as in `4:3` or `38:2::255:128:0`.
 fn apply_sgr(params: &str, mut style: Style) -> Style {
     if params.is_empty() {
         return Style::default();
     }
-    let colon_params = params.contains(':');
-    let mut codes = SgrParams::new(params);
-    while let Some(code) = codes.next() {
-        match sgr_code(code) {
+    let mut groups = params.split(';');
+    while let Some(group) = groups.next() {
+        let mut subparams = group.split(':').map(sgr_number);
+        match subparams.next().flatten().unwrap_or(0) {
             0 => style = Style::default(),
             1 => style.bold = true,
             2 => style.dim = true,
             3 => style.italic = true,
-            4 if colon_params => {
-                if let Some(mode) = codes.next() {
-                    style.underline = sgr_code(mode) != 0;
-                } else {
-                    style.underline = true;
-                }
-            }
-            4 => style.underline = true,
+            4 => style.underline = subparams.next().is_none_or(|mode| mode.unwrap_or(0) != 0),
             7 => style.reverse = true,
             9 => style.crossedout = true,
             21 => style.underline = true,
@@ -251,7 +258,7 @@ fn apply_sgr(params: &str, mut style: Style) -> Style {
             35 => style.fg = Some(Color::DarkMagenta),
             36 => style.fg = Some(Color::DarkCyan),
             37 => style.fg = Some(Color::Grey),
-            38 => apply_extended_color(&mut codes, colon_params, |color| style.fg = Some(color)),
+            38 => style.fg = extended_color(subparams, &mut groups).or(style.fg),
             39 => style.fg = None,
             40 => style.bg = Some(Color::Black),
             41 => style.bg = Some(Color::DarkRed),
@@ -261,7 +268,7 @@ fn apply_sgr(params: &str, mut style: Style) -> Style {
             45 => style.bg = Some(Color::DarkMagenta),
             46 => style.bg = Some(Color::DarkCyan),
             47 => style.bg = Some(Color::Grey),
-            48 => apply_extended_color(&mut codes, colon_params, |color| style.bg = Some(color)),
+            48 => style.bg = extended_color(subparams, &mut groups).or(style.bg),
             49 => style.bg = None,
             90 => style.fg = Some(Color::DarkGrey),
             91 => style.fg = Some(Color::Red),
@@ -285,93 +292,54 @@ fn apply_sgr(params: &str, mut style: Style) -> Style {
     style
 }
 
-#[derive(Clone, Copy)]
-struct SgrParams<'a> {
-    params: &'a str,
-    offset: usize,
-    finished: bool,
-}
-
-impl<'a> SgrParams<'a> {
-    fn new(params: &'a str) -> Self {
-        Self {
-            params,
-            offset: 0,
-            finished: false,
-        }
-    }
-}
-
-impl Iterator for SgrParams<'_> {
-    type Item = Option<u16>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.finished {
-            return None;
-        }
-        let remaining = &self.params[self.offset..];
-        let separator = remaining.find([';', ':']);
-        let end = separator.map_or(self.params.len(), |index| self.offset + index);
-        let token = &self.params[self.offset..end];
-        self.finished = separator.is_none();
-        self.offset = end.saturating_add(usize::from(separator.is_some()));
-        Some(if token.is_empty() {
-            None
-        } else {
-            token.parse().ok()
+/// A parameter's value; `None` when it is empty. Values saturate like a
+/// terminal's, so an overlong number is an unknown code rather than a reset.
+fn sgr_number(token: &str) -> Option<u16> {
+    (!token.is_empty()).then(|| {
+        token.bytes().fold(0u16, |value, digit| {
+            value
+                .saturating_mul(10)
+                .saturating_add(u16::from(digit - b'0'))
         })
+    })
+}
+
+/// The color of a `38` or `48` parameter: from its own subparameters
+/// (`38:5:n`, `38:2:r:g:b`, `38:2:space:r:g:b`), or else from the parameters
+/// that follow it (`38;5;n`, `38;2;r;g;b`), which it then consumes.
+fn extended_color<'a>(
+    subparams: impl Iterator<Item = Option<u16>>,
+    groups: &mut (impl Iterator<Item = &'a str> + Clone),
+) -> Option<Color> {
+    let own: Vec<Option<u16>> = subparams.collect();
+    if !own.is_empty() {
+        return match own.as_slice() {
+            [Some(5), index] => Some(Color::AnsiValue(color_value(*index)?)),
+            [Some(2), _, r, g, b] | [Some(2), r, g, b] => rgb(*r, *g, *b),
+            _ => None,
+        };
     }
+    let mut following = groups.clone();
+    let mut next = || following.next().map(sgr_number);
+    let color = match next()? {
+        Some(5) => Color::AnsiValue(color_value(next()?)?),
+        Some(2) => rgb(next()?, next()?, next()?)?,
+        _ => return None,
+    };
+    *groups = following;
+    Some(color)
 }
 
-fn sgr_code(code: Option<u16>) -> u16 {
-    code.unwrap_or(0)
+fn color_value(value: Option<u16>) -> Option<u8> {
+    u8::try_from(value?).ok()
 }
 
-fn sgr_value(code: Option<u16>) -> Option<u8> {
-    code.map(|value| value as u8)
-}
-
-fn apply_extended_color(
-    codes: &mut SgrParams<'_>,
-    colon_params: bool,
-    mut apply: impl FnMut(Color),
-) {
-    let mut candidate = *codes;
-    match sgr_code(candidate.next().flatten()) {
-        5 => {
-            let Some(value) = sgr_value(candidate.next().flatten()) else {
-                return;
-            };
-            apply(Color::AnsiValue(value));
-            *codes = candidate;
-        }
-        2 => {
-            let direct = candidate;
-            if colon_params {
-                let mut colon = candidate;
-                colon.next();
-                if let Some((r, g, b)) = take_rgb(&mut colon) {
-                    apply(Color::Rgb { r, g, b });
-                    *codes = colon;
-                    return;
-                }
-            }
-            let mut direct = direct;
-            if let Some((r, g, b)) = take_rgb(&mut direct) {
-                apply(Color::Rgb { r, g, b });
-                *codes = direct;
-            }
-        }
-        _ => {}
-    }
-}
-
-fn take_rgb(codes: &mut SgrParams<'_>) -> Option<(u8, u8, u8)> {
-    Some((
-        sgr_value(codes.next().flatten())?,
-        sgr_value(codes.next().flatten())?,
-        sgr_value(codes.next().flatten())?,
-    ))
+fn rgb(r: Option<u16>, g: Option<u16>, b: Option<u16>) -> Option<Color> {
+    Some(Color::Rgb {
+        r: color_value(r)?,
+        g: color_value(g)?,
+        b: color_value(b)?,
+    })
 }
 
 #[cfg(test)]
@@ -413,6 +381,10 @@ mod tests {
             "\x1b]0;ignored title\x07still red\x1b[38;5;208mindexed",
             "\x1b[48:2::10:20:30mtruecolor background",
             "\x1b[4:2munderline\x1b[0mplain",
+            "\x1b[31mred\x1b(B\x1b[mplain\x1b[1m",
+            "\x1bP\x1b[32mnot applied\x1b\\bold\x1b[>4;2m",
+            "\x1b]8;;unterminated \x1b[33myellow",
+            "\x1b[3\x1b[34mblue\x1b",
         ];
         let mut rendered = AnsiState::default();
         let mut indexed = AnsiState::default();
@@ -511,6 +483,93 @@ mod tests {
         let spans = parse_ansi("pre\x1b]0;title\x07post");
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].text, "prepost");
+    }
+
+    #[test]
+    fn parse_drops_charset_designations() {
+        // `tput sgr0` emits `ESC ( B` before the reset.
+        let spans = parse_ansi("\x1b[31mred\x1b(B\x1b[mplain\x1b#8\x1b%G");
+        assert_eq!(spans.len(), 2);
+        assert_eq!(spans[0].text, "red");
+        assert_eq!(spans[1].text, "plain");
+        assert_eq!(spans[1].style, Style::default());
+    }
+
+    #[test]
+    fn parse_drops_control_strings() {
+        for text in [
+            "a\x1bPq#0;2;0;0;0#0~~\x1b\\b",
+            "a\x1b_Gi=1;OK\x1b\\b",
+            "a\x1bXsos\x1b\\b",
+            "a\x1b^pm\x1b\\b",
+            "a\x1b]8;;https://example.com\x1b\\b",
+        ] {
+            assert_eq!(parse_ansi(text)[0].text, "ab", "{text:?}");
+        }
+    }
+
+    #[test]
+    fn bel_ends_only_osc() {
+        assert_eq!(parse_ansi("a\x1b]0;t\x07b")[0].text, "ab");
+        assert_eq!(parse_ansi("a\x1bPq\x07b\x1b\\c")[0].text, "ac");
+        assert_eq!(parse_ansi("a\x1b_x\x07b\x18c")[0].text, "ac");
+    }
+
+    #[test]
+    fn colon_subparameters_stay_with_their_parameter() {
+        let spans = parse_ansi("\x1b[38:2:10:20:30;1;4:0;48:5:9mx");
+        assert_eq!(
+            spans[0].style,
+            Style {
+                fg: Some(Color::Rgb {
+                    r: 10,
+                    g: 20,
+                    b: 30
+                }),
+                bg: Some(Color::AnsiValue(9)),
+                bold: true,
+                ..Style::default()
+            }
+        );
+    }
+
+    #[test]
+    fn out_of_range_parameters_change_nothing() {
+        let spans = parse_ansi("\x1b[1;31m\x1b[99999;38;5;300mx");
+        assert_eq!(spans[0].style, Style::new().fg(Color::DarkRed).bold());
+    }
+
+    #[test]
+    fn escape_ends_a_control_string_and_starts_the_next_sequence() {
+        let spans = parse_ansi("a\x1b]0;title\x1b[31mb");
+        assert_eq!(spans[0].text, "a");
+        assert_eq!(spans[1].text, "b");
+        assert_eq!(spans[1].style.fg, Some(Color::DarkRed));
+    }
+
+    #[test]
+    fn malformed_escapes_keep_the_text_after_them() {
+        let spans = parse_ansi("\x1b中\x1b\x1b[1mbold\x1b[3\u{e9}");
+        assert_eq!(spans[0].text, "中");
+        assert_eq!(spans[1].text, "bold\u{e9}");
+        assert!(spans[1].style.bold);
+    }
+
+    #[test]
+    fn line_feed_ends_an_unterminated_sequence() {
+        let lines = parse_ansi_lines("a\x1b]0;title\nb\x1b[31\nc");
+        let text: Vec<_> = lines
+            .iter()
+            .map(|spans| spans.iter().map(|s| s.text.as_str()).collect::<String>())
+            .collect();
+        assert_eq!(text, ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn private_csi_m_is_not_sgr() {
+        // xterm's modifyOtherKeys request, `CSI > 4 ; 2 m`.
+        let spans = parse_ansi("\x1b[31m\x1b[>4;2mred");
+        assert_eq!(spans[0].style, Style::new().fg(Color::DarkRed));
     }
 
     #[test]

@@ -95,8 +95,10 @@ pub fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
         if title.is_empty() {
             continue;
         }
-        let link = extract_ddg_url(title_el.attr("href").unwrap_or(""));
-        if link.is_empty() || link.starts_with("https://duckduckgo.com/y.js") {
+        let Some(link) = extract_ddg_url(title_el.attr("href").unwrap_or("")) else {
+            continue;
+        };
+        if link.starts_with("https://duckduckgo.com/y.js") {
             continue;
         }
         let description = anchor(row, "result__snippet")
@@ -111,24 +113,29 @@ pub fn parse_ddg_results(html: &str) -> Vec<DdgResult> {
     results
 }
 
-fn extract_ddg_url(ddg_url: &str) -> String {
-    if let Some((_, after)) = ddg_url.split_once("uddg=") {
-        let encoded = after.split('&').next().unwrap_or(after);
-        return url::form_urlencoded::parse(encoded.as_bytes())
-            .next()
-            .map(|(k, v)| {
-                if v.is_empty() {
-                    k.to_string()
-                } else {
-                    format!("{k}={v}")
-                }
-            })
-            .unwrap_or_default();
-    }
-    if ddg_url.starts_with("http://") || ddg_url.starts_with("https://") {
-        return ddg_url.to_string();
-    }
-    String::new()
+/// The page a result links to: the `uddg` target of a DuckDuckGo redirect,
+/// or the href itself, when it is an absolute http(s) URL. Returned without
+/// the edge spaces and inner tabs and line breaks URL parsing ignores.
+fn extract_ddg_url(ddg_url: &str) -> Option<String> {
+    let target = match ddg_url.split_once("uddg=") {
+        Some((_, after)) => {
+            let encoded = after.split('&').next().unwrap_or(after);
+            let (k, v) = url::form_urlencoded::parse(encoded.as_bytes()).next()?;
+            if v.is_empty() {
+                k.into_owned()
+            } else {
+                format!("{k}={v}")
+            }
+        }
+        None => ddg_url.to_owned(),
+    };
+    let target: String = target
+        .trim_matches(|c: char| c <= ' ')
+        .chars()
+        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let url = Url::parse(&target).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(target)
 }
 
 /// Plain-text DOM projection: skips script/style, collapses whitespace,
@@ -199,6 +206,9 @@ fn collapse_whitespace(s: &str, keep_newlines: bool) -> String {
         if grapheme.chars().all(char::is_whitespace) {
             if keep_newlines && (grapheme.contains('\n') || grapheme.contains('\r')) {
                 if !last_was_newline {
+                    if last_was_space {
+                        out.pop();
+                    }
                     out.push('\n');
                 }
                 last_was_newline = true;
@@ -383,7 +393,7 @@ mod tests {
                 <a class="result__a" href="ftp://nope">Title</a>
             </div>
         "#;
-        // extract_ddg_url returns "" for non-http/uddg, so the entry is dropped.
+        // Only http(s) targets are pages to open, so the entry is dropped.
         let r = parse_ddg_results(html);
         assert!(r.is_empty());
     }
@@ -442,6 +452,14 @@ mod tests {
         let one = t.find("one").unwrap();
         let two = t.find("two").unwrap();
         assert!(t[one..two].contains('\n'));
+    }
+
+    #[test]
+    fn to_text_collapses_space_before_a_line_break() {
+        assert_eq!(
+            to_text("<p>one </p>\t<p>two \n three</p>"),
+            "one\ntwo\nthree"
+        );
     }
 
     #[test]
@@ -561,21 +579,30 @@ mod tests {
     #[test]
     fn extract_ddg_url_returns_direct_http_urls() {
         assert_eq!(
-            extract_ddg_url("https://example.com/page"),
-            "https://example.com/page"
+            extract_ddg_url("https://example.com/page").as_deref(),
+            Some("https://example.com/page")
         );
-        assert_eq!(extract_ddg_url("http://x.org"), "http://x.org");
+        assert_eq!(
+            extract_ddg_url(" http://x.\norg\t").as_deref(),
+            Some("http://x.org")
+        );
     }
 
     #[test]
-    fn extract_ddg_url_returns_empty_for_unknown_scheme() {
-        assert_eq!(extract_ddg_url("ftp://x"), "");
-        assert_eq!(extract_ddg_url("/relative"), "");
+    fn extract_ddg_url_rejects_targets_that_are_not_http_pages() {
+        assert_eq!(extract_ddg_url("ftp://x"), None);
+        assert_eq!(extract_ddg_url("/relative"), None);
+        assert_eq!(extract_ddg_url("https://"), None);
+        assert_eq!(extract_ddg_url("/l/?uddg=..%2Fup"), None);
+        assert_eq!(extract_ddg_url("/l/?uddg=javascript%3Aalert(1)"), None);
     }
 
     #[test]
     fn extract_ddg_url_decodes_uddg_param() {
         let url = "/l/?uddg=https%3A%2F%2Fdest.example%2Fpath&rut=x";
-        assert_eq!(extract_ddg_url(url), "https://dest.example/path");
+        assert_eq!(
+            extract_ddg_url(url).as_deref(),
+            Some("https://dest.example/path")
+        );
     }
 }

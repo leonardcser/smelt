@@ -3,7 +3,7 @@
 use crate::canvas::Stroke;
 use crate::class::relation_label;
 use crate::graph::{Align, Dir, Edge, Graph, Section};
-use crate::text::{label_lines, label_text, width};
+use crate::text::{label_lines, label_text, sanitize, width};
 use crate::{keyword, syntax, Document, Error};
 
 pub(crate) fn parse(doc: &Document) -> Result<Graph, Error> {
@@ -130,6 +130,7 @@ fn attribute(line: &str) -> Option<[String; 4]> {
         Some((h, c)) => (h, format!("\"{}\"", label_text(c.trim_end_matches('"')))),
         None => (line, String::new()),
     };
+    let head = sanitize(head);
     let mut words = head.split_whitespace();
     let ty = words.next()?.to_string();
     let name = words.next()?.to_string();
@@ -137,7 +138,7 @@ fn attribute(line: &str) -> Option<[String; 4]> {
         .flat_map(|w| w.split(','))
         .filter(|k| !k.is_empty())
         .collect();
-    Some([ty, name, keys.join(","), comment])
+    Some([ty, name, sanitize(&keys.join(",")), comment])
 }
 
 fn card(token: &str) -> Option<&'static str> {

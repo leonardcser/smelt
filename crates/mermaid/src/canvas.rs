@@ -1,6 +1,7 @@
-//! Character grid with mergeable box-drawing lines and per-cell paint.
+//! Cell grid with mergeable box-drawing lines and per-cell paint. Text is
+//! placed by grapheme cluster, each taking the cells a terminal gives it.
 
-use crate::text::{char_width, width};
+use crate::text::{graphemes, width};
 use crate::{Diagram, Paint, Rgb, Span};
 
 pub(crate) const UP: u8 = 1;
@@ -19,7 +20,9 @@ pub(crate) enum Stroke {
 enum Cell {
     Empty,
     Char(char),
-    /// Right half of a double-width character.
+    /// Multi-character grapheme cluster, an index into `Canvas::clusters`.
+    Cluster(u32),
+    /// Cell covered by the wide character or cluster to its left.
     Wide,
     /// Line segments leaving the cell center. `dotted` and `thick` mark
     /// which of those directions use that stroke.
@@ -33,6 +36,7 @@ enum Cell {
 pub(crate) struct Canvas {
     width: usize,
     cells: Vec<Vec<Cell>>,
+    clusters: Vec<Box<str>>,
     paints: Vec<Vec<Paint>>,
     /// Paint given to the cells drawn next.
     pen: Paint,
@@ -43,6 +47,7 @@ impl Canvas {
         Self {
             width,
             cells: vec![vec![Cell::Empty; width]; height],
+            clusters: Vec::new(),
             paints: vec![vec![Paint::default(); width]; height],
             pen: Paint::default(),
         }
@@ -66,39 +71,58 @@ impl Canvas {
         self.cells.get_mut(y).and_then(|row| row.get_mut(x))
     }
 
-    /// Writes one character, clearing any wide character it overlaps.
+    /// Writes one character, clearing any wide text it overlaps.
     pub(crate) fn put(&mut self, x: usize, y: usize, c: char) {
-        let w = char_width(c);
+        self.put_cluster(x, y, c.encode_utf8(&mut [0; 4]));
+    }
+
+    /// Writes one grapheme cluster over the cells it takes, clearing any
+    /// wide text it overlaps. Clusters that take no cells are skipped.
+    fn put_cluster(&mut self, x: usize, y: usize, cluster: &str) {
+        let w = width(cluster);
         if w == 0 || x + w > self.width || y >= self.cells.len() {
             return;
         }
-        self.clear_wide(x, y);
-        if w == 2 {
-            self.clear_wide(x + 1, y);
+        for cx in x..x + w {
+            self.clear_span(cx, y);
         }
-        self.cells[y][x] = Cell::Char(c);
+        let mut chars = cluster.chars();
+        self.cells[y][x] = match (chars.next(), chars.next()) {
+            (Some(c), None) => Cell::Char(c),
+            _ => {
+                self.clusters.push(cluster.into());
+                Cell::Cluster(self.clusters.len() as u32 - 1)
+            }
+        };
         self.paints[y][x] = self.pen;
-        if w == 2 {
-            self.cells[y][x + 1] = Cell::Wide;
+        for cell in &mut self.cells[y][x + 1..x + w] {
+            *cell = Cell::Wide;
         }
     }
 
-    fn clear_wide(&mut self, x: usize, y: usize) {
-        match self.cells[y][x] {
-            Cell::Wide if x > 0 => self.cells[y][x - 1] = Cell::Empty,
-            Cell::Char(c) if char_width(c) == 2 && x + 1 < self.width => {
-                self.cells[y][x + 1] = Cell::Empty;
-            }
-            _ => {}
+    /// Empties every cell of the wide text covering column `x`, so no
+    /// half-drawn character is left behind.
+    fn clear_span(&mut self, x: usize, y: usize) {
+        let row = &mut self.cells[y];
+        let start = row[..=x]
+            .iter()
+            .rposition(|cell| *cell != Cell::Wide)
+            .unwrap_or(0);
+        let end = row[x + 1..]
+            .iter()
+            .position(|cell| *cell != Cell::Wide)
+            .map_or(row.len(), |n| x + 1 + n);
+        if end - start > 1 {
+            row[start..end].fill(Cell::Empty);
         }
     }
 
     /// Writes text left to right starting at `x`. Returns the end column.
     pub(crate) fn text(&mut self, x: usize, y: usize, s: &str) -> usize {
         let mut col = x;
-        for c in s.chars() {
-            self.put(col, y, c);
-            col += char_width(c);
+        for cluster in graphemes(s) {
+            self.put_cluster(col, y, cluster);
+            col += width(cluster);
         }
         col
     }
@@ -115,7 +139,7 @@ impl Canvas {
         let pen = self.pen;
         if let Some(paint) = self.paints.get_mut(y).and_then(|row| row.get_mut(x)) {
             // A port grown on a border keeps the border's paint.
-            if !matches!(self.cells[y][x], Cell::Char(_)) {
+            if !matches!(self.cells[y][x], Cell::Char(_) | Cell::Cluster(_)) {
                 *paint = pen;
             }
         }
@@ -149,7 +173,7 @@ impl Canvas {
                     *c = j;
                 }
             }
-            Cell::Wide => {}
+            Cell::Cluster(_) | Cell::Wide => {}
         }
     }
 
@@ -219,6 +243,13 @@ impl Canvas {
     }
 
     pub(crate) fn clear_rect(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let right = (x + w).min(self.width);
+        if x < right {
+            for row in y..(y + h).min(self.cells.len()) {
+                self.clear_span(x, row);
+                self.clear_span(right - 1, row);
+            }
+        }
         for row in self.cells.iter_mut().skip(y).take(h) {
             for cell in row.iter_mut().skip(x).take(w) {
                 *cell = Cell::Empty;
@@ -246,22 +277,22 @@ impl Canvas {
     /// Rows of styled spans without trailing blanks or blank edge rows.
     /// Blank cells with a background count as content.
     pub(crate) fn render(&self) -> Diagram {
-        let mut rows: Vec<Vec<(char, Paint)>> = (0..self.cells.len())
+        let mut rows: Vec<Vec<(Glyph, Paint)>> = (0..self.cells.len())
             .map(|y| {
                 let mut row = Vec::new();
                 for (x, cell) in self.cells[y].iter().enumerate() {
-                    let c = match cell {
-                        Cell::Empty => ' ',
-                        Cell::Char(c) => *c,
+                    let glyph = match cell {
+                        Cell::Empty => Glyph::Char(' '),
+                        Cell::Char(c) => Glyph::Char(*c),
+                        Cell::Cluster(i) => Glyph::Cluster(&self.clusters[*i as usize]),
                         Cell::Wide => continue,
-                        Cell::Line { .. } => self.glyph(x, y),
+                        Cell::Line { .. } => Glyph::Char(self.glyph(x, y)),
                     };
-                    row.push((c, self.paints[y][x]));
+                    row.push((glyph, self.paints[y][x]));
                 }
-                while row
-                    .last()
-                    .is_some_and(|&(c, paint)| c.is_whitespace() && paint.bg.is_none())
-                {
+                while row.last().is_some_and(|&(glyph, paint)| {
+                    matches!(glyph, Glyph::Char(c) if c.is_whitespace()) && paint.bg.is_none()
+                }) {
                     row.pop();
                 }
                 row
@@ -276,14 +307,26 @@ impl Canvas {
     }
 }
 
+/// What one drawn cell shows.
+#[derive(Clone, Copy)]
+enum Glyph<'a> {
+    Char(char),
+    Cluster(&'a str),
+}
+
 /// Joins neighboring cells with the same paint into spans.
-fn spans(cells: Vec<(char, Paint)>) -> Vec<Span> {
+fn spans(cells: Vec<(Glyph, Paint)>) -> Vec<Span> {
     let mut out: Vec<Span> = Vec::new();
-    for (c, paint) in cells {
+    for (glyph, paint) in cells {
+        let mut buf = [0; 4];
+        let glyph = match glyph {
+            Glyph::Char(c) => c.encode_utf8(&mut buf),
+            Glyph::Cluster(s) => s,
+        };
         match out.last_mut() {
-            Some(span) if span.paint == paint => span.text.push(c),
+            Some(span) if span.paint == paint => span.text.push_str(glyph),
             _ => out.push(Span {
-                text: c.to_string(),
+                text: glyph.to_owned(),
                 paint,
             }),
         }
@@ -387,5 +430,17 @@ mod tests {
         c.text(0, 0, "请求x");
         c.put(1, 0, 'a');
         assert_eq!(c.render().to_string(), " a求x");
+    }
+
+    #[test]
+    fn clusters_take_their_terminal_width() {
+        let mut c = Canvas::new(8, 2);
+        assert_eq!(c.text(0, 0, "👨\u{200d}👩\u{200d}👧e\u{301}x"), 4);
+        c.text(0, 1, "🇫🇷🇫x");
+        c.put(1, 1, 'a');
+        assert_eq!(
+            c.render().to_string(),
+            "👨\u{200d}👩\u{200d}👧e\u{301}x\n a🇫x"
+        );
     }
 }

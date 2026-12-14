@@ -1397,8 +1397,8 @@ fn parse_special_key(params: &[u8], consumed: usize) -> ParseResult {
         v @ 11..=15 => KeyCode::F(v - 10),
         v @ 17..=21 => KeyCode::F(v - 11),
         v @ 23..=26 => KeyCode::F(v - 12),
-        v @ 28..=29 => KeyCode::F(v - 15),
-        v @ 31..=34 => KeyCode::F(v - 17),
+        v @ 28..=29 => KeyCode::F(v - 13),
+        v @ 31..=34 => KeyCode::F(v - 14),
         _ => return invalid(consumed),
     };
     event(key(code, mods), consumed)
@@ -1915,6 +1915,21 @@ mod tests {
             reply_within(&mut replies, false, Duration::from_secs(1)),
             Some(TerminalReply::CellPixels((12, 24)))
         );
+    }
+
+    #[test]
+    fn function_keys_follow_vt220_codes() {
+        let codes = [
+            11, 12, 13, 14, 15, 17, 18, 19, 20, 21, 23, 24, 25, 26, 28, 29, 31, 32, 33, 34,
+        ];
+        for (n, code) in (1..=20).zip(codes) {
+            let events = Parser::new().advance(format!("\x1b[{code};5~").as_bytes());
+            assert_eq!(
+                events,
+                [key(KeyCode::F(n), KeyModifiers::CONTROL)],
+                "CSI {code} ~"
+            );
+        }
     }
 
     #[test]

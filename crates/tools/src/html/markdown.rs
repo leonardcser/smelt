@@ -39,17 +39,15 @@ fn outbound_links(doc: &Document, base: &Url) -> Vec<String> {
             break;
         }
         let href = text::trim_whitespace(href);
-        if href.is_empty()
-            || href.starts_with("javascript:")
-            || href.starts_with("mailto:")
-            || href.starts_with("tel:")
-            || href.starts_with('#')
-        {
+        if href.is_empty() || href.starts_with('#') {
             continue;
         }
         let Ok(mut resolved) = base.join(href) else {
             continue;
         };
+        if matches!(resolved.scheme(), "javascript" | "mailto" | "tel") {
+            continue;
+        }
         resolved.set_fragment(None);
         let s = resolved.to_string();
         if seen.insert(s.clone()) {
@@ -101,7 +99,7 @@ fn html_to_md(doc: &Document, node: NodeId, out: &mut String) {
             let trimmed_link_text = text::trim_whitespace(&link_text);
             if trimmed_link_text.is_empty() {
                 out.push_str(href);
-            } else if href.is_empty() || href.starts_with('#') || href.starts_with("javascript:") {
+            } else if href.is_empty() || href.starts_with('#') || is_script(href) {
                 out.push_str(&link_text);
             } else {
                 out.push('[');
@@ -182,6 +180,12 @@ fn html_to_md(doc: &Document, node: NodeId, out: &mut String) {
         }
         _ => walk_children(doc, node, out),
     }
+}
+
+/// Whether `href` runs script instead of naming a page, with its scheme
+/// read as a browser does: in any case, around stray whitespace.
+fn is_script(href: &str) -> bool {
+    Url::parse(href).is_ok_and(|url| url.scheme() == "javascript")
 }
 
 fn walk_children(doc: &Document, node: NodeId, out: &mut String) {
@@ -595,6 +599,17 @@ mod tests {
         </body>"##;
         let md = to_markdown(html, Some("https://example.com"));
         assert_eq!(md.links, vec!["https://keep.com/"]);
+    }
+
+    #[test]
+    fn to_markdown_reads_link_schemes_in_any_case() {
+        let html = concat!(
+            r#"<a href="JavaScript:void(0)">js</a> <a href="java&#9;script:x">tab</a> "#,
+            r#"<a href="MAILTO:x@y.com">m</a> <a href=" Tel:+1">t</a>"#,
+        );
+        let md = to_markdown(html, Some("https://example.com"));
+        assert!(md.links.is_empty(), "{:?}", md.links);
+        assert_eq!(md.content, "js tab [m](MAILTO:x@y.com) [t]( Tel:+1)");
     }
 
     #[test]

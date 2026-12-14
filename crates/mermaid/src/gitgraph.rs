@@ -169,7 +169,8 @@ fn name(s: &str) -> Option<(String, &str)> {
         Some(q) => q.split_once('"')?,
         None => s.split_at(s.find(char::is_whitespace).unwrap_or(s.len())),
     };
-    (!name.is_empty()).then(|| (name.to_string(), rest))
+    let name = text::sanitize(name);
+    (!name.is_empty()).then_some((name, rest))
 }
 
 /// `key: value` pairs, where values may be quoted.

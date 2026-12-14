@@ -201,9 +201,8 @@ mod tests {
 // ── Notebook editing / rendering ─────────────────────────────────────────────
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::fs::FileStateCache;
 use crate::tool::str_arg;
@@ -453,7 +452,7 @@ fn render_notebook_raw(raw: &str, offset: usize, limit: usize) -> NbResult {
     if start >= lines.len() {
         return NbResult::ok("offset beyond end of notebook");
     }
-    let end = (start + limit).min(lines.len());
+    let end = start.saturating_add(limit).min(lines.len());
 
     let result: String = lines[start..end]
         .iter()
@@ -759,29 +758,21 @@ fn run_edit(args: &HashMap<String, Value>, edit: &NotebookEdit) -> NbResult {
             }
 
             let old_cell = cell_snapshot(&cells[idx], idx);
+            let Some(cell) = cells[idx].as_object_mut() else {
+                return NbResult::err(format!("cell {idx} is not a JSON object"));
+            };
 
-            let source_value = source_to_json(&new_source);
-            cells[idx]["source"] = source_value;
-
+            cell.insert("source".into(), source_to_json(&new_source));
             if !cell_type.is_empty() {
-                cells[idx]["cell_type"] = Value::String(cell_type.clone());
-                if cell_type == "markdown" {
-                    if let Some(o) = cells[idx].as_object_mut() {
-                        o.remove("outputs");
-                        o.remove("execution_count");
-                    }
-                }
-                if cell_type == "code" {
-                    let obj = cells[idx].as_object_mut().unwrap();
-                    obj.entry("outputs").or_insert(Value::Array(vec![]));
-                    obj.entry("execution_count").or_insert(Value::Null);
-                }
+                cell.insert("cell_type".into(), Value::String(cell_type.clone()));
             }
-
-            // Clear stale outputs on replace.
-            if cells[idx].get("cell_type").and_then(|v| v.as_str()) == Some("code") {
-                cells[idx]["outputs"] = Value::Array(vec![]);
-                cells[idx]["execution_count"] = Value::Null;
+            if cell.get("cell_type").and_then(|v| v.as_str()) == Some("code") {
+                // Clear stale outputs on replace.
+                cell.insert("outputs".into(), Value::Array(vec![]));
+                cell.insert("execution_count".into(), Value::Null);
+            } else if cell_type == "markdown" {
+                cell.remove("outputs");
+                cell.remove("execution_count");
             }
 
             let new_cell = cell_snapshot(&cells[idx], idx);
@@ -820,7 +811,7 @@ fn run_edit(args: &HashMap<String, Value>, edit: &NotebookEdit) -> NbResult {
                 }
             };
 
-            let new_cell = make_cell(&cell_type, &new_source);
+            let new_cell = make_cell(&cell_type, &new_source, unused_cell_id(cells));
             cells.insert(insert_at, new_cell);
             let inserted = cell_snapshot(&cells[insert_at], insert_at);
             let render = render_data_from_snapshots("insert", &path, None, Some(&inserted));
@@ -904,8 +895,7 @@ fn source_to_json(source: &str) -> Value {
     Value::Array(arr)
 }
 
-fn make_cell(cell_type: &str, source: &str) -> Value {
-    let id = generate_cell_id();
+fn make_cell(cell_type: &str, source: &str, id: String) -> Value {
     let source_value = source_to_json(source);
 
     let mut cell = serde_json::json!({
@@ -923,11 +913,20 @@ fn make_cell(cell_type: &str, source: &str) -> Value {
     cell
 }
 
-static NEXT_CELL_ID: AtomicU64 = AtomicU64::new(1);
-
-fn generate_cell_id() -> String {
-    let id = NEXT_CELL_ID.fetch_add(1, Ordering::Relaxed);
-    format!("{:016x}", id)
+/// The first counter id, `{:016x}` from 1, that no cell in `cells` has.
+fn unused_cell_id(cells: &[Value]) -> String {
+    let used: HashSet<&str> = cells
+        .iter()
+        .filter_map(|cell| cell.get("id").and_then(|v| v.as_str()))
+        .collect();
+    let mut n = 1u64;
+    loop {
+        let id = format!("{n:016x}");
+        if !used.contains(id.as_str()) {
+            return id;
+        }
+        n += 1;
+    }
 }
 
 #[cfg(test)]
@@ -1200,6 +1199,8 @@ mod edit_tests {
         assert!(total_lines >= 4);
         let middle = read_notebook(&path, 2, 1).content;
         assert_eq!(middle.lines().count(), 1);
+        let rest = read_notebook(&path, 2, usize::MAX).content;
+        assert_eq!(rest.lines().count(), total_lines - 1);
     }
 
     #[test]
@@ -1383,6 +1384,29 @@ mod edit_tests {
     }
 
     #[test]
+    fn apply_replace_rejects_a_cell_that_is_not_an_object() {
+        let dir = tempdir().unwrap();
+        let nb = json!({"nbformat": 4, "cells": [7, null]});
+        let path = write_nb(dir.path(), "a.ipynb", nb.clone());
+        let files = FileStateCache::new();
+        prime_cache(&files, &path);
+
+        for cell_number in [0, 1] {
+            let error = apply_edit(
+                &args_for(&[
+                    ("notebook_path", json!(path)),
+                    ("cell_number", json!(cell_number)),
+                    ("new_source", json!("x")),
+                ]),
+                &files,
+            )
+            .unwrap_err();
+            assert_eq!(error, format!("cell {cell_number} is not a JSON object"));
+        }
+        assert_eq!(parse_file(&path), nb);
+    }
+
+    #[test]
     fn apply_insert_adds_new_cell() {
         let dir = tempdir().unwrap();
         let path = write_nb(dir.path(), "a.ipynb", sample_nb());
@@ -1406,6 +1430,47 @@ mod edit_tests {
         assert_eq!(cells.len(), 3);
         let inserted = &cells[1];
         assert_eq!(inserted.get("cell_type").unwrap(), "code");
+    }
+
+    #[test]
+    fn apply_insert_gives_the_new_cell_an_unused_id() {
+        let dir = tempdir().unwrap();
+        let nb = json!({"nbformat": 4, "cells": [
+            {"cell_type": "code", "id": "0000000000000001", "source": ""},
+            {"cell_type": "code", "id": "0000000000000003", "source": ""},
+        ]});
+        let path = write_nb(dir.path(), "a.ipynb", nb);
+        let files = FileStateCache::new();
+        prime_cache(&files, &path);
+
+        for _ in 0..2 {
+            apply_edit(
+                &args_for(&[
+                    ("notebook_path", json!(path)),
+                    ("edit_mode", json!("insert")),
+                    ("cell_type", json!("code")),
+                    ("new_source", json!("x")),
+                ]),
+                &files,
+            )
+            .unwrap();
+        }
+
+        let ids: Vec<Value> = parse_file(&path)["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| cell["id"].clone())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "0000000000000004",
+                "0000000000000002",
+                "0000000000000001",
+                "0000000000000003"
+            ]
+        );
     }
 
     #[test]

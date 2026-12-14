@@ -2522,7 +2522,7 @@ name = "smelt-mermaid"
 version = "0.0.0-dev"
 dependencies = [
  "insta",
- "unicode-width",
+ "smelt-style",
 ]
 
 [[package]]

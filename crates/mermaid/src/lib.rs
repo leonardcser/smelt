@@ -61,21 +61,24 @@ pub fn render(source: &str, max_width: usize) -> Result<Diagram, Error> {
         return Err(Error::TooLarge);
     }
     let doc = Document::parse(source)?;
-    let out = match doc.kind.as_str() {
-        "flowchart" | "graph" | "flowchart-elk" => {
-            return flowchart::parse(&doc)?.render(max_width)
-        }
-        "stateDiagram" | "stateDiagram-v2" => return state::parse(&doc)?.render(max_width),
-        "classDiagram" | "classDiagram-v2" => return class::parse(&doc)?.render(max_width),
-        "erDiagram" => return er::parse(&doc)?.render(max_width),
-        "sequenceDiagram" => sequence::render(&doc, max_width)?,
-        "pie" => pie::render(&doc, max_width)?,
-        "gantt" => gantt::render(&doc, max_width)?,
-        "gitGraph" | "gitGraph:" => gitgraph::render(&doc, max_width)?,
-        "mindmap" => mindmap::render(&doc, max_width)?,
+    let diagram = match doc.kind.as_str() {
+        "flowchart" | "graph" | "flowchart-elk" => flowchart::parse(&doc)?.render(max_width)?,
+        "stateDiagram" | "stateDiagram-v2" => state::parse(&doc)?.render(max_width)?,
+        "classDiagram" | "classDiagram-v2" => class::parse(&doc)?.render(max_width)?,
+        "erDiagram" => er::parse(&doc)?.render(max_width)?,
+        "sequenceDiagram" => Diagram::plain(&sequence::render(&doc, max_width)?),
+        "pie" => Diagram::plain(&pie::render(&doc, max_width)?),
+        "gantt" => Diagram::plain(&gantt::render(&doc, max_width)?),
+        "gitGraph" | "gitGraph:" => Diagram::plain(&gitgraph::render(&doc, max_width)?),
+        "mindmap" => Diagram::plain(&mindmap::render(&doc, max_width)?),
         other => return Err(Error::Unsupported(other.to_string())),
     };
-    Ok(Diagram::plain(&out))
+    // Labels too narrow to wrap, such as a wide character in one column,
+    // can still overflow a layout that otherwise fits.
+    if diagram.width() > max_width {
+        return Err(Error::TooWide);
+    }
+    Ok(diagram)
 }
 
 /// A 24-bit color.

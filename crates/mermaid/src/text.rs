@@ -1,13 +1,17 @@
 //! Label cleanup, display width and wrapping.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use smelt_style::cell_width;
 
+/// Columns `s` takes in the terminal, cluster by cluster, as the canvas
+/// lays it out.
 pub(crate) fn width(s: &str) -> usize {
-    UnicodeWidthStr::width(s)
+    cell_width::text_width(s)
 }
 
-pub(crate) fn char_width(c: char) -> usize {
-    c.width().unwrap_or(0)
+/// Grapheme clusters of `s`, the units the canvas places and wrapping
+/// keeps whole.
+pub(crate) fn graphemes(s: &str) -> impl DoubleEndedIterator<Item = &str> {
+    cell_width::graphemes(s)
 }
 
 pub(crate) fn max_width<S: AsRef<str>>(lines: &[S]) -> usize {
@@ -16,8 +20,8 @@ pub(crate) fn max_width<S: AsRef<str>>(lines: &[S]) -> usize {
 
 /// Turns raw Mermaid label text into display lines: strips quotes and
 /// markdown-string backticks, decodes entities, turns `<br>` into line
-/// breaks, drops other HTML tags and icons, and removes characters that
-/// have no stable cell width.
+/// breaks, drops other HTML tags and icons, and removes what has no stable
+/// cell width.
 pub(crate) fn label_lines(raw: &str) -> Vec<String> {
     let mut s = raw.trim();
     if s.len() >= 2 && s.starts_with('"') && s.ends_with('"') {
@@ -32,7 +36,7 @@ pub(crate) fn label_lines(raw: &str) -> Vec<String> {
     let s = decode_entities(&strip_tags(&s));
     let lines: Vec<String> = s
         .split('\n')
-        .map(|line| sanitize(&strip_icons(line)).trim().to_string())
+        .map(|line| sanitize(&strip_icons(line)))
         .collect();
     let first = lines.iter().position(|l| !l.is_empty());
     let last = lines.iter().rposition(|l| !l.is_empty());
@@ -124,13 +128,37 @@ fn strip_icons(s: &str) -> String {
         .join(" ")
 }
 
-/// Drops control and zero-width characters so every remaining character
-/// occupies a predictable number of cells.
+/// Keeps the grapheme clusters of `s` that take cells, turns clusters
+/// with whitespace into one space, drops control and zero-width clusters,
+/// and trims. A cluster at either end that would join the text drawn beside
+/// it is dropped too, so the label measures the same wherever it is placed.
 pub(crate) fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| if c == '\t' { ' ' } else { c })
-        .filter(|&c| char_width(c) > 0)
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    for cluster in graphemes(s) {
+        if cluster.contains(char::is_whitespace) {
+            out.push(' ');
+        } else if !cluster.contains(char::is_control) && width(cluster) > 0 {
+            out.push_str(cluster);
+        }
+    }
+    let mut rest = out.as_str();
+    loop {
+        rest = rest.trim();
+        let first = graphemes(rest).next().unwrap_or_default();
+        let last = graphemes(rest).next_back().unwrap_or_default();
+        if !first.is_empty() && joined(&format!("a{first}")) {
+            rest = &rest[first.len()..];
+        } else if !last.is_empty() && joined(&format!("{last}a")) {
+            rest = &rest[..rest.len() - last.len()];
+        } else {
+            return rest.to_owned();
+        }
+    }
+}
+
+/// Whether the terminal draws `pair` as a single cluster.
+fn joined(pair: &str) -> bool {
+    graphemes(pair).nth(1).is_none()
 }
 
 /// Greedy word wrap to `max` cells. Words longer than `max` are split.
@@ -153,11 +181,11 @@ pub(crate) fn wrap(line: &str, max: usize) -> Vec<String> {
         if !cur.is_empty() {
             out.push(std::mem::take(&mut cur));
         }
-        for c in word.chars() {
-            if width(&cur) + char_width(c) > max && !cur.is_empty() {
+        for cluster in graphemes(word) {
+            if width(&cur) + width(cluster) > max && !cur.is_empty() {
                 out.push(std::mem::take(&mut cur));
             }
-            cur.push(c);
+            cur.push_str(cluster);
         }
     }
     if !cur.is_empty() {
@@ -176,11 +204,11 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
         return s.to_string();
     }
     let mut out = String::new();
-    for c in s.chars() {
-        if width(&out) + char_width(c) + 1 > max {
+    for cluster in graphemes(s) {
+        if width(&out) + width(cluster) + 1 > max {
             break;
         }
-        out.push(c);
+        out.push_str(cluster);
     }
     if max > 0 {
         out.push('…');
@@ -191,6 +219,14 @@ pub(crate) fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sanitize_keeps_clusters_that_stand_alone() {
+        assert_eq!(sanitize("a\tb\u{1}c\u{200b}"), "a bc");
+        assert_eq!(sanitize("\u{301}e\u{301} 👍🏽"), "e\u{301} 👍🏽");
+        assert_eq!(sanitize("\u{d4e}x\u{d4e} \u{d4e}"), "\u{d4e}x");
+        assert_eq!(sanitize(" \u{1f3fd}\r\u{1f3fd}"), "");
+    }
 
     #[test]
     fn label_lines_decodes_markup() {

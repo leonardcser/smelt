@@ -344,6 +344,34 @@ fn rejects_unknown_and_malformed_sources() {
 }
 
 #[test]
+fn labels_too_wide_for_any_layout_fail() {
+    assert_eq!(render("mindmap\n  中", 1), Err(Error::TooWide));
+    assert_eq!(render("mindmap\n  root", 0), Err(Error::TooWide));
+}
+
+#[test]
+fn grapheme_clusters_keep_boxes_aligned() {
+    let labels = [
+        "\u{1100}\u{1161}\u{11a8} jamo",
+        "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} zwj",
+        "\u{1f44d}\u{1f3fd} tone",
+        "\u{1f1eb}\u{1f1f7} \u{1f1eb}x flags",
+        "e\u{301}e\u{301} marks",
+    ];
+    for label in labels {
+        let out = render(&format!("flowchart LR\n  A[{label}] --> B"), 80)
+            .unwrap()
+            .to_string();
+        let rows: Vec<&str> = out.lines().collect();
+        assert!(rows[1].contains(label), "{label}:\n{out}");
+        assert!(
+            rows.iter().all(|row| width(row) == width(rows[0])),
+            "{label}:\n{out}"
+        );
+    }
+}
+
+#[test]
 fn rejects_oversized_graphs() {
     let mut source = String::from("flowchart TD\n");
     for i in 0..300 {
