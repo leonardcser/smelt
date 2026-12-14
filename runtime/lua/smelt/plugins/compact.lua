@@ -78,7 +78,7 @@ end, function(key, value)
 end)
 smelt.signal.on({
 	"session_epoch", "history_epoch", "model", "reasoning", "fast_mode",
-	"settings_speculative_compaction", "settings_compact_ahead_tokens",
+	"settings_compact_ahead",
 }, prediction.reset)
 
 local compact = require("smelt.compact").new({

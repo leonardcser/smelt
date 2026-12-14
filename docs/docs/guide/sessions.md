@@ -95,10 +95,8 @@ To reduce waiting, let smelt learn when to start summarizing in the background.
 This is off by default and may use more tokens.
 
 ```lua
-smelt.settings.speculative_compaction = true
+smelt.settings.compact_ahead = true
 ```
-
-A positive `compact_ahead_tokens` overrides automatic timing.
 
 ## Goals and auto-continue
 

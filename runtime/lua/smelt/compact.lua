@@ -91,8 +91,7 @@ function M.new(host)
 		end
 		local model = host.preferred_model()
 		local started = host.now()
-		local learn = model and host.settings.speculative_compaction and host.settings.compact_ahead_tokens == 0
-			and not instructions
+		local learn = model and host.settings.compact_ahead and not instructions
 		local id, first_kept = host.compact({
 			messages = history,
 			keep_recent = keep_recent(),
@@ -341,9 +340,8 @@ function M.new(host)
 	local ahead
 
 	local function ahead_lead(tokens, limit)
-		local fixed = math.max(0, math.floor(host.settings.compact_ahead_tokens or 0))
-		if fixed > 0 or not host.settings.speculative_compaction then
-			return fixed
+		if not host.settings.compact_ahead then
+			return 0
 		end
 		return host.prediction.lead(host.growth_profile(), host.preferred_model() or "", tokens, limit)
 	end

@@ -104,10 +104,7 @@ smelt.settings.compact_threshold = 0.8
 smelt.settings.compact_keep_recent_groups = 1
 
 -- Learn when to start summarizing in the background. Reduces waiting but may use more tokens.
-smelt.settings.speculative_compaction = false
-
--- Start summarizing this many tokens before `compact_threshold`. Positive values override `speculative_compaction`.
-smelt.settings.compact_ahead_tokens = 0
+smelt.settings.compact_ahead = false
 
 -- Request audit storage mode. `summary` keeps timing, token, cost, and size metadata only; `full` stores reconstructable provider payloads; `off` disables request audit writes.
 -- possible values: off, summary, full

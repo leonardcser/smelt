@@ -814,7 +814,7 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
 
 #[test]
 fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups() {
-    let mut app = compacting_app(0.0);
+    let mut app = compacting_app(false);
 
     let mut first = prepare_request_at(&mut app, 200);
     let ask_id = *sent_compaction_ids(&mut app)
@@ -849,17 +849,15 @@ fn auto_compaction_does_not_recompact_checkpoint_summary_without_new_old_groups(
     ));
 }
 
-/// An app with a 100-token window that auto-compacts at 80 tokens, starting
-/// `ahead` tokens early, and a history with one exchange old enough to
-/// summarize.
-fn compacting_app(ahead: f64) -> TestApp {
+/// Auto-compacts at 80 tokens. With compact_ahead, the cold lead is 10 tokens.
+fn compacting_app(ahead: bool) -> TestApp {
     let mut app = TestApp::builder().build();
     app.start_turn(42);
     let mut settings = app.core_probe().config.settings.clone();
     settings.auto_compact = true;
     settings.compact_threshold = 0.8;
     settings.compact_keep_recent_groups = 1.0;
-    settings.compact_ahead_tokens = ahead;
+    settings.compact_ahead = ahead;
     app.set_settings_for_harness(settings);
     app.set_context_window(Some(100));
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
@@ -917,11 +915,11 @@ fn model_texts(app: &TestApp) -> Vec<String> {
 }
 
 #[test]
-fn speculative_compaction_starts_only_when_enabled_and_reuses_the_job() {
-    let mut app = compacting_app(0.0);
+fn compact_ahead_starts_only_when_enabled_and_reuses_the_job() {
+    let mut app = compacting_app(false);
     drop(prepare_request_at(&mut app, 70));
     assert!(sent_compaction_ids(&mut app).is_empty());
-    assert!(app.run_lua("smelt.settings.speculative_compaction = true"));
+    assert!(app.run_lua("smelt.settings.compact_ahead = true"));
     drop(prepare_request_at(&mut app, 71));
     let [id] = sent_compaction_ids(&mut app)[..] else {
         panic!("expected one speculative summary");
@@ -933,7 +931,7 @@ fn speculative_compaction_starts_only_when_enabled_and_reuses_the_job() {
 }
 
 #[test]
-fn speculative_compaction_learns_per_profile_and_bounds_the_lead() {
+fn compact_ahead_learns_per_profile_and_bounds_the_lead() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
@@ -961,9 +959,9 @@ fn speculative_compaction_learns_per_profile_and_bounds_the_lead() {
 
 #[test]
 fn compaction_ahead_installs_ready_summary_at_threshold_and_keeps_later_messages() {
-    let mut app = compacting_app(20.0);
+    let mut app = compacting_app(true);
 
-    let mut early = prepare_request_at(&mut app, 65);
+    let mut early = prepare_request_at(&mut app, 70);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
         panic!("one background compaction starts within the lead");
     };
@@ -995,8 +993,8 @@ fn compaction_ahead_installs_ready_summary_at_threshold_and_keeps_later_messages
 
 #[test]
 fn compaction_ahead_still_running_at_threshold_is_awaited() {
-    let mut app = compacting_app(20.0);
-    let _early = prepare_request_at(&mut app, 65);
+    let mut app = compacting_app(true);
+    let _early = prepare_request_at(&mut app, 70);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
         panic!("one background compaction starts within the lead");
     };
@@ -1019,8 +1017,8 @@ fn compaction_ahead_still_running_at_threshold_is_awaited() {
 
 #[test]
 fn compaction_ahead_rewind_drops_background_summary() {
-    let mut app = compacting_app(20.0);
-    let _early = prepare_request_at(&mut app, 65);
+    let mut app = compacting_app(true);
+    let _early = prepare_request_at(&mut app, 70);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
         panic!("one background compaction starts within the lead");
     };
@@ -1046,7 +1044,7 @@ fn compaction_ahead_rewind_drops_background_summary() {
 
 #[test]
 fn compaction_ahead_tail_past_twice_the_lead_compacts_again() {
-    let mut app = compacting_app(10.0);
+    let mut app = compacting_app(true);
     let _early = prepare_request_at(&mut app, 72);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
         panic!("one background compaction starts within the lead");
