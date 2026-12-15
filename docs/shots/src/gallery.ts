@@ -91,6 +91,11 @@ const SCRATCH: Step[] = [
 /** Every plugin, by section, in the order the gallery shows them. */
 const PLUGINS: Plugin[] = [
   { slug: "scratch", category: "Everyday", poster: 1, cmd: "scratch", then: { steps: SCRATCH } },
+  { slug: "sidebar", category: "Everyday", title: "File explorer", cmd: "sidebar", poster: 0.4, then: { steps: [
+    { pause: 900 }, { key: "Enter" }, { pause: 1100 }, { key: "Down" }, { key: "Down" },
+    { pause: 700 }, { key: "Enter" }, { pause: 3100 }, { key: "Escape" }, { pause: 900 },
+  ] } },
+  { slug: "dashboard", category: "Everyday", title: "Usage dashboard", cmd: "usage", poster: /By provider/g },
   { slug: "autoformat", category: "Everyday", title: "Auto-format" },
   { slug: "lualine", category: "Everyday", file: "docs/shots/plugins/lualine.lua", summary: "A lualine-style statusline with the mode, working directory, branch and changed-file counts." },
   { slug: "xray", category: "Everyday", title: "X-ray", poster: 0.95, then: { steps: [{ pause: 500 }, { hover: 4000 }, { glide: { to: /price_cents/, hold: 3500 } }] } },
