@@ -1885,7 +1885,7 @@ fn session_approval_survives_cancel_and_rewind() {
     );
 }
 
-fn evaluate_tool(
+pub(super) fn evaluate_tool(
     app: &mut TestApp,
     request_id: u64,
     call_id: &str,

@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 pub struct Projects {
     active: Arc<ProjectContext>,
+    // Remembering the session origin grants navigation, not membership.
+    origin: Option<PathBuf>,
     // Empty until the first attachment. Navigating never adds members.
     members: Vec<Arc<ProjectContext>>,
 }
@@ -14,6 +16,7 @@ pub struct Projects {
 impl Projects {
     pub fn new(active: ProjectContext) -> Self {
         Self {
+            origin: Some(active.active_root.clone()),
             active: Arc::new(active),
             members: Vec::new(),
         }
@@ -21,6 +24,10 @@ impl Projects {
 
     pub fn active(&self) -> &ProjectContext {
         &self.active
+    }
+
+    pub(crate) fn origin(&self) -> Option<&Path> {
+        self.origin.as_deref()
     }
 
     pub fn is_multi(&self) -> bool {
@@ -107,6 +114,9 @@ impl Projects {
             .position(|p| p.active_root == root)
             .ok_or("project not attached")?;
         self.members.remove(index);
+        if self.origin.as_deref() == Some(root) {
+            self.origin = None;
+        }
         if !self.is_multi() {
             self.reset();
         }
@@ -200,6 +210,7 @@ impl Core {
     }
 
     pub(crate) fn reset_projects(&mut self) {
+        self.projects.origin = Some(self.projects.active().active_root.clone());
         self.projects.reset();
         self.sync_projects();
     }
@@ -359,6 +370,7 @@ mod tests {
         projects.attach(smelt_worktree::project_context(fourth.path(), None));
         projects.activate(a.clone());
         assert!(projects.owner(&c.active_root).is_none());
+        assert_eq!(projects.origin(), Some(a.active_root.as_path()));
         assert_eq!(projects.iter().count(), 3);
         use crate::permissions::{Intent, Permissions, Rule, RuleSet};
         let mut permissions = Permissions::default();
@@ -374,5 +386,8 @@ mod tests {
         assert!(policy
             .need(&c.active_root.join(".env"), Intent::Read)
             .is_some());
+        projects.activate(b);
+        projects.detach(&a.active_root).unwrap();
+        assert_eq!(projects.origin(), None);
     }
 }

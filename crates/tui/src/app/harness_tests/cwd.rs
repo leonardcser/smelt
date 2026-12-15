@@ -296,6 +296,7 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
     app.mark_project_trusted(&target).unwrap();
     app.start_turn(42);
+    let origin = app.workspace_probe().cwd().to_owned();
     let original_generation = app.lua_probe().id;
     let _ = app.drain_engine_sends();
     app.clear_actions();
@@ -364,6 +365,27 @@ fn switch_cwd_tool_commits_project_context_before_releasing_its_result() {
         })
         .expect("successful switch_cwd tool result");
     assert!(context_index < result_index);
+
+    let args = std::collections::HashMap::from([("path".into(), serde_json::json!(origin))]);
+    let evaluation = super::dialogs::evaluate_tool(
+        &mut app,
+        92,
+        "return-cwd",
+        "switch_cwd",
+        args.clone(),
+        protocol::AgentMode::parse("write").unwrap(),
+    );
+    assert_eq!(evaluation.decision, protocol::Decision::Allow);
+    assert_eq!(evaluation.metadata.access, protocol::Access::Write);
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
+        invocation_id: protocol::InvocationId::new(92),
+        request_id: 92,
+        call_id: "return-cwd".into(),
+        tool_name: "switch_cwd".into(),
+        args,
+    }));
+    app.wait_for_tool_result("return-cwd");
+    assert_eq!(app.workspace_probe().cwd(), origin);
 }
 
 #[test]

@@ -225,6 +225,9 @@ project instructions, skills, session metadata, and the workspace the sandbox ma
 write use the new checkout. This differs from `cd` inside `bash`, which affects only
 that one shell process.
 
+In `write` mode, the agent can return to the session's starting checkout without
+asking unless you detach it or path rules restrict it.
+
 | Parameter | Description                                                                                |
 | --------- | ------------------------------------------------------------------------------------------ |
 | `path`    | Directory to enter, absolute, relative to the current cwd, or starting with `~` (required) |

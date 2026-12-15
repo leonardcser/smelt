@@ -124,6 +124,7 @@ fn call(
     };
     let intent = match declared {
         Access::Read => Intent::Read,
+        Access::Write if tool == "switch_cwd" => Intent::Navigate,
         Access::Write | Access::Full => Intent::Write,
     };
     // Resolve once before policy evaluation. The path shown for approval must
@@ -223,13 +224,7 @@ pub(super) fn check(
     for path in &call.paths {
         let entry = lua.create_table()?;
         entry.set("path", path.path.to_string_lossy())?;
-        entry.set(
-            "intent",
-            match path.intent {
-                Intent::Read => "read",
-                Intent::Write => "write",
-            },
-        )?;
+        entry.set("intent", path.intent.as_str())?;
         entry.set("access", path.access.as_str())?;
         paths.push(entry)?;
     }

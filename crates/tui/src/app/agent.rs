@@ -1606,10 +1606,7 @@ impl TuiApp {
                     args: req.args.clone(),
                     access: req.access,
                     path: target.as_ref().map(|target| self.prompt_path(&target.path)),
-                    intent: target.as_ref().map(|target| match target.intent {
-                        smelt_core::permissions::Intent::Read => "read",
-                        smelt_core::permissions::Intent::Write => "write",
-                    }),
+                    intent: target.as_ref().map(|target| target.intent.as_str()),
                     protected: target.as_ref().is_some_and(|target| target.protected),
                     scope: target
                         .as_ref()

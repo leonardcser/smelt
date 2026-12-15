@@ -33,6 +33,7 @@ impl DirectoryAccess {
 
 #[derive(Debug, Default)]
 pub struct Permissions {
+    origin: Option<PathBuf>,
     roots: Vec<PathBuf>,
     scan_roots: Vec<PathBuf>,
     directories: BTreeMap<PathBuf, DirectoryAccess>,
@@ -52,6 +53,7 @@ impl Permissions {
     }
 
     pub fn set_projects(&mut self, projects: &crate::projects::Projects) {
+        self.origin = projects.origin().map(Path::to_owned);
         self.scan_roots.clear();
         self.roots.clear();
         for project in projects.iter() {
@@ -135,6 +137,7 @@ impl Permissions {
             );
         PathRules {
             rules: implicit.chain(explicit).collect(),
+            origin: self.origin.clone(),
             artifacts: self.artifacts.clone(),
             approved: self.path_approvals.clone(),
             roots: self
@@ -226,11 +229,22 @@ impl Rule {
     }
 }
 
-/// Whether a call reads or writes a path.
+/// What a call does with a path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Intent {
     Read,
     Write,
+    Navigate,
+}
+
+impl Intent {
+    /// Navigation changes the writable workspace, so policy hooks see a write.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write | Self::Navigate => "write",
+        }
+    }
 }
 
 /// The path rules set with `smelt.permissions.paths`: one layer for every
@@ -378,6 +392,7 @@ impl PathRule {
 /// session.
 #[derive(Debug, Clone, Default)]
 pub struct PathRules {
+    origin: Option<PathBuf>,
     rules: Vec<PathRule>,
     artifacts: Option<PathBuf>,
     approved: Vec<(PathBuf, Access)>,
@@ -420,19 +435,29 @@ impl PathRules {
     /// The access a call needs to read or write `path`, or `None` when a
     /// `deny` rule forbids it. Writing a session artifact needs only `read`.
     pub fn need(&self, path: &Path, intent: Intent) -> Option<Access> {
-        let rule = self.rule(path);
+        let path = real_path(path);
+        let rule = self.closest(&path).map(|(_, rule)| rule);
         let artifact = || {
             self.artifacts
                 .as_deref()
-                .is_some_and(|dir| real_path(path).starts_with(real_path(dir)))
+                .is_some_and(|dir| path.starts_with(real_path(dir)))
         };
         Some(match (rule, intent) {
             (Some(Rule::Deny), _) => return None,
             (Some(Rule::Ask), _) => Access::Full,
             (Some(Rule::Allow), Intent::Write) if artifact() => Access::Read,
-            (Some(Rule::Allow), Intent::Write) => Access::Write,
+            (Some(Rule::Allow), Intent::Write | Intent::Navigate) => Access::Write,
+            (None, Intent::Navigate) if self.returns_to_origin(&path) => Access::Write,
             (Some(Rule::Allow | Rule::Read) | None, Intent::Read) => Access::Read,
-            (Some(Rule::Read) | None, Intent::Write) => Access::Full,
+            (Some(Rule::Read) | None, Intent::Write | Intent::Navigate) => Access::Full,
+        })
+    }
+
+    fn returns_to_origin(&self, path: &Path) -> bool {
+        self.origin.as_deref().is_some_and(|origin| {
+            // A nested checkout is a separate workspace even beneath the origin.
+            path.starts_with(origin)
+                && smelt_worktree::project_context(path, None).active_root == origin
         })
     }
 
@@ -707,6 +732,40 @@ mod tests {
             })
             .collect();
         permissions.rules(explicit)
+    }
+
+    #[test]
+    fn returning_to_the_origin_only_grants_navigation_within_that_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let origin = dir.path().canonicalize().unwrap();
+        let child = origin.join("src");
+        let nested = origin.join("nested");
+        std::fs::create_dir(&child).unwrap();
+        for root in [&origin, &nested] {
+            assert!(std::process::Command::new("git")
+                .args(["init", "-q"])
+                .arg(root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        // Isolate the navigation policy from the implicit temp directory grant.
+        let mut policy = PathRules {
+            origin: Some(origin.clone()),
+            ..Default::default()
+        };
+        assert_eq!(policy.need(&origin, Intent::Navigate), Some(Access::Write));
+        assert_eq!(policy.need(&child, Intent::Navigate), Some(Access::Write));
+        assert_eq!(policy.need(&child, Intent::Write), Some(Access::Full));
+        assert_eq!(policy.need(&nested, Intent::Navigate), Some(Access::Full));
+        for (rule, need) in [
+            (Rule::Read, Some(Access::Full)),
+            (Rule::Ask, Some(Access::Full)),
+            (Rule::Deny, None),
+        ] {
+            policy.rules = vec![PathRule::path(origin.clone(), rule, Layer::Implicit)];
+            assert_eq!(policy.need(&child, Intent::Navigate), need);
+        }
     }
 
     #[test]
