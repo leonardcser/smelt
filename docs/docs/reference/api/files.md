@@ -37,5 +37,5 @@ Search the contents of workspace files and stream matching lines. Returns a `sme
 fun(query: string, opts: table?): table
 ```
 
-Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. Items are `{ label, path, insert_text, kind, score }`. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).
+Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).
 

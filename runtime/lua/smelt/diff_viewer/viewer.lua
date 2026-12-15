@@ -61,6 +61,37 @@ local SINGLE_PANE_WIDTH = 72
 local M = {}
 local active
 
+-- One overlay, with independent Git workers, views and selections per checkout.
+local Workspace = {}
+Workspace.__index = Workspace
+
+function Workspace:close()
+  if self.closed then return end
+  self.closed = true
+  if active == self then active = nil end
+  for _, viewer in pairs(self.viewers) do viewer:cleanup() end
+  if self.bar then self.bar:close() end
+  if self.overlay then self.overlay:close() end
+end
+
+function Workspace:cycle(step)
+  if #self.repositories < 2 then return end
+  self:select((self.index - 1 + step) % #self.repositories + 1)
+end
+
+function Workspace:render_bar()
+  if not self.bar then return end
+  local spans, x = {}, 0
+  self.ranges = {}
+  for index, repo in ipairs(self.repositories) do
+    local text = " " .. repo.label:gsub("%c", " ") .. " "
+    spans[index] = { text = text, style = index == self.index and { fg = "SmeltAccent", bold = true } or { dim = true } }
+    x = x + smelt.text.width(text)
+    self.ranges[index] = x
+  end
+  self.bar_buf:set_lines({ spans })
+end
+
 local Viewer = {}
 Viewer.__index = Viewer
 
@@ -105,12 +136,11 @@ function Viewer:cleanup()
     if v.info then v.info:close() end
   end
   self.input:close()
-  if active == self then active = nil end
+  self.header_win:close()
 end
 
 function Viewer:close()
-  self:cleanup()
-  if self.overlay then self.overlay:close() end
+  self.workspace:close()
 end
 
 -- End the viewer because it cannot run at all, saying why.
@@ -130,6 +160,7 @@ end
 
 function Viewer:focus_pane(v, pane)
   v.focus = pane
+  if self.workspace.current ~= self then return end
   if self.single_pane and v == self:current() then self:render() end
   if pane == "preview" then
     v.preview:focus()
@@ -300,6 +331,7 @@ end
 
 -- The column of the split divider within the header, when both panes show.
 function Viewer:divider_column()
+  if self.workspace.bar then return nil end
   local v = self:current()
   local files, detail, top = v.sidebar:rect(), (v.info or v.preview):rect(), self.header_win:rect()
   if not (files and detail and top) then return nil end
@@ -312,8 +344,7 @@ function Viewer:narrow()
   return self.surface:width() < SINGLE_PANE_WIDTH
 end
 
-function Viewer:render()
-  if self.closed then return end
+function Viewer:layout()
   local v = self:current()
   local files = ui.vbox({
     { ui.leaf(v.sidebar), height = "fill" },
@@ -334,28 +365,43 @@ function Viewer:render()
     data = { view = self.current_name, base = self.base, head = self.head, paths = self.paths,
       width = self.surface:width(), compact = self.single_pane, focus = focus },
   })
-  local rows = { { body, height = "fill" } }
-  if self.query then
-    rows[#rows + 1] = { ui.frame(ui.leaf(self.input), { border = { top = "Comment" },
-      title = smelt.ui.title(self.query == "base" and " comparison base " or " revision ") }), height = 2 }
-  end
-  local content = ui.vbox(rows)
-  if not self.standalone then
-    content = ui.frame(content, { border = { left = "Comment", right = "Comment", bottom = "Comment" } })
-  end
-  local root = ui.vbox({
-    { ui.leaf(self.header_win), height = 1 },
-    { ui.slot(HEADER, { data = self.current_name }), height = "fit" },
-    { content, height = "fill" },
+  if not self.query then return body end
+  return ui.vbox({
+    { body, height = "fill" },
+    { ui.frame(ui.leaf(self.input), { border = { top = "Comment" },
+      title = smelt.ui.title(self.query == "base" and " comparison base " or " revision ") }), height = 2 },
   })
-  if self.overlay then
-    self.overlay:set_layout(root)
-  else
-    self.overlay = self.surface:overlay({
-      name = "smelt.diff",
-      layout = root, scope = "diff", actions = self.actions,
+end
+
+function Viewer:render()
+  if not self.closed and self.workspace.current == self then self.workspace:render() end
+end
+
+function Workspace:render()
+  local viewer = self.current
+  local content = viewer:layout()
+  if self.bar then
+    content = ui.vbox({
+      { ui.frame(ui.leaf(self.bar), { border = { bottom = "Comment" } }), height = 2 },
+      { content, height = "fill" },
     })
   end
+  if not self.opts.standalone then
+    content = ui.frame(content, { border = { left = "Comment", right = "Comment", bottom = "Comment" } })
+  end
+  local layout = ui.vbox({
+    { ui.leaf(viewer.header_win), height = 1 },
+    { ui.slot(HEADER, { data = viewer.current_name }), height = "fit" },
+    { content, height = "fill" },
+  })
+  if self.overlay then return self.overlay:set_layout(layout) end
+  local actions = {}
+  for name in pairs(viewer.actions) do
+    actions[name] = function() self.current.actions[name]() end
+  end
+  actions.next_repo = function() self:cycle(1) end
+  actions.prev_repo = function() self:cycle(-1) end
+  self.overlay = self.surface:overlay({ name = "smelt.diff", layout = layout, scope = "diff", actions = actions })
 end
 
 function Viewer:switch_view(name)
@@ -418,7 +464,7 @@ end
 -- ── wiring ─────────────────────────────────────────────────────────────
 
 function Viewer:wire_view(v)
-  local cleanup = function() self:cleanup() end
+  local cleanup = function() self.workspace:close() end
   v.sidebar:on("close", cleanup)
   v.preview:on("close", cleanup)
   v.sidebar:on("cursor_moved", function()
@@ -546,10 +592,52 @@ end
 function M.open(opts)
   opts = opts or {}
   if active then active:close() end
-  local self = setmetatable({}, Viewer)
-  active = self
-  self.cwd = smelt.os.cwd()
-  self.surface = require("smelt.surface").new("diff", opts.standalone, { width = "94%", height = "85%" })
+  local workspace = setmetatable({
+    opts = opts, repositories = opts.repositories or {}, viewers = {},
+    surface = require("smelt.surface").new("diff", opts.standalone, { width = "94%", height = "85%" }),
+  }, Workspace)
+  active = workspace
+  if #workspace.repositories > 1 then
+    workspace.bar, workspace.bar_buf = window("repositories", { surface = "inert", scrollbar = false, pad_left = 0 })
+    workspace.bar:on("press", function(event)
+      if event.button ~= "left" then return end
+      for i, edge in ipairs(workspace.ranges) do
+        if event.x < edge then workspace:select(i); return end
+      end
+    end)
+  end
+  workspace:select(1)
+end
+
+function Workspace:select(index)
+  if self.closed or self.index == index then return end
+  if self.current then
+    self.current.header:dismiss()
+    self.current:leave_visual(self.current:current())
+  end
+  self.index = index
+  self:render_bar()
+  local viewer = self.viewers[index]
+  if not viewer then
+    viewer = setmetatable({ workspace = self }, Viewer)
+    self.viewers[index], self.current = viewer, viewer
+    viewer:open(self.opts, self.repositories[index])
+    return
+  end
+  self.current = viewer
+  viewer.single_pane = viewer:narrow()
+  viewer:render()
+  viewer:render_header()
+  viewer:focus_pane(viewer:current(), viewer:current().focus)
+end
+
+function Viewer:open(opts, repo)
+  -- Named windows are reused by the host. Keep each checkout's buffers separate.
+  local index = self.workspace.index
+  local prefix = index == 1 and "" or ("repo" .. index .. ".")
+  local function pane(name, options) return window(prefix .. name, options) end
+  self.cwd = repo and not repo.active and repo.root or opts.cwd or smelt.os.cwd()
+  self.surface = self.workspace.surface
   self.standalone = self.surface.standalone
   self.current_name = opts.view or "status"
   self.base, self.head = opts.base, opts.head
@@ -562,13 +650,13 @@ function M.open(opts)
   self.views = {}
   for _, name in ipairs(VIEWS) do
     local v = { name = name, focus = "files" }
-    v.sidebar, v.sidebar_buf = window(name .. ".files", {
+    v.sidebar, v.sidebar_buf = pane(name .. ".files", {
       surface = "readonly_text", vim_enabled = true, hide_cursor = true, cursor_line = true,
       scrollbar = true, pad_left = 1, pad_right = 1,
     })
     -- Scrolling past the end lets every file, the last one too, start at
     -- the top of the preview.
-    v.preview, v.preview_buf = window(name .. ".preview", {
+    v.preview, v.preview_buf = pane(name .. ".preview", {
       surface = "readonly_text", vim_enabled = true, scrollbar = true, pad_left = 1, pad_right = 1,
       scroll_past_end = true,
     })
@@ -576,19 +664,19 @@ function M.open(opts)
     if name == "status" then
       Status.attach(self, v)
     else
-      v.info, v.info_buf = window(name .. ".commit", { surface = "readonly_text", pad_left = 1, scrollbar = true })
+      v.info, v.info_buf = pane(name .. ".commit", { surface = "readonly_text", pad_left = 1, scrollbar = true })
       List.attach(self, v)
     end
     self.views[name] = v
   end
   -- Filling the terminal, the header is a status line; in an overlay it is
   -- the frame's top edge.
-  self.header_win, self.header_buf = window("header", {
+  self.header_win, self.header_buf = pane("header", {
     surface = "inert", pad_left = 0, pad_right = 0, scrollbar = false,
     style = self.standalone and { bg = "SmeltStatusBg" } or nil,
   })
   self.query_input = smelt.input.new({
-    name = "smelt.diff.revision", vim_enabled = false, pad_left = 1,
+    name = "smelt.diff." .. prefix .. "revision", vim_enabled = false, pad_left = 1,
     placeholder = "Commit ID or revision (Enter)",
   })
   self.input = self.query_input:win()

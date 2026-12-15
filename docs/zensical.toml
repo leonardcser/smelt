@@ -85,6 +85,7 @@ nav = [
       { "`smelt.tips`" = "reference/api/tips.md" },
       { "`smelt.tools`" = "reference/api/tools.md" },
       { "`smelt.trust`" = "reference/api/trust.md" },
+      { "`smelt.workspace`" = "reference/api/workspace.md" },
       { "`smelt.worktree`" = "reference/api/worktree.md" },
     ]},
     { "User interface" = [

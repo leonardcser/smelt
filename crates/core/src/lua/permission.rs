@@ -30,6 +30,7 @@ pub struct PermissionCheck {
     /// The path the prompt names, absolute: the first one that needs the
     /// most access. `None` when the tool declares no paths.
     pub target: Option<PermissionTarget>,
+    pub(super) workspace: Option<crate::projects::WorkspaceUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +57,7 @@ struct Call {
     /// An MCP server provides the tool.
     mcp: bool,
     paths: Vec<CallPath>,
+    workspace: Option<crate::projects::WorkspaceUpdate>,
     /// The first declared path a `deny` rule forbids.
     denied: Option<(PathBuf, Intent)>,
     rules: PathRules,
@@ -93,6 +95,7 @@ fn call(
             access: access.or(mcp).unwrap_or(Access::Full),
             mcp: mcp.is_some(),
             paths: Vec::new(),
+            workspace: None,
             denied: None,
             rules,
         });
@@ -106,6 +109,11 @@ fn call(
             "tool access must be read, write or full, got {declared}"
         ))
     })?;
+    let operation = prepared
+        .as_ref()
+        .map(|p| p.raw_get::<Option<String>>("workspace_change"))
+        .transpose()?
+        .flatten();
     let declared_paths = match meta.get::<Option<mlua::Function>>("paths")? {
         Some(paths) => Some(
             paths
@@ -118,10 +126,38 @@ fn call(
         Access::Read => Intent::Read,
         Access::Write | Access::Full => Intent::Write,
     };
+    // Resolve once before policy evaluation. The path shown for approval must
+    // be the same canonical target as the membership change.
+    let workspace = if let Some(operation) = operation {
+        use crate::projects::WorkspaceChange;
+        let change = match operation.as_str() {
+            "attach" => WorkspaceChange::Attach,
+            "detach" => WorkspaceChange::Detach,
+            _ => {
+                return Err(LuaError::external(
+                    "workspace_change must be attach or detach",
+                ))
+            }
+        };
+        let (Some([path]), Access::Write) = (declared_paths.as_deref(), declared) else {
+            return Err(LuaError::external(
+                "workspace changes require one declared write path",
+            ));
+        };
+        Some(
+            change
+                .resolve(resolve(shared, path))
+                .map_err(LuaError::external)?,
+        )
+    } else {
+        None
+    };
     let mut paths = Vec::new();
     let mut denied = None;
     for path in declared_paths.iter().flatten() {
-        let path = resolve(shared, path);
+        let path = workspace
+            .as_ref()
+            .map_or_else(|| resolve(shared, path), |update| update.path.clone());
         match rules.need(&path, intent) {
             Some(access) => paths.push(CallPath {
                 path,
@@ -149,6 +185,7 @@ fn call(
         access,
         mcp: false,
         paths,
+        workspace,
         denied,
         rules,
     })
@@ -177,6 +214,7 @@ pub(super) fn check(
     if let Some((path, intent)) = call.denied.clone() {
         return Ok(PermissionCheck {
             decision: protocol::Decision::Deny,
+            workspace: None,
             access: call.access,
             target: Some(target(path, intent)),
         });
@@ -231,6 +269,9 @@ pub(super) fn check(
             _ => Some(path),
         });
     Ok(PermissionCheck {
+        workspace: call
+            .workspace
+            .filter(|_| decision != protocol::Decision::Deny),
         decision,
         access: call.access,
         target: named.map(|path| target(path.path.clone(), path.intent)),

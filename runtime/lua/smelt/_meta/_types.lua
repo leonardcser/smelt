@@ -436,10 +436,10 @@
 ---@field document fun(self: smelt.files.Grep): smelt.document.Document Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs.
 ---@field progress fun(self: smelt.files.Grep): { rows: integer, total: integer, files_searched: integer, files_total: integer, done: boolean, indexing: boolean, version: integer } Search progress. `rows` are kept lines, `total` all matching lines. `indexing` means the file index was still being built when the search started. `version` changes with any other field.
 ---@field sync fun(self: smelt.files.Grep): integer Show every match found so far in the document. The document only changes on `sync` and `fill`, so a caller can keep its selection in step. Returns how many rows appeared above the existing ones: shift the cursor and scroll by that much to keep the same rows on screen. Always 0 unless reversed.
----@field item fun(self: smelt.files.Grep, row: integer): { index: integer, path: string, line: integer, column: integer, text: string }? The match on a document row, or nil for a fill row: 1-based match index in path order, root-relative path, 1-based line and character column, and trimmed line text.
+---@field item fun(self: smelt.files.Grep, row: integer): { index: integer, root: string, path: string, line: integer, column: integer, text: string }? Match on a document row, or nil for a fill row. Each match has its own project root and relative path. Index, line and column are 1-based.
 ---@field row fun(self: smelt.files.Grep, index: integer): integer? Document row of the 1-based match index, or nil if it is not shown yet.
 ---@field fill fun(self: smelt.files.Grep, rows: integer): integer Keep at least `rows` rows in a reversed document, filling above the matches, so a short list sits at the bottom of a window that tall. Returns the rows added above, as `sync` does; negative when it removed some.
----@field root fun(self: smelt.files.Grep): string Directory that item paths are relative to.
+---@field root fun(self: smelt.files.Grep): string? The search root when there is exactly one. Use `item.root` for workspace results.
 ---@field cancel fun(self: smelt.files.Grep) Stop searching. Rows found so far stay available.
 
 --- One commit of a history page or a tracking list.
@@ -743,6 +743,11 @@
 ---@field mode smelt.mode.Mode The active mode.
 ---@field paths smelt.permissions.Path[] The paths the tool declares, each with the access it needs.
 
+--- An explicit session grant, independent of project membership.
+---@class smelt.permissions.DirectoryGrant
+---@field root string
+---@field access smelt.permissions.DirectoryAccess
+
 ---@class smelt.permissions.Path
 ---@field path string An absolute path the call reads or writes.
 ---@field intent smelt.permissions.Intent Whether it reads or writes the path.
@@ -1029,7 +1034,7 @@
 ---@field modes? table Agent modes the tool is available in; nil means all modes.
 ---@field execution_mode? string `"concurrent"` (default) or `"sequential"`.
 ---@field summary? function `summary(args) -> string | styled_lines | nil` - styled label rendered in the transcript header AND confirm dialog body header. Plain string is auto-wrapped as one plain span; the styled-lines form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span shape as `buf:styled` plus optional `selectable = false` for chrome text and `title_suffix = true` for metadata rendered after the live tool timer.
----@field prepare? function `prepare(args) -> table?` - yielding, read-only preparation for this invocation. The returned snapshot is passed to preflight and preview callbacks. Use async APIs for file I/O; rendering callbacks must only format prepared data.
+---@field prepare? function `prepare(args) -> table?` - yielding, read-only preparation for this invocation. The returned snapshot is passed to preflight and preview callbacks. Use async APIs for file I/O; rendering callbacks must only format prepared data. A sequential tool can return `workspace_change = "attach"` or `"detach"` to request one membership change at its single declared write path.
 ---@field preflight? function `preflight(args, prepared) -> string?` - yielding validation hook; return an error string to reject execution. Errors and timeouts fail closed.
 ---@field preview? function `preview(args, prepared) -> smelt.layout` - pure pre-execute preview render. The confirm dialog renders the invocation's prepared snapshot without I/O.
 ---@field preview_output? function `preview_output(args, prepared) -> { content, is_error?, metadata?, display_content? }|nil` - immutable pending transcript output derived from final streamed arguments before execution. Growing display payloads belong in `display_content`, not JSON metadata.
@@ -1407,6 +1412,14 @@
 ---@field invalidate fun(): smelt.win.Win Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.
 ---@field invalidate_after fun(ms: integer): smelt.Reg Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.
 
+--- A checkout in the session. Use `root` as identity, not the display label.
+---@class smelt.workspace.Project
+---@field root string
+---@field name string
+---@field label string Unique among the current checkouts, including linked worktrees.
+---@field active boolean
+---@field git boolean
+
 --- Where a virtual-text chunk is rendered relative to the line.
 ---@alias smelt.buf.VirtTextPos "overlay"|"right_align"|"eol"
 
@@ -1429,6 +1442,8 @@
 
 --- What a tool call may change: `"read"` reads files only, `"write"` writes inside the workspace or runs in the write sandbox, `"full"` writes outside the workspace or runs without a sandbox.
 ---@alias smelt.permissions.Access "read"|"write"|"full"
+
+---@alias smelt.permissions.DirectoryAccess "read"|"write"
 
 --- Whether a call reads or writes a path.
 ---@alias smelt.permissions.Intent "read"|"write"

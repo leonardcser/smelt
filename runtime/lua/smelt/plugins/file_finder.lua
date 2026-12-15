@@ -193,15 +193,13 @@ end
 -- search and `opts.surface` is where the picker shows.
 local function open_files(opts)
   local tracked = opts.tracked
-  local cwd = smelt.os.cwd()
-  local result_root = cwd
   local source = tracked and "git" or "workspace"
   local query, displayed_query = opts.query or ""
   local ui, list, poll
 
   local function target_at(index)
     local item = list:visible()[index]
-    return item and { path = smelt.path.join(result_root, item.path) }
+    return item and { path = smelt.path.join(item.root, item.path) }
   end
 
   local function show_selected()
@@ -213,8 +211,8 @@ local function open_files(opts)
   local function submit()
     local item = list:selected()
     if not item then return end
-    if not tracked then smelt.files.accept(item, { cwd = result_root }) end
-    ui.edit(smelt.path.join(result_root, item.path))
+    if not tracked then smelt.files.accept(item) end
+    ui.edit(smelt.path.join(item.root, item.path))
   end
 
   local function show(ranked, reset)
@@ -224,7 +222,7 @@ local function open_files(opts)
     local same = #items == #visible
     if same then
       for i, item in ipairs(items) do
-        if visible[i].path ~= item.path then same = false; break end
+        if visible[i].id ~= item.id then same = false; break end
       end
     end
     if same and not reset then return end
@@ -233,19 +231,23 @@ local function open_files(opts)
       list:set_cursor(#items)
       ui.list_win:set_scroll("tail")
     else
-      list:set_items(items, { key = function(item) return item.path end })
+      list:set_items(items, { key = function(item) return item.id end })
     end
     show_selected()
   end
 
   local function refilter(reset)
-    local result = smelt.files.search(query, { cwd = cwd, source = source, limit = FILE_LIMIT, include_dirs = false })
+    local result = smelt.files.search(query, { source = source, limit = FILE_LIMIT, include_dirs = false })
     if result.status == "error" then
       ui.fail(result.message or "cannot search files")
       return
     end
     if provider_rows.should_keep_stale_rows(result, result.items, list:visible()) then return end
-    result_root = result.root or cwd
+    -- Custom providers can supply a single root for the whole result.
+    for _, item in ipairs(result.items) do
+      item.root = item.root or result.root or smelt.os.cwd()
+      item.id = item.id or smelt.path.join(item.root, item.path)
+    end
     ui.count(string.format("%d / %d", result.total_matched, result.total_files))
     show(result.items, reset or displayed_query ~= query)
     displayed_query = query
@@ -277,7 +279,6 @@ end
 -- Takes the options of `open_files`, and `opts.regex` to read the query as
 -- a regular expression.
 local function open_search(opts)
-  local cwd = smelt.os.cwd()
   local source = opts.tracked and "git" or "workspace"
   local query = opts.query or ""
   -- The search being typed, and the one whose rows the list shows. They
@@ -301,7 +302,7 @@ local function open_search(opts)
   end
 
   local function target(item)
-    return { path = smelt.path.join(shown:root(), item.path), line = item.line, query = query, regex = opts.regex }
+    return { path = smelt.path.join(item.root, item.path), line = item.line, query = query, regex = opts.regex }
   end
 
   local function target_at(index)
@@ -347,7 +348,7 @@ local function open_search(opts)
     end
     local err
     search, err = smelt.files.grep(query, {
-      cwd = cwd, source = source, regex = opts.regex, reverse = true,
+      source = source, regex = opts.regex, reverse = true,
       icons = smelt.settings.file_icons
         and { colors = smelt.settings.file_icon_colors, light = smelt.theme.current().light } or nil,
     })
@@ -406,7 +407,7 @@ local function open_search(opts)
   local function submit()
     local item = selected_item()
     if not item then return end
-    ui.edit(smelt.path.join(shown:root(), item.path), item.line)
+    ui.edit(smelt.path.join(item.root, item.path), item.line)
   end
 
   ui = shell({

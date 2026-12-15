@@ -593,6 +593,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | `smelt.plugins.plot` | Optional plot tool: line, area, scatter, bar, histogram and heatmap charts drawn as text, sized to the transcript width. |
 | `smelt.plugins.show_ansi` | Optional show_ansi tool: shows ANSI-colored text, from a file of program output or hand-written escapes. |
 | `smelt.plugins.which_key` | Which-key style popup for pending Lua keymaps: the scopes around focus, innermost first, then global bindings. |
+| `smelt.plugins.workspace` | Let the agent list, attach and detach projects in the current session. |
 
 <!-- PLUGINS_END -->
 
@@ -720,7 +721,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.os` - Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
-- `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.process` - Run subprocesses and manage contained shell jobs.
 - `smelt.provider` - Register custom model providers and list the registered ones.
 - `smelt.reg` - Helpers for constructing `Reg` handles.
@@ -759,6 +759,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.vim` - Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - `smelt.win` - Window handle constructor.
 - `smelt.work` - Push background work-state tokens.
+- `smelt.workspace` - Projects attached to the current session.
 - `smelt.worktree` - Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
 
 ### Mixed tier
@@ -768,6 +769,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.engine` - LLM engine state, auxiliary asks, and request and response hooks.
 - `smelt.mode` - Agent modes.
 - `smelt.model` - Model selector.
+- `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.prompt` - The main editable input surface: win handle, text get/set, and cursor control.
 - `smelt.reasoning` - Reasoning-effort selector.
 - `smelt.session` - The running session: id, live status, model-visible messages and context checkpoints.

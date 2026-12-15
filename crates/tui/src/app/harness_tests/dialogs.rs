@@ -1973,6 +1973,210 @@ fn peer_message_permissions_and_preview() {
 }
 
 #[test]
+fn workspace_tool_changes_only_approved_membership_without_switching_cwd() {
+    use protocol::{Access, AgentMode, Decision};
+    let mut app = TestApp::builder()
+        .with_init_source("require('smelt.plugins.workspace')")
+        .build();
+    let cwd = app.core_probe().env.cwd().to_owned();
+    let backend = cwd.parent().unwrap().join("backend");
+    std::fs::create_dir_all(backend.join(".smelt")).unwrap();
+    std::fs::write(backend.join(".smelt/init.lua"), "error('must not load')").unwrap();
+    let generation = app.lua_probe().id;
+    app.start_turn(1);
+    let run = |app: &mut TestApp, id, mode: &str, action: &str, path: Option<&str>| {
+        let call_id = format!("workspace-{id}");
+        let mut args =
+            std::collections::HashMap::from([("action".into(), serde_json::json!(action))]);
+        if let Some(path) = path {
+            args.insert("path".into(), serde_json::json!(path));
+        }
+        let mode = AgentMode::parse(mode).unwrap();
+        app.set_mode(mode.clone());
+        let evaluation = evaluate_tool(app, id, &call_id, "workspace", args.clone(), mode);
+        if action == "list" {
+            assert_eq!(evaluation.metadata.access, Access::Read);
+        }
+        if id == 1 {
+            assert_eq!(evaluation.decision, Decision::Ask);
+            assert_eq!(app.core_probe().projects.iter().count(), 1);
+        } else {
+            assert_eq!(evaluation.decision, Decision::Allow);
+        }
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
+            invocation_id: protocol::InvocationId::new(id),
+            request_id: id,
+            call_id: call_id.clone(),
+            tool_name: "workspace".into(),
+            args,
+        }));
+        app.wait_for_tool_result(&call_id);
+        let (text, error) = tool_result(app, &call_id).unwrap();
+        assert!(!error, "{text}");
+        text.to_owned()
+    };
+    // The harness home is in the writable temp directory. Read mode still asks.
+    run(&mut app, 1, "read", "add", Some("../backend"));
+    run(&mut app, 2, "write", "add", Some("~/backend"));
+    let list = run(&mut app, 3, "read", "list", None);
+    assert_eq!(
+        list,
+        format!("active: {}\nattached: {}", cwd.display(), backend.display())
+    );
+    assert!(app.core_probe().permissions.roots().contains(&backend));
+    run(&mut app, 4, "write", "remove", Some("../backend"));
+    let core = app.core_probe();
+    assert_eq!(core.projects.iter().count(), 1);
+    assert!(!core.permissions.roots().contains(&backend));
+    assert!(core.permissions.directories().is_empty());
+    assert_eq!(core.env.cwd(), cwd);
+    assert_eq!(app.lua_probe().id, generation);
+}
+
+#[test]
+fn workspace_tool_approval_is_bound_to_the_tool_and_project() {
+    let mut app = TestApp::builder()
+        .with_init_source(
+            r#"
+        require('smelt.plugins.workspace')
+        smelt.tools.register({
+            name = 'other_write', description = 'write probe', access = 'write',
+            execution_mode = 'sequential', parameters = { type = 'object', properties = {} },
+            paths = function(args) return { args.path } end,
+            execute = function(args)
+                local ok, err = smelt.workspace.attach(args.path)
+                return { is_error = not ok, content = err or 'unexpected success' }
+            end,
+        })
+    "#,
+        )
+        .build();
+    app.start_turn(1);
+    for (id, tool, dispatched) in [
+        (1, "workspace", "workspace"),
+        (2, "other_write", "other_write"),
+        (3, "workspace", "other_write"),
+        (4, "workspace", "workspace"),
+    ] {
+        let call_id = format!("workspace-{id}");
+        let path = app.core_probe().env.home().join(tool);
+        std::fs::create_dir_all(&path).unwrap();
+        let mut args = std::collections::HashMap::from([
+            ("action".into(), serde_json::json!("add")),
+            ("path".into(), serde_json::json!(path)),
+        ]);
+        let evaluation = evaluate_tool(
+            &mut app,
+            id,
+            &call_id,
+            tool,
+            args.clone(),
+            protocol::AgentMode::parse("write").unwrap(),
+        );
+        assert_eq!(evaluation.decision, protocol::Decision::Allow);
+        if id == 1 {
+            let other = path.join("other");
+            std::fs::create_dir(&other).unwrap();
+            args.insert("path".into(), serde_json::json!(other));
+        } else if id == 4 {
+            args.insert("action".into(), serde_json::json!("remove"));
+        }
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
+            invocation_id: protocol::InvocationId::new(id),
+            request_id: id,
+            call_id: call_id.clone(),
+            tool_name: dispatched.into(),
+            args,
+        }));
+        app.wait_for_tool_result(&call_id);
+        let (text, error) = tool_result(&app, &call_id).unwrap();
+        assert!(error, "{text}");
+        assert!(
+            text.contains(if id == 3 {
+                "another tool"
+            } else {
+                "not authorized"
+            }),
+            "{text}"
+        );
+        assert_eq!(app.core_probe().projects.iter().count(), 1);
+    }
+}
+
+#[test]
+fn custom_tool_can_prepare_one_specific_workspace_change() {
+    let mut app = TestApp::builder()
+        .with_init_source(
+            r#"
+        smelt.tools.register({
+            name = 'include_backend', description = 'include the backend', access = 'write',
+            execution_mode = 'sequential', parameters = { type = 'object', properties = {} },
+            prepare = function() return { workspace_change = 'attach' } end,
+            paths = function() return { '../backend' } end,
+            execute = function()
+                assert(smelt.workspace.attach('../backend'))
+                assert(not smelt.workspace.attach('../backend'))
+                assert(not smelt.workspace.detach('../backend'))
+                assert(not smelt.permissions.grant_directory('../backend', 'write'))
+                return 'attached once'
+            end,
+        })
+    "#,
+        )
+        .build();
+    std::fs::create_dir_all(app.core_probe().env.home().join("backend")).unwrap();
+    app.start_turn(1);
+    let tool = "include_backend";
+    let evaluation = evaluate_tool(
+        &mut app,
+        1,
+        tool,
+        tool,
+        Default::default(),
+        protocol::AgentMode::parse("write").unwrap(),
+    );
+    assert_eq!(evaluation.decision, protocol::Decision::Allow);
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
+        invocation_id: protocol::InvocationId::new(1),
+        request_id: 1,
+        call_id: tool.into(),
+        tool_name: tool.into(),
+        args: Default::default(),
+    }));
+    app.wait_for_tool_result(tool);
+    assert_eq!(tool_result(&app, tool), Some(("attached once", false)));
+    assert_eq!(app.core_probe().projects.iter().count(), 2);
+}
+
+#[test]
+fn workspace_tool_denies_protected_paths_and_rejects_missing_roots() {
+    let mut app = TestApp::builder()
+        .with_init_source("require('smelt.plugins.workspace'); smelt.permissions.paths({ ['~/private'] = 'deny' })")
+        .build();
+    std::fs::create_dir_all(app.core_probe().env.home().join("private")).unwrap();
+    app.start_turn(1);
+    for (id, path) in [(1, "~/private"), (2, ""), (3, "~/does-not-exist")] {
+        let evaluation = evaluate_tool(
+            &mut app,
+            id,
+            "workspace",
+            "workspace",
+            std::collections::HashMap::from([
+                ("action".into(), serde_json::json!("add")),
+                ("path".into(), serde_json::json!(path)),
+            ]),
+            protocol::AgentMode::parse("yolo").unwrap(),
+        );
+        if id == 1 {
+            assert_eq!(evaluation.decision, protocol::Decision::Deny);
+        } else {
+            assert!(matches!(evaluation.decision, protocol::Decision::Error(_)));
+        }
+    }
+    assert_eq!(app.core_probe().projects.iter().count(), 1);
+}
+
+#[test]
 fn switch_cwd_outside_the_sandbox_needs_full_access() {
     let mut app = TestApp::builder().build();
     app.start_turn(1);

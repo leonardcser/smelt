@@ -1394,7 +1394,21 @@ impl TuiApp {
     }
 
     pub(crate) fn current_context_note_text(&self) -> String {
-        self.workspace.context_note()
+        let mut text = smelt_harness::context_notes::cwd_note_for_project(
+            self.workspace.cwd_path(),
+            self.core.projects.active(),
+        );
+        for project in self.core.projects.iter().skip(1) {
+            text.push_str(&format!(
+                "\nAttached project: {}",
+                project.active_root.display()
+            ));
+        }
+        for (path, access) in self.core.permissions.directories() {
+            let mode = access.as_str();
+            text.push_str(&format!("\nAdditional access ({mode}): {}", path.display()));
+        }
+        text
     }
 
     fn latest_context_note_text(&self, name: &str) -> Option<&str> {
@@ -1688,10 +1702,10 @@ impl TuiApp {
         let vim_enabled = config.settings.vim;
 
         let cwd = env.cwd().to_string_lossy().into_owned();
-        let workspace = crate::app::cwd::WorkspaceState::new(
-            cwd.clone(),
-            env.home().clone(),
-            std::path::Path::new(&config.settings.worktree_root),
+        let workspace = crate::app::cwd::WorkspaceState::new(cwd.clone());
+        let project = smelt_worktree::project_context(
+            workspace.cwd_path(),
+            Some(std::path::Path::new(&config.settings.worktree_root)),
         );
 
         let runtime_state = config;
@@ -1853,11 +1867,7 @@ impl TuiApp {
                 startup_overrides,
                 skills,
                 mcp,
-                ..smelt_core::CoreOptions::new(
-                    lua.core_shared(),
-                    workspace.project_context(),
-                    prompt_inputs,
-                )
+                ..smelt_core::CoreOptions::new(lua.core_shared(), project, prompt_inputs)
             },
         );
         let open_session = core.open_session(transcript, session_persistence);
@@ -2396,7 +2406,16 @@ impl TuiApp {
             focused: self.platform.terminal_is_focused(),
             running_procs: self.core.running_process_count() as u32,
             running_agents: self.core.running_agent_count(&session.id) as u32,
-            workspace: self.workspace.public_status(),
+            workspace: {
+                let active = self.core.projects.active();
+                smelt_core::public_status::PublicWorkspace {
+                    cwd: self.workspace.cwd().to_owned(),
+                    root: active.active_root.display().to_string(),
+                    project: active.project_name.clone(),
+                    branch: active.branch.clone(),
+                    worktree: active.worktree_name.clone().unwrap_or_default(),
+                }
+            },
             session: session.into(),
         };
         self.platform.publish_status(report);

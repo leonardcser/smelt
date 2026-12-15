@@ -1278,6 +1278,22 @@ impl SessionLuaHost<'_> {
         )
     }
 
+    pub(crate) fn projects(&self) -> &smelt_core::projects::Projects {
+        &self.app.core.projects
+    }
+
+    pub(crate) fn permissions(&self) -> &smelt_core::permissions::Permissions {
+        &self.app.core.permissions
+    }
+
+    pub(crate) fn update_workspace(
+        &mut self,
+        change: smelt_core::projects::WorkspaceChange,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        self.app.update_workspace(change, path)
+    }
+
     pub(crate) fn change_cwd(&mut self, path: std::path::PathBuf) -> Result<String, String> {
         self.app.change_cwd(path)
     }
@@ -1468,11 +1484,18 @@ impl SessionLuaHost<'_> {
             message_count_approximate: has_live_session,
             turn_count,
             usage: session.session_usage.clone(),
-            managed_worktree: self.app.workspace.is_managed_worktree(),
-            project: self.app.workspace.project().to_owned(),
-            branch: self.app.workspace.branch().to_owned(),
-            worktree: self.app.workspace.worktree().to_owned(),
-            worktree_path: self.app.workspace.worktree_path().to_owned(),
+            managed_worktree: self.app.core.projects.active().managed_worktree,
+            project: self.app.core.projects.active().project_name.clone(),
+            branch: self.app.core.projects.active().branch.clone(),
+            worktree: self
+                .app
+                .core
+                .projects
+                .active()
+                .worktree_name
+                .clone()
+                .unwrap_or_default(),
+            worktree_path: self.app.worktree_display_path(),
         })
     }
 

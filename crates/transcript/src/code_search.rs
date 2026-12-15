@@ -110,10 +110,27 @@ struct View {
     generation: u64,
 }
 
+/// One immutable index per checkout. File numbers span the indexes in order.
+#[derive(Clone, Debug)]
+pub struct FileGroup {
+    pub root: PathBuf,
+    pub label: String,
+    pub paths: Arc<Vec<String>>,
+}
+
+fn locate(groups: &[FileGroup], mut index: usize) -> Option<(&FileGroup, &str)> {
+    for group in groups {
+        if let Some(path) = group.paths.get(index) {
+            return Some((group, path));
+        }
+        index -= group.paths.len();
+    }
+    None
+}
+
 /// A running search. Dropping it stops the search.
 pub struct Search {
-    root: PathBuf,
-    files: Arc<Vec<String>>,
+    files: Arc<[FileGroup]>,
     presentation: Presentation,
     view: Mutex<View>,
     shared: Arc<Shared>,
@@ -126,26 +143,24 @@ impl Drop for Search {
 }
 
 impl Search {
-    /// Start searching `files`, relative to `root`, keeping at most `limit`
-    /// matching lines.
+    /// Search all groups with one cancellation and result limit.
     pub fn start(
-        root: PathBuf,
-        files: Arc<Vec<String>>,
+        files: Vec<FileGroup>,
         pattern: Pattern,
         limit: usize,
         presentation: Presentation,
         wake: Option<crate::Wake>,
     ) -> Self {
+        let files: Arc<[FileGroup]> = files.into();
         let shared = Arc::new(Shared {
             progress: Mutex::new(Progress {
-                files_total: files.len(),
+                files_total: files.iter().map(|group| group.paths.len()).sum(),
                 ..Default::default()
             }),
             cancel: AtomicBool::new(false),
             wake,
         });
         let job = Job {
-            root: root.clone(),
             files: Arc::clone(&files),
             pattern,
             limit,
@@ -161,7 +176,6 @@ impl Search {
             progress.version += 1;
         }
         Self {
-            root,
             files,
             presentation,
             view: Mutex::default(),
@@ -169,12 +183,15 @@ impl Search {
         }
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn root(&self) -> Option<&Path> {
+        match self.files.as_ref() {
+            [group] => Some(&group.root),
+            _ => None,
+        }
     }
 
-    pub fn path(&self, file: usize) -> Option<&str> {
-        self.files.get(file).map(String::as_str)
+    pub fn file(&self, file: usize) -> Option<(&FileGroup, &str)> {
+        locate(&self.files, file)
     }
 
     pub fn cancel(&self) {
@@ -296,7 +313,9 @@ impl RowSource for Search {
 
 impl Search {
     fn row(&self, found: &Match, theme: &Theme) -> DocumentRow {
-        let path = self.path(found.file).unwrap_or_default();
+        let (group, path) = self
+            .file(found.file)
+            .expect("match belongs to search snapshot");
         use std::fmt::Write;
         let mut text = String::with_capacity(path.len() + found.text.len() + 24);
         let icon = self
@@ -309,6 +328,10 @@ impl Search {
             text.push(' ');
         }
         let path_start = text.len();
+        if !group.label.is_empty() {
+            text.push_str(&display_text(&group.label));
+            text.push('/');
+        }
         text.push_str(&display_text(path));
         let path_end = text.len();
         write!(text, ":{}:{}: ", found.line, found.column).unwrap();
@@ -373,8 +396,7 @@ impl Search {
 }
 
 struct Job {
-    root: PathBuf,
-    files: Arc<Vec<String>>,
+    files: Arc<[FileGroup]>,
     pattern: Pattern,
     limit: usize,
     shared: Arc<Shared>,
@@ -406,12 +428,12 @@ impl Job {
                             return;
                         }
                         let index = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(path) = job.files.get(index) else {
+                        let Some((group, path)) = locate(&job.files, index) else {
                             return;
                         };
                         let result = job.search_file(
                             index,
-                            &job.root.join(path),
+                            &group.root.join(path),
                             &mut buf,
                             full.load(Ordering::Relaxed),
                         );
@@ -601,8 +623,11 @@ mod tests {
             names.push(name.to_string());
         }
         let search = Search::start(
-            dir.path().to_path_buf(),
-            Arc::new(names),
+            vec![FileGroup {
+                root: dir.path().to_path_buf(),
+                label: String::new(),
+                paths: Arc::new(names),
+            }],
             Pattern::new(query, false).unwrap(),
             limit,
             Presentation::default(),
@@ -652,8 +677,7 @@ mod tests {
             wake: None,
         });
         let job = Job {
-            root: PathBuf::new(),
-            files: Arc::new(Vec::new()),
+            files: Arc::from([]),
             pattern: Pattern::new("x", false).unwrap(),
             limit: 2,
             shared: Arc::clone(&shared),

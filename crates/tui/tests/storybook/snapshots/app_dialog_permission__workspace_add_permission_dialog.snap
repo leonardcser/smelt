@@ -1,0 +1,26 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* workspace add ../backend                                             14:37:03
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────
+ workspace: add ../backend
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+Include this checkout in search and /diff. Workspace permissions also cover its
+linked worktrees.
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Run workspace?
+  1. allow once
+  2. deny
+  3. allow workspace for this session
+  4. allow ~/backend/ for this session
+
+  press tab to add a reason…
+ ○ read                                                                   1:1 0%

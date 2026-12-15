@@ -227,8 +227,7 @@ pub struct LuaShared {
     /// schedules the frame that paints it.
     frame_requested: AtomicBool,
     pub tools: Mutex<HashMap<String, ToolHandles>>,
-    pub(crate) tool_preparations:
-        Mutex<HashMap<protocol::InvocationId, (super::task::TaskScope, mlua::Table)>>,
+    pub(crate) tool_preparations: Mutex<HashMap<protocol::InvocationId, ToolPreparation>>,
     pub transcript_renderer: Mutex<Option<LuaHandle>>,
     pub transcript_groups: Mutex<TranscriptGroupRegistry>,
     /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
@@ -333,6 +332,13 @@ pub struct LuaShared {
     generation_id: AtomicU64,
     /// Services every generation of the session shares.
     pub session: SessionServices,
+}
+
+pub(crate) struct ToolPreparation {
+    pub scope: super::task::TaskScope,
+    pub value: mlua::Table,
+    pub tool: String,
+    pub workspace: Option<crate::projects::WorkspaceUpdate>,
 }
 
 /// The sandbox the commands of one tool call run in: the most the call may
@@ -892,6 +898,22 @@ impl LuaShared {
     /// The files and processes the session works on.
     pub fn workspace(&self) -> Arc<dyn smelt_tools::workspace::Workspace> {
         Arc::clone(&self.session.workspace)
+    }
+
+    /// Consume the exact operation evaluated for this invocation, never its
+    /// ambient sandbox access. A child task cannot reuse the approval.
+    pub fn take_workspace_change(
+        &self,
+        id: protocol::InvocationId,
+        update: &crate::projects::WorkspaceUpdate,
+    ) -> bool {
+        self.tool_preparations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&id)
+            .and_then(|p| p.workspace.take())
+            .as_ref()
+            == Some(update)
     }
 
     /// Resolve cwd-sensitive reads against this generation's runtime project.

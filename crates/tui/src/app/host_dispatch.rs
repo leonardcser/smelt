@@ -465,7 +465,7 @@ mod tests {
         assert!(status.success());
         assert!(request(&mut app), "a new repository is discovered again");
         assert!(
-            app.tui.workspace.project_context().repository_key.is_some(),
+            app.tui.core.projects.active().repository_key.is_some(),
             "the request installed the new repository"
         );
     }

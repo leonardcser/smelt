@@ -745,6 +745,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.tips",
             "smelt.tools",
             "smelt.trust",
+            "smelt.workspace",
             "smelt.worktree",
         ],
     ),

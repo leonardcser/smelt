@@ -24,6 +24,7 @@ pub(crate) mod transcript;
 pub(crate) mod vim;
 pub(crate) mod win;
 mod work;
+mod workspace;
 mod worktree;
 
 use super::{LuaRuntime, LuaShared};
@@ -183,6 +184,7 @@ impl LuaRuntime {
         history::register(lua, &smelt, shared)?;
         input::register(lua, &smelt, shared)?;
         session::register(lua, &smelt, shared)?;
+        workspace::register(lua, &smelt)?;
         worktree::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;
         transcript::register(lua, &smelt)?;

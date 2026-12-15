@@ -16,10 +16,26 @@ use std::path::{Path, PathBuf};
 
 pub use protocol::Access;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectoryAccess {
+    Read,
+    Write,
+}
+
+impl DirectoryAccess {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Permissions {
     roots: Vec<PathBuf>,
-    project: Option<PathBuf>,
+    scan_roots: Vec<PathBuf>,
+    directories: BTreeMap<PathBuf, DirectoryAccess>,
     artifacts: Option<PathBuf>,
     credentials: Option<PathBuf>,
     approvals: HashMap<String, Access>,
@@ -35,22 +51,52 @@ impl Permissions {
         }
     }
 
-    /// Use the roots of `project` as the workspace: the active root, every
-    /// worktree of its repository, and the shared Git directory.
-    pub fn set_project(&mut self, project: &smelt_worktree::ProjectContext) {
-        let candidates = project
-            .allowed_roots
-            .iter()
-            .chain(std::iter::once(&project.active_root))
-            .chain(project.repository_key.iter());
-        let mut roots: Vec<PathBuf> = Vec::new();
-        for root in candidates.filter_map(|root| std::fs::canonicalize(root).ok()) {
-            if !roots.contains(&root) {
-                roots.push(root);
+    pub fn set_projects(&mut self, projects: &crate::projects::Projects) {
+        self.scan_roots.clear();
+        self.roots.clear();
+        for project in projects.iter() {
+            self.scan_roots.push(project.active_root.clone());
+            for root in project
+                .allowed_roots
+                .iter()
+                .chain([&project.active_root])
+                .chain(&project.repository_key)
+            {
+                if let Ok(path) = root.canonicalize() {
+                    if path == *root && !self.roots.contains(&path) {
+                        self.roots.push(path);
+                    }
+                }
             }
         }
-        self.roots = roots;
-        self.project = std::fs::canonicalize(&project.active_root).ok();
+    }
+
+    pub fn resolve_rules(
+        &self,
+        rules: &RuleSet,
+        mode: &str,
+        cwd: &Path,
+        home: &Path,
+    ) -> Result<PathRules, String> {
+        let mut explicit = rules.resolve(mode, cwd, home)?;
+        if self.scan_roots.len() > 1 {
+            for root in self.scan_roots.iter().filter(|root| *root != cwd) {
+                explicit.extend(rules.resolve_for(mode, root, home, true)?);
+            }
+        }
+        Ok(self.rules(explicit))
+    }
+
+    pub fn directories(&self) -> &BTreeMap<PathBuf, DirectoryAccess> {
+        &self.directories
+    }
+
+    pub fn grant_directory(&mut self, path: PathBuf, access: DirectoryAccess) {
+        self.directories.insert(path, access);
+    }
+
+    pub fn revoke_directory(&mut self, path: &Path) -> bool {
+        self.directories.remove(path).is_some()
     }
 
     /// The workspace roots, canonical.
@@ -75,6 +121,13 @@ impl Permissions {
             .chain(temp_dirs())
             .chain(self.artifacts.clone())
             .map(|path| PathRule::path(path, Rule::Allow, Layer::Implicit))
+            .chain(self.directories.iter().map(|(path, access)| {
+                let rule = match access {
+                    DirectoryAccess::Read => Rule::Read,
+                    DirectoryAccess::Write => Rule::Allow,
+                };
+                PathRule::path(path.clone(), rule, Layer::Implicit)
+            }))
             .chain(
                 self.credentials
                     .clone()
@@ -84,8 +137,18 @@ impl Permissions {
             rules: implicit.chain(explicit).collect(),
             artifacts: self.artifacts.clone(),
             approved: self.path_approvals.clone(),
-            roots: self.roots.clone(),
-            scan_root: self.project.clone(),
+            roots: self
+                .roots
+                .iter()
+                .chain(self.directories.keys())
+                .cloned()
+                .collect(),
+            scan_roots: self
+                .scan_roots
+                .iter()
+                .chain(self.directories.keys())
+                .cloned()
+                .collect(),
         }
     }
 
@@ -129,6 +192,7 @@ impl Permissions {
     pub fn clear_approvals(&mut self) {
         self.approvals.clear();
         self.path_approvals.clear();
+        self.directories.clear();
     }
 }
 
@@ -187,19 +251,36 @@ impl RuleSet {
         }
     }
 
-    /// The rules that apply in `mode`, parsed against `cwd` and `home`.
+    /// Repeat relative protections, never write exceptions, across checkouts.
     pub fn resolve(&self, mode: &str, cwd: &Path, home: &Path) -> Result<Vec<PathRule>, String> {
-        let global = self.global.iter().map(|rule| (rule, Layer::Global));
-        let moded = self
-            .modes
-            .get(mode)
-            .into_iter()
-            .flatten()
-            .map(|rule| (rule, Layer::Mode));
-        global
-            .chain(moded)
-            .map(|((pattern, rule), layer)| PathRule::parse(pattern, *rule, layer, cwd, home))
-            .collect()
+        self.resolve_for(mode, cwd, home, false)
+    }
+
+    fn resolve_for(
+        &self,
+        mode: &str,
+        cwd: &Path,
+        home: &Path,
+        protections_only: bool,
+    ) -> Result<Vec<PathRule>, String> {
+        let mut rules = Vec::new();
+        for (entries, layer) in [
+            (Some(&self.global), Layer::Global),
+            (self.modes.get(mode), Layer::Mode),
+        ] {
+            for (pattern, rule) in entries.into_iter().flatten() {
+                if protections_only
+                    && (*rule == Rule::Allow
+                        || pattern.starts_with('~')
+                        || pattern.starts_with("**")
+                        || Path::new(pattern).is_absolute())
+                {
+                    continue;
+                }
+                rules.push(PathRule::parse(pattern, *rule, layer, cwd, home)?);
+            }
+        }
+        Ok(rules)
     }
 }
 
@@ -304,7 +385,7 @@ pub struct PathRules {
     roots: Vec<PathBuf>,
     /// Where the sandbox looks for files that glob rules hide: the
     /// project unless set with [`PathRules::scanning`].
-    scan_root: Option<PathBuf>,
+    scan_roots: Vec<PathBuf>,
 }
 
 impl PathRules {
@@ -358,7 +439,7 @@ impl PathRules {
     /// Search for files that glob rules hide under `root` instead of the
     /// project, for a command that reads only beneath `root`.
     pub fn scanning(mut self, root: &Path) -> Self {
-        self.scan_root = Some(real_path(root));
+        self.scan_roots = vec![real_path(root)];
         self
     }
 
@@ -453,13 +534,23 @@ impl PathRules {
         let Ok(globs) = hidden.build() else {
             return;
         };
-        let Some(root) = self.scan_root.as_deref() else {
-            return;
-        };
-        let too_big = root.parent().is_none() || real_path(&smelt_paths::home_dir()) == root;
-        if globs.is_empty() || too_big {
+        if globs.is_empty() {
             return;
         }
+        for root in &self.scan_roots {
+            if !smelt_paths::is_broad_root(root) {
+                self.scan_globs(root, &globs, access, policy);
+            }
+        }
+    }
+
+    fn scan_globs(
+        &self,
+        root: &Path,
+        globs: &globset::GlobSet,
+        access: Access,
+        policy: &mut smelt_sandbox::Policy,
+    ) {
         // `ignore` skips ignored files, so read each walked directory again
         // to find ignored files such as `.env`. The walk runs on every core.
         let matches = std::sync::Mutex::new(Vec::new());
@@ -639,6 +730,33 @@ mod tests {
         permissions.clear_approvals();
         assert!(!permissions.allowed("bash", Access::Read));
         assert!(!permissions.allowed_path(&dir.path().join("a"), Access::Read));
+    }
+
+    #[test]
+    fn directory_grants_respect_project_protections_and_session_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let mut permissions = Permissions::default();
+        permissions.grant_directory(root.clone(), DirectoryAccess::Read);
+        assert_eq!(
+            permissions
+                .rules(vec![])
+                .need(&root.join("file"), Intent::Write),
+            Some(Access::Full)
+        );
+        permissions.grant_directory(root.clone(), DirectoryAccess::Write);
+        let mut rules = RuleSet::default();
+        rules.layer_mut(None).insert(".env".into(), Rule::Deny);
+        let policy = permissions
+            .resolve_rules(&rules, "write", &root, &root)
+            .unwrap();
+        assert_eq!(policy.need(&root.join(".env"), Intent::Read), None);
+        assert_eq!(
+            policy.need(&root.join("file"), Intent::Write),
+            Some(Access::Write)
+        );
+        permissions.clear_approvals();
+        assert!(permissions.directories().is_empty());
     }
 
     #[test]
@@ -836,7 +954,7 @@ mod tests {
             std::fs::write(ws.join(file), "").unwrap();
         }
         let permissions = Permissions {
-            project: Some(ws.clone()),
+            scan_roots: vec![ws.clone()],
             ..Default::default()
         };
         let parse =

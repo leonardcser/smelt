@@ -1,0 +1,14 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+
+
+
+
+ backend/main.rs
+ frontend/main.rs
+────────────────────────────────────────────────────────────
+ @main
+────────────────────────────────────────────────────────────
+ ○ read                                             1:6 100%

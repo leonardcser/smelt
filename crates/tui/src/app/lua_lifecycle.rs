@@ -680,7 +680,7 @@ impl TuiApp {
             .clone()
             .unwrap_or_else(|| self.core.prompt_inputs.skill_loader_for_cwd(&cwd));
         PreparedLuaInputs {
-            project: self.workspace.project_context(),
+            project: self.core.projects.active().clone(),
             prompt_inputs: self.core.prompt_inputs.clone(),
             skills,
             system_prompt_read_error: None,
@@ -1003,7 +1003,7 @@ impl TuiApp {
     pub(crate) fn reconcile_runtime_snapshot(&mut self) -> Result<(), String> {
         let desired = self.lua.desired().clone();
         let (next, managed_models) = self.resolve_lua_runtime_config(&desired, false)?;
-        let mut project = self.workspace.project_context();
+        let mut project = self.core.projects.active().clone();
         project.set_worktree_root(Some(std::path::Path::new(&next.settings.worktree_root)));
         let engine = Some(self.engine_selection());
         self.install_runtime_resolution(next, managed_models, project, engine);
@@ -1064,8 +1064,8 @@ impl TuiApp {
 
     /// Install `project` as the workspace, and as the roots sandboxed calls may write.
     pub(super) fn install_project_context(&mut self, project: smelt_worktree::ProjectContext) {
-        self.core.permissions.set_project(&project);
-        self.workspace.install_context(project);
+        self.workspace.prepared = None;
+        self.core.activate_project(project);
     }
 
     /// Install a resolved runtime and its project context. `engine` is what

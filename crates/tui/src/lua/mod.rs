@@ -3230,7 +3230,7 @@ mod tests {
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
         for name in [
-            "brief", "cwd", "fast", "handoff", "rewind", "worktree", "wt",
+            "access", "brief", "cwd", "fast", "handoff", "projects", "rewind", "worktree", "wt",
         ] {
             assert!(
                 rt.has_command(name),
@@ -3252,6 +3252,26 @@ mod tests {
                 .unwrap_or_else(|| panic!("{name} should be auto-registered"));
             assert_eq!(tool.execution_mode, protocol::ToolExecutionMode::Sequential);
         }
+    }
+
+    #[test]
+    fn workspace_tool_is_opt_in_sequential_and_interactive() {
+        use smelt_core::lua::ToolVisibility::{Headless, Interactive};
+        let mut rt = LuaRuntime::new();
+        rt.load_autoload();
+        assert!(!rt.has_tool("workspace"));
+        rt.lua
+            .load("require('smelt.plugins.workspace')")
+            .exec()
+            .unwrap();
+        assert!(rt.tool_available_for("workspace", Interactive));
+        assert!(!rt.tool_available_for("workspace", Headless));
+        let tool = rt
+            .tool_defs(Interactive)
+            .into_iter()
+            .find(|t| t.name == "workspace")
+            .unwrap();
+        assert_eq!(tool.execution_mode, protocol::ToolExecutionMode::Sequential);
     }
 
     #[test]

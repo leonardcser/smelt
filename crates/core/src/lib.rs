@@ -36,6 +36,7 @@ pub mod native_policy;
 pub mod opener;
 pub mod permissions;
 pub mod processes;
+pub mod projects;
 pub mod prompt_inputs;
 pub mod public_status;
 mod rpc_frame;

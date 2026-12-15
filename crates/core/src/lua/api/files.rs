@@ -25,20 +25,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let search_context = Arc::clone(shared);
     files.fn_(
         "search",
-        "Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. Items are `{ label, path, insert_text, kind, score }`. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).",
+        "Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).",
         &["query", "opts"],
         move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Table> {
             let _perf = smelt_perf::perf::begin("files:search");
             let opts = SearchOpts::from_lua(opts)?;
             let response = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&search_context, core, opts.cwd);
+                let scope = opts.scope(&search_context, core);
                 core.workspace_files.search_interactive(SearchRequest {
-                    query,
-                    cwd,
-                    limit: opts.limit,
-                    offset: opts.offset,
-                    include_dirs: opts.include_dirs,
-                    source: opts.source,
+                    query, scope, limit: opts.limit, offset: opts.offset,
+                    include_dirs: opts.include_dirs, source: opts.source,
                 })
             });
             match response {
@@ -64,21 +60,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Err(err) => return Ok((None, Some(err))),
             };
             let list = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&grep_context, core, search.cwd);
-                core.workspace_files.files(&cwd, search.source)
+                let scope = search.scope(&grep_context, core);
+                core.workspace_files.project_files(&scope, search.source)
             });
             match list {
-                Some(Ok(list)) => Ok((
+                Some(Ok((groups, indexing))) => Ok((
                     Some(LuaGrep {
                         search: Arc::new(Search::start(
-                            list.root,
-                            list.files,
+                            groups,
                             pattern,
                             limit,
                             presentation,
                             Some(grep_context.waker().as_wake()),
                         )),
-                        indexing: list.scanning,
+                        indexing,
                     }),
                     None,
                 )),
@@ -95,10 +90,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "document", ty: "fun(self: smelt.files.Grep): smelt.document.Document".into(), optional: false, doc: "Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs." },
             LuaClassField { name: "progress", ty: "fun(self: smelt.files.Grep): { rows: integer, total: integer, files_searched: integer, files_total: integer, done: boolean, indexing: boolean, version: integer }".into(), optional: false, doc: "Search progress. `rows` are kept lines, `total` all matching lines. `indexing` means the file index was still being built when the search started. `version` changes with any other field." },
             LuaClassField { name: "sync", ty: "fun(self: smelt.files.Grep): integer".into(), optional: false, doc: "Show every match found so far in the document. The document only changes on `sync` and `fill`, so a caller can keep its selection in step. Returns how many rows appeared above the existing ones: shift the cursor and scroll by that much to keep the same rows on screen. Always 0 unless reversed." },
-            LuaClassField { name: "item", ty: "fun(self: smelt.files.Grep, row: integer): { index: integer, path: string, line: integer, column: integer, text: string }?".into(), optional: false, doc: "The match on a document row, or nil for a fill row: 1-based match index in path order, root-relative path, 1-based line and character column, and trimmed line text." },
+            LuaClassField { name: "item", ty: "fun(self: smelt.files.Grep, row: integer): { index: integer, root: string, path: string, line: integer, column: integer, text: string }?".into(), optional: false, doc: "Match on a document row, or nil for a fill row. Each match has its own project root and relative path. Index, line and column are 1-based." },
             LuaClassField { name: "row", ty: "fun(self: smelt.files.Grep, index: integer): integer?".into(), optional: false, doc: "Document row of the 1-based match index, or nil if it is not shown yet." },
             LuaClassField { name: "fill", ty: "fun(self: smelt.files.Grep, rows: integer): integer".into(), optional: false, doc: "Keep at least `rows` rows in a reversed document, filling above the matches, so a short list sits at the bottom of a window that tall. Returns the rows added above, as `sync` does; negative when it removed some." },
-            LuaClassField { name: "root", ty: "fun(self: smelt.files.Grep): string".into(), optional: false, doc: "Directory that item paths are relative to." },
+            LuaClassField { name: "root", ty: "fun(self: smelt.files.Grep): string?".into(), optional: false, doc: "The search root when there is exactly one. Use `item.root` for workspace results." },
             LuaClassField { name: "cancel", ty: "fun(self: smelt.files.Grep)".into(), optional: false, doc: "Stop searching. Rows found so far stay available." },
         ],
     });
@@ -117,8 +112,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             if path.is_empty() {
                 return Ok((false, Some("files.accept: item.path is required".to_string())));
             }
+            let root = item.get::<Option<String>>("root")?.map(PathBuf::from);
             let result = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&accept_context, core, opts.cwd);
+                let cwd = session_cwd(&accept_context, core, opts.cwd.or(root));
                 core.workspace_files.accept(AcceptRequest { cwd, path })
             });
             match result {
@@ -175,7 +171,11 @@ impl mlua::UserData for LuaGrep {
             };
             let table = lua.create_table()?;
             table.set("index", index + 1)?;
-            table.set("path", this.search.path(found.file).unwrap_or_default())?;
+            let Some((group, path)) = this.search.file(found.file) else {
+                return Ok(None);
+            };
+            table.set("root", group.root.to_string_lossy().as_ref())?;
+            table.set("path", path)?;
             table.set("line", found.line)?;
             table.set("column", found.column)?;
             table.set("text", found.text)?;
@@ -189,7 +189,10 @@ impl mlua::UserData for LuaGrep {
         });
         methods.add_method("fill", |_, this, rows: usize| Ok(this.search.fill(rows)));
         methods.add_method("root", |_, this, ()| {
-            Ok(this.search.root().to_string_lossy().into_owned())
+            Ok(this
+                .search
+                .root()
+                .map(|root| root.to_string_lossy().into_owned()))
         });
         methods.add_method("cancel", |_, this, ()| {
             this.search.cancel();
@@ -229,6 +232,15 @@ struct SearchOpts {
 }
 
 impl SearchOpts {
+    fn scope(&self, shared: &LuaShared, core: &crate::Core) -> crate::workspace_files::SearchScope {
+        use crate::workspace_files::SearchScope;
+        match &self.cwd {
+            Some(cwd) => SearchScope::directory(shared.resolve_project_path(cwd)),
+            None if shared.is_live() => SearchScope::workspace(&core.projects, self.source),
+            None => SearchScope::directory(shared.evaluation_cwd()),
+        }
+    }
+
     fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {
         let source = match opts
             .as_ref()
@@ -309,7 +321,7 @@ impl AcceptOpts {
 
 fn response_to_lua(lua: &Lua, response: SearchResponse) -> LuaResult<mlua::Table> {
     let table = lua.create_table()?;
-    table.set("root", response.root.to_string_lossy().to_string())?;
+    table.set("root", response.root.map(|root| root.display().to_string()))?;
     table.set("total_matched", response.total_matched as u64)?;
     table.set("total_files", response.total_files as u64)?;
     table.set("total_dirs", response.total_dirs as u64)?;
@@ -336,6 +348,7 @@ fn response_to_lua(lua: &Lua, response: SearchResponse) -> LuaResult<mlua::Table
     let items = lua.create_table_with_capacity(response.items.len(), 0)?;
     for (index, item) in response.items.into_iter().enumerate() {
         let row = lua.create_table_with_capacity(0, 6)?;
+        row.set("root", item.root.to_string_lossy().as_ref())?;
         row.set("id", item.id)?;
         row.set("label", item.label)?;
         row.set("path", item.path)?;

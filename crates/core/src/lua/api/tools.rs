@@ -67,6 +67,8 @@ pub struct LuaToolDef {
     /// `prepare(args) -> table?` - yielding, read-only preparation for this invocation.
     /// The returned snapshot is passed to preflight and preview callbacks. Use async
     /// APIs for file I/O; rendering callbacks must only format prepared data.
+    /// A sequential tool can return `workspace_change = "attach"` or `"detach"`
+    /// to request one membership change at its single declared write path.
     pub prepare: Option<mlua::Function>,
     /// `preflight(args, prepared) -> string?` - yielding validation hook; return an
     /// error string to reject execution. Errors and timeouts fail closed.

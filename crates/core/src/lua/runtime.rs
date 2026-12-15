@@ -171,6 +171,7 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.plot",
     "smelt.plugins.show_ansi",
     "smelt.plugins.which_key",
+    "smelt.plugins.workspace",
 ];
 
 /// Command metadata used by command-line completion UIs.
@@ -1748,7 +1749,7 @@ impl LuaRuntime {
             .tool_preparations
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .retain(|_, (owner, _)| *owner != scope);
+            .retain(|_, preparation| preparation.scope != scope);
         if let Ok(mut rt) = self.shared.tasks.lock() {
             rt.cancel_scope(&self.lua, scope);
         }
@@ -1932,6 +1933,18 @@ impl LuaRuntime {
             ) {
                 Ok(check) => {
                     metadata.access = check.access;
+                    // Only evaluation pins a change. Approval rechecks are read-only.
+                    if let Some(update) = check.workspace {
+                        if let Some(prepared) = self
+                            .shared
+                            .tool_preparations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .get_mut(&request.invocation_id)
+                        {
+                            prepared.workspace = Some(update);
+                        }
+                    }
                     check.decision
                 }
                 Err(error) => protocol::Decision::Error(error),
@@ -1955,7 +1968,9 @@ impl LuaRuntime {
         let _perf = smelt_perf::perf::begin("lua:permissions");
         self.args_to_lua_table(args)
             .and_then(|args| {
-                let prepared = Self::tool_preparation(&self.shared, context.invocation_id);
+                let prepared =
+                    Self::tool_preparation(&self.shared, tool_name, context.invocation_id)
+                        .map_err(mlua::Error::external)?;
                 super::permission::check(
                     &self.lua,
                     &self.shared,
@@ -2002,7 +2017,10 @@ impl LuaRuntime {
 
         let _perf = smelt_perf::perf::begin("lua:tool");
         let result: mlua::Value = preview_fn
-            .call((args_table, Self::tool_preparation(shared, invocation_id)))
+            .call((
+                args_table,
+                Self::tool_preparation(shared, tool_name, invocation_id)?,
+            ))
             .map_err(|error| format!("tool preview `{tool_name}`: {error}"))?;
 
         match result {
@@ -2040,7 +2058,7 @@ impl LuaRuntime {
             let value = preview_output_fn
                 .call((
                     args_table,
-                    Self::tool_preparation(&self.shared, invocation_id),
+                    Self::tool_preparation(&self.shared, tool_name, invocation_id)?,
                 ))
                 .map_err(|error| format!("tool preview_output `{tool_name}`: {error}"))?;
             match value {
@@ -2296,7 +2314,15 @@ impl LuaRuntime {
                         .tool_preparations
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
-                        .insert(request.invocation_id, (request.scope, prepared));
+                        .insert(
+                            request.invocation_id,
+                            super::shared::ToolPreparation {
+                                scope: request.scope,
+                                value: prepared,
+                                tool: request.tool_name.clone(),
+                                workspace: None,
+                            },
+                        );
                 }
             }
             Err(error) => metadata.preflight_error = Some(format!("tool preparation: {error}")),
@@ -2321,15 +2347,21 @@ impl LuaRuntime {
 
     fn tool_preparation(
         shared: &LuaShared,
+        tool: &str,
         invocation_id: Option<protocol::InvocationId>,
-    ) -> Option<mlua::Table> {
-        let invocation_id = invocation_id?;
-        shared
+    ) -> Result<Option<mlua::Table>, String> {
+        let Some(id) = invocation_id else {
+            return Ok(None);
+        };
+        let preparations = shared
             .tool_preparations
             .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(&invocation_id)
-            .map(|(_, prepared)| prepared.clone())
+            .unwrap_or_else(|e| e.into_inner());
+        match preparations.get(&id) {
+            Some(p) if p.tool != tool => Err("invocation belongs to another tool".into()),
+            Some(p) => Ok(Some(p.value.clone())),
+            None => Ok(None),
+        }
     }
 
     pub fn transcript_renderer_generation(&self) -> u64 {
@@ -2638,7 +2670,11 @@ impl LuaRuntime {
             }
         };
 
-        let prepared = Self::tool_preparation(&self.shared, Some(invocation.invocation_id));
+        let prepared =
+            match Self::tool_preparation(&self.shared, tool_name, Some(invocation.invocation_id)) {
+                Ok(value) => value,
+                Err(error) => return ToolExecResult::Immediate(ToolOutcome::error(error)),
+            };
         match super::permission::sandbox(
             &self.lua,
             &self.shared,

@@ -122,6 +122,17 @@ app_story!(bash_long_command_summary_wraps, |ctx| {
     ctx.assert_snapshot();
 });
 
+app_story!(workspace_add_permission_dialog, |ctx| {
+    ctx.set_viewport(80, 22);
+    ctx.run_lua("require('smelt.plugins.workspace')");
+    ctx.write_workspace_file("../backend/main.rs", "fn main() {}\n");
+    ctx.request_permission(
+        "workspace",
+        args([("action", json!("add")), ("path", json!("../backend"))]),
+    );
+    ctx.assert_snapshot();
+});
+
 app_story!(switch_cwd_outside_workspace_permission_dialog, |ctx| {
     ctx.set_viewport(80, 22);
     ctx.request_permission("switch_cwd", args([("path", json!("/tmp/electronics"))]));

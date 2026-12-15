@@ -255,14 +255,17 @@ pub(crate) fn current_mode() -> String {
 /// The path rules of `mode`: the rules set with `smelt.permissions.paths`,
 /// plus the workspace, the temp directories and the session artifacts.
 pub(crate) fn path_rules(shared: &LuaShared, mode: &str) -> LuaResult<PathRules> {
-    let explicit = shared
+    let cwd = shared.evaluation_cwd();
+    let home = home();
+    let rules = shared
         .path_rules
         .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .resolve(mode, &shared.evaluation_cwd(), &home())
-        .map_err(LuaError::RuntimeError)?;
-    Ok(
-        crate::host::try_with_core(|core| core.permissions.rules(explicit.clone()))
-            .unwrap_or_else(|| crate::permissions::Permissions::default().rules(explicit)),
-    )
+        .unwrap_or_else(|error| error.into_inner());
+    let resolve = |permissions: &crate::permissions::Permissions| {
+        permissions
+            .resolve_rules(&rules, mode, &cwd, &home)
+            .map_err(LuaError::RuntimeError)
+    };
+    crate::host::try_with_core(|core| resolve(&core.permissions))
+        .unwrap_or_else(|| resolve(&Default::default()))
 }

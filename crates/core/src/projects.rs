@@ -1,0 +1,378 @@
+//! Explicit workspace membership. A checkout is identified by its canonical
+//! root, not its display name, shared Git directory or permission roots.
+use crate::Core;
+use smelt_worktree::ProjectContext;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub struct Projects {
+    active: Arc<ProjectContext>,
+    // Empty until the first attachment. Navigating never adds members.
+    members: Vec<Arc<ProjectContext>>,
+}
+
+impl Projects {
+    pub fn new(active: ProjectContext) -> Self {
+        Self {
+            active: Arc::new(active),
+            members: Vec::new(),
+        }
+    }
+
+    pub fn active(&self) -> &ProjectContext {
+        &self.active
+    }
+
+    pub fn is_multi(&self) -> bool {
+        self.iter().nth(1).is_some()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ProjectContext> {
+        std::iter::once(self.active()).chain(
+            self.members
+                .iter()
+                .map(Arc::as_ref)
+                .filter(|p| p.active_root != self.active.active_root),
+        )
+    }
+
+    /// Linked worktrees share a project name. Use the shortest unique checkout
+    /// suffix when that name alone would be ambiguous.
+    pub fn label(&self, project: &ProjectContext) -> String {
+        let others = || self.iter().filter(|p| p.active_root != project.active_root);
+        if !others().any(|p| p.project_name == project.project_name) {
+            return project.project_name.clone();
+        }
+        for parent in project.active_root.ancestors().skip(1) {
+            let suffix = project.active_root.strip_prefix(parent).unwrap();
+            if !others().any(|p| {
+                p.active_root.ends_with(suffix)
+                    || (p.project_name != project.project_name
+                        && suffix == Path::new(&p.project_name))
+            }) {
+                return suffix
+                    .to_string_lossy()
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+            }
+        }
+        project.active_root.display().to_string()
+    }
+
+    pub fn owner(&self, path: &Path) -> Option<&ProjectContext> {
+        self.iter()
+            .filter(|p| path.starts_with(&p.active_root))
+            .max_by_key(|p| p.active_root.components().count())
+    }
+
+    fn activate(&mut self, project: ProjectContext) {
+        self.active = Arc::new(project);
+        if let Some(member) = self
+            .members
+            .iter_mut()
+            .find(|p| p.active_root == self.active.active_root)
+        {
+            *member = Arc::clone(&self.active);
+        }
+    }
+
+    fn attach(&mut self, project: ProjectContext) -> bool {
+        if self
+            .members
+            .iter()
+            .any(|p| p.active_root == project.active_root)
+        {
+            return false;
+        }
+        if self.active.active_root == project.active_root {
+            if self.members.is_empty() {
+                return false;
+            }
+            self.members.push(Arc::clone(&self.active));
+        } else {
+            if self.members.is_empty() {
+                self.members.push(Arc::clone(&self.active));
+            }
+            self.members.push(Arc::new(project));
+        }
+        true
+    }
+
+    fn detach(&mut self, root: &Path) -> Result<(), String> {
+        if self.active.active_root == root {
+            return Err("switch to another project before removing the active one".into());
+        }
+        let index = self
+            .members
+            .iter()
+            .position(|p| p.active_root == root)
+            .ok_or("project not attached")?;
+        self.members.remove(index);
+        if !self.is_multi() {
+            self.reset();
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.members.clear();
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceChange {
+    Attach,
+    Detach,
+    Grant(crate::permissions::DirectoryAccess),
+    Revoke,
+}
+
+/// The exact operation and target used for both approval and application.
+#[derive(PartialEq, Eq)]
+pub struct WorkspaceUpdate {
+    change: WorkspaceChange,
+    pub(crate) path: PathBuf,
+}
+
+impl WorkspaceChange {
+    pub(crate) fn resolve(self, path: PathBuf) -> Result<WorkspaceUpdate, String> {
+        use WorkspaceChange::*;
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(_) if matches!(self, Detach | Revoke) => path,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        if matches!(self, Attach | Grant(_))
+            && (!path.is_dir() || smelt_paths::is_broad_root(&path))
+        {
+            return Err("choose a project directory below home or filesystem root".into());
+        }
+        Ok(WorkspaceUpdate { change: self, path })
+    }
+}
+
+impl Core {
+    pub fn resolve_workspace_update(
+        &self,
+        change: WorkspaceChange,
+        path: &Path,
+    ) -> Result<WorkspaceUpdate, String> {
+        change.resolve(smelt_paths::path::resolve_from(
+            path,
+            self.env.cwd(),
+            self.env.home(),
+        ))
+    }
+
+    pub fn update_workspace(&mut self, update: WorkspaceUpdate) -> Result<(), String> {
+        use WorkspaceChange::*;
+        let WorkspaceUpdate { change, path } = update;
+        match change {
+            Attach => {
+                let root = Path::new(&self.config.settings.worktree_root);
+                let project = smelt_worktree::project_context(&path, Some(root));
+                if project.active_root != path {
+                    return Err(format!(
+                        "attach the project root: {}",
+                        project.active_root.display()
+                    ));
+                }
+                if !self.projects.attach(project) {
+                    return Ok(());
+                }
+            }
+            Detach => self.projects.detach(&path)?,
+            Grant(access) => self.permissions.grant_directory(path, access),
+            Revoke => {
+                if !self.permissions.revoke_directory(&path) {
+                    return Err("directory not granted".into());
+                }
+            }
+        }
+        if matches!(change, Attach | Detach) {
+            self.sync_projects();
+        }
+        Ok(())
+    }
+
+    pub fn activate_project(&mut self, project: ProjectContext) {
+        self.projects.activate(project);
+        self.sync_projects();
+    }
+
+    pub(crate) fn reset_projects(&mut self) {
+        self.projects.reset();
+        self.sync_projects();
+    }
+
+    fn sync_projects(&mut self) {
+        self.permissions.set_projects(&self.projects);
+        self.workspace_files.retain_projects(&self.projects);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_search_includes_members_but_not_their_common_parent() {
+        use crate::workspace_files::{SearchSource, WorkspaceFiles};
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let [a, b, _] = ["app", "lib", "unrelated"].map(|name| {
+            let root = base.join(name);
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("main.rs"), "").unwrap();
+            smelt_worktree::project_context(&root, None)
+        });
+        let mut projects = Projects::new(a);
+        projects.attach(b);
+        let mut files = WorkspaceFiles::default();
+        let start = std::time::Instant::now();
+        loop {
+            let scope =
+                crate::workspace_files::SearchScope::workspace(&projects, SearchSource::Workspace);
+            let (groups, scanning) = files
+                .project_files(&scope, SearchSource::Workspace)
+                .unwrap();
+            if !scanning {
+                assert_eq!(groups.len(), 2);
+                for (group, name) in groups.iter().zip(["app", "lib"]) {
+                    assert_eq!(group.root, base.join(name));
+                    assert_eq!(group.paths.as_slice(), ["main.rs"]);
+                }
+                break;
+            }
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn nested_checkouts_have_distinct_results_before_paging() {
+        use crate::workspace_files::{SearchRequest, SearchScope, SearchSource, WorkspaceFiles};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let child = root.join("child");
+        std::fs::create_dir(&child).unwrap();
+        for path in [&root, &child] {
+            std::fs::write(path.join("main.rs"), "").unwrap();
+        }
+        let mut projects = Projects::new(smelt_worktree::project_context(&root, None));
+        projects.attach(smelt_worktree::project_context(&child, None));
+        let mut files = WorkspaceFiles::default();
+        files.retain_projects(&projects);
+        let source = SearchSource::Workspace;
+        let scope = SearchScope::workspace(&projects, source);
+        let start = std::time::Instant::now();
+        for (offset, expected) in [root.clone(), child].into_iter().enumerate() {
+            loop {
+                let results = files
+                    .search_interactive(SearchRequest {
+                        scope: scope.clone(),
+                        query: "main".into(),
+                        limit: 1,
+                        offset,
+                        include_dirs: false,
+                        source,
+                    })
+                    .unwrap();
+                if results.ready && !results.searching {
+                    assert_eq!(results.total_matched, 2);
+                    assert_eq!(results.items[0].root, expected);
+                    assert_eq!(results.items[0].path, "main.rs");
+                    break;
+                }
+                assert!(start.elapsed() < std::time::Duration::from_secs(5));
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        let parent_label = projects.label(projects.active());
+        let result = files
+            .search(SearchRequest {
+                scope,
+                query: format!("{parent_label}/child/main.rs"),
+                limit: 10,
+                offset: 0,
+                include_dirs: false,
+                source,
+            })
+            .unwrap();
+        assert!(
+            result.items.is_empty(),
+            "an exact path cannot bypass ownership"
+        );
+    }
+
+    #[test]
+    fn matching_project_names_have_distinct_searchable_labels() {
+        use crate::workspace_files::{SearchRequest, SearchScope, SearchSource, WorkspaceFiles};
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let [a, b] = ["one", "two"].map(|name| {
+            let root = base.join(name).join("app");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("main.rs"), "").unwrap();
+            smelt_worktree::project_context(&root, None)
+        });
+        let mut projects = Projects::new(a);
+        projects.attach(b);
+        let labels: Vec<_> = projects.iter().map(|p| projects.label(p)).collect();
+        assert_eq!(labels, ["one/app", "two/app"]);
+        let source = SearchSource::Workspace;
+        let result = WorkspaceFiles::default()
+            .search(SearchRequest {
+                query: "two/app/main.rs".into(),
+                scope: SearchScope::workspace(&projects, source),
+                offset: 0,
+                limit: 10,
+                source,
+                include_dirs: false,
+            })
+            .unwrap();
+        assert!(result.root.is_none());
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.items[0].root, base.join("two/app"));
+        assert_eq!(result.items[0].label, "two/app/main.rs");
+        assert_eq!(
+            Path::new(&result.items[0].insert_text),
+            base.join("two/app/main.rs")
+        );
+    }
+
+    #[test]
+    fn navigating_away_preserves_attached_checkouts() {
+        let dirs = [
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        ];
+        let [a, b, c] = dirs
+            .each_ref()
+            .map(|d| smelt_worktree::project_context(d.path(), None));
+        let mut projects = Projects::new(a.clone());
+        projects.attach(b.clone());
+        projects.activate(b.clone());
+        assert_eq!(projects.active().active_root, b.active_root);
+        projects.activate(c.clone());
+        let fourth = tempfile::tempdir().unwrap();
+        projects.attach(smelt_worktree::project_context(fourth.path(), None));
+        projects.activate(a.clone());
+        assert!(projects.owner(&c.active_root).is_none());
+        assert_eq!(projects.iter().count(), 3);
+        use crate::permissions::{Intent, Permissions, Rule, RuleSet};
+        let mut permissions = Permissions::default();
+        permissions.set_projects(&projects);
+        assert!(permissions.roots().contains(&a.active_root));
+        assert!(permissions.roots().contains(&b.active_root));
+        let mut rules = RuleSet::default();
+        rules.layer_mut(None).insert(".env".into(), Rule::Deny);
+        let policy = permissions
+            .resolve_rules(&rules, "write", &a.active_root, dirs[0].path())
+            .unwrap();
+        assert_eq!(policy.need(&b.active_root.join(".env"), Intent::Read), None);
+        assert!(policy
+            .need(&c.active_root.join(".env"), Intent::Read)
+            .is_some());
+    }
+}

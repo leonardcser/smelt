@@ -147,31 +147,16 @@ pub(crate) struct WorkspaceState {
     cwd: String,
     #[cfg(unix)]
     cwd_directory: Option<std::fs::File>,
-    home: std::path::PathBuf,
-    context: smelt_worktree::ProjectContext,
-    /// The inputs the installed context was prepared from, reused for later
-    /// requests while the files they were read from are unchanged.
-    prepared: Option<PreparedProjectContext>,
-    worktree_path: String,
+    pub(super) prepared: Option<PreparedProjectContext>,
 }
 
 impl WorkspaceState {
-    pub(crate) fn new(
-        cwd: String,
-        home: std::path::PathBuf,
-        worktree_root: &std::path::Path,
-    ) -> Self {
-        let context =
-            smelt_worktree::project_context(std::path::Path::new(&cwd), Some(worktree_root));
-        let worktree_path = worktree_display_path(&context, &home);
+    pub(crate) fn new(cwd: String) -> Self {
         Self {
             #[cfg(unix)]
             cwd_directory: std::fs::File::open(&cwd).ok(),
             cwd,
-            home,
-            context,
             prepared: None,
-            worktree_path,
         }
     }
 
@@ -181,47 +166,6 @@ impl WorkspaceState {
 
     pub(crate) fn cwd_path(&self) -> &std::path::Path {
         std::path::Path::new(&self.cwd)
-    }
-
-    pub(crate) fn project(&self) -> &str {
-        &self.context.project_name
-    }
-
-    /// Canonical root of the workspace: the Git worktree that contains the
-    /// cwd, or the cwd itself outside a repository.
-    pub(crate) fn root(&self) -> &std::path::Path {
-        &self.context.active_root
-    }
-
-    pub(super) fn project_context(&self) -> smelt_worktree::ProjectContext {
-        self.context.clone()
-    }
-
-    pub(crate) fn branch(&self) -> &str {
-        &self.context.branch
-    }
-
-    pub(crate) fn worktree(&self) -> &str {
-        self.context.worktree_name.as_deref().unwrap_or_default()
-    }
-
-    pub(crate) fn worktree_path(&self) -> &str {
-        &self.worktree_path
-    }
-
-    pub(crate) fn is_managed_worktree(&self) -> bool {
-        self.context.managed_worktree
-    }
-
-    /// The workspace as `smelt status` reports it.
-    pub(crate) fn public_status(&self) -> smelt_core::public_status::PublicWorkspace {
-        smelt_core::public_status::PublicWorkspace {
-            cwd: self.cwd.clone(),
-            root: self.root().display().to_string(),
-            project: self.project().to_owned(),
-            branch: self.branch().to_owned(),
-            worktree: self.worktree().to_owned(),
-        }
     }
 
     pub(crate) fn install_cwd(&mut self, cwd: std::path::PathBuf) {
@@ -252,21 +196,6 @@ impl WorkspaceState {
             }
         }
         None
-    }
-
-    pub(crate) fn context_note(&self) -> String {
-        smelt_harness::context_notes::cwd_note_for_project(self.cwd_path(), &self.context)
-    }
-
-    pub(super) fn install_context(&mut self, context: smelt_worktree::ProjectContext) {
-        self.prepared = None;
-        self.worktree_path = worktree_display_path(&context, &self.home);
-        self.context = context;
-    }
-
-    fn install_prepared(&mut self, prepared: PreparedProjectContext) {
-        self.install_context(prepared.project.context.clone());
-        self.prepared = Some(prepared);
     }
 
     /// The prepared inputs of the installed context, when preparing `target`
@@ -331,6 +260,31 @@ impl TuiApp {
         Ok(target)
     }
 
+    pub(crate) fn update_workspace(
+        &mut self,
+        change: smelt_core::projects::WorkspaceChange,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        if self.lua.pending_cwd_change().is_some() {
+            return Err("cannot change workspace during a directory switch".into());
+        }
+        let update = self.core.resolve_workspace_update(change, path)?;
+        if let Some(call) = smelt_core::lua::current_tool_invocation() {
+            if call.execution_mode != protocol::ToolExecutionMode::Sequential
+                || !self
+                    .lua
+                    .shared()
+                    .take_workspace_change(call.invocation_id, &update)
+            {
+                return Err("tool call not authorized for this workspace change".into());
+            }
+        }
+        let previous = self.current_context_note_text();
+        self.core.update_workspace(update)?;
+        self.publish_context_note_change(&previous);
+        Ok(())
+    }
+
     fn resolve_cwd_target(&self, path: std::path::PathBuf) -> Result<std::path::PathBuf, String> {
         let path =
             smelt_paths::path::resolve_from(path, self.current_project_cwd(), self.core.env.home());
@@ -378,8 +332,8 @@ impl TuiApp {
         prepared: PreparedProjectContext,
     ) -> bool {
         let previous_context = self.current_context_note_text();
-        self.core.permissions.set_project(&prepared.project.context);
-        self.workspace.install_prepared(prepared);
+        self.core.activate_project(prepared.project.context.clone());
+        self.workspace.prepared = Some(prepared);
         self.publish_workspace_signals();
         self.publish_context_note_change(&previous_context)
     }
@@ -482,7 +436,6 @@ impl TuiApp {
 
     fn install_runtime_cwd(&mut self, cwd: std::path::PathBuf, mark_session_dirty: bool) {
         self.core.env.set_cwd(cwd.clone());
-        self.core.workspace_files.focus(&cwd);
         self.prompt.set_cwd(cwd.clone());
         self.workspace.install_cwd(cwd.clone());
         if mark_session_dirty && !self.session_is_read_only() {
@@ -491,33 +444,25 @@ impl TuiApp {
         self.publish_workspace_signals();
     }
 
+    pub(crate) fn worktree_display_path(&self) -> String {
+        worktree_display_path(self.core.projects.active(), self.core.env.home())
+    }
+
     pub(super) fn publish_workspace_signals(&mut self) {
-        self.core
-            .signals
-            .publish_if_changed("cwd", self.workspace.cwd().to_owned());
-        self.core
-            .signals
-            .publish_if_changed("cwd_project", self.workspace.project().to_owned());
-        self.core.signals.publish_if_changed(
-            "cwd_root",
-            self.workspace.root().to_string_lossy().into_owned(),
+        let path = self.worktree_display_path();
+        let project = self.core.projects.active();
+        let signals = &mut self.core.signals;
+        signals.publish_if_changed("cwd", self.workspace.cwd().to_owned());
+        signals.publish_if_changed("cwd_project", project.project_name.clone());
+        signals.publish_if_changed("cwd_root", project.active_root.display().to_string());
+        signals.publish_if_changed("cwd_branch", project.branch.clone());
+        signals.publish_if_changed(
+            "cwd_worktree",
+            project.worktree_name.clone().unwrap_or_default(),
         );
-        self.core
-            .signals
-            .publish_if_changed("cwd_branch", self.workspace.branch().to_owned());
-        self.core
-            .signals
-            .publish_if_changed("cwd_worktree", self.workspace.worktree().to_owned());
-        self.core.signals.publish_if_changed(
-            "cwd_worktree_path",
-            self.workspace.worktree_path().to_owned(),
-        );
-        self.core
-            .signals
-            .publish_if_changed("cwd_managed_worktree", self.workspace.is_managed_worktree());
-        self.core
-            .signals
-            .publish_if_changed("branch", self.workspace.branch().to_owned());
+        signals.publish_if_changed("cwd_worktree_path", path);
+        signals.publish_if_changed("cwd_managed_worktree", project.managed_worktree);
+        signals.publish_if_changed("branch", project.branch.clone());
     }
 
     pub(crate) fn publish_cwd_change(&mut self, user_visible: bool) {
@@ -812,11 +757,7 @@ mod tests {
         let renamed = renamed_parent.join("child");
         std::fs::create_dir_all(&original).unwrap();
         std::env::set_current_dir(&original).unwrap();
-        let mut workspace = super::WorkspaceState::new(
-            original.to_string_lossy().into_owned(),
-            root_path.clone(),
-            std::path::Path::new(".worktrees"),
-        );
+        let mut workspace = super::WorkspaceState::new(original.to_string_lossy().into_owned());
         assert!(workspace.renamed_process_cwd().is_none());
 
         std::fs::rename(&original_parent, &renamed_parent).unwrap();

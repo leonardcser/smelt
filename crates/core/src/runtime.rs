@@ -80,6 +80,7 @@ pub struct Core {
     pub prompt_inputs: crate::prompt_inputs::PromptInputs,
     pub skills: Option<Arc<SkillLoader>>,
     pub files: smelt_tools::fs::FileStateCache,
+    pub projects: crate::projects::Projects,
     pub workspace_files: crate::workspace_files::WorkspaceFiles,
     /// The files and processes the session works on.
     pub workspace: Arc<dyn Workspace>,
@@ -149,8 +150,10 @@ impl Core {
             crate::Clipboard::new(clipboard_sink(frontend, config.settings.system_clipboard));
         let mut permissions =
             crate::permissions::Permissions::with_credentials(smelt_paths::auth_dir());
-        permissions.set_project(&project);
+        let projects = crate::projects::Projects::new(project);
+        permissions.set_projects(&projects);
         Self {
+            projects,
             native_session: None,
             native_processes: Vec::new(),
             agents: crate::agents::Agents::default(),
@@ -208,6 +211,7 @@ impl Core {
     /// Observations belong to the conversation, even for sessions in the same directory.
     pub fn reset_session_access(&mut self) {
         self.permissions.clear_approvals();
+        self.reset_projects();
         self.files = smelt_tools::fs::FileStateCache::new();
     }
 

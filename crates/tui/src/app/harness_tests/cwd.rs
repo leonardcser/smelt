@@ -73,6 +73,29 @@ fn tilde_lua_cwd_change_resolves_from_runtime_home() {
 }
 
 #[test]
+fn workspace_commands_keep_grants_out_of_project_membership() {
+    let guard = test_environment_guard();
+    let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
+    let repo = worktree_repo();
+    let root = repo.path().canonicalize().unwrap();
+    let cwd = app.core_probe().env.cwd();
+    for (command, members, grants) in [
+        ("access add", 1, 1),
+        ("projects add", 2, 1),
+        ("projects remove", 1, 1),
+        ("access remove", 1, 0),
+    ] {
+        app.type_text(&format!("/{command} {}", root.display()));
+        app.press(KeyCode::Enter);
+        let core = app.core_probe();
+        assert_eq!(core.env.cwd(), cwd);
+        assert_eq!(core.projects.iter().count(), members, "{command}");
+        assert_eq!(core.permissions.directories().len(), grants, "{command}");
+        assert_eq!(core.permissions.roots().contains(&root), members == 2);
+    }
+}
+
+#[test]
 fn cwd_command_switches_the_working_directory() {
     let environment_guard = test_environment_guard();
     let target_dir = tempfile::TempDir::new().expect("create cwd command tempdir");

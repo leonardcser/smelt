@@ -251,6 +251,58 @@ async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
     assert!(!frame.contains("away.rs"), "{frame}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diff_switches_repositories_and_stages_only_in_the_selected_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b] = ["frontend", "backend"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::create_dir(&path).unwrap();
+        assert!(std::process::Command::new("git")
+            .current_dir(&path)
+            .args(["init", "-q"])
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(path.join("main.rs"), format!("{name}_contents\n")).unwrap();
+        path
+    });
+    let mut app = TestApp::builder().with_cwd(&a).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result("assert(smelt.workspace.attach('../backend')); smelt.cmd.run('diff')")
+        .unwrap();
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("frontend_contents")
+    })
+    .await;
+    app.press_mod(KeyCode::Char('j'), KeyModifiers::ALT);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("backend_contents")
+    })
+    .await;
+    app.type_char('s');
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains(" staged (1)")
+    })
+    .await;
+    let index = |root: &std::path::Path| {
+        std::process::Command::new("git")
+            .current_dir(root)
+            .arg("ls-files")
+            .output()
+            .unwrap()
+            .stdout
+    };
+    assert_eq!(index(&b), b"main.rs\n");
+    assert!(index(&a).is_empty());
+    app.press_mod(KeyCode::Char('k'), KeyModifiers::ALT);
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("frontend_contents")
+    })
+    .await;
+    app.type_char('q');
+    assert!(diff_closed(&app));
+}
+
 /// `/diff main..feature` reviews a branch that is not checked out.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_range_reviews_a_branch_against_a_base_without_checkout() {

@@ -23,6 +23,8 @@ smelt.keymap.scope("diff", {
     fetch        = "Fetch and prune",
     copy         = "Copy the paths or commit ids of the selected rows",
     commits      = "Go back to the commit list",
+    next_repo    = "Show the next repository",
+    prev_repo    = "Show the previous repository",
     next_view    = "Show the next view",
     prev_view    = "Show the previous view",
     revision     = "Show a commit or revision",
@@ -57,6 +59,8 @@ smelt.keymap.scope("diff", {
     { "n", "F",       "fetch"        },
     { "n", "Y",       "copy"         },
     { "n", "<BS>",    "commits"      },
+    { "n", "<M-j>",   "next_repo"    },
+    { "n", "<M-k>",   "prev_repo"    },
     { "n", "<Tab>",   "next_view"    },
     { "n", "<S-Tab>", "prev_view"    },
     { "n", "<M-r>",   "revision"     },
@@ -131,6 +135,10 @@ end
 smelt.cmd.register("diff", function(_, args, flags, rest)
   local o, err = options(args, flags, rest)
   if not o then return smelt.notify.error("/diff: " .. err) end
+  o.repositories = {}
+  for _, project in ipairs(smelt.workspace.projects()) do
+    if project.git then o.repositories[#o.repositories + 1] = project end
+  end
   viewer.open(o)
 end, { desc = "review status, branch commits, history, or one revision", spec = SPEC, busy = "run" })
 

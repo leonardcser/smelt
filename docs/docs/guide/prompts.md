@@ -69,6 +69,40 @@ The sandbox guards files against mistakes and keeps credentials out of reach
 open, so for untrusted prompts, models or MCP servers, run smelt in a container
 or VM. [Permissions](../reference/permissions.md) has the details.
 
+## Work across projects
+
+Run `/projects add ../backend` to include another checkout in `/files`,
+`/search` and `@` completion. Use `/projects` to switch the active project
+or `/projects remove` to detach one. With several repositories, `/diff`
+shows a repository bar. Click a name or use `Alt-j` and `Alt-k` to switch
+without changing directories. Git actions affect the displayed repository.
+
+In `/files` or `@` completion, type a project label followed by `/` to
+narrow the results, for example `backend/main.rs`. If two checkouts share
+a name, use the longer label shown in `/projects`, such as `one/app/`.
+
+Use `/access add ../build` instead if the agent only needs to write there
+in Write mode. `/access read ../reference` applies the read path rule
+(writes require full access). `/access remove` revokes a directory grant.
+Grants do not add search results or load project configuration. A project
+and an access grant can cover the same path; remove each separately.
+
+Attachments and grants last for the running session. Adding a project
+includes its linked worktrees in workspace permissions, but only the selected
+checkout in searches. It does not trust its Lua configuration.
+
+To let the agent manage membership, opt in from `init.lua`:
+
+```lua
+require("smelt.plugins.workspace")
+```
+
+The interactive `workspace` tool can list projects, add a project root or
+remove an inactive project. For example, ask "Add ../backend to my workspace."
+Changes follow the tool permission policy. Adding a project outside the
+writable workspace normally asks for approval. It does not change the working
+directory or manage `/access` grants.
+
 ## Review changes
 
 `/diff` shows what changed in the working tree. Stage, commit and push from the

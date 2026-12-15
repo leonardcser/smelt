@@ -678,6 +678,100 @@ app_story!(search_dialog, |ctx| {
     ctx.assert_snapshot();
 });
 
+fn workspace_directories(ctx: &mut AppStoryCtx) {
+    ctx.set_viewport(80, 16);
+    ctx.write_workspace_file("../backend/main.rs", "fn main() {}\n");
+    ctx.write_workspace_file("../docs/guide.md", "# Guide\n");
+    ctx.write_workspace_file("../output/build.log", "");
+    ctx.run_lua(
+        r#"
+        assert(smelt.workspace.attach('../backend'))
+        assert(smelt.permissions.grant_directory('../docs', 'read'))
+        assert(smelt.permissions.grant_directory('../output', 'write'))
+        "#,
+    );
+}
+
+app_story!(workspace_projects, |ctx| {
+    workspace_directories(ctx);
+    ctx.run_command("projects");
+    ctx.assert_snapshot();
+});
+
+app_story!(workspace_access, |ctx| {
+    workspace_directories(ctx);
+    ctx.run_command("access");
+    ctx.assert_snapshot();
+});
+
+fn workspace_repositories(ctx: &mut AppStoryCtx) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["frontend", "backend"] {
+        let root = dir.path().join(name);
+        assert!(std::process::Command::new("git")
+            .args(["init", "-qb", "main"])
+            .arg(&root)
+            .status()
+            .unwrap()
+            .success());
+        std::fs::write(
+            root.join("main.rs"),
+            format!("fn main() {{\n    start_{name}();\n}}\n"),
+        )
+        .unwrap();
+    }
+    ctx.relaunch_in(&dir.path().join("frontend"));
+    ctx.set_viewport(120, 24);
+    ctx.run_lua("assert(smelt.workspace.attach('../backend'))");
+    dir
+}
+
+app_story!(workspace_file_completion, |ctx| {
+    let _dir = workspace_repositories(ctx);
+    ctx.set_viewport(60, 10);
+    ctx.type_prompt("@main");
+    ctx.wait_for_frame("both project completions", |frame| {
+        frame.contains("frontend/main.rs") && frame.contains("backend/main.rs")
+    });
+    ctx.assert_snapshot();
+});
+
+app_story!(workspace_files, |ctx| {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let _dir = workspace_repositories(ctx);
+    ctx.run_command("files");
+    ctx.wait_for_text("2 / 2");
+    ctx.press_key(KeyCode::Up, KeyModifiers::NONE);
+    ctx.wait_for_text("start_backend");
+    ctx.assert_snapshot();
+});
+
+app_story!(workspace_search, |ctx| {
+    let _dir = workspace_repositories(ctx);
+    ctx.run_command("search");
+    ctx.type_prompt("start_");
+    ctx.wait_for_frame("finished workspace search", |frame| {
+        frame.contains("2 matches") && !frame.contains("2 matches ·")
+    });
+    ctx.wait_for_document("smelt.search.preview");
+    ctx.assert_snapshot();
+});
+
+app_story!(workspace_diff, |ctx| {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    let _dir = workspace_repositories(ctx);
+    ctx.run_command("diff");
+    ctx.wait_for_text("start_frontend");
+    ctx.assert_snapshot_named("frontend");
+    ctx.press_key(KeyCode::Char('j'), KeyModifiers::ALT);
+    ctx.wait_for_text("start_backend");
+    ctx.press_char('s');
+    ctx.wait_for_text("Everything is staged");
+    ctx.assert_snapshot_named("backend_staged");
+});
+
 app_story!(resume_dialog, |ctx| {
     ctx.set_viewport(72, 18);
     // /resume drives `smelt.session.list()`. Seed real `SessionMeta`

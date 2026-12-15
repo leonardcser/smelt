@@ -80,7 +80,10 @@ pub struct WorkspaceFiles {
     projects: HashMap<(PathBuf, SearchSource), ProjectSearch>,
     roots: HashMap<PathBuf, PathBuf>,
     git_roots: HashSet<PathBuf>,
-    search_worker: Option<SearchWorker>,
+    search_workers: HashMap<PathBuf, SearchWorker>,
+    /// Children with independent indexes are excluded before ranking and paging.
+    nested: HashMap<PathBuf, Vec<PathBuf>>,
+    filtered: HashMap<(PathBuf, SearchSource), ProjectSnapshot>,
     /// File paths of each project, by the index generation they came from.
     file_lists: HashMap<(PathBuf, SearchSource), GenerationFiles>,
     /// Directory watches each project may hold.
@@ -198,6 +201,7 @@ struct SearchCompletion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SearchKey {
     root: PathBuf,
+    label: String,
     query: String,
     limit: usize,
     offset: usize,
@@ -209,6 +213,7 @@ struct SearchKey {
 impl SearchKey {
     fn same_request(&self, other: &Self) -> bool {
         self.root == other.root
+            && self.label == other.label
             && self.query == other.query
             && self.limit == other.limit
             && self.offset == other.offset
@@ -275,6 +280,7 @@ struct FileEntry {
 #[derive(Clone, Debug)]
 struct ProjectSnapshot {
     entries: Arc<Vec<FileEntry>>,
+    nested: Arc<[PathBuf]>,
     files: usize,
     dirs: usize,
     scanned: usize,
@@ -290,11 +296,37 @@ struct ProjectSnapshot {
 #[derive(Clone, Debug)]
 pub struct SearchRequest {
     pub query: String,
-    pub cwd: PathBuf,
+    pub scope: SearchScope,
     pub limit: usize,
     pub offset: usize,
     pub include_dirs: bool,
     pub source: SearchSource,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchScope {
+    roots: Vec<(PathBuf, String)>,
+}
+
+impl SearchScope {
+    pub fn directory(root: PathBuf) -> Self {
+        Self {
+            roots: vec![(root, String::new())],
+        }
+    }
+
+    pub fn workspace(projects: &crate::projects::Projects, source: SearchSource) -> Self {
+        if !projects.is_multi() {
+            return Self::directory(projects.active().active_root.clone());
+        }
+        Self {
+            roots: projects
+                .iter()
+                .filter(|p| source != SearchSource::Git || p.repository_key.is_some())
+                .map(|p| (p.active_root.clone(), projects.label(p)))
+                .collect(),
+        }
+    }
 }
 
 /// Indexed files of one project, for searching their contents.
@@ -315,7 +347,7 @@ pub struct AcceptRequest {
 
 #[derive(Clone, Debug, Default)]
 pub struct SearchResponse {
-    pub root: PathBuf,
+    pub root: Option<PathBuf>,
     pub items: Vec<Item>,
     pub total_matched: usize,
     pub total_files: usize,
@@ -341,6 +373,7 @@ pub struct WorkspaceFilesStatus {
 
 #[derive(Clone, Debug)]
 pub struct Item {
+    pub root: PathBuf,
     pub id: String,
     pub label: String,
     pub path: String,
@@ -451,7 +484,11 @@ impl SearchWorker {
             }
         }
 
-        loading_search_response(&key.root, &snapshot, true)
+        SearchResponse {
+            searching: true,
+            message: Some("searching files…".into()),
+            ..snapshot.response(&key.root)
+        }
     }
 
     fn drain_completed(&mut self) {
@@ -498,7 +535,9 @@ impl WorkspaceFiles {
             projects: HashMap::new(),
             roots: HashMap::new(),
             git_roots: HashSet::new(),
-            search_worker: None,
+            search_workers: HashMap::new(),
+            nested: HashMap::new(),
+            filtered: HashMap::new(),
             file_lists: HashMap::new(),
             watch_budget: watch_budget(),
         }
@@ -509,53 +548,145 @@ impl WorkspaceFiles {
         self.ensure_project(&root, SearchSource::Workspace)
     }
 
-    /// Make `cwd` the active workspace. Indexes of other roots are dropped
-    /// with their watches. The new root is warmed when an index was in use,
-    /// so a switch keeps search ready without indexing before first use.
-    pub fn focus(&mut self, cwd: &Path) {
-        let root = self.workspace_root(cwd);
+    /// Drop detached indexes and watches. Keep indexing lazy until first use.
+    pub fn retain_projects(&mut self, members: &crate::projects::Projects) {
         let warm = !self.projects.is_empty();
-        self.projects
-            .retain(|(project_root, _), _| *project_root == root);
-        self.file_lists
-            .retain(|(project_root, _), _| *project_root == root);
+        let mut nested = HashMap::<PathBuf, Vec<PathBuf>>::new();
+        for member in members.iter() {
+            let root = &member.active_root;
+            if let Some(parent) = root.parent().and_then(|path| members.owner(path)) {
+                nested
+                    .entry(parent.active_root.clone())
+                    .or_default()
+                    .push(root.clone());
+            }
+        }
+        for paths in nested.values_mut() {
+            paths.sort();
+        }
+        let keep = |root: &Path| {
+            members.iter().any(|p| p.active_root == root)
+                && nested.get(root) == self.nested.get(root)
+        };
+        self.projects.retain(|(root, _), _| keep(root));
+        self.file_lists.retain(|(root, _), _| keep(root));
+        self.search_workers.retain(|root, _| keep(root));
+        self.filtered.retain(|(root, _), _| keep(root));
+        self.nested = nested;
         if warm {
-            let _ = self.ensure_project(&root, SearchSource::Workspace);
+            let _ = self.warmup(&members.active().active_root);
         }
     }
 
     pub fn search(&mut self, request: SearchRequest) -> Result<SearchResponse, String> {
-        let _perf = smelt_perf::perf::begin("workspace_files:search");
-        let (root, snapshot) = self.snapshot_for_request(&request)?;
-        Ok(search_snapshot_response(&root, &snapshot, &request))
+        self.search_with(request, |_, key, snapshot| {
+            search_snapshot_response(&key, &snapshot)
+        })
     }
 
     pub fn search_interactive(&mut self, request: SearchRequest) -> Result<SearchResponse, String> {
+        self.search_with(request, |files, key, snapshot| {
+            files
+                .search_workers
+                .entry(key.root.clone())
+                .or_insert_with(|| SearchWorker::new(INLINE_SEARCH_BUDGET))
+                .request(key, snapshot)
+        })
+    }
+
+    fn search_with(
+        &mut self,
+        request: SearchRequest,
+        mut search: impl FnMut(&mut Self, SearchKey, ProjectSnapshot) -> SearchResponse,
+    ) -> Result<SearchResponse, String> {
         let _perf = smelt_perf::perf::begin("workspace_files:search");
-        let (root, snapshot) = self.snapshot_for_request(&request)?;
-        smelt_perf::perf::record_value("workspace_files:entries", snapshot.entries.len() as u64);
-        let key = SearchKey {
-            root,
-            query: request.query,
-            limit: request.limit,
-            offset: request.offset,
-            include_dirs: request.include_dirs,
-            source: request.source,
-            generation: snapshot.generation,
+        let mut result = SearchResponse {
+            ready: true,
+            ..Default::default()
         };
-        Ok(self
-            .search_worker
-            .get_or_insert_with(|| SearchWorker::new(INLINE_SEARCH_BUDGET))
-            .request(key, snapshot))
+        let roots = &request.scope.roots;
+        let query = smelt_buffer::text::trim_whitespace(&request.query);
+        // The longest project prefix wins. `./` keeps an ordinary relative
+        // directory searchable even if its name also identifies a project.
+        let qualified = roots
+            .iter()
+            .filter(|(_, label)| !label.is_empty())
+            .filter_map(|(root, label)| Some((root, query.strip_prefix(label)?.strip_prefix('/')?)))
+            .min_by_key(|(_, rest)| rest.len());
+        let single = roots.len() == 1;
+        for (cwd, label) in roots {
+            let query = match qualified {
+                Some((root, _)) if root != cwd => continue,
+                Some((_, rest)) => rest,
+                None => query.strip_prefix("./").unwrap_or(query),
+            };
+            let root = self.workspace_root(cwd);
+            let snapshot = self.index_snapshot(&root, request.source)?;
+            let key = SearchKey {
+                root,
+                label: label.clone(),
+                query: query.to_owned(),
+                offset: if single { request.offset } else { 0 },
+                limit: if single {
+                    request.limit
+                } else {
+                    request.offset.saturating_add(request.limit)
+                },
+                include_dirs: request.include_dirs,
+                source: request.source,
+                generation: snapshot.generation,
+            };
+            let part = search(self, key, snapshot);
+            if single {
+                return Ok(part);
+            }
+            result.total_files += part.total_files;
+            result.total_dirs += part.total_dirs;
+            result.total_matched += part.total_matched;
+            result.scanned += part.scanned;
+            result.ready &= part.ready;
+            result.scanning |= part.scanning;
+            result.searching |= part.searching;
+            if !part.ready {
+                result.message = part.message;
+            }
+            result.items.extend(part.items);
+        }
+        result
+            .items
+            .sort_by_key(|item| std::cmp::Reverse(item.score));
+        result.items = result
+            .items
+            .into_iter()
+            .skip(request.offset)
+            .take(request.limit)
+            .collect();
+        Ok(result)
+    }
+
+    pub fn project_files(
+        &mut self,
+        scope: &SearchScope,
+        source: SearchSource,
+    ) -> Result<(Vec<smelt_transcript::code_search::FileGroup>, bool), String> {
+        let mut groups = Vec::new();
+        let mut scanning = false;
+        for (root, label) in &scope.roots {
+            let list = self.files(root, source)?;
+            scanning |= list.scanning;
+            groups.push(smelt_transcript::code_search::FileGroup {
+                root: list.root,
+                label: label.clone(),
+                paths: list.files,
+            });
+        }
+        Ok((groups, scanning))
     }
 
     pub fn files(&mut self, cwd: &Path, source: SearchSource) -> Result<FileList, String> {
         let root = self.workspace_root(cwd);
-        self.ensure_project(&root, source)?;
+        let snapshot = self.index_snapshot(&root, source)?;
         let key = (root, source);
-        let project = &self.projects[&key];
-        project.refresh_if_unwatched();
-        let snapshot = project.snapshot()?;
         let files = match self.file_lists.get(&key) {
             Some((generation, files)) if *generation == snapshot.generation => Arc::clone(files),
             _ => {
@@ -636,25 +767,42 @@ impl WorkspaceFiles {
         Ok(())
     }
 
-    fn snapshot_for_request(
+    fn index_snapshot(
         &mut self,
-        request: &SearchRequest,
-    ) -> Result<(PathBuf, ProjectSnapshot), String> {
-        let root = {
-            let _perf = smelt_perf::perf::begin("workspace_files:root");
-            self.workspace_root(&request.cwd)
-        };
-        self.ensure_project(&root, request.source)?;
-        let project = self
-            .projects
-            .get(&(root.clone(), request.source))
-            .ok_or_else(|| "workspace files project was not initialized".to_string())?;
+        root: &Path,
+        source: SearchSource,
+    ) -> Result<ProjectSnapshot, String> {
+        let _perf = smelt_perf::perf::begin("workspace_files:snapshot");
+        self.ensure_project(root, source)?;
+        let key = (root.to_owned(), source);
+        let project = &self.projects[&key];
         project.refresh_if_unwatched();
-        let snapshot = {
-            let _perf = smelt_perf::perf::begin("workspace_files:snapshot");
-            project.snapshot()?
+        let mut snapshot = project.snapshot()?;
+        let Some(children) = self.nested.get(root) else {
+            return Ok(snapshot);
         };
-        Ok((project.root.clone(), snapshot))
+        if let Some(cached) = self
+            .filtered
+            .get(&key)
+            .filter(|s| s.generation == snapshot.generation)
+        {
+            return Ok(cached.clone());
+        }
+        let entries: Vec<_> = snapshot
+            .entries
+            .iter()
+            .filter(|entry| {
+                let path = root.join(&entry.path);
+                !children.iter().any(|child| path.starts_with(child))
+            })
+            .cloned()
+            .collect();
+        snapshot.files = entries.iter().filter(|e| e.kind == ItemKind::File).count();
+        snapshot.dirs = entries.len() - snapshot.files;
+        snapshot.entries = Arc::new(entries);
+        snapshot.nested = Arc::from(children.as_slice());
+        self.filtered.insert(key, snapshot.clone());
+        Ok(snapshot)
     }
 
     fn ensure_project(&mut self, root: &Path, source: SearchSource) -> Result<(), String> {
@@ -732,6 +880,7 @@ impl ProjectSearch {
         let state = self.state.read().map_err(|e| e.to_string())?;
         Ok(ProjectSnapshot {
             entries: Arc::clone(&state.entries),
+            nested: Arc::default(),
             files: state.files,
             dirs: state.dirs,
             scanned: state.scanned,
@@ -746,21 +895,11 @@ impl ProjectSearch {
     }
 }
 
-fn search_snapshot_response(
-    root: &Path,
-    snapshot: &ProjectSnapshot,
-    request: &SearchRequest,
-) -> SearchResponse {
+fn search_matches(request: &SearchKey, snapshot: &ProjectSnapshot) -> (Vec<Item>, usize) {
     smelt_perf::perf::record_value("workspace_files:entries", snapshot.entries.len() as u64);
-    if let Some(item) = exact_path_item(root, &request.query, request.include_dirs) {
-        if request.source == SearchSource::Workspace
-            || snapshot
-                .entries
-                .binary_search_by(|entry| entry.path.cmp(&item.path))
-                .is_ok()
-        {
-            return exact_path_response(root, snapshot, request, item);
-        }
+    if let Some(item) = exact_path_item(request, snapshot) {
+        let items = (request.offset == 0 && request.limit > 0).then_some(item);
+        return (items.into_iter().collect(), 1);
     }
 
     let ranked = {
@@ -782,98 +921,53 @@ fn search_snapshot_response(
             .into_iter()
             .map(|(index, score)| {
                 let entry = &snapshot.entries[index];
-                search_item(entry.kind, entry.path.clone(), score)
+                search_item(
+                    &request.root,
+                    &request.label,
+                    entry.kind,
+                    entry.path.clone(),
+                    score,
+                )
             })
-            .collect::<Vec<_>>()
+            .collect()
     };
+    (items, ranked.total)
+}
 
-    let message = if items.is_empty() {
-        snapshot.last_error.clone().or_else(|| {
-            Some(if snapshot.scanning {
-                "indexing workspace…".to_string()
+fn search_snapshot_response(request: &SearchKey, snapshot: &ProjectSnapshot) -> SearchResponse {
+    let (items, total_matched) = search_matches(request, snapshot);
+    let ready = snapshot.warmup_complete
+        && !snapshot.scanning
+        && (snapshot.last_error.is_none() || !snapshot.entries.is_empty() || !items.is_empty());
+    let message = snapshot.last_error.clone().or_else(|| {
+        items.is_empty().then(|| {
+            if snapshot.scanning {
+                "indexing workspace…"
             } else {
-                "no matches".to_string()
-            })
+                "no matches"
+            }
+            .to_owned()
         })
-    } else {
-        snapshot.last_error.clone()
-    };
-
+    });
     SearchResponse {
-        root: root.to_path_buf(),
         items,
-        total_matched: ranked.total,
-        total_files: snapshot.files,
-        total_dirs: snapshot.dirs,
-        scanned: snapshot.scanned,
-        scanning: snapshot.scanning,
-        searching: false,
-        ready: snapshot.warmup_complete
-            && !snapshot.scanning
-            && (snapshot.last_error.is_none() || !snapshot.entries.is_empty()),
+        total_matched,
+        ready,
         message,
+        ..snapshot.response(&request.root)
     }
 }
 
-fn exact_path_response(
-    root: &Path,
-    snapshot: &ProjectSnapshot,
-    request: &SearchRequest,
-    item: Item,
-) -> SearchResponse {
-    let items = if request.offset == 0 && request.limit > 0 {
-        vec![item]
-    } else {
-        Vec::new()
-    };
-    let message = if items.is_empty() {
-        snapshot.last_error.clone().or_else(|| {
-            Some(if snapshot.scanning {
-                "indexing workspace…".to_string()
-            } else {
-                "no matches".to_string()
-            })
-        })
-    } else {
-        snapshot.last_error.clone()
-    };
-
-    SearchResponse {
-        root: root.to_path_buf(),
-        items,
-        total_matched: 1,
-        total_files: snapshot.files,
-        total_dirs: snapshot.dirs,
-        scanned: snapshot.scanned,
-        scanning: snapshot.scanning,
-        searching: false,
-        ready: snapshot.warmup_complete && !snapshot.scanning,
-        message,
-    }
-}
-
-fn loading_search_response(
-    root: &Path,
-    snapshot: &ProjectSnapshot,
-    searching: bool,
-) -> SearchResponse {
-    SearchResponse {
-        root: root.to_path_buf(),
-        items: Vec::new(),
-        total_matched: 0,
-        total_files: snapshot.files,
-        total_dirs: snapshot.dirs,
-        scanned: snapshot.scanned,
-        scanning: snapshot.scanning,
-        searching,
-        ready: false,
-        message: Some(if searching {
-            "searching files…".to_string()
-        } else if snapshot.scanning {
-            "indexing workspace…".to_string()
-        } else {
-            "no matches".to_string()
-        }),
+impl ProjectSnapshot {
+    fn response(&self, root: &Path) -> SearchResponse {
+        SearchResponse {
+            root: Some(root.to_owned()),
+            total_files: self.files,
+            total_dirs: self.dirs,
+            scanned: self.scanned,
+            scanning: self.scanning,
+            ..Default::default()
+        }
     }
 }
 
@@ -886,16 +980,8 @@ fn spawn_search_worker() -> (mpsc::Sender<SearchJob>, mpsc::Receiver<SearchCompl
             while let Ok(next) = job_rx.try_recv() {
                 job = next;
             }
-            let request = SearchRequest {
-                query: job.key.query.clone(),
-                cwd: job.key.root.clone(),
-                limit: job.key.limit,
-                offset: job.key.offset,
-                include_dirs: job.key.include_dirs,
-                source: job.key.source,
-            };
             let started = Instant::now();
-            let response = search_snapshot_response(&job.key.root, &job.snapshot, &request);
+            let response = search_snapshot_response(&job.key, &job.snapshot);
             if completion_tx
                 .send(SearchCompletion {
                     id: job.id,
@@ -1722,14 +1808,22 @@ fn empty_query_score(entry: &FileEntry, accepted: &HashMap<String, u64>) -> i32 
     score
 }
 
-fn search_item(kind: ItemKind, path: String, score: i32) -> Item {
-    let insert_text = match kind {
+fn search_item(root: &Path, project: &str, kind: ItemKind, path: String, score: i32) -> Item {
+    let relative = match kind {
         ItemKind::File => path.clone(),
         ItemKind::Dir => format!("{}/", path.trim_end_matches('/')),
     };
-    let label = insert_text.clone();
+    let (label, insert_text) = if project.is_empty() {
+        (relative.clone(), relative)
+    } else {
+        (
+            format!("{project}/{relative}"),
+            root.join(relative).to_string_lossy().into_owned(),
+        )
+    };
     Item {
-        id: format!("{}:{path}", kind.as_str()),
+        root: root.to_owned(),
+        id: format!("{}:{}:{path}", root.display(), kind.as_str()),
         label,
         path,
         insert_text,
@@ -1738,22 +1832,34 @@ fn search_item(kind: ItemKind, path: String, score: i32) -> Item {
     }
 }
 
-fn exact_path_item(root: &Path, query: &str, include_dirs: bool) -> Option<Item> {
-    let query = smelt_buffer::text::trim_whitespace(query);
-    if query.is_empty() || query.contains("://") {
+fn exact_path_item(key: &SearchKey, snapshot: &ProjectSnapshot) -> Option<Item> {
+    if key.query.is_empty() || key.query.contains("://") {
         return None;
     }
-    let relative = safe_relative_path(query).ok()?;
+    let relative = safe_relative_path(&key.query).ok()?;
     let path = slash_path(&relative)?;
-    let full_path = root.join(&relative);
+    let full_path = key.root.join(&relative);
+    if snapshot
+        .nested
+        .iter()
+        .any(|child| full_path.starts_with(child))
+    {
+        return None;
+    }
+    if key.source == SearchSource::Git {
+        snapshot
+            .entries
+            .binary_search_by(|entry| entry.path.cmp(&path))
+            .ok()?;
+    }
     let kind = if full_path.is_file() {
         ItemKind::File
-    } else if include_dirs && full_path.is_dir() {
+    } else if key.include_dirs && full_path.is_dir() {
         ItemKind::Dir
     } else {
         return None;
     };
-    Some(search_item(kind, path, i32::MAX))
+    Some(search_item(&key.root, &key.label, kind, path, i32::MAX))
 }
 
 impl FileEntry {
@@ -1995,7 +2101,7 @@ mod tests {
     fn tracked_request(root: &Path) -> SearchRequest {
         SearchRequest {
             query: String::new(),
-            cwd: root.to_path_buf(),
+            scope: SearchScope::directory(root.to_path_buf()),
             limit: 2,
             offset: 0,
             include_dirs: true,
@@ -2186,7 +2292,7 @@ mod tests {
 
     #[test]
     fn search_item_uses_trailing_slash_for_directory_insert_text() {
-        let item = search_item(ItemKind::Dir, "src".to_string(), 1);
+        let item = search_item(Path::new("/app"), "", ItemKind::Dir, "src".to_string(), 1);
         assert_eq!(item.path, "src");
         assert_eq!(item.label, "src/");
         assert_eq!(item.insert_text, "src/");
@@ -2404,7 +2510,7 @@ mod tests {
         let mut files = WorkspaceFiles::default();
         let request = SearchRequest {
             query: "fresh".to_string(),
-            cwd: project.path().to_path_buf(),
+            scope: SearchScope::directory(project.path().to_path_buf()),
             limit: 20,
             offset: 0,
             include_dirs: false,
@@ -2437,7 +2543,7 @@ mod tests {
         };
         let request = SearchRequest {
             query: "late".to_string(),
-            cwd: project.path().to_path_buf(),
+            scope: SearchScope::directory(project.path().to_path_buf()),
             limit: 20,
             offset: 0,
             include_dirs: false,
@@ -2472,7 +2578,7 @@ mod tests {
         };
         let request = SearchRequest {
             query: "late".to_string(),
-            cwd: project.path().to_path_buf(),
+            scope: SearchScope::directory(project.path().to_path_buf()),
             limit: 20,
             offset: 0,
             include_dirs: false,
@@ -2494,12 +2600,14 @@ mod tests {
         let first = tempfile::tempdir().unwrap();
         let second = tempfile::tempdir().unwrap();
         let mut files = WorkspaceFiles::default();
-        files.focus(first.path());
+        let members =
+            |root| crate::projects::Projects::new(smelt_worktree::project_context(root, None));
+        files.retain_projects(&members(first.path()));
         assert!(files.projects.is_empty(), "focus alone does not index");
 
         files.warmup(first.path()).unwrap();
         files.files(first.path(), SearchSource::Git).unwrap();
-        files.focus(second.path());
+        files.retain_projects(&members(second.path()));
         let roots: Vec<_> = files.projects.keys().cloned().collect();
         assert_eq!(
             roots,
@@ -2512,22 +2620,22 @@ mod tests {
     fn interactive_search_worker_starts_only_on_demand() {
         let project = tempfile::tempdir().unwrap();
         let mut files = WorkspaceFiles::default();
-        assert!(files.search_worker.is_none());
+        assert!(files.search_workers.is_empty());
         files.warmup(project.path()).unwrap();
-        assert!(files.search_worker.is_none());
+        assert!(files.search_workers.is_empty());
         wait_until_ready(&mut files, project.path());
         let request = SearchRequest {
             query: String::new(),
-            cwd: project.path().to_path_buf(),
+            scope: SearchScope::directory(project.path().to_path_buf()),
             limit: 20,
             offset: 0,
             include_dirs: false,
             source: SearchSource::Workspace,
         };
         files.search(request.clone()).unwrap();
-        assert!(files.search_worker.is_none());
+        assert!(files.search_workers.is_empty());
         files.search_interactive(request).unwrap();
-        assert!(files.search_worker.is_some());
+        assert_eq!(files.search_workers.len(), 1);
     }
 
     #[test]
@@ -2554,7 +2662,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: "main".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2580,7 +2688,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: "ci".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2622,7 +2730,7 @@ mod tests {
             let response = files
                 .search(SearchRequest {
                     query: query.to_string(),
-                    cwd: project.path().to_path_buf(),
+                    scope: SearchScope::directory(project.path().to_path_buf()),
                     limit: 20,
                     offset: 0,
                     include_dirs: false,
@@ -2655,7 +2763,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: "new_file".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2689,7 +2797,7 @@ mod tests {
         let noisy = files
             .search(SearchRequest {
                 query: "generated".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2701,7 +2809,7 @@ mod tests {
         let tracked = files
             .search(SearchRequest {
                 query: "kept".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2727,7 +2835,7 @@ mod tests {
         let fuzzy = files
             .search(SearchRequest {
                 query: "secret".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2739,7 +2847,7 @@ mod tests {
         let exact = files
             .search(SearchRequest {
                 query: "ignored/secret.txt".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2766,7 +2874,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: "main".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2803,7 +2911,7 @@ mod tests {
             let response = files
                 .search(SearchRequest {
                     query: query.to_string(),
-                    cwd: project.path().to_path_buf(),
+                    scope: SearchScope::directory(project.path().to_path_buf()),
                     limit: 20,
                     offset: 0,
                     include_dirs: false,
@@ -2835,7 +2943,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: "leaked".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2863,7 +2971,7 @@ mod tests {
             let response = files
                 .search(SearchRequest {
                     query: "main".to_string(),
-                    cwd: project.path().to_path_buf(),
+                    scope: SearchScope::directory(project.path().to_path_buf()),
                     limit: 20,
                     offset: 0,
                     include_dirs: true,
@@ -2903,11 +3011,14 @@ mod tests {
 
         let mut files = WorkspaceFiles::new(state.path().to_path_buf());
         wait_until_ready(&mut files, project.path());
-        files.search_worker = Some(SearchWorker::new(Duration::from_secs(5)));
+        files.search_workers.insert(
+            normalize_cwd(project.path()),
+            SearchWorker::new(Duration::from_secs(5)),
+        );
         let response = files
             .search_interactive(SearchRequest {
                 query: "main".to_string(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 20,
                 offset: 0,
                 include_dirs: false,
@@ -2930,11 +3041,14 @@ mod tests {
 
         let mut files = WorkspaceFiles::new(state.path().to_path_buf());
         wait_until_ready(&mut files, project.path());
-        files.search_worker = Some(SearchWorker::new(Duration::ZERO));
+        files.search_workers.insert(
+            normalize_cwd(project.path()),
+            SearchWorker::new(Duration::ZERO),
+        );
 
         let request = SearchRequest {
             query: "main".to_string(),
-            cwd: project.path().to_path_buf(),
+            scope: SearchScope::directory(project.path().to_path_buf()),
             limit: 20,
             offset: 0,
             include_dirs: true,
@@ -2981,7 +3095,7 @@ mod tests {
         let response = files
             .search(SearchRequest {
                 query: String::new(),
-                cwd: project.path().to_path_buf(),
+                scope: SearchScope::directory(project.path().to_path_buf()),
                 limit: 10,
                 offset: 0,
                 include_dirs: false,
@@ -3008,7 +3122,7 @@ mod tests {
             let response = files
                 .search(SearchRequest {
                     query: "new_file".to_string(),
-                    cwd: project.path().to_path_buf(),
+                    scope: SearchScope::directory(project.path().to_path_buf()),
                     limit: 10,
                     offset: 0,
                     include_dirs: false,
@@ -3209,7 +3323,13 @@ mod tests {
             .iter()
             .map(|(index, score)| {
                 let entry = &entries[*index];
-                search_item(entry.kind, entry.path.clone(), *score)
+                search_item(
+                    Path::new("/bench"),
+                    "",
+                    entry.kind,
+                    entry.path.clone(),
+                    *score,
+                )
             })
             .collect::<Vec<_>>();
         std::hint::black_box(&items);
