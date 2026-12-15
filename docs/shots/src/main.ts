@@ -82,7 +82,7 @@ function timeline(rec: Recording, scene: Scene): Moment[] {
     if (prev?.ansi === f.ansi && prev.cols === f.cols && prev.rows === f.rows && prev.keys.join() === keys.join()) prev.ms += ms;
     else moments.push({ ansi: f.ansi, cols: f.cols, rows: f.rows, keys, ms });
   }
-  if (moments.length) moments[0].ms = sent ? PROMPT_MS : Math.min(moments[0].ms, LEAD_MS);
+  if (moments.length) moments[0].ms = sent ? (scene.promptMs ?? PROMPT_MS) : Math.min(moments[0].ms, LEAD_MS);
   return moments;
 }
 

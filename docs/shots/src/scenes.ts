@@ -33,6 +33,8 @@ export type Scene = {
   realtime?: boolean;
   /** Open on the first prompt just after it is sent, past the startup logo. */
   fromSubmit?: boolean;
+  /** Hold the submitted prompt for this long before showing the response. */
+  promptMs?: number;
   /** Open on the first screen matching this, skipping everything before it. */
   from?: RegExp;
   /** Plugins to load, keyed by module name: each is written to `lua/<name>.lua` and required from `init.lua`. */
@@ -182,6 +184,7 @@ export const scenes: Record<string, Scene> = {
   graphics: {
     mock: true,
     fromSubmit: true,
+    promptMs: 150,
     realtime: true,
     kitty: true,
     cols: 80,
@@ -212,6 +215,7 @@ export const scenes: Record<string, Scene> = {
   /** Find a failing test, fix it, and confirm. */
   demo: {
     fromSubmit: true,
+    promptMs: 150,
     readme: true,
     realtime: true,
     steps: [
@@ -299,6 +303,7 @@ export const scenes: Record<string, Scene> = {
   plugin: {
     mock: true,
     fromSubmit: true,
+    promptMs: 150,
     plugins: { hello: helloPlugin },
     steps: [
       { pause: 1200 },
