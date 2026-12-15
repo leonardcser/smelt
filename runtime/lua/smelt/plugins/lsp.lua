@@ -512,12 +512,6 @@ local function register_tool(name, description, properties, required)
 end
 
 local function patch_existing_tools()
-  add_reg(smelt.tools.patch("glob", {
-    description = "Fast file pattern matching by path. Useful for locating files by name or glob before more specific inspection.",
-  }))
-  add_reg(smelt.tools.patch("grep", {
-    description = "Regex search over file contents. Useful for text, comments, strings, docs, config, generated text, and non-symbol matches.",
-  }))
   add_reg(smelt.tools.patch("edit_file", {
     description = "Perform exact string replacements in files after the target file content is known.",
   }))

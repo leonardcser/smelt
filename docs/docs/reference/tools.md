@@ -93,6 +93,13 @@ Search tools let the agent discover files and grep for patterns without needing
 a shell escape. Results are sorted and filtered so the model gets only what it
 asked for.
 
+Enable either tool independently in `init.lua`:
+
+```lua
+require("smelt.plugins.glob")
+require("smelt.plugins.grep")
+```
+
 ### `glob`
 
 Fast file pattern matching. Supports `**` recursive globs. Results are sorted by
@@ -170,30 +177,21 @@ the next call.
   needed. Use this for long builds or tests
 - `background_no_followup` also returns a job ID, but the job does not make
   the session wait or deliver a result to the agent on exit. Use this for
-  servers or watchers. You can still inspect their output by job ID
+  servers or watchers. You can still inspect their output with `read_file`
 - Linux cgroup OOM termination is reported separately from an ordinary signal
 - At most 64 shell jobs run concurrently; excess spawns fail instead of allowing
   unbounded process and output growth
 - Completed output remains available in a bounded recent-job cache; older
   snapshots are evicted by count or aggregate memory usage
 
-Use `read_process_output` and `stop_process` with the returned job ID. `/ps`
+Background jobs, including foreground commands that time out, return a temporary
+output path. Use `read_file` on that path to inspect stdout and stderr. The file
+includes the exit status on completion and expires with the cached job.
+Use `stop_process` with the returned job ID. `/ps`
 shows the same supervised jobs with bounded output, PID, and duration. Avoid
 broad filename-based cleanup with `pkill -f` or `killall`: it can stop smelt or
 unrelated processes. For processes outside these managed jobs, identify and
 verify the exact target PID before stopping it.
-
-### `read_process_output`
-
-Reads the captured output snapshot from a background bash process without
-draining it or waiting. Running processes return only buffered stdout/stderr,
-which may be empty; exited processes append a typed final status such as
-`process exited with code 1` or `process was terminated by a signal`. Completed
-snapshots can expire from the bounded recent-job cache.
-
-| Parameter | Description                                                |
-| --------- | ---------------------------------------------------------- |
-| `id`      | Opaque background job ID, e.g. `proc_123` (required)       |
 
 ### `stop_process`
 

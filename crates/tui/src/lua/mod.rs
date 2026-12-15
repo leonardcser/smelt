@@ -2277,7 +2277,7 @@ mod tests {
         let rt = LuaRuntime::new();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
 
-        for name in ["bash", "read_process_output"] {
+        for name in ["bash", "stop_process"] {
             let (block, state) = tool_block(name, "one\ntwo\nthree");
             let content_id = state.output.as_ref().expect("tool output").content.id();
             let layout = render_transcript_block(&rt, &block, Some(&state));
@@ -3265,6 +3265,10 @@ mod tests {
         let interactive_names: Vec<_> = interactive.iter().map(|d| d.name.as_str()).collect();
         let headless_names: Vec<_> = headless.iter().map(|d| d.name.as_str()).collect();
 
+        for name in ["glob", "grep"] {
+            assert!(!interactive_names.contains(&name));
+            assert!(!headless_names.contains(&name));
+        }
         for name in ["ask_user_question", "enter_worktree", "switch_cwd"] {
             assert!(
                 interactive_names.contains(&name),

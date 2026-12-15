@@ -54,7 +54,7 @@ smelt.mode.register({
 Investigate and reason only. Do not modify workspace files, write workspace files, or run mutating commands. Plan mode may only write plan artifacts under smelt's session state.
 
 Allowed tools:
-- read_file, glob, grep, read_process_output
+- read_file
 - bash, but only for read-only commands
 - ask_user_question when requirements or trade-offs need user input
 - present_plan when the user asks for a written plan, a durable draft would help, or the plan is ready to implement

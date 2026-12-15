@@ -165,7 +165,7 @@ live tool headers:
 local transcript, layout = smelt.transcript, smelt.layout
 transcript.groups.register({
   name = "execute", min = 2, default_view = "collapsed",
-  selector = { kind = "tool", names = { "bash", "read_process_output" } },
+  selector = { kind = "tool", names = { "bash", "stop_process" } },
 })
 transcript.extend_renderer("shell.headers", function(next, group, ctx)
   if group.group_kind ~= "execute" then return next(group, ctx) end
@@ -180,7 +180,7 @@ calls, fitting labels to one row and highlighting shell commands.
 
 ```lua
 transcript.extend_renderer("shell.process", function(next, child, ctx)
-  if child.name ~= "read_process_output" then return next(child, ctx) end
+  if child.name ~= "stop_process" then return next(child, ctx) end
   return layout.text("process: " .. (child.summary_text or ""))
 end, { part = "tool_preview" })
 ```
@@ -201,7 +201,7 @@ matching blocks and do not count toward `min`:
 smelt.transcript.groups.register({
   name = "execute",
   default_view = "collapsed",
-  selector = { kind = "tool", names = { "bash", "read_process_output" } },
+  selector = { kind = "tool", names = { "bash", "stop_process" } },
   through = { { kind = "thinking" } },
 })
 ```

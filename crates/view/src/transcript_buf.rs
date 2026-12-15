@@ -5851,7 +5851,7 @@ pub mod tests {
                 r#"
             smelt.transcript.groups.register({
               name = "shell", default_view = "collapsed",
-              selector = { kind = "tool", names = { "bash", "read_process_output" } },
+              selector = { kind = "tool", names = { "bash", "stop_process" } },
             })
             smelt.transcript.extend_renderer("header-probe", function(next, node, ctx)
               if ctx.part == "tool_header" then
@@ -5884,7 +5884,7 @@ pub mod tests {
         push_named_tool(
             &mut transcript,
             "2",
-            "read_process_output",
+            "stop_process",
             "proc_1",
             ToolStatus::Err,
             tool_args(&[("id", "proc_1")]),
@@ -5898,7 +5898,7 @@ pub mod tests {
         assert_eq!(text.matches("proc_1").count(), 1, "{text}");
         assert!(text.contains("grouped bash"));
         assert!(text.contains("echo last"), "{text}");
-        assert!(text.contains("read_process_output proc_1"));
+        assert!(text.contains("stop_process proc_1"));
         assert!(!text.contains(" output"));
         let id = projection.transcript_scene.nodes[0].id();
         assert!(projection.fold_node(&transcript.history, id, FoldAction::Open));

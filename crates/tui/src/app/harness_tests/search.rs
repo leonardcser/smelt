@@ -998,6 +998,7 @@ fn transcript_search_includes_selectable_compacted_separator_chrome() {
 #[test]
 fn transcript_search_finds_lua_rendered_collapsed_tool_detail() {
     let mut app = searchable_transcript_app();
+    assert!(app.run_lua("require('smelt.plugins.glob')"));
     let mut args = std::collections::HashMap::new();
     args.insert("pattern".to_string(), serde_json::json!("needle"));
     let invocation_id = app.start_tool(

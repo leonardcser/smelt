@@ -1,4 +1,4 @@
--- Built-in grep tool: the Rust built-in with its transcript presentation.
+-- Search file contents with the grep tool.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 

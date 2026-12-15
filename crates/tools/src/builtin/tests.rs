@@ -38,7 +38,7 @@ async fn glob_lists_matches_relative_to_the_working_directory() {
     std::fs::create_dir(dir.path().join("src")).unwrap();
     std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
     std::fs::write(dir.path().join("b.txt"), "").unwrap();
-    let tools = toolset(&dir);
+    let tools = toolset(&dir).with(super::Glob);
 
     let found = call(&tools, "glob", json!({ "pattern": "**/*.rs" })).await;
     assert_eq!(found.content, "src/a.rs");
@@ -147,7 +147,7 @@ async fn grep_lists_matching_files_and_pages_content() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("a.txt"), "needle one\nhay\nneedle two\n").unwrap();
     std::fs::write(dir.path().join("b.txt"), "hay\n").unwrap();
-    let tools = toolset(&dir);
+    let tools = toolset(&dir).with(super::Grep);
 
     let files = call(&tools, "grep", json!({ "pattern": "needle" })).await;
     assert_eq!(files.content, "a.txt", "{files:?}");
@@ -192,11 +192,11 @@ async fn bash_runs_in_the_foreground_or_the_background() {
     .await;
     let metadata = started.metadata.unwrap();
     assert_eq!(metadata["background"], true);
-    let id = metadata["background_id"].as_str().unwrap().to_string();
-
+    let path = metadata["output_path"].as_str().unwrap();
+    assert!(started.content.contains(path));
     let mut output = String::new();
     for _ in 0..200 {
-        output = call(&tools, "read_process_output", json!({ "id": id }))
+        output = call(&tools, "read_file", json!({ "file_path": path }))
             .await
             .content;
         if output.contains("process exited") {
@@ -204,7 +204,10 @@ async fn bash_runs_in_the_foreground_or_the_background() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    assert_eq!(output, "later\n\nprocess exited with code 0");
+    assert!(
+        output.contains("later") && output.contains("process exited with code 0"),
+        "{output}"
+    );
 
     let invalid = call(
         &tools,
@@ -298,7 +301,8 @@ async fn file_tools_work_on_the_workspace_they_are_given() {
             .with_file("/remote/src/a.rs", "fn a() {}\n")
             .with_file("/remote/notes.txt", "keep\n"),
     );
-    let tools = Toolset::builtin_in(crate::Env::in_workspace("/remote", workspace.clone()));
+    let tools = Toolset::builtin_in(crate::Env::in_workspace("/remote", workspace.clone()))
+        .with(super::Glob);
 
     let found = call(&tools, "glob", json!({ "pattern": "**/*.rs" })).await;
     assert_eq!(found.content, "src/a.rs");

@@ -252,7 +252,7 @@ impl Toolset {
     /// The built-in tools sharing the caller's workspace, jobs and file observations.
     pub fn builtin_in(env: Env) -> Self {
         Self {
-            tools: crate::builtin::all(),
+            tools: crate::builtin::defaults(),
             env,
         }
     }

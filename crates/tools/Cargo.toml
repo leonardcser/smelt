@@ -25,10 +25,10 @@ smelt-paths.workspace = true
 smelt-protocol.workspace = true
 smelt-sandbox.workspace = true
 smelt-text.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process", "fs"] }
 tokio-util = { workspace = true, features = ["rt"] }
 url.workspace = true
 
 [dev-dependencies]
 smelt-test-support.workspace = true
-tempfile.workspace = true

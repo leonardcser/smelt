@@ -150,7 +150,7 @@ const NATIVE: &[NativeTool] = &[
     NativeTool::shared("AskUserQuestion", "ask_user_question"),
     NativeTool::shared("ExitPlanMode", "present_plan"),
     NativeTool::runs_as("Monitor", "bash", Full).background(Always("taskId")),
-    NativeTool::owned("TaskOutput", "read_process_output", Read),
+    NativeTool::own("TaskOutput", Read),
     NativeTool::owned("TaskStop", "stop_process", Write).result(Structured),
     // Claude Code names the tool `Agent`; older versions call it `Task`.
     NativeTool::own("Agent", Full)

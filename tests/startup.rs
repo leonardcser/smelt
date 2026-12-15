@@ -3792,7 +3792,11 @@ fn headless_search_tools_report_paths_relative_to_cwd() {
         "\"test-model\"",
         "json",
         "openai-compatible",
-        |_, command| {
+        |home, command| {
+            let config = home.join("init.lua");
+            let mut lua = std::fs::read_to_string(&config).unwrap();
+            lua.push_str("require('smelt.plugins.grep')\nrequire('smelt.plugins.glob')\n");
+            std::fs::write(config, lua).unwrap();
             command
                 .current_dir(&work)
                 .args(["--mode", "yolo"])

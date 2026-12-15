@@ -14,42 +14,6 @@ fn id_parameters() -> Value {
     })
 }
 
-/// Reads the output of a background command so far.
-pub struct ReadProcessOutput;
-
-impl Tool for ReadProcessOutput {
-    fn name(&self) -> &str {
-        "read_process_output"
-    }
-
-    fn description(&self) -> &str {
-        "Read the captured output snapshot from a background bash process by id without draining or waiting. Running processes return only buffered stdout/stderr, which may be empty; exited processes append the exit status."
-    }
-
-    fn parameters(&self) -> Value {
-        id_parameters()
-    }
-
-    fn access(&self, _args: &Args) -> Access {
-        Access::Read
-    }
-
-    fn paths(&self, _args: &Args) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn call<'a>(&'a self, args: &'a Args, cx: &'a Context) -> BoxFuture<'a, ToolOutcome> {
-        let outcome = match str_arg(args, "id") {
-            "" => ToolOutcome::error("missing required parameter: id"),
-            id => match cx.env.jobs.snapshot_output(id) {
-                Ok(output) => ToolOutcome::ok(output.with_ending()),
-                Err(error) => ToolOutcome::error(error),
-            },
-        };
-        Box::pin(std::future::ready(outcome))
-    }
-}
-
 /// Stops a background command.
 pub struct StopProcess;
 

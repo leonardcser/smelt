@@ -731,6 +731,7 @@ enum JobLifecycle {
 struct Job {
     pid: Option<u32>,
     output: OutputLimiter,
+    log: Option<Arc<OutputLog>>,
     lifecycle: JobLifecycle,
     visibility: JobVisibility,
     command: String,
@@ -827,6 +828,46 @@ pub fn with_ending(
         ending
     } else {
         format!("{text}\n\n{ending}")
+    }
+}
+
+struct OutputLog {
+    path: tempfile::TempPath,
+    writer: Mutex<()>,
+}
+
+impl OutputLog {
+    fn new() -> io::Result<Arc<Self>> {
+        let path = tempfile::Builder::new()
+            .prefix("smelt-")
+            .suffix(".log")
+            .tempfile()?
+            .into_temp_path();
+        Ok(Arc::new(Self {
+            path,
+            writer: Mutex::new(()),
+        }))
+    }
+
+    // Readers need atomic replacement, not durable fsyncs for a temporary log.
+    fn publish(&self, supervisor: &JobSupervisorInner, id: &str) -> io::Result<()> {
+        use std::io::Write;
+        // Detaching and exiting may race. Serialize before taking the snapshot
+        // so an older write cannot overwrite the exit status.
+        let _writer = self.writer.lock().unwrap();
+        let snapshot = supervisor
+            .jobs
+            .lock()
+            .unwrap()
+            .get(id)
+            .map(Job::snapshot_output);
+        let Some(output) = snapshot else {
+            return Ok(());
+        };
+        let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        writeln!(file, "{}", output.with_ending())?;
+        file.persist(&*self.path)?;
+        Ok(())
     }
 }
 
@@ -1228,6 +1269,7 @@ impl JobSupervisor {
                 )
             })?;
         let id = self.next_id();
+        let log = background.map(|_| OutputLog::new()).transpose()?;
         let mut args = shell.args.clone();
         args.push(command.to_string());
         let mut process = self
@@ -1306,6 +1348,7 @@ impl JobSupervisor {
         let job = Job {
             pid,
             output: OutputLimiter::default(),
+            log,
             lifecycle: JobLifecycle::Running {
                 stop_tx: Some(stop_tx),
             },
@@ -1360,6 +1403,11 @@ impl JobSupervisor {
     fn next_id(&self) -> String {
         let sequence = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
         format!("proc_{sequence}")
+    }
+
+    pub(crate) fn output_path(&self, id: &str) -> Option<PathBuf> {
+        let jobs = self.0.jobs.lock().unwrap();
+        Some(jobs.get(id)?.log.as_ref()?.path.to_path_buf())
     }
 
     /// Returns bounded output without draining or removing the job.
@@ -1496,6 +1544,20 @@ struct JobTask {
     _running_permit: tokio::sync::OwnedSemaphorePermit,
 }
 
+async fn publish_log(supervisor: &Arc<JobSupervisorInner>, id: &str) {
+    let log = supervisor
+        .jobs
+        .lock()
+        .unwrap()
+        .get(id)
+        .and_then(|job| job.log.clone());
+    if let Some(log) = log {
+        let supervisor = Arc::clone(supervisor);
+        let id = id.to_owned();
+        let _ = tokio::task::spawn_blocking(move || log.publish(&supervisor, &id)).await;
+    }
+}
+
 async fn supervise_job(task: JobTask) {
     let JobTask {
         supervisor,
@@ -1513,9 +1575,13 @@ async fn supervise_job(task: JobTask) {
     let mut child_done = false;
     let mut exit_code = None;
     let mut stopped = false;
+    let mut dirty = false;
+    let flush = tokio::time::sleep(Duration::ZERO);
+    tokio::pin!(flush);
 
     while !stdout_done || !stderr_done || !child_done {
         enum JobTick {
+            Flush,
             Stop,
             Stdout(io::Result<Option<String>>),
             Stderr(io::Result<Option<String>>),
@@ -1525,11 +1591,16 @@ async fn supervise_job(task: JobTask) {
         let tick = tokio::select! {
             biased;
             _ = stop_rx.recv(), if !stopped => JobTick::Stop,
+            _ = &mut flush, if dirty => JobTick::Flush,
             line = stdout.next_line(), if !stdout_done => JobTick::Stdout(line),
             line = stderr.next_line(), if !stderr_done => JobTick::Stderr(line),
             status = process.wait(), if !child_done => JobTick::Exit(status),
         };
         match tick {
+            JobTick::Flush => {
+                dirty = false;
+                publish_log(&supervisor, &id).await;
+            }
             JobTick::Stop => {
                 stopped = true;
                 process.terminate().await;
@@ -1537,6 +1608,12 @@ async fn supervise_job(task: JobTask) {
             JobTick::Stdout(Ok(Some(line))) | JobTick::Stderr(Ok(Some(line))) => {
                 if let Some(job) = supervisor.jobs.lock().unwrap().get_mut(&id) {
                     job.output.push_line(line.clone());
+                    if job.log.is_some() && !dirty {
+                        dirty = true;
+                        flush
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + Duration::from_millis(150));
+                    }
                 }
                 if let Some(output) = live_output.as_mut() {
                     output.push(&line);
@@ -1587,6 +1664,7 @@ async fn supervise_job(task: JobTask) {
             matches!(job.visibility, JobVisibility::RemoveOnFinish),
         )
     };
+    publish_log(&supervisor, &id).await;
     let _ = finished_tx.send(Some(output));
     if let Some(completion) = completion {
         send_job_completion(&supervisor, completion);
@@ -1624,6 +1702,7 @@ fn prune_completed_jobs(jobs: &mut HashMap<String, Job>, preserve_id: &str) {
 }
 
 fn mark_job_background(supervisor: &Arc<JobSupervisorInner>, id: &str, order: u64) {
+    let log = OutputLog::new().ok();
     let completion = {
         let mut jobs = supervisor.jobs.lock().unwrap();
         jobs.get_mut(id).and_then(|job| {
@@ -1639,9 +1718,13 @@ fn mark_job_background(supervisor: &Arc<JobSupervisorInner>, id: &str, order: u6
             job.visibility = JobVisibility::Background {
                 notification: NotificationState::Pending,
             };
+            job.log = log.clone();
             completion_if_ready(supervisor, id, job)
         })
     };
+    if let Some(log) = log {
+        let _ = log.publish(supervisor, id);
+    }
     if let Some(completion) = completion {
         send_job_completion(supervisor, completion);
     }
@@ -1906,6 +1989,7 @@ mod tests {
         Job {
             pid: None,
             output,
+            log: None,
             lifecycle: if finished {
                 JobLifecycle::Finished {
                     exit_code,
@@ -2274,7 +2358,10 @@ mod tests {
         let snapshot = supervisor.snapshot_output(&id).unwrap();
         assert!(snapshot.running);
         assert!(snapshot.text.contains("start"));
-        let _ = supervisor.stop(&id).await;
+        let path = supervisor.output_path(&id).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "start\n");
+        supervisor.stop(&id).await.unwrap();
+        assert!(!path.exists());
     }
 
     #[tokio::test]
@@ -2784,7 +2871,11 @@ mod tests {
             )
             .await
             .unwrap();
-        wait_for_snapshot(&supervisor, &id, |out| out.text.contains("started")).await;
+        let path = supervisor.output_path(&id).unwrap();
+        wait_for_snapshot(&supervisor, &id, |out| {
+            out.running && std::fs::read_to_string(&path).unwrap() == "started\n"
+        })
+        .await;
 
         let output = tokio::time::timeout(Duration::from_secs(2), supervisor.stop(&id))
             .await

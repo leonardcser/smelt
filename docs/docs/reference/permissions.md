@@ -236,7 +236,7 @@ The commands a tool starts run in the call's [sandbox](#the-sandbox). See
 | Built-in tools                                                                      | Access                                  |
 | ----------------------------------------------------------------------------------- | --------------------------------------- |
 | `read_file`, `glob`, `grep`, `show_image`                                           | `read`, `full` for an `"ask"` path      |
-| `web_fetch`, `web_search`, `read_process_output`, `load_skill`, `ask_user_question` | `read`                                  |
+| `web_fetch`, `web_search`, `load_skill`, `ask_user_question` | `read`                                  |
 | `edit_file`, `write_file`, `edit_notebook`, `switch_cwd`, `enter_worktree`          | `write`, `full` outside the workspace   |
 | `stop_process`, `smelt_reload`                                                      | `write`                                 |
 | `bash`                                                                              | See [The Sandbox](#the-sandbox)         |

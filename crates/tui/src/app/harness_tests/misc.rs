@@ -698,6 +698,7 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
         ("glob", "crates/**/*.rs"),
     ] {
         let mut app = TestApp::builder().build();
+        assert!(app.run_lua(&format!("require('smelt.plugins.{tool_name}')")));
         app.set_terminal_size(100, 12);
         app.start_turn(1);
         let stream_id = format!("{tool_name}-stream");

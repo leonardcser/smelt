@@ -122,7 +122,6 @@ smelt.agent.add_system_prompt("fixture plugin guidance")
         "grep",
         "web_fetch",
         "web_search",
-        "read_process_output",
         "stop_process",
         "ask_user_question",
         "present_plan",

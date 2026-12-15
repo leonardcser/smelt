@@ -1,4 +1,4 @@
--- Built-in glob tool: the Rust built-in with its transcript presentation.
+-- Find files by glob pattern with the glob tool.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 

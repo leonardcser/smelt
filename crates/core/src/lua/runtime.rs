@@ -162,7 +162,9 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 /// `customize` skill.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.donut",
+    "smelt.plugins.glob",
     "smelt.plugins.goal",
+    "smelt.plugins.grep",
     "smelt.plugins.lsp",
     "smelt.plugins.notebook",
     "smelt.plugins.peers",

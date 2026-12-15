@@ -12,25 +12,30 @@ pub use bash::Bash;
 pub use edit_file::EditFile;
 pub use glob::Glob;
 pub use grep::Grep;
-pub use process::{ReadProcessOutput, StopProcess};
+pub use process::StopProcess;
 pub use read_file::ReadFile;
 pub use write_file::WriteFile;
 
 use crate::Tool;
 use std::sync::Arc;
 
-/// Every built-in tool.
-pub fn all() -> Vec<Arc<dyn Tool>> {
+/// Tools enabled by default.
+pub fn defaults() -> Vec<Arc<dyn Tool>> {
     vec![
         Arc::new(ReadFile),
         Arc::new(WriteFile),
         Arc::new(EditFile),
-        Arc::new(Glob),
-        Arc::new(Grep),
         Arc::new(Bash::default()),
-        Arc::new(ReadProcessOutput),
         Arc::new(StopProcess),
     ]
+}
+
+/// All bundled implementations, including opt-in tools.
+pub fn all() -> Vec<Arc<dyn Tool>> {
+    let mut tools = defaults();
+    tools.push(Arc::new(Glob));
+    tools.push(Arc::new(Grep));
+    tools
 }
 
 /// The built-in tool `name`.

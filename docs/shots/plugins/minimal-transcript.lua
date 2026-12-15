@@ -12,7 +12,7 @@ transcript.set_renderer(function() return layout.empty() end, { part = "thinking
 local groups = {
   explore = { "read_file", "grep", "glob", "outline", "find_symbol" },
   edit = { "edit_file", "write_file" },
-  execute = { "bash", "read_process_output" },
+  execute = { "bash", "stop_process" },
 }
 for name, tools in pairs(groups) do
   transcript.groups.register({

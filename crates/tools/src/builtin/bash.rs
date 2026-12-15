@@ -21,7 +21,7 @@ macro_rules! description {
 ///
 /// A foreground command streams its output to `Context::output`. With
 /// `background`, a command may also run as a job in `Context::jobs`, which
-/// [`super::ReadProcessOutput`] and [`super::StopProcess`] reach, and a
+/// [`super::StopProcess`] can stop, and a
 /// command that outlives its timeout keeps running there. Without it, every
 /// command runs in the foreground and stops at its timeout.
 #[derive(Clone, Copy, Debug)]
@@ -45,7 +45,7 @@ impl Tool for Bash {
             concat!(
                 description!(),
                 " Use `run_mode`, not shell `&`, for background jobs. While waiting for a result, do other work or end the turn instead of sleeping or polling. \
-                 Use `read_process_output` and `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
+                 Use `read_file` with the returned output path or `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
             )
         } else {
             description!()
@@ -106,6 +106,18 @@ pub fn timeout_ms(args: &Args) -> u64 {
         .min(MAX_TIMEOUT_MS)
 }
 
+fn background_result(cx: &Context, id: &str, mut content: String) -> ToolOutcome {
+    let mut metadata = json!({ "background": true, "background_id": id });
+    match cx.env.jobs.output_path(id) {
+        Some(path) => {
+            content.push_str(&format!("\nOutput (read_file): {}", path.display()));
+            metadata["output_path"] = json!(path.to_string_lossy());
+        }
+        None => content.push_str("\nOutput file unavailable"),
+    }
+    ToolOutcome::new(content, false, Some(metadata))
+}
+
 async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
     let command = str_arg(args, "command");
     let error = shell::check_interactive(command)
@@ -149,18 +161,18 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
             )
             .await;
         return match started {
-            Ok(id) => ToolOutcome::new(
-                format!(
-                    "started background process {id}{}",
-                    if notify {
-                        ", you'll be notified when it completes"
-                    } else {
-                        ", completion notification disabled"
-                    }
-                ),
-                false,
-                Some(json!({ "background": true, "background_id": id })),
-            ),
+            Ok(id) => {
+                let notice = if notify {
+                    "you'll be notified when it completes"
+                } else {
+                    "completion notification disabled"
+                };
+                background_result(
+                    cx,
+                    &id,
+                    format!("started background process {id}, {notice}"),
+                )
+            }
             Err(error) => ToolOutcome::error(error.to_string()),
         };
     }
@@ -184,8 +196,9 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
 
     let mut metadata = Map::new();
     if let Some(id) = &out.background_id {
-        metadata.insert("background".into(), true.into());
-        metadata.insert("background_id".into(), id.clone().into());
+        let mut result = background_result(cx, id, out.content);
+        result.is_error = out.is_error;
+        return result;
     }
     if let Some(termination) = out.termination {
         metadata.insert(
