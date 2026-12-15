@@ -1247,6 +1247,7 @@ impl Runtime<'_> {
             Some("result") if self.native.init_deadline.is_none() => {
                 self.native.usage.emit(
                     &self.live_tx(),
+                    &self.payload.model_target.provider,
                     &self.model,
                     &frame,
                     self.turn.is_none(),
@@ -2248,6 +2249,7 @@ impl UsageTracker {
     fn emit(
         &mut self,
         tx: &EngineEventSender,
+        provider: &str,
         model: &str,
         frame: &Value,
         background: bool,
@@ -2314,13 +2316,16 @@ impl UsageTracker {
         if let Some(ms) = api_ms {
             self.api_ms = ms;
         }
-        let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TokenUsage {
-            usage,
-            model: model.to_owned(),
-            tokens_per_sec,
-            cost_usd: delta,
-            background,
-        }));
+        let _ = tx.send(EngineEvent::Turn(protocol::TurnEvent::TokenUsage(
+            protocol::RequestUsage {
+                usage,
+                provider: provider.to_owned(),
+                model: model.to_owned(),
+                tokens_per_sec,
+                cost_usd: delta,
+                background,
+            },
+        )));
     }
 }
 
@@ -2504,7 +2509,7 @@ async fn auxiliary(
                             }
                         }
                         Some("result") if initialized => {
-                            usage.emit(tx, &task.target.model, &frame, true, None);
+                            usage.emit(tx, &task.target.provider, &task.target.model, &frame, true, None);
                             if frame["is_error"].as_bool().unwrap_or(false) || frame["subtype"].as_str() != Some("success") { return Err(Failure::from(result_error(&frame)).limited(limits.take_hit())); }
                             return Ok(std::mem::take(&mut answer).finish(task, &frame));
                         }

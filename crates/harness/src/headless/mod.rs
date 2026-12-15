@@ -251,15 +251,10 @@ impl HeadlessClient {
                     );
                 }
             }
-            SessionOutput::Turn(TurnEvent::TokenUsage {
-                usage,
-                tokens_per_sec,
-                cost_usd,
-                ..
-            }) => {
-                self.total_cost += cost_usd.unwrap_or(0.0);
-                self.total_usage.accumulate(usage);
-                self.last_tps = tokens_per_sec.or(self.last_tps);
+            SessionOutput::Turn(TurnEvent::TokenUsage(call)) => {
+                self.total_cost += call.cost_usd.unwrap_or(0.0);
+                self.total_usage.accumulate(&call.usage);
+                self.last_tps = call.tokens_per_sec.or(self.last_tps);
             }
             SessionOutput::Turn(TurnEvent::Retrying { delay_ms, attempt }) if text => {
                 self.sink.log_retry(*attempt, *delay_ms);

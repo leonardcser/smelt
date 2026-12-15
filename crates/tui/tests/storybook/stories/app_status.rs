@@ -169,13 +169,16 @@ app_story!(statusline_built_ins_all_visible, |ctx| {
         smelt.session.set_title("Fix parser", { slug = "fix-parser" })
         "#,
     );
-    ctx.engine(EngineEvent::Turn(TurnEvent::TokenUsage {
-        model: "test-model".into(),
-        usage: protocol::TokenUsage::default(),
-        tokens_per_sec: Some(42.0),
-        cost_usd: None,
-        background: false,
-    }));
+    ctx.engine(EngineEvent::Turn(TurnEvent::TokenUsage(
+        protocol::RequestUsage {
+            provider: "test".into(),
+            model: "test-model".into(),
+            usage: protocol::TokenUsage::default(),
+            tokens_per_sec: Some(42.0),
+            cost_usd: None,
+            background: false,
+        },
+    )));
     ctx.engine(EngineEvent::Turn(TurnEvent::TurnComplete {
         turn_id: 1,
         history: None,

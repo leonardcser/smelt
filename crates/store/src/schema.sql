@@ -200,8 +200,8 @@ CREATE TABLE prompts (
     text TEXT NOT NULL
 );
 
--- Token usage per model call. Calls before yesterday are folded into one row
--- per UTC day and model.
+-- Older calls fold by UTC day, provider, model, session and background flag.
+-- Session deletion does not erase usage. Unknown attribution stays NULL.
 CREATE TABLE usage (
     id INTEGER PRIMARY KEY,
     timestamp_ms INTEGER NOT NULL,
@@ -212,6 +212,11 @@ CREATE TABLE usage (
     cost_usd REAL,
     cache_read_tokens INTEGER,
     cache_write_tokens INTEGER,
-    reasoning_tokens INTEGER
+    reasoning_tokens INTEGER,
+    provider TEXT,
+    session_id TEXT,
+    background INTEGER,
+    folded INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX usage_by_time ON usage (timestamp_ms);
+CREATE INDEX usage_pending ON usage (timestamp_ms) WHERE folded = 0;

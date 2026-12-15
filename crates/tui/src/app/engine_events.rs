@@ -766,15 +766,10 @@ impl TuiApp {
             | EngineEvent::NativeHeldNotes { .. }
             | EngineEvent::AgentUpdated { .. }
             | EngineEvent::AgentOutput { .. } => SessionControl::Continue,
-            EngineEvent::Turn(TurnEvent::TokenUsage {
-                usage,
-                tokens_per_sec,
-                background,
-                ..
-            }) => {
-                if !background {
-                    self.publish_visible_token_usage(usage);
-                    if let Some(tps) = tokens_per_sec {
+            EngineEvent::Turn(TurnEvent::TokenUsage(call)) => {
+                if !call.background {
+                    self.publish_visible_token_usage(call.usage);
+                    if let Some(tps) = call.tokens_per_sec {
                         self.working.record_tokens_per_sec(tps);
                     }
                     self.working.begin(TurnPhase::Working);

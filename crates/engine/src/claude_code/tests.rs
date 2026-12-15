@@ -477,12 +477,9 @@ async fn background_child_outlives_parent_result_and_reports_only_its_summary_to
             EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TurnComplete {
                 ..
             })) => completions += 1,
-            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage {
-                usage,
-                ..
-            })) => {
-                prompt_tokens += usage.prompt_tokens.unwrap_or(0);
-                completion_tokens += usage.completion_tokens.unwrap_or(0);
+            EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage(call))) => {
+                prompt_tokens += call.usage.prompt_tokens.unwrap_or(0);
+                completion_tokens += call.usage.completion_tokens.unwrap_or(0);
             }
             EngineOutput::Event(EngineEvent::AgentOutput { event, .. }) => {
                 if let protocol::EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. }) =
@@ -1999,13 +1996,15 @@ fn cumulative_cost_time_and_model_usage_are_counted_once() {
     let (tx, _, mut rx) = crate::output_channel(HostCallbacks::Disabled);
     let mut tracker = UsageTracker::default();
     for count in [1, 2] {
-        tracker.emit(&tx, "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
-        let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage {
-            usage,
-            cost_usd,
-            tokens_per_sec,
-            ..
-        })) = rx.try_recv().unwrap()
+        tracker.emit(&tx, "claude-code", "sonnet", &json!({"total_cost_usd":0.01 * count as f64,"duration_api_ms":400 * count,"modelUsage":{"sonnet":{"inputTokens":5 * count,"outputTokens":8 * count,"cacheReadInputTokens":3 * count,"cacheCreationInputTokens":2 * count}}}), false, Some(18));
+        let EngineOutput::Event(protocol::EngineEvent::Turn(TurnEvent::TokenUsage(
+            protocol::RequestUsage {
+                usage,
+                cost_usd,
+                tokens_per_sec,
+                ..
+            },
+        ))) = rx.try_recv().unwrap()
         else {
             unreachable!()
         };
@@ -2995,9 +2994,7 @@ async fn claude_codes_compaction_is_reported_and_resets_the_context_reading() {
         "the boundary's estimate shows at once, then Claude Code's count"
     );
     let result_context = events.iter().rev().find_map(|event| match event {
-        protocol::EngineEvent::Turn(TurnEvent::TokenUsage { usage, .. }) => {
-            Some(usage.context_tokens)
-        }
+        protocol::EngineEvent::Turn(TurnEvent::TokenUsage(call)) => Some(call.usage.context_tokens),
         _ => None,
     });
     assert_eq!(

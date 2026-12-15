@@ -649,16 +649,19 @@ impl AppStoryCtx {
     /// normal engine event path so prompt-bar stories exercise the live
     /// bookkeeping.
     pub fn set_context_tokens(&mut self, context_tokens: u32) {
-        self.engine(EngineEvent::Turn(TurnEvent::TokenUsage {
-            model: "test-model".into(),
-            usage: TokenUsage {
-                context_tokens: Some(context_tokens),
-                ..TokenUsage::default()
+        self.engine(EngineEvent::Turn(TurnEvent::TokenUsage(
+            protocol::RequestUsage {
+                provider: "test".into(),
+                model: "test-model".into(),
+                usage: TokenUsage {
+                    context_tokens: Some(context_tokens),
+                    ..TokenUsage::default()
+                },
+                tokens_per_sec: None,
+                cost_usd: None,
+                background: false,
             },
-            tokens_per_sec: None,
-            cost_usd: None,
-            background: false,
-        }));
+        )));
     }
 
     /// Seed a user turn on the transcript. Required by `/rewind` (and

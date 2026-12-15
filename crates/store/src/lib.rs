@@ -40,7 +40,6 @@ pub use types::{
     HistoryLen, HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, SessionState,
     SideRows, StoreHead, TranscriptRecordChanges, TranscriptRecordCount, TranscriptRecordOp,
 };
-pub use usage::UsageEntry;
 pub use writer::{SessionBatch, SessionWriter};
 
 /// How long an operation waits for another process's database lock by default.

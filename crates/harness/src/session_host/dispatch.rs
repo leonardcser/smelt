@@ -48,13 +48,7 @@ pub fn advance<F: SessionFrontend, E>(
         {
             return Ok(Progress::Consumed)
         }
-        Turn(TurnEvent::TokenUsage {
-            model,
-            usage,
-            cost_usd,
-            background,
-            ..
-        }) => turn::record_usage(host, model.clone(), usage, *cost_usd, *background),
+        Turn(TurnEvent::TokenUsage(call)) => turn::record_usage(host, call),
         EngineEvent::ContextTokens { tokens } => turn::record_context(
             host,
             protocol::TokenUsage {

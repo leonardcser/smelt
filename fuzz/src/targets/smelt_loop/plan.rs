@@ -207,13 +207,14 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 reasoning_tokens: None,
             };
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
-                protocol::TurnEvent::TokenUsage {
+                protocol::TurnEvent::TokenUsage(protocol::RequestUsage {
                     usage,
+                    provider: "test".into(),
                     model: String::new(),
                     tokens_per_sec: Some(f64::from(tps)),
                     cost_usd: Some(cost_usd),
                     background,
-                },
+                }),
             ));
             (
                 Some(ev),

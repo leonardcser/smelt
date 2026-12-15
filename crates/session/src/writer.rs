@@ -510,6 +510,9 @@ impl Actor<'_> {
                 for audit in std::mem::take(&mut self.pending_audits) {
                     self.audit(audit);
                 }
+                // Rollups are optional. A failure leaves the original calls intact
+                // and must not turn a durable save into a persistence failure.
+                self.writer.maintain_usage(save.commit.metadata.updated_at);
             }
             Err(error) => {
                 self.failed = true;

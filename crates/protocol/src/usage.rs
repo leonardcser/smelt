@@ -2,6 +2,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// One model call, priced and attributed to the request that produced it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RequestUsage {
+    pub usage: TokenUsage,
+    /// Configured provider, not the transport or active pane.
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub model: String,
+    pub tokens_per_sec: Option<f64>,
+    pub cost_usd: Option<f64>,
+    /// Background calls count toward cost but not conversation context.
+    #[serde(default)]
+    pub background: bool,
+}
+
 /// Parsed token usage from an API response.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenUsage {

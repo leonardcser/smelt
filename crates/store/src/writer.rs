@@ -16,6 +16,7 @@ pub struct SessionWriter {
     session_id: String,
     sid: Option<i64>,
     head: StoreHead,
+    usage_checked_day: Option<u64>,
     _lock: SessionLock,
 }
 
@@ -29,12 +30,23 @@ impl SessionWriter {
             session_id: session_id.to_owned(),
             sid,
             head: StoreHead::default(),
+            usage_checked_day: None,
             _lock: lock,
         };
         if let Some(sid) = sid {
             writer.head = read_head(&writer.conn, sid)?;
         }
         Ok(writer)
+    }
+
+    /// Best-effort ledger maintenance on the background writer, at most once
+    /// per UTC day. An interrupted rollup can be retried by any writer.
+    pub fn maintain_usage(&mut self, updated_at_ms: i64) {
+        let day = unsigned(updated_at_ms) / crate::usage::DAY_MS;
+        if self.usage_checked_day != Some(day) {
+            self.usage_checked_day = Some(day);
+            let _ = crate::usage::fold_pending(&mut self.conn, day);
+        }
     }
 
     pub fn session_id(&self) -> &str {

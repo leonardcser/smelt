@@ -21,7 +21,7 @@ not the session size.
 | `search` | FTS5 trigram index over `search_text`, kept in step by triggers |
 | `requests` | Request audit entries with `body`, `response` and `error` payloads |
 | `prompts` | Submitted prompts for input history recall |
-| `usage` | Tokens and cost per model call; calls before yesterday fold into one row per day and model |
+| `usage` | Tokens and cost per call, independent of session saves and deletion. The background writer folds older calls by UTC day, provider, model, session and background flag after a successful save. |
 
 Files a session owns, such as Claude Code plans and its native session link, live in
 `<state>/artifacts/<id>/`.
@@ -165,8 +165,9 @@ materialization is a cold operation.
 
 A smelt database has `PRAGMA application_id` "smlt" and `PRAGMA user_version`
 `SCHEMA_VERSION` from `crates/store/src/db.rs`, both checked on open. An empty
-file is created with the current schema; any other file is refused without
-writing to it.
+file is created with the current schema. Opening schema 3 upgrades the usage
+ledger to schema 4 in one transaction. Existing rows have NULL attribution.
+Older binaries cannot open schema 4. Other schemas are refused without writes.
 
 A later schema change must not rewrite the whole database while every process
 waits: add columns and tables, and convert existing rows lazily, per session.

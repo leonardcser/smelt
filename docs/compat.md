@@ -3,6 +3,13 @@
 Compatibility code we intend to remove while smelt is alpha is marked with
 `COMPAT(<id>)` and documented here.
 
+## `usage-schema-3`
+
+Schema 4 adds attribution to the usage ledger. Upgrade schema 3 in place so
+users keep their saved sessions and totals. Remove the schema 3 upgrade and
+its test one minor release after schema 4 ships, when the previous minor
+already writes schema 4.
+
 ## `plugins-dir`
 
 `init.lua` is the only Lua entry point of a config directory and of `.smelt/`.

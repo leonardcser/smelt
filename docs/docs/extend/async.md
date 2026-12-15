@@ -30,16 +30,17 @@ Use `topic` in transcript selectors, or reuse a [built-in event](../reference/ap
 Use [`smelt.sqlite`](../reference/api/sqlite.md) inside a coroutine. Bind values
 with `?` rather than interpolating strings. The read-only `usage` view works
 in the TUI and headless mode. Sum `calls` because older rows can represent
-multiple calls to the same model.
+multiple calls. Filter by the configured `provider` name, `session_id` or
+`background` (0 or 1). Older records without attribution use SQL `NULL`.
+Use UTC days for historical reports; today and yesterday retain call times.
 
 ```lua
 smelt.spawn(function()
-  local db = smelt.sqlite.smelt()
+  local db <close> = smelt.sqlite.smelt()
   local rows = db:query([[
     SELECT model, SUM(calls) AS calls FROM usage
-    WHERE timestamp_ms >= ? GROUP BY model ORDER BY calls DESC
-  ]], { smelt.time.now_ms() - 86400000 })
-  db:close()
+    WHERE provider = ? AND timestamp_ms >= ? GROUP BY model ORDER BY calls DESC
+  ]], { 'ollama', smelt.time.now_ms() - 86400000 })
   for _, row in ipairs(rows) do
     smelt.notify.info(row.model .. ': ' .. row.calls .. ' calls')
   end

@@ -5,7 +5,7 @@ use crate::message::{Message, ToolOutcome};
 use crate::mode::{AgentMode, ReasoningEffort};
 use crate::model::{ModelTarget, RequestRuntimeConfig};
 use crate::style::StyledLines;
-use crate::usage::{TokenUsage, TurnMeta};
+use crate::usage::{RequestUsage, TurnMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -718,18 +718,7 @@ pub enum TurnEvent {
     },
 
     /// Token usage update after an LLM call.
-    TokenUsage {
-        usage: TokenUsage,
-        /// The model that spent the tokens.
-        #[serde(default)]
-        model: String,
-        tokens_per_sec: Option<f64>,
-        cost_usd: Option<f64>,
-        /// True for background requests (title, compaction, btw, predict)
-        /// whose token counts should not update displayed context usage.
-        #[serde(default)]
-        background: bool,
-    },
+    TokenUsage(RequestUsage),
 
     /// LLM call failed, engine is retrying.
     Retrying { delay_ms: u64, attempt: u32 },
@@ -1295,7 +1284,7 @@ mod tests {
         });
         let e: EngineEvent = serde_json::from_value(v).unwrap();
         match e {
-            EngineEvent::Turn(TurnEvent::TokenUsage { background, .. }) => assert!(!background),
+            EngineEvent::Turn(TurnEvent::TokenUsage(call)) => assert!(!call.background),
             _ => panic!("expected TokenUsage"),
         }
     }

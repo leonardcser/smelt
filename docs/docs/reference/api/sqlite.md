@@ -32,6 +32,8 @@ Types: [`smelt.sqlite.Database`](types.md#smeltsqlitedatabase)
 
 Open a read-only connection to smelt's public `usage` view. Columns:
 timestamp_ms, model, calls, prompt_tokens, completion_tokens, cache_read_tokens,
-cache_write_tokens, reasoning_tokens, cost_usd. Older calls are grouped by UTC
-day and model, so sum calls rather than counting rows. Yields.
+cache_write_tokens, reasoning_tokens, cost_usd, provider (configured name),
+session_id and background (1 for background calls, 0 for foreground). Unknown
+attribution is NULL. Older calls are grouped by UTC day, provider, model,
+session and background flag. Sum calls rather than counting rows. Yields.
 

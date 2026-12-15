@@ -150,27 +150,24 @@ impl SessionTurns {
 /// Records the usage of one model call: its cost in the session and in the
 /// usage totals, and, for the conversation's own requests, the context it
 /// read. Returns whether the session's context reading changed.
-pub fn record_usage<F: SessionFrontend>(
-    frontend: &mut F,
-    model: String,
-    usage: &TokenUsage,
-    cost_usd: Option<f64>,
-    background: bool,
-) -> bool {
+pub fn record_usage<F: SessionFrontend>(frontend: &mut F, call: &protocol::RequestUsage) -> bool {
+    let session_id = frontend.session_id();
     let core = frontend.core();
     let at_ms = protocol::clock::unix_time_ms(core.clock.as_ref());
     // The totals count every call, saved or not: the model was paid for.
-    let _ = core.sessions.record_usage(model, usage, cost_usd, at_ms);
+    if let Err(error) = core.sessions.store().record_usage(&session_id, call, at_ms) {
+        frontend.warn(format!("failed to record usage: {error}"));
+    }
     if frontend.open_session().is_read_only() {
         return false;
     }
-    let updated = !background && record_context(frontend, usage.clone());
+    let updated = !call.background && record_context(frontend, call.usage.clone());
     frontend
         .open_session_mut()
         .document_mut()
         .apply_usage(UsageMutation::Accumulate {
-            usage: usage.clone(),
-            cost_usd: cost_usd.unwrap_or(0.0),
+            usage: call.usage.clone(),
+            cost_usd: call.cost_usd.unwrap_or(0.0),
         });
     updated
 }

@@ -273,7 +273,8 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             let cost_usd = f64::from(cost_cents) / 100.0;
             feed(
                 app,
-                EngineEvent::Turn(protocol::TurnEvent::TokenUsage {
+                EngineEvent::Turn(protocol::TurnEvent::TokenUsage(protocol::RequestUsage {
+                    provider: "test".into(),
                     usage: TokenUsage {
                         context_tokens: None,
                         prompt_tokens: Some(prompt),
@@ -286,7 +287,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                     tokens_per_sec: None,
                     cost_usd: Some(cost_usd),
                     background,
-                }),
+                })),
             );
             assert!((app.session_cost_usd() - (before_cost + cost_usd)).abs() < 1e-6);
             if !background && prompt > 0 {

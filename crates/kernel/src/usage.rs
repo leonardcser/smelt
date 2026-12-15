@@ -17,13 +17,14 @@ pub(crate) fn usage_event(
         &target.config,
     );
     let cost = resolved.pricing.cost(&usage);
-    TurnEvent::TokenUsage {
+    TurnEvent::TokenUsage(protocol::RequestUsage {
         usage,
+        provider: target.provider.clone(),
         model: target.model.clone(),
         tokens_per_sec,
         cost_usd: if cost > 0.0 { Some(cost) } else { None },
         background,
-    }
+    })
 }
 
 #[cfg(test)]
@@ -52,15 +53,10 @@ mod tests {
             reasoning_tokens: None,
         };
         match usage_event(&target, usage, Some(50.0), false) {
-            TurnEvent::TokenUsage {
-                cost_usd,
-                tokens_per_sec,
-                background,
-                ..
-            } => {
-                assert!(cost_usd.is_some());
-                assert_eq!(tokens_per_sec, Some(50.0));
-                assert!(!background);
+            TurnEvent::TokenUsage(call) => {
+                assert!(call.cost_usd.is_some());
+                assert_eq!(call.tokens_per_sec, Some(50.0));
+                assert!(!call.background);
             }
             _ => panic!("expected TokenUsage"),
         }
@@ -75,21 +71,22 @@ mod tests {
             ..model_target()
         };
         match usage_event(&target, TokenUsage::default(), None, false) {
-            TurnEvent::TokenUsage { cost_usd, .. } => assert!(cost_usd.is_none()),
+            TurnEvent::TokenUsage(call) => assert!(call.cost_usd.is_none()),
             _ => panic!("expected TokenUsage"),
         }
     }
 
     #[test]
     fn usage_event_can_mark_background_requests() {
-        match usage_event(&model_target(), TokenUsage::default(), None, true) {
-            TurnEvent::TokenUsage {
-                background,
-                tokens_per_sec,
-                ..
-            } => {
-                assert!(background);
-                assert!(tokens_per_sec.is_none());
+        let target = ModelTarget {
+            provider: "custom".into(),
+            ..model_target()
+        };
+        match usage_event(&target, TokenUsage::default(), None, true) {
+            TurnEvent::TokenUsage(call) => {
+                assert_eq!(call.provider, "custom");
+                assert!(call.background);
+                assert!(call.tokens_per_sec.is_none());
             }
             _ => panic!("expected TokenUsage"),
         }

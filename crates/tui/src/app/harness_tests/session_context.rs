@@ -80,7 +80,8 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
 
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
-        TurnEvent::TokenUsage {
+        TurnEvent::TokenUsage(protocol::RequestUsage {
+            provider: "test".into(),
             model: "test-model".into(),
             usage: protocol::TokenUsage {
                 context_tokens: Some(123),
@@ -89,7 +90,7 @@ fn lua_session_status_context_tokens_stay_visible_while_turn_history_is_ahead_of
             tokens_per_sec: None,
             cost_usd: None,
             background: false,
-        },
+        }),
     )));
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::TurnComplete {

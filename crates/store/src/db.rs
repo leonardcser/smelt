@@ -8,7 +8,7 @@ use crate::error::{Result, StoreError};
 use crate::Store;
 
 /// Versions only grow, so a file of another schema is refused, never misread.
-pub const SCHEMA_VERSION: i32 = 3;
+pub const SCHEMA_VERSION: i32 = 4;
 /// `PRAGMA application_id` of a smelt database: "smlt".
 pub(crate) const APPLICATION_ID: i32 = 0x736d_6c74;
 const SCHEMA: &str = include_str!("schema.sql");
@@ -17,8 +17,8 @@ const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
 /// Checkpoint before the WAL outgrows its size limit, in 4 KiB pages.
 const WAL_CHECKPOINT_PAGES: i64 = WAL_SIZE_LIMIT / 4096;
 
-/// Opens the shared database, creating it and its schema on first use. A file
-/// with another schema is refused without writing to it.
+/// Opens the shared database, creating or upgrading its schema if needed.
+/// Unsupported schemas are refused without writing to the database.
 pub(crate) fn open(store: &Store) -> Result<Connection> {
     let path = &store.database_path();
     if let Some(parent) = path.parent() {
@@ -34,7 +34,12 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
     conn.set_prepared_statement_cache_capacity(64);
     match schema_of(&conn)? {
         (APPLICATION_ID, SCHEMA_VERSION) => {}
-        (0, 0) => create(&conn)?,
+        (0, 0) => {
+            // Auto-vacuum must be chosen before WAL and the first table.
+            conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
+            initialize(&conn)?;
+        }
+        (APPLICATION_ID, 3) => initialize(&conn)?,
         (application_id, version) => {
             return Err(StoreError::UnsupportedSchema {
                 found: if application_id == APPLICATION_ID {
@@ -67,43 +72,33 @@ pub(crate) fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
     )?)
 }
 
-/// Creates the schema in a new database, unless another process did while this
-/// one waited for the write lock.
-fn create(conn: &Connection) -> Result<()> {
-    // Auto-vacuum must be chosen before WAL and the first table.
-    conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
-    conn.execute_batch("BEGIN IMMEDIATE")?;
-    let result = (|| {
-        match schema_of(conn)? {
-            (0, 0) => {}
-            (APPLICATION_ID, SCHEMA_VERSION) => return Ok(()),
-            (_, found) => {
-                return Err(StoreError::UnsupportedSchema {
-                    found,
-                    expected: SCHEMA_VERSION,
-                })
-            }
+/// Recheck the schema after taking the write lock: another process may have
+/// finished creating or upgrading the database while we waited.
+fn initialize(conn: &Connection) -> Result<()> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    match schema_of(&tx)? {
+        (APPLICATION_ID, SCHEMA_VERSION) => return Ok(()),
+        (0, 0) if !tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => {
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
         }
-        let tables: i64 =
-            conn.query_row("SELECT count(*) FROM sqlite_schema", [], |row| row.get(0))?;
-        if tables > 0 {
+        // COMPAT(usage-schema-3): preserve sessions and unattributed usage.
+        (APPLICATION_ID, 3) => tx.execute_batch(
+            "ALTER TABLE usage ADD COLUMN provider TEXT;
+             ALTER TABLE usage ADD COLUMN session_id TEXT;
+             ALTER TABLE usage ADD COLUMN background INTEGER;
+             ALTER TABLE usage ADD COLUMN folded INTEGER NOT NULL DEFAULT 0;
+             CREATE INDEX usage_pending ON usage (timestamp_ms) WHERE folded = 0;",
+        )?,
+        (_, found) => {
             return Err(StoreError::UnsupportedSchema {
-                found: 0,
+                found,
                 expected: SCHEMA_VERSION,
-            });
-        }
-        conn.execute_batch(SCHEMA)?;
-        conn.pragma_update(None, "application_id", APPLICATION_ID)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(())
-    })();
-    match result {
-        Ok(()) => conn.execute_batch("COMMIT")?,
-        Err(err) => {
-            let _ = conn.execute_batch("ROLLBACK");
-            return Err(err);
+            })
         }
     }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -284,6 +279,38 @@ mod tests {
                 }
             });
         }
+    }
+
+    #[test]
+    fn upgrading_usage_preserves_unattributed_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let conn = Connection::open(store.database_path()).unwrap();
+        conn.pragma_update(None, "application_id", APPLICATION_ID)
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 3;
+            CREATE TABLE usage (id INTEGER PRIMARY KEY, timestamp_ms INTEGER, calls INTEGER,
+                model TEXT, prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd REAL,
+                cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER);
+            INSERT INTO usage (timestamp_ms, calls, model) VALUES (1, 42, 'shared');",
+        )
+        .unwrap();
+        drop(conn);
+        let db = store.public_reader().unwrap();
+        let calls: i64 = db
+            .query_row(
+                "SELECT calls FROM usage WHERE provider IS NULL
+            AND session_id IS NULL AND background IS NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(calls, 42);
+        assert_eq!(
+            schema_of(&open(&store).unwrap()).unwrap(),
+            (APPLICATION_ID, SCHEMA_VERSION)
+        );
     }
 
     #[test]

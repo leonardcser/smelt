@@ -885,15 +885,21 @@ fn screen_slots_retain_siblings_across_resize_and_release_on_removal() {
 fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(85, 32);
-    app.core_probe()
-        .sessions
-        .store()
-        .record_usage(&smelt_store::UsageEntry {
-            model: "sample-model".into(),
-            calls: 7,
-            ..Default::default()
-        })
-        .unwrap();
+    let call = protocol::RequestUsage {
+        model: "sample-model".into(),
+        provider: "local".into(),
+        usage: Default::default(),
+        cost_usd: None,
+        tokens_per_sec: None,
+        background: false,
+    };
+    for ms in 0..2 {
+        app.core_probe()
+            .sessions
+            .store()
+            .record_usage("session", &call, ms)
+            .unwrap();
+    }
     app.run_lua_result(
         r#"
         smelt.model.capabilities = function()
@@ -905,9 +911,8 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
             local buf = smelt.buf.new({readonly = true})
             local function refresh()
                 smelt.spawn(function()
-                    local db = smelt.sqlite.smelt()
-                    local rows = db:query('SELECT sum(calls) AS calls FROM usage WHERE model = ?', {ctx.model})
-                    db:close()
+                    local db <close> = smelt.sqlite.smelt()
+                    local rows = db:query('SELECT sum(calls) AS calls FROM usage WHERE provider = ?', {ctx.provider})
                     buf:set_source(ctx.model .. ': ' .. rows[1].calls .. ' calls')
                 end)
             end
@@ -935,7 +940,7 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
         app.press(KeyCode::Enter);
         app.drive_lua_tasks();
         let frame = app.render_to_frame().text();
-        assert!(frame.contains("sample-model: 7 calls"), "{frame}");
+        assert!(frame.contains("sample-model: 2 calls"), "{frame}");
         assert!(!frame.contains("cost $"), "{frame}");
         app.press(KeyCode::Esc);
         drive_lua_tasks(&mut app);

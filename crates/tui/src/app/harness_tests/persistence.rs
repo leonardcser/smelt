@@ -2409,7 +2409,8 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
             );
             app.start_turn(turn_id);
             app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-                TurnEvent::TokenUsage {
+                TurnEvent::TokenUsage(protocol::RequestUsage {
+                    provider: "test".into(),
                     model: "test-model".into(),
                     usage: TokenUsage {
                         context_tokens: Some(context_tokens),
@@ -2418,7 +2419,7 @@ fn resumed_rewind_restores_prior_turn_context_before_next_request() {
                     tokens_per_sec: None,
                     cost_usd: None,
                     background: false,
-                },
+                }),
             )));
             app.feed_one(SourceEvent::engine(EngineEvent::Turn(
                 TurnEvent::TurnComplete {
@@ -2524,7 +2525,8 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
         );
         app.start_turn(1);
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-            TurnEvent::TokenUsage {
+            TurnEvent::TokenUsage(protocol::RequestUsage {
+                provider: "test".into(),
                 model: "test-model".into(),
                 usage: TokenUsage {
                     context_tokens: Some(100),
@@ -2533,7 +2535,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
                 tokens_per_sec: None,
                 cost_usd: None,
                 background: false,
-            },
+            }),
         )));
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
             TurnEvent::TurnComplete {
@@ -2556,7 +2558,8 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
         );
         app.start_turn(2);
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-            TurnEvent::TokenUsage {
+            TurnEvent::TokenUsage(protocol::RequestUsage {
+                provider: "test".into(),
                 model: "test-model".into(),
                 usage: TokenUsage {
                     context_tokens: Some(250),
@@ -2565,7 +2568,7 @@ fn interrupted_turn_rewind_save_resume_restores_prior_context_tokens() {
                 tokens_per_sec: None,
                 cost_usd: None,
                 background: false,
-            },
+            }),
         )));
 
         app.rewind_to_history_index(Some(second_prompt_history_idx), false);
@@ -3568,7 +3571,8 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     let compacted_prefix_len = app.session_message_count();
     app.start_turn(1);
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
-        TurnEvent::TokenUsage {
+        TurnEvent::TokenUsage(protocol::RequestUsage {
+            provider: "test".into(),
             model: "test-model".into(),
             usage: TokenUsage {
                 context_tokens: Some(100),
@@ -3577,7 +3581,7 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
             tokens_per_sec: None,
             cost_usd: None,
             background: false,
-        },
+        }),
     )));
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::TurnComplete {
