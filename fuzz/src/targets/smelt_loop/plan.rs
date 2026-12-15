@@ -716,6 +716,8 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
         // is durable. Keep that work outside the event budget and settle it
         // before a later macro can install a synthetic turn.
         app.wait_for_turn_dispatch();
+        // Finish deferred reloads before the tick drains their engine commands.
+        app.settle_ready_workspace();
         app.feed_one_within_budget(SourceEvent::Tick(0), AllocBudget::DEFAULT);
     }
     if matches!(check, PostCheck::ExecCleared) {
