@@ -11,7 +11,7 @@ use std::{fmt::Display, future::Future, sync::Arc};
 
 type Handler = dyn Fn(&ToolCall) -> BoxFuture<'static, ToolResult> + Send + Sync;
 
-/// An async handler for an object argument. Successful results become JSON;
+/// A typed handler for an object argument. Successful results become JSON;
 /// errors are shown to the model. Capture application state in a closure.
 /// Use `#[serde(deny_unknown_fields)]` for strict field checking.
 #[derive(Clone)]
@@ -72,6 +72,23 @@ impl Tool {
             mode: ToolExecutionMode::Sequential,
             terminal: false,
             handler,
+        })
+    }
+
+    /// Like [`Tool::new`], but runs inline. Use only for short, non-blocking work.
+    pub fn sync<A, R, E, F>(
+        name: &str,
+        description: &str,
+        handler: F,
+    ) -> Result<Self, ToolSchemaError>
+    where
+        A: DeserializeOwned + JsonSchema,
+        R: Serialize + Send + 'static,
+        E: Display + Send + 'static,
+        F: Fn(A, crate::TurnContext) -> Result<R, E> + Send + Sync + 'static,
+    {
+        Self::new(name, description, move |args, context| {
+            std::future::ready(handler(args, context))
         })
     }
 
