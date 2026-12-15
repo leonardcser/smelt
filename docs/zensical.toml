@@ -20,8 +20,7 @@ nav = [
     { "Integrations" = "guide/integrations.md" },
     { "Troubleshooting" = "guide/troubleshooting.md" },
   ]},
-  { "Gallery" = "gallery/index.md" },
-  { "Customize" = [
+  { "Configure" = [
     "customize/index.md",
     { "Recipes" = "customize/recipes.md" },
     { "Providers and models" = "customize/providers.md" },
@@ -30,7 +29,7 @@ nav = [
     { "Custom commands" = "customize/commands.md" },
     { "Skills, MCP and instructions" = "customize/agent.md" },
   ]},
-  { "Extend" = [
+  { "Plugins" = [
     "extend/index.md",
     { "Commands and events" = "extend/commands-and-events.md" },
     { "Windows and dialogs" = "extend/ui.md" },
@@ -41,6 +40,7 @@ nav = [
     { "Tasks and I/O" = "extend/async.md" },
     { "Bundled plugins" = "extend/bundled-plugins.md" },
   ]},
+  { "Gallery" = "gallery/index.md" },
   { "Reference" = [
     { "Commands" = "reference/commands.md" },
     { "Keybindings" = "reference/keybindings.md" },

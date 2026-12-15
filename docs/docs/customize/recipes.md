@@ -5,14 +5,8 @@ description: "Short, copy-paste smelt configs for common goals: a local model, A
 
 # Recipes
 
-Each recipe is a few lines of Lua for one goal. Paste what you want into your
-`init.lua` and combine them freely; if two recipes set the same option, the
-later line wins. Every option used here is documented in
-[Settings](settings.md), [Providers and models](providers.md) and
-[Permissions](../reference/permissions.md).
-
-See [Your config](index.md#your-config) for file locations and
-[Reloading](index.md#reloading) for applying changes.
+Add these snippets to [`init.lua`](index.md#your-config). If two recipes set
+the same option, the last assignment wins.
 
 ## Use a local model
 
@@ -122,8 +116,8 @@ such as the accent, see [Themes and keymaps](appearance.md).
 
 ## Run with extra caution
 
-Starts every session read-only in plan mode, and never lets a call run outside
-the sandbox or write outside the workspace, even when you would approve it.
+Start every session in Plan mode. Deny full access outside Yolo mode,
+even if you would normally approve it.
 
 ```lua
 smelt.settings.defaults = { mode = "plan" }
@@ -141,10 +135,9 @@ counts as `full`, so this denies all shell commands outside yolo mode.
 
 ## Let the agent work on its own
 
-Starts in write mode, where edits and commands inside the workspace run without
-asking, lets the agent work in a second project, and notifies you when a turn
-finishes. The sandbox does not block the network, so this makes `git push` ask
-first.
+Start in Write mode, grant access to a second project and send a notification
+when each turn ends. The example asks before running commands containing the
+literal text `git push`. This is a reminder, not a network restriction.
 
 ```lua
 smelt.settings.defaults = { mode = "write" }

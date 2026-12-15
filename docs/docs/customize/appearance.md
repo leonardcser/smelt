@@ -129,7 +129,5 @@ smelt.keymap.set("n", "x", "close", { scope = "dialog.view" })
 smelt.keymap.unset("", "<M-d>", { scope = "resume" })
 ```
 
-[Keybindings](../reference/keybindings.md#dialogs-and-overlays) lists every
-scope with its actions and default keys.
-Built-in chords are listed in [Keybindings](../reference/keybindings.md); for
-per-window bindings and richer UI, see [Extend smelt](../extend/index.md).
+See [Keybindings](../reference/keybindings.md) for default keys by scope and
+[Plugins](../extend/index.md) for per-window bindings.

@@ -3,12 +3,11 @@ title: "Write smelt plugins in Lua"
 description: "Extend the smelt coding agent with plain Lua files: slash commands, events, tools, dialogs, overlays and transcript rendering, with no build step."
 ---
 
-# Extend
+# Plugins
 
-Plugins are plain Lua files that use the global `smelt` table: no manifest, no
-build step. They can add commands, tools and keys, react to events, build
-dialogs and change how the transcript looks. The built-in `customize` skill can
-write one for you.
+Plugins are Lua files that use the same [Lua API](../reference/api/index.md)
+as smelt's built-in plugins. No manifest or build step required.
+See the [gallery](../gallery/index.md) for working examples.
 
 !!! warning "Plugins are trusted code"
 
@@ -77,7 +76,6 @@ Load it from `init.lua`, and `/hello` is available as soon as you save:
 -- ~/.config/smelt/init.lua
 require("hello")
 ```
-
 
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../assets/replays/plugin.json" aria-label="Running the /hello command from the plugin" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
@@ -204,9 +202,9 @@ Two built-in events mark the edges of a generation. Subscribe with
 `smelt.events.on` in a module body; each generation subscribes its own
 handlers.
 
-| Event | When it fires |
-| ----- | ------------- |
-| `ready` | After every launch, reload or cwd change, once layout is current. `ctx.kind` is `"launch"`, `"reload"` or `"cwd"`. |
+| Event    | When it fires                                                                                                                                                                                                                                                                                                                                                                       |
+| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ready`  | After every launch, reload or cwd change, once layout is current. `ctx.kind` is `"launch"`, `"reload"` or `"cwd"`.                                                                                                                                                                                                                                                                  |
 | `unload` | Once when the generation ends. On reload or cwd change it fires after the replacement loads without error, just before it takes over (`ctx.kind` is `"reload"` or `"cwd"`). A failed replacement leaves it unfired. At exit it fires after the TUI closes (`ctx.kind` is `"exit"`), and `ctx.reason` is `"quit"`, `"restart"` or `"terminated"`. `print` then reaches the terminal. |
 
 ```lua

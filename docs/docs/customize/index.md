@@ -3,16 +3,10 @@ title: "Configure smelt with Lua"
 description: "Configure the smelt coding agent in Lua: your init.lua, project config, reloading and load order."
 ---
 
-# Customize
+# Configure
 
-smelt is configured in Lua. Start with `init.lua`, and reach for the other files
-only when you need them.
-
-!!! tip "Just ask the agent"
-
-    The built-in `customize` skill knows the config files and the whole Lua API.
-    Say what you want, such as "make the accent color orange" or "add a
-    /standup command", and the agent edits your `init.lua` and reloads it.
+Edit [`init.lua`](#your-config) to change settings, providers and keybindings.
+Changes reload on save.
 
 <div class="grid cards" markdown>
 
@@ -44,20 +38,21 @@ only when you need them.
 
 ## Your config
 
-Everything starts in `init.lua`, in the config directory: `~/.config/smelt` on
-Linux and macOS, `%APPDATA%\smelt` on Windows (`$XDG_CONFIG_HOME` overrides it).
-It is plain Lua evaluated at startup, so one file can set options, register
-providers and MCP servers, customize the permission policy, add commands, keymaps
-and tools.
+- **Linux and macOS:** `~/.config/smelt/init.lua`
+- **Windows:** `%APPDATA%\smelt\init.lua`
+
+If set, `$XDG_CONFIG_HOME` overrides the default config directory.
+The setup wizard creates `init.lua` if it doesn't exist.
 
 ```lua
 -- ~/.config/smelt/init.lua
 smelt.settings.vim = true
-smelt.settings.defaults = { mode = "plan" }
+smelt.settings.defaults.mode = "write"
+smelt.settings.remember.mode = false
 ```
 
-If no config exists on first launch, the setup wizard writes a starter one. To
-write a plugin, see [Extend](../extend/index.md).
+Use the built-in `customize` skill to edit settings from a session. To add
+tools or respond to events, see [Plugins](../extend/index.md).
 
 `init.lua` is the only file that runs on its own. Put larger pieces of config in
 `lua/` and load them with `require`:
@@ -76,11 +71,11 @@ write a plugin, see [Extend](../extend/index.md).
 
 Three flags change which config a session loads:
 
-| Flag              | What loads |
-| ----------------- | ---------- |
+| Flag              | What loads                                                                                               |
+| ----------------- | -------------------------------------------------------------------------------------------------------- |
 | `--config <dir>`  | That directory in place of `~/.config/smelt`, with all of the files above. Use it for separate profiles. |
-| `--config <file>` | Only that Lua file. No `early.lua`, `lua/`, commands, skills or `AGENTS.md` from a config directory. |
-| `--clean`         | No user config and no project `.smelt/` config: only the built-ins. |
+| `--config <file>` | Only that Lua file. No `early.lua`, `lua/`, commands, skills or `AGENTS.md` from a config directory.     |
+| `--clean`         | No user config and no project `.smelt/` config: only the built-ins.                                      |
 
 `--lua <code>` runs a Lua snippet after all config, so it wins over every
 file. Repeat it to run several:
@@ -94,61 +89,41 @@ A restart keeps all of these flags.
 
 ## Project config
 
-Put repo-specific keymaps, commands, permission policy or MCP servers in
-`.smelt/` inside the project. A fresh clone then carries the project's
-conventions with it.
+Put shared settings, commands and keymaps in `.smelt/` at the repository root.
+Project config runs as code with your privileges. Review it before running
+`/trust` in the project.
 
-Because this is code that runs on your machine, smelt only loads `.smelt/` after
-you trust it. Review the files, then run `/trust` from the project. Editing
-`.smelt/early.lua`, `init.lua`, `lua/**/*.lua`, `commands/*.md` or `runtime/**/*.lua`
-invalidates the trust until you run `/trust` again. A reload while the project
-is not trusted skips all of `.smelt/`: its commands and keymaps go away and its
-settings revert. Run `/trust` first, then reload. From Lua, use
-`smelt.trust.status()` and `smelt.trust.mark()`.
+Changes to project Lua files or Markdown commands invalidate trust. The next
+reload skips the project config until you review the changes and run `/trust`
+again. See [Set rules for one repository](recipes.md#set-rules-for-one-repository).
 
 ## Reloading
 
-Saved Lua config reloads automatically. To reload by hand, run `/reload` or
-press `F5`. If a turn is running, the reload waits until the agent is idle.
-When the agent is idle, an open dialog closes first. Several requests make one
-reload.
+- **Lua:** Save the file. If a turn is running, changes apply when it ends.
+  Set `smelt.settings.auto_reload = false` to disable automatic reloads.
+- **Other files:** Run `/reload` or press `F5` to also reload `AGENTS.md`,
+  skills, MCP server declarations and `--system-prompt` files.
 
-A reload runs the bundled runtime, your config and a trusted project's config
-again, in a fresh Lua state. Each reload starts from the defaults, so a keymap,
-setting or theme line you delete goes back to its default.
+Reloading preserves the conversation. Removing an override restores the
+underlying setting. Changing tools or the system prompt can cause a prompt
+cache miss on the next request.
 
-A reload is all or nothing: if a file fails, the old config stays active and
-the error stays on screen until a reload succeeds. It also shows in
-`/messages`.
-
-If your config fails at launch, smelt runs only the bundled runtime, without
-your `early.lua` or the providers your config declares, and shows the error
-until a reload succeeds. Fix the file, then save it or run `/reload`. The
-config's handlers for the launch `ready` event and `smelt.cli.on_command`
-handlers never run in that session, even after the fix. If your config loads but cannot satisfy a
-command-line option, such as `--model` naming a model it does not declare,
-smelt drops the command-line options for the session and shows why.
-
-Automatic reloads cover only Lua. `/reload` also re-reads `AGENTS.md`, skills,
-MCP server declarations and `--system-prompt` files. To stop the file watcher,
-set `smelt.settings.auto_reload = false`.
-
-A reload keeps the conversation as it is. But every request starts with the
-tools and the system prompt. If a reload changes either, the next request
-misses the provider's prompt cache, and later requests hit it again.
+If a reload fails, the previous config stays active. At startup, smelt falls
+back to built-in defaults. Check `/messages`, fix the file and reload.
+Restart to reapply startup flags and hooks. See [Troubleshooting](../guide/troubleshooting.md#config-changes-do-not-load).
 
 ## Load order
 
 smelt loads these files in order. Every file is optional.
 
-| Order | File                              | Purpose |
-| ----- | --------------------------------- | ------- |
-| 1     | `early.lua`                       | Declare CLI flags or disable bundled modules. See [Early config](#early-config). |
-| 2     | `.smelt/early.lua`                | Project-scoped early config. Requires trust. |
-| 3     | Bundled modules                   | Built-in modes, commands, tools and plugins. |
-| 4     | `init.lua`                        | Main config, and the modules it requires. |
-| 5     | `.smelt/init.lua`                 | Project config, so it can change anything above. Requires trust. It can require modules from `.smelt/lua/`. |
-| 6     | `--lua` snippets                  | Command-line overrides, in order. |
+| Order | File               | Purpose                                                                                                     |
+| ----- | ------------------ | ----------------------------------------------------------------------------------------------------------- |
+| 1     | `early.lua`        | Declare CLI flags or disable bundled modules. See [Early config](#early-config).                            |
+| 2     | `.smelt/early.lua` | Project-scoped early config. Requires trust.                                                                |
+| 3     | Bundled modules    | Built-in modes, commands, tools and plugins.                                                                |
+| 4     | `init.lua`         | Main config, and the modules it requires.                                                                   |
+| 5     | `.smelt/init.lua`  | Project config, so it can change anything above. Requires trust. It can require modules from `.smelt/lua/`. |
+| 6     | `--lua` snippets   | Command-line overrides, in order.                                                                           |
 
 ## Early config
 

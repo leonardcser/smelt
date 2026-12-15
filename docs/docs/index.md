@@ -1,39 +1,8 @@
 ---
 template: home.html
-title: "A fast, open-source, Lua-scriptable coding agent for the terminal"
-description: "smelt is an open-source terminal coding agent with a Rust core and Lua plugins, vim keys everywhere and over thirty themes. Install it in one command."
+title: "A lightweight coding agent for your terminal"
+description: "smelt is an open-source terminal coding agent with live Lua plugins and Vim motions in both the prompt and the transcript."
 ---
-
-<div class="row cells pillars" markdown>
-
-<div markdown>
-
-### :lucide-square-terminal: Works in your terminal
-
-It reads your code, edits files and runs commands to finish a task, and
-asks before anything risky.
-
-</div>
-
-<div markdown>
-
-### :lucide-cpu: Runs on any model
-
-Your ChatGPT, Copilot, Claude Code or Antigravity plan, any API, or a
-model on your own machine.
-
-</div>
-
-<div markdown>
-
-### :lucide-puzzle: Changes with Lua
-
-Commands, tools, keys and the whole interface are Lua files that reload
-while it runs.
-
-</div>
-
-</div>
 
 <div class="row head" markdown>
 
@@ -92,18 +61,8 @@ scripted work.
 
 <div class="row more" markdown>
 
-Lower is better. The bar is the median of 3 runs on the same scripted coding
-work, the line spans all three.
-[Install size, CPU on a task and the method](guide/benchmarks.md){ .cta }
-
-</div>
-
-
-<div class="row head" markdown>
-
-## What smelt does best
-
-What you get here and rarely anywhere else.
+Lower is better. Bars show the median of three runs. Lines show the range.
+[Full benchmarks and methodology](guide/benchmarks.md){ .cta }
 
 </div>
 
@@ -111,16 +70,20 @@ What you get here and rarely anywhere else.
 
 <div markdown>
 
-### Change anything, live
+## Composable by design
 
-Keymaps, commands, tools and the whole interface are Lua files. Save one
-and smelt reloads it, with no build step. This one adds `/hello`:
+Add tools or replace built-in commands with Lua. Changes reload on save.
 
 ```lua
-smelt.cmd.register("hello", function(arg)
-  local name = (arg and arg ~= "") and arg or "world"
-  smelt.notify.info("hello, " .. name)
-end, { desc = "greet someone" })
+local function hello(name)
+  if not name or name == "" then
+    name = "world"
+  end
+  local msg = "hello, " .. name
+  smelt.notify.info(msg)
+end
+
+smelt.cmd.register("hello", hello)
 ```
 
 [Write a plugin](extend/index.md){ .cta }
@@ -135,7 +98,24 @@ end, { desc = "greet someone" })
 
 <div markdown>
 
-### Math and images, inline
+## Vim in the prompt and transcript
+
+Search the transcript, yank a word from the agent's reply and paste it into
+your next prompt. The same Vim motions work in both places.
+
+[Keybindings](reference/keybindings.md){ .cta }
+
+</div>
+
+<figure class="term term--keys" style="--cols: 110; --rows: 28" data-replay="assets/replays/vim.json" aria-label="Editing a prompt with vim motions, yanking a word from the transcript and pasting it back" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+
+</div>
+
+<div class="row story" markdown>
+
+<div markdown>
+
+## Math and images, inline
 
 Equations, plots and images render in place in terminals with Kitty
 graphics, like Ghostty and kitty. Other terminals get plain text.
@@ -148,28 +128,9 @@ graphics, like Ghostty and kitty. Other terminals get plain text.
 
 </div>
 
-<div class="row story" markdown>
-
-<div markdown>
-
-### Your hands stay on the keys
-
-The same motions work in the prompt and the transcript. Jump, search and
-yank agent output, then paste it back, without the mouse.
-
-[Keybindings](reference/keybindings.md){ .cta }
-
-</div>
-
-<figure class="term term--keys" style="--cols: 110; --rows: 28" data-replay="assets/replays/vim.json" aria-label="Editing a prompt with vim motions, yanking a word from the transcript and pasting it back" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
-
-</div>
-
 <div class="row head" markdown>
 
 ## Works with
-
-Use the subscription you already pay for, or any API.
 
 </div>
 
@@ -228,15 +189,12 @@ Tools
 
 <div class="row row--close head" markdown>
 
-## Make it yours
-
-One small binary, your model, your keys and your Lua. Open source under the
-[MIT license](https://github.com/leonardcser/smelt/blob/main/LICENSE), in
-beta until 1.0.
+Open source under the [MIT license](https://github.com/leonardcser/smelt/blob/main/LICENSE).
+In beta until 1.0.
 
 <p class="home__end" markdown>
 [Get started](guide/getting-started.md){ .md-button .md-button--primary }
-[Plugin gallery](gallery/index.md){ .md-button }
+[Configuration recipes](customize/recipes.md){ .md-button }
 [GitHub](https://github.com/leonardcser/smelt){ .md-button }
 </p>
 

@@ -1,11 +1,9 @@
 ---
 title: "Install and get started"
-description: "Install smelt on Linux, macOS or Windows, log in with ChatGPT, GitHub Copilot or Kimi Code, run your installed Claude Code or an ACP agent such as Antigravity, or use any OpenAI-compatible endpoint, and run your first prompt."
+description: "Install smelt on Linux, macOS or Windows, connect a provider and configure your default mode."
 ---
 
 # Getting started
-
-<figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../../assets/replays/demo.json" aria-label="smelt finding a failing test, fixing it and rerunning the tests" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 ## Install
 
@@ -60,13 +58,11 @@ smelt updates itself in the background. See
 
 ## Sign in and pick a model
 
-Run `smelt`. The first launch opens a provider wizard. Pick the provider you
-already pay for:
+Run `smelt` for guided setup, or connect a provider directly:
 
 === "Subscription"
 
-    ChatGPT (Codex), GitHub Copilot and Kimi Code use your subscription, with no
-    API key. Log in once, then start smelt:
+    ChatGPT (Codex), GitHub Copilot or Kimi Code:
 
     ```bash
     smelt auth
@@ -75,17 +71,12 @@ already pay for:
 
 === "Claude Code"
 
-    With `claude` on `PATH`, there is no wizard. Its models are ready in
-    `/model`:
+    smelt detects [Claude Code](../customize/providers.md#claude-code) on `PATH`.
 
     ```bash
     claude auth login
     smelt
     ```
-
-    Claude Code provides the agent, tools and context management. smelt
-    provides the UI and permissions. See
-    [Claude Code](../customize/providers.md#claude-code) for what to expect.
 
 === "ACP agent"
 
@@ -94,48 +85,33 @@ already pay for:
 
 === "API key"
 
-    Pass the model, the endpoint and the variable that holds your key:
+    With `OPENAI_API_KEY` set:
 
     ```bash
-    export OPENAI_API_KEY=...
     smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
     ```
 
-    Any OpenAI-compatible service works the same way, including local servers
-    such as Ollama, vLLM and llama.cpp. [Recipes](../customize/recipes.md) has
-    setups for Anthropic and local models.
+=== "Local model"
 
-Switch models at any time with `/model`. The [CLI reference](../reference/cli.md)
-lists every flag.
+    For Ollama, use a model from `ollama list`:
 
-## Your first prompt
+    ```bash
+    smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
+    ```
 
-Type a request and press `Enter`. Point the agent at files with `@`, as in
-`explain how @src/pricing.rs applies a discount`.
+Switch models with `/model`. To save a provider in `init.lua`, see
+[Recipes](../customize/recipes.md).
 
-smelt starts in **Read** mode. The agent reads freely and runs commands in a
-read-only sandbox, but asks before it edits files. A dialog shows what it wants
-to do. Allow it once, allow it for the session, or deny it with `Esc`:
+## Configuration
 
-<figure class="term" style="--cols: 110; --rows: 20" data-replay="../../assets/replays/approval.json" aria-label="The approval dialog for a file edit" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
+smelt starts in [Read mode](../reference/permissions.md) and asks before editing
+files. To start new sessions in Write mode instead, add this to
+`~/.config/smelt/init.lua` (`%APPDATA%\smelt\init.lua` on Windows):
 
-A few keys to know:
+```lua
+smelt.settings.defaults.mode = "write"
+smelt.settings.remember.mode = false
+```
 
-- `Shift+Tab` cycles the mode: Read, Plan, Write, Yolo.
-- Keep typing while it works: `Enter` queues a message, `Ctrl+Enter` steers.
-- `Esc Esc` cancels, or rewinds when idle.
-- `/` opens the command picker and `F1` shows help.
-
-## Next steps
-
-Put the setup you like in `~/.config/smelt/init.lua`
-(`%APPDATA%\smelt\init.lua` on Windows) and run plain `smelt` from then on.
-Config changes reload automatically. You rarely need to edit it by hand: ask
-the agent to "switch to the ollama provider" or "make the accent color orange",
-and the built-in `customize` skill edits and reloads it.
-
-- [Prompts and review](prompts.md): attach files and images, modes, reviewing changes
-- [Sessions and long tasks](sessions.md): steering, resume, rewind, compaction, goals
-- [Parallel work](parallel.md): worktrees and background commands
-- [Recipes](../customize/recipes.md): ready configs for a local model, vim keys, a cautious or hands-off agent
-- [Why smelt](design.md): how smelt differs from other coding agents
+[Configuration](../customize/index.md) reloads on save. Write mode lets smelt
+edit project files without asking for each edit.

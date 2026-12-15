@@ -1,4 +1,9 @@
-{% extends "main.html" %} {% block styles %} {{ super() }}
+{% extends "main.html" %}
+{% block extrahead %}
+  {{ super() }}
+  <link rel="preload" as="fetch" href="assets/replays/demo.json" crossorigin fetchpriority="high">
+{% endblock %}
+{% block styles %} {{ super() }}
 {% include "partials/charts.html" %}
 <style>
   /* Every docs version renders this page with its own extra.css, so the
@@ -425,27 +430,6 @@
     box-shadow: none;
   }
 
-  /* What smelt is, in three cells under the hero. */
-  .md-typeset .pillars h3 {
-    display: flex;
-    align-items: flex-start;
-    gap: 0.45rem;
-    margin: 0 0 0.4rem;
-    font-size: 0.8rem;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-  }
-  .md-typeset .pillars h3 .twemoji {
-    color: var(--md-primary-fg-color);
-    margin-top: 0.1em;
-  }
-  .md-typeset .pillars p {
-    margin: 0;
-    font-size: 0.7rem;
-    line-height: 1.6;
-    color: var(--md-default-fg-color--light);
-  }
-
   /* The note under the numbers, with a link to the rest. */
   .md-typeset .more {
     padding: 0.9rem var(--home-pad);
@@ -466,7 +450,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .md-typeset .story > div {
+    align-self: center;
     padding: 1.8rem var(--home-pad);
+  }
+  .md-typeset .story .highlight {
+    font-size: 0.75rem;
   }
   .md-typeset .story > figure.term {
     justify-self: center;
@@ -494,7 +482,7 @@
       border-right: 0.05rem solid var(--home-line);
     }
   }
-  .md-typeset .story h3 {
+  .md-typeset .story h2 {
     margin: 0 0 0.5rem;
     font-size: 1rem;
     font-weight: 700;
@@ -564,9 +552,9 @@
     <canvas class="field" aria-hidden="true"></canvas>
     <div class="home__column hero__grid">
       <div class="hero__pitch">
-        <h1>A fast, open-source, Lua-scriptable coding agent for the terminal</h1>
+        <h1>A lightweight coding agent for your terminal</h1>
         <p class="hero__lead">
-          Even its built-in features are Lua plugins you can read and change.
+          Change how smelt works, not just how it looks. Even built-in features are Lua plugins you can edit.
         </p>
         <div class="installer tabbox">
           <div class="tabbox__tabs" role="tablist" aria-label="Install method">

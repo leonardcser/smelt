@@ -5,57 +5,47 @@ description: "Register OpenAI-compatible, Ollama, ChatGPT, GitHub Copilot, Claud
 
 # Providers and models
 
-Register providers in `init.lua` with `smelt.provider.register(name, fields)` so
-you can run plain `smelt` with no flags. For copy-paste setups see
-[Recipes](recipes.md#use-a-local-model); for a first-time setup see
-[Getting started](../guide/getting-started.md).
+Use `smelt.provider.register(name, fields)` in `init.lua` to save a provider.
+See [sign-in commands](../guide/getting-started.md#sign-in-and-pick-a-model)
+or copy a recipe for [local models](recipes.md#use-a-local-model) or
+[API keys](recipes.md#use-an-api-key).
 
 !!! warning "Custom models are text only by default"
     smelt drops images and PDFs for models it does not know, such as ones you
     serve yourself. Set [`input_modalities`](#per-model-options) to send them:
     `{ name = "my-model", input_modalities = { "text", "image" } }`.
 
-| Field         | Description |
-| ------------- | ----------- |
-| `type`        | One of the types below. Defaults to `openai-compatible`. |
-| `api_base`    | Base URL, without `/chat/completions`, `/responses` or `/messages` |
-| `api_key_env` | Environment variable holding the API key. Omit for OAuth providers (`codex`, `copilot`, `kimi-code`), `claude-code` and `acp`. |
-| `models`      | Model names. Optional for OAuth providers, `claude-code` and `acp`, which list their own models. |
-| `command`, `args`, `env` | The agent an `acp` provider starts. |
+| Field                    | Description                                                                                                                    |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `type`                   | One of the types below. Defaults to `openai-compatible`.                                                                       |
+| `api_base`               | Base URL, without `/chat/completions`, `/responses` or `/messages`                                                             |
+| `api_key_env`            | Environment variable holding the API key. Omit for OAuth providers (`codex`, `copilot`, `kimi-code`), `claude-code` and `acp`. |
+| `models`                 | Model names. Optional for OAuth providers, `claude-code` and `acp`, which list their own models.                               |
+| `command`, `args`, `env` | The agent an `acp` provider starts.                                                                                            |
 
 Registering the same name again replaces the earlier entry.
 
 ## Provider types
 
-| Type                   | Endpoint                                           | Works with |
-| ---------------------- | -------------------------------------------------- | ---------- |
-| `openai-compatible`    | `/v1/chat/completions`                             | Ollama, vLLM, SGLang, llama.cpp, Google Gemini |
-| `openai`               | `/v1/responses`                                    | OpenAI, OpenRouter |
-| `codex`                | ChatGPT backend (OAuth)                            | ChatGPT subscription |
-| `claude-code`          | Installed Claude Code executable                   | Claude Code, see [Claude Code](#claude-code) |
-| `acp`                  | Agent Client Protocol agent over stdio             | Antigravity and other ACP agents, see [ACP agents](#acp-agents) |
-| `anthropic-compatible` | `/v1/messages` with thinking                       | Anthropic-compatible APIs |
-| `anthropic`            | `/v1/messages` with thinking                       | Anthropic |
-| `copilot`              | GitHub Copilot (OAuth)                             | GitHub Copilot subscription |
-| `kimi-code`            | Kimi Code (OAuth)                                  | Kimi Code subscription |
+| Type                   | Endpoint                               | Works with                                                      |
+| ---------------------- | -------------------------------------- | --------------------------------------------------------------- |
+| `openai-compatible`    | `/v1/chat/completions`                 | Ollama, vLLM, SGLang, llama.cpp, Google Gemini                  |
+| `openai`               | `/v1/responses`                        | OpenAI, OpenRouter                                              |
+| `codex`                | ChatGPT backend (OAuth)                | ChatGPT subscription                                            |
+| `claude-code`          | Installed Claude Code executable       | Claude Code, see [Claude Code](#claude-code)                    |
+| `acp`                  | Agent Client Protocol agent over stdio | Antigravity and other ACP agents, see [ACP agents](#acp-agents) |
+| `anthropic-compatible` | `/v1/messages` with thinking           | Anthropic-compatible APIs                                       |
+| `anthropic`            | `/v1/messages` with thinking           | Anthropic                                                       |
+| `copilot`              | GitHub Copilot (OAuth)                 | GitHub Copilot subscription                                     |
+| `kimi-code`            | Kimi Code (OAuth)                      | Kimi Code subscription                                          |
 
 ## Claude Code
 
-The `claude-code` provider runs your installed Claude Code as the agent, behind
-smelt's interface. Claude Code keeps its own tools, context management and
-authentication. smelt adds the terminal UI, permissions, MCP tools and your
-custom tools. smelt never copies your credentials or sends requests to
-Anthropic itself.
+Claude Code handles authentication, tools and context. smelt provides the UI,
+permission prompts and custom tools. After [sign-in](../guide/getting-started.md#sign-in-and-pick-a-model),
+choose a model in `/model` or run `smelt --model claude-code/sonnet`.
 
-Log in once with Claude Code, then start smelt. Its models show up in `/model`
-(for example `claude-code/opus`) with no provider setup:
-
-```sh
-claude auth login
-smelt --model claude-code/sonnet
-```
-
-To pick the models yourself or set a default, register the provider:
+Register the provider only if you want to limit the model list or set a default:
 
 ```lua
 smelt.provider.register("claude-code", {
@@ -166,15 +156,12 @@ smelt.settings.remember = {
 
 ## Helper models
 
-Background features can use a cheaper model than your main session:
-`title`, `compact`, `predict`, `btw` and `web_fetch`. When unset they use the
-main model, except on Codex, which selects the highest-version `gpt-*-luna`
-model in that provider's catalog (for example, `gpt-6-luna` over `gpt-5.6-luna`).
-Claude Code uses the same selection logic for Haiku, comparing versioned IDs
-and the resolved IDs of aliases, then requesting the newest full model ID.
-If no version is known, Claude Code falls back to `haiku`; if no Luna model is
-listed, Codex uses the main model. `compact` and `btw` always default to the
-main model, since they send the whole conversation.
+Use `smelt.model.set_preferred` to assign a model to a specific task.
+
+| Task                            | Default model                                                                   |
+| ------------------------------- | ------------------------------------------------------------------------------- |
+| `title`, `predict`, `web_fetch` | Luna on Codex when available, Haiku on Claude Code, otherwise the session model |
+| `compact`, `btw`                | The session model. Both tasks send the full conversation.                       |
 
 ```lua
 smelt.model.set_preferred("title", "openai/gpt-5-mini")
@@ -200,23 +187,23 @@ smelt.provider.register("ollama", {
 })
 ```
 
-| Field                         | Description |
-| ----------------------------- | ----------- |
-| `name`                        | Model id as sent to the API |
-| `temperature`, `top_p`, `top_k` | Sampling |
-| `min_p`, `repeat_penalty`     | Sampling (`openai-compatible` only) |
-| `max_tokens`                  | Maximum output tokens. Defaults to the model's limit, or 4096 if unknown. |
-| `context_window`              | Context size in tokens. Overrides provider metadata. |
-| `tool_calling`                | `false` disables tools for this model |
-| `input_cost`, `output_cost`, `cache_read_cost`, `cache_write_cost` | USD per 1M tokens |
-| `supports_reasoning`          | Whether the model takes reasoning parameters. Overrides provider metadata. |
-| `supported_reasoning_efforts` | Reasoning levels offered by `/reasoning` and `Ctrl+T` |
-| `default_reasoning_effort`    | Level used when a selection is unsupported. Must be in `supported_reasoning_efforts`. |
-| `thinking_token_budget`       | Per-response reasoning token limit for compatible Chat Completions endpoints |
-| `thinking_budgets`            | Per-level budgets for budget-based thinking, e.g. `{ low = 2048, medium = 8192, high = 16384, max = 16384 }` |
-| `chat_template_kwargs`        | Chat-template options forwarded to OpenAI-compatible servers, e.g. `{ enable_thinking = true }`. Independent of reasoning effort. |
-| `supports_fast_mode`          | Enables `/fast` for this model |
-| `input_modalities`            | Accepted inputs, e.g. `{ "text", "image", "pdf" }` |
+| Field                                                              | Description                                                                                                                       |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `name`                                                             | Model id as sent to the API                                                                                                       |
+| `temperature`, `top_p`, `top_k`                                    | Sampling                                                                                                                          |
+| `min_p`, `repeat_penalty`                                          | Sampling (`openai-compatible` only)                                                                                               |
+| `max_tokens`                                                       | Maximum output tokens. Defaults to the model's limit, or 4096 if unknown.                                                         |
+| `context_window`                                                   | Context size in tokens. Overrides provider metadata.                                                                              |
+| `tool_calling`                                                     | `false` disables tools for this model                                                                                             |
+| `input_cost`, `output_cost`, `cache_read_cost`, `cache_write_cost` | USD per 1M tokens                                                                                                                 |
+| `supports_reasoning`                                               | Whether the model takes reasoning parameters. Overrides provider metadata.                                                        |
+| `supported_reasoning_efforts`                                      | Reasoning levels offered by `/reasoning` and `Ctrl+T`                                                                             |
+| `default_reasoning_effort`                                         | Level used when a selection is unsupported. Must be in `supported_reasoning_efforts`.                                             |
+| `thinking_token_budget`                                            | Per-response reasoning token limit for compatible Chat Completions endpoints                                                      |
+| `thinking_budgets`                                                 | Per-level budgets for budget-based thinking, e.g. `{ low = 2048, medium = 8192, high = 16384, max = 16384 }`                      |
+| `chat_template_kwargs`                                             | Chat-template options forwarded to OpenAI-compatible servers, e.g. `{ enable_thinking = true }`. Independent of reasoning effort. |
+| `supports_fast_mode`                                               | Enables `/fast` for this model                                                                                                    |
+| `input_modalities`                                                 | Accepted inputs, e.g. `{ "text", "image", "pdf" }`                                                                                |
 
 ### Custom reasoning models
 

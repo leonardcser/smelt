@@ -100,57 +100,44 @@ smelt.settings.compact_ahead = true
 
 ## Goals and auto-continue
 
-A goal is an objective that smelt keeps working on across turns, with a progress
-label in the goal bar. Goals are opt-in. Enable the bundled plugin in
-`~/.config/smelt/init.lua`:
+To keep smelt working on a task across turns, enable goals in
+[`init.lua`](../customize/index.md#your-config):
 
 ```lua
 require("smelt.plugins.goal")
 ```
 
-This adds `/goal`, the goal tools, the goal bar, and goal-aware continuation.
-Create a goal only when you want smelt to keep going on a defined task:
+Start a goal with `/goal`:
 
 ```
 /goal implement the approved migration and validate every package
 ```
 
-| Command | Effect |
-| ------- | ------ |
-| `/goal` or `/goal status` | Show the objective, state, progress and auto-continue state |
-| `/goal progress <label>` | Set the progress label in the goal bar |
-| `/goal summary <label>` | Set a shorter goal-bar summary |
-| `/goal pause` | Pause the goal and its auto-continue |
-| `/goal resume` | Reactivate the goal and continue once idle |
-| `/goal block [reason]` | Mark the goal blocked |
-| `/goal done` | Mark the goal complete |
-| `/goal clear` (or `cancel`, `stop`) | Remove the goal without completing it |
-| `/goal auto on\|off` | Turn idle auto-continue on or off |
+| Command                             | Effect                                                      |
+| ----------------------------------- | ----------------------------------------------------------- |
+| `/goal` or `/goal status`           | Show the objective, state, progress and auto-continue state |
+| `/goal progress <label>`            | Set the progress label in the goal bar                      |
+| `/goal summary <label>`             | Set a shorter goal-bar summary                              |
+| `/goal pause`                       | Pause the goal and its auto-continue                        |
+| `/goal resume`                      | Reactivate the goal and continue once idle                  |
+| `/goal block [reason]`              | Mark the goal blocked                                       |
+| `/goal done`                        | Mark the goal complete                                      |
+| `/goal clear` (or `cancel`, `stop`) | Remove the goal without completing it                       |
+| `/goal auto on\|off`                | Turn idle auto-continue on or off                           |
 
-Goal commands take effect at once, even while the agent works, and don't
-interrupt the current turn. `/goal auto off` lets the current turn finish and
-stops further continuation. A goal created while the agent is busy is queued
-like any message. You can also ask the agent to clear a goal.
+New goals queue behind the current turn. Pausing or clearing a goal takes
+effect immediately without interrupting that turn. Queued messages always
+run before auto-continue. See [`auto_continue`](../customize/settings.md)
+for the session-wide policy.
 
-**Auto-continue** runs only while idle, and your queued messages always go
-first. Set it with `smelt.settings.auto_continue`: `"goal"` (default) continues
-active goals, `"off"` never continues, and `"always"` continues any idle
-session. `"always"` does not need the goal plugin.
+## Quota and rate limits
 
-### Quota and rate limits
+smelt keeps queued messages and retries the interrupted turn when quota
+returns, even without an active goal. Press `Enter` on an empty prompt to
+retry now or `Esc Esc` to stop retrying.
 
-If a provider reports a quota or rate-limit error, smelt pauses, queues anything
-you type, and resumes the interrupted turn on its own. When the provider gives a
-reset time, smelt shows `quota exceeded · resuming at 14:30` and resumes then.
-For Claude Code, Codex and Kimi Code, smelt also checks your usage every 5
-minutes and resumes early when a limit has room. If a retry fails with no new
-reset time, it retries with a growing delay.
-
-This finishes work you already asked for, so it also happens in `"goal"` mode
-without a goal. It does not happen with `"off"`, while a goal is paused or
-blocked, or for a goal's own turn once that goal is done or cleared. Press
-`Enter` on an empty prompt to retry now, or `Esc Esc` to stop retrying. Queued
-messages are kept.
+Automatic retries stop when `auto_continue` is `"off"`, a goal is paused or
+blocked, or the goal that started the turn is complete or cleared.
 
 ## Get notified when a turn ends
 
