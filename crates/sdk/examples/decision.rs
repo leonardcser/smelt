@@ -13,22 +13,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         reason: String,
     }
 
-    async fn decide(
-        decision: Decision,
-        _: smelt_sdk::TurnContext,
-    ) -> Result<Decision, &'static str> {
+    fn decide(decision: Decision, _: smelt_sdk::TurnContext) -> Result<Decision, &'static str> {
         if decision.reason.trim().is_empty() {
             return Err("reason required");
         }
         Ok(decision)
     }
 
-    let tools = Tool::new("decide", "Decide whether to notify", decide)?.terminal();
+    let tools = Tool::sync("decide", "Decide whether to notify", decide)?.terminal();
     let agent = Client::new()
         .agent(&model_from_env(None)?)
         .system_prompt("Call decide exactly once. Notify only about urgent events.")
         .budget(Budget::new().max_rounds(3))
-        .tools(tools);
+        .tools(tools)
+        .require_terminal_tool();
     let outcome = agent.turn("The train leaves in ten minutes.").run().await;
     let decision: Decision = outcome.tool_result()?;
     if decision.notify {

@@ -43,19 +43,23 @@ Agents start without tools. Ordinary tools return JSON to the model. Add
 another model request, as in [decision.rs](examples/decision.rs):
 
 ```rust
-let tool = Tool::new("decide", "Decide whether to notify", decide)?.terminal();
-let agent = client.agent(&model).tools(tool);
+let tool = Tool::sync("decide", "Decide whether to notify", decide)?.terminal();
+let agent = client.agent(&model).tools(tool).require_terminal_tool();
 let outcome = agent.turn("The train leaves in ten minutes.").run().await;
 let decision: Decision = outcome.tool_result()?;
 ```
 
+Without `.require_terminal_tool()`, the model can also answer with text.
+With it, text triggers up to two retries within the round budget. Only a
+successful terminal call completes the turn.
 Terminal calls must stand alone. Mixed batches are rejected before execution.
 History and events show the arguments and acknowledgement, not the terminal value.
 
 <details>
 <summary>Writing a tool handler</summary>
 
-- Use an async handler `(args, context: TurnContext) -> Result<T, E>`. Capture
+- `Tool::sync` runs short synchronous handlers inline, not on a blocking thread.
+- `Tool::new` takes an async handler `(args, context: TurnContext) -> Result<T, E>`. Capture
   shared state in a closure. Execution is sequential unless marked `.concurrent()`.
 - Arguments must be objects. Derive `Deserialize` and `schemars::JsonSchema`.
   Tagged enums expose shared required fields and optional variant fields.
@@ -102,6 +106,8 @@ Limits are opt-in: `agent.budget(Budget::new().max_rounds(4).max_tool_calls(10))
 - Conversations number turns automatically. Independent turns default to `1` unless you set `.turn_id(id)`.
 - `.on_event(|context, event| ...)` receives the session ID and optional turn ID.
   Automatic summaries share the turn ID. Manual compaction and `ask` have none.
+- `agent.turn(input).on_event(|event| activity.push(event.clone()))` can borrow
+  a local vector. `TurnEvent::ToolFinished` includes `tool_name` and `result`.
 - `TurnContext` carries both IDs and cancellation. Typed tools and turn hooks
   receive it directly; policies and low-level tools use `call.context`.
 

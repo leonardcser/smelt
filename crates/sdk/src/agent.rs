@@ -20,6 +20,7 @@ pub struct Agent {
     hooks: CombinedHooks,
     observers: Observers,
     budget: Budget,
+    require_terminal_tool: bool,
     compaction: Option<Compaction>,
 }
 
@@ -34,6 +35,7 @@ impl Agent {
             hooks: CombinedHooks::default(),
             observers: Observers::default(),
             budget: Budget::default(),
+            require_terminal_tool: false,
             compaction: None,
         }
     }
@@ -56,6 +58,12 @@ impl Agent {
     }
     pub fn tools(mut self, tools: impl Tools + 'static) -> Self {
         self.tools = self.tools.with(tools);
+        self
+    }
+    /// Only a successful standalone terminal tool can complete a turn.
+    /// Text answers consume rounds and trigger bounded retries.
+    pub fn require_terminal_tool(mut self) -> Self {
+        self.require_terminal_tool = true;
         self
     }
     pub fn policy(mut self, policy: impl Policy + 'static) -> Self {
@@ -100,10 +108,15 @@ impl Agent {
     pub fn turn(&self, input: impl Into<StartTurnInput>) -> TurnRequest<'_> {
         let turn = Turn {
             budget: self.budget,
+            require_terminal_tool: self.require_terminal_tool,
             compaction: self.compaction.clone(),
             ..Turn::new(self.settings.clone(), input)
         };
-        TurnRequest { agent: self, turn }
+        TurnRequest {
+            agent: self,
+            turn,
+            observers: Vec::new(),
+        }
     }
     pub fn conversation(&self) -> Conversation<'_> {
         Conversation {
@@ -133,9 +146,17 @@ impl Agent {
 pub struct TurnRequest<'a> {
     agent: &'a Agent,
     turn: Turn,
+    observers: Vec<ScopedObserver<'a>>,
 }
 
-impl TurnRequest<'_> {
+type ScopedObserver<'a> = Box<dyn FnMut(&TurnEvent) + Send + 'a>;
+
+impl<'a> TurnRequest<'a> {
+    /// Observe only this turn. The callback may borrow local state until `run` returns.
+    pub fn on_event(mut self, observer: impl FnMut(&TurnEvent) + Send + 'a) -> Self {
+        self.observers.push(Box::new(observer));
+        self
+    }
     /// Application-assigned ID for an independent turn (defaults to 1).
     pub fn turn_id(mut self, id: u64) -> Self {
         self.turn.turn_id = id;
@@ -167,7 +188,17 @@ impl TurnRequest<'_> {
         let events = agent
             .observers
             .scoped(&self.turn.settings.session_id, Some(self.turn.turn_id));
-        smelt_kernel::run(self.turn, agent.services(&events), &mut controls).await
+        if self.observers.is_empty() {
+            return smelt_kernel::run(self.turn, agent.services(&events), &mut controls).await;
+        }
+        let observers = std::sync::Mutex::new(self.observers);
+        let dispatch = |event: TurnEvent| {
+            for observer in observers.lock().unwrap().iter_mut() {
+                observer(&event);
+            }
+            events(event);
+        };
+        smelt_kernel::run(self.turn, agent.services(&dispatch), &mut controls).await
     }
 }
 

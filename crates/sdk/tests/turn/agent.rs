@@ -94,6 +94,85 @@ async fn tagged_tool_arguments_are_objects_on_both_wires_and_checked_per_variant
     assert!(story["properties"].get("link").is_some());
 }
 
+#[cfg(feature = "typed-tools")]
+#[tokio::test]
+async fn checkin_repairs_text_then_returns_a_private_decision() {
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    struct Decision {
+        send: bool,
+    }
+    let script = Script::new(vec![
+        text_reply("skip"),
+        tool_reply("ok", "checkin", json!({"send": false})),
+        tool_reply("next", "checkin", json!({"send": true})),
+    ]);
+    let checkin = smelt_sdk::Tool::sync("checkin", "Choose", |decision: Decision, _| {
+        Ok::<_, &'static str>(decision.send.then_some("notify"))
+    })
+    .unwrap()
+    .terminal();
+    let agent = Client::from(client(&script))
+        .agent(&model())
+        .system_prompt("Choose a decision.")
+        .tools(checkin)
+        .require_terminal_tool()
+        .budget(Budget::new().max_rounds(2));
+    let mut activity = Vec::new();
+    let out = agent
+        .turn("choose")
+        .on_event(|event| {
+            if let TurnEvent::ToolFinished {
+                tool_name, result, ..
+            } = event
+            {
+                activity.push((tool_name.clone(), result.is_error));
+            }
+        })
+        .run()
+        .await;
+    assert_eq!(out.stats.rounds, 2);
+    assert_eq!(out.tool_result::<Option<String>>().unwrap(), None);
+    assert_eq!(out.history.len(), 2);
+    let requests = script.requests();
+    assert_eq!(requests[0]["system"], requests[1]["system"]);
+    assert!(!request_text(&requests[0]).contains("checkin"));
+    assert!(request_text(&requests[1]).contains("checkin"));
+    let next = agent.turn("again").run().await;
+    assert_eq!(next.tool_result::<String>().unwrap(), "notify");
+    assert_eq!(activity, [("checkin".to_owned(), false)]);
+}
+
+#[tokio::test]
+async fn required_terminal_tool_respects_limits_and_rejects_missing_tools() {
+    let script = Script::new(vec![text_reply("skip"); 4]);
+    let client = Client::from(client(&script));
+    let agent = client.agent(&model()).require_terminal_tool();
+    assert!(agent.turn("choose").run().await.result.is_err());
+    assert!(script.requests().is_empty());
+    let agent = agent.tools(Decide);
+    let out = agent
+        .turn("choose")
+        .budget(Budget::new().max_rounds(1))
+        .run()
+        .await;
+    assert!(matches!(
+        out.result,
+        Err(TurnError::BudgetExhausted(BudgetKind::Rounds))
+    ));
+    let out = agent.turn("choose").run().await;
+    assert!(
+        matches!(out.result, Err(TurnError::Failed(error)) if error.kind == protocol::ModelErrorKind::InvalidResponse)
+    );
+    assert_eq!(out.stats.rounds, 3);
+    assert!(agent
+        .hooks(Finish)
+        .turn("choose")
+        .run()
+        .await
+        .result
+        .is_err());
+}
+
 fn mixed_reply() -> Vec<Value> {
     let mut reply = tool_reply("one", "read_file", json!({"path":"a"}));
     let mut second = tool_reply("two", "decide", json!({"send": true}));
