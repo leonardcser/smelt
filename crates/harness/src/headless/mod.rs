@@ -152,7 +152,10 @@ impl HeadlessClient {
     /// from config.
     fn show_started(&mut self, handle: &SessionHandle, events: &mut SessionEvents) {
         while let Some(event) = events.try_next() {
-            self.show(handle, event);
+            // Engine readiness belongs to the turn stream, not startup notices.
+            if !matches!(event, SessionEvent::Output(SessionOutput::Ready)) {
+                self.show(handle, event);
+            }
         }
     }
 
