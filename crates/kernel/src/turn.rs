@@ -41,6 +41,8 @@ pub struct Turn {
     /// What the user said, or a note, to start the turn with.
     pub input: StartTurnInput,
     pub budget: Budget,
+    /// Reject text answers and require a successful standalone terminal call.
+    pub require_terminal_tool: bool,
     pub compaction: Option<crate::Compaction>,
     /// External cancellation only propagates into this turn, never to siblings.
     pub cancel: CancellationToken,
@@ -55,6 +57,7 @@ impl Turn {
             history: Vec::new(),
             input: input.into(),
             budget: Budget::default(),
+            require_terminal_tool: false,
             compaction: None,
             cancel: CancellationToken::new(),
         }
@@ -142,6 +145,8 @@ pub(crate) struct Runner<'a> {
     pending_steers: Vec<Control>,
     steers: SteerLedger,
     budget: Budget,
+    require_terminal_tool: bool,
+    unusable_retries: u8,
     stats: TurnStats,
     accounting: crate::usage::Accounting,
     compaction: Option<crate::Compaction>,
@@ -199,6 +204,8 @@ impl<'a> Runner<'a> {
             pending_steers: Vec::new(),
             steers: SteerLedger::default(),
             budget: turn.budget,
+            require_terminal_tool: turn.require_terminal_tool,
+            unusable_retries: 0,
             stats: TurnStats::default(),
             accounting: Default::default(),
             compaction: turn.compaction,
@@ -247,7 +254,6 @@ impl Runner<'_> {
         self.emit_messages_snapshot();
 
         let mut first = true;
-        let mut unusable_retries: u8 = 0;
         let mut context_recovery_attempted = false;
         // A hook may replace the history once per request; a second
         // replacement goes out as it is, so a hook cannot loop the turn.
@@ -274,6 +280,17 @@ impl Runner<'_> {
             self.apply_pending_history_items();
             let request_model_revision = self.model_revision;
             let tool_defs = self.tool_definitions();
+            if self.require_terminal_tool
+                && !tool_defs
+                    .iter()
+                    .any(|def| self.tools.is_terminal(&def.function.name))
+            {
+                return Err(self.fail(
+                    "No terminal tool is available for this model.".into(),
+                    None,
+                    None,
+                ));
+            }
             let (action, prepared) = self.prepare_request(&tool_defs).await?;
             match action {
                 RequestAction::Finish => return Ok(Completion::Finished),
@@ -418,10 +435,10 @@ impl Runner<'_> {
             let terminal_response = hooked.tool_calls.as_ref().is_none_or(Vec::is_empty);
 
             if terminal_response
-                && hooked
-                    .content
-                    .as_ref()
-                    .is_none_or(|content| smelt_text::trim_whitespace(content.as_text()).is_empty())
+                && (self.require_terminal_tool
+                    || hooked.content.as_ref().is_none_or(|content| {
+                        smelt_text::trim_whitespace(content.as_text()).is_empty()
+                    }))
             {
                 let history_len = self.public_history_len();
                 self.commit_steers();
@@ -429,24 +446,28 @@ impl Runner<'_> {
                 if self.public_history_len() > history_len {
                     continue;
                 }
-                if unusable_retries < MAX_UNUSABLE_RETRIES {
-                    unusable_retries += 1;
+                if self.unusable_retries < MAX_UNUSABLE_RETRIES {
+                    self.unusable_retries += 1;
                     log::entry(
                         log::Level::Warn,
                         "unusable_response_retry",
-                        &serde_json::json!({ "attempt": unusable_retries }),
+                        &serde_json::json!({ "attempt": self.unusable_retries }),
                     );
                     self.emit(TurnEvent::Retrying {
                         delay_ms: 0,
-                        attempt: u32::from(unusable_retries),
+                        attempt: u32::from(self.unusable_retries),
                     });
                     continue;
                 }
                 return Err(self.fail(
-                    format!(
-                        "The response contained no answer or tool calls after {} attempts.",
-                        MAX_UNUSABLE_RETRIES + 1
-                    ),
+                    if self.require_terminal_tool {
+                        "The model did not call a required terminal tool.".into()
+                    } else {
+                        format!(
+                            "The response contained no answer or tool calls after {} attempts.",
+                            MAX_UNUSABLE_RETRIES + 1
+                        )
+                    },
                     Some(ModelErrorKind::InvalidResponse),
                     None,
                 ));
@@ -481,7 +502,7 @@ impl Runner<'_> {
                 // Commit that answer before acknowledging the follow-up's history boundary.
                 self.commit_steers();
                 if self.public_history_len() > first_index + 1 {
-                    unusable_retries = 0;
+                    self.unusable_retries = 0;
                     continue;
                 }
                 return Ok(Completion::Assistant(
@@ -489,7 +510,7 @@ impl Runner<'_> {
                 ));
             }
 
-            unusable_retries = 0;
+            self.unusable_retries = 0;
             // The calls that run are the hook's: plugins that synthesize calls
             // do so through the hook's return value.
             let dispatched_calls = hooked.tool_calls.unwrap_or_default();
@@ -658,12 +679,21 @@ impl Runner<'_> {
         defs
     }
 
-    fn request_messages(&self) -> PreparedRequestMessages {
+    fn request_messages(&self, tools: &[ToolDefinition]) -> PreparedRequestMessages {
         let _perf = smelt_perf::perf::begin("kernel:request:messages");
-        PreparedRequestMessages::new(
-            protocol::history_to_messages(&self.history),
-            self.system_history_offset(),
-        )
+        let mut messages = protocol::history_to_messages(&self.history);
+        if self.require_terminal_tool && self.unusable_retries > 0 {
+            let names = tools
+                .iter()
+                .map(|def| def.function.name.as_str())
+                .filter(|name| self.tools.is_terminal(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            messages.push(Message::user(Content::text(format!(
+                "Text cannot finish this turn. Call one of these tools alone to finish: {names}."
+            ))));
+        }
+        PreparedRequestMessages::new(messages, self.system_history_offset())
     }
 
     /// A replacement invalidates the prepared request. The caller may prepare it once more.
@@ -672,7 +702,7 @@ impl Runner<'_> {
         tool_defs: &[ToolDefinition],
     ) -> Result<(RequestAction, PreparedRequest), TurnError> {
         let _perf = smelt_perf::perf::begin("kernel:request:prepare");
-        let messages = self.request_messages();
+        let messages = self.request_messages(tool_defs);
         let history_revision = self.history_revision;
         let estimated_tokens =
             estimate_prompt_tokens(&self.settings.system_prompt, messages.model(), tool_defs);
@@ -719,6 +749,13 @@ impl Runner<'_> {
     ) -> Result<RequestAction, TurnError> {
         let history = match self.wait(decision).await {
             None | Some(RequestDecision::Stop) => return Err(TurnError::Interrupted),
+            Some(RequestDecision::Finish) if self.require_terminal_tool => {
+                return Err(self.fail(
+                    "Turn finished without a required terminal tool call.".into(),
+                    Some(ModelErrorKind::InvalidResponse),
+                    None,
+                ));
+            }
             Some(RequestDecision::Finish) => return Ok(RequestAction::Finish),
             Some(RequestDecision::Abort(message)) => return Err(self.fail(message, None, None)),
             Some(RequestDecision::Continue) => return Ok(RequestAction::Proceed),
@@ -809,7 +846,7 @@ impl Runner<'_> {
             };
             // Controls may change history after the prepare hook. Reuse its
             // messages in the common unchanged case.
-            let messages = prepared_messages.unwrap_or_else(|| self.request_messages());
+            let messages = prepared_messages.unwrap_or_else(|| self.request_messages(tool_defs));
             let on_attempt = |info: RequestAttemptInfo<'_>| {
                 self.accounting.record(
                     RequestAttempt {
