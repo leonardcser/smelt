@@ -158,16 +158,13 @@ local providers = {
 
 smelt.tools.register({
   name = "web_search",
-  description = "Search the web using the configured search provider. Returns a list of results with titles, URLs, and descriptions.",
+  description = "Search the web for titles, URLs and snippets.",
   override = true,
   access = "read",
   parameters = {
     type = "object",
     properties = {
-      query = {
-        type = "string",
-        description = "The search query",
-      },
+      query = { type = "string" },
     },
     required = { "query" },
   },

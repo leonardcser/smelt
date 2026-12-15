@@ -8,7 +8,7 @@ smelt.transcript.register_tool("switch_cwd", {
 
 smelt.tools.register({
   name = "switch_cwd",
-  description = "Switch smelt's actual process working directory. Use this when you need smelt itself, future relative tool calls, session metadata, prompt context, and workspace permissions to move to a different checkout or directory. This is different from running `cd` in bash, which only affects that one shell command.",
+  description = "Change smelt's directory, prompt context and workspace permissions for future calls. Unlike shell cd, this persists.",
   -- The cwd decides the workspace, so moving outside it counts as "full".
   access = "write",
   execution_mode = "sequential",
@@ -18,7 +18,7 @@ smelt.tools.register({
     properties = {
       path = {
         type = "string",
-        description = "Directory to switch smelt into. May be absolute, relative to the current cwd, or start with `~`.",
+        description = "Absolute, relative or ~ path.",
       },
     },
     required = { "path" },

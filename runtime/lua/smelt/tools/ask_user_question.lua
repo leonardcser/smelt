@@ -221,14 +221,8 @@ smelt.tools.register({
         items = {
           type = "object",
           properties = {
-            question = {
-              type = "string",
-              description = "Full question text.",
-            },
-            header = {
-              type = "string",
-              description = "Short label (max 12 characters).",
-            },
+            question = { type = "string" },
+            header = { type = "string", description = "Max 12 characters." },
             options = {
               type = "array",
               minItems = 2,
@@ -238,7 +232,7 @@ smelt.tools.register({
                 type = "object",
                 properties = {
                   label       = { type = "string", description = "Display text (1-5 words)." },
-                  description = { type = "string", description = "Option explanation." },
+                  description = { type = "string" },
                 },
                 required = { "label", "description" },
               },

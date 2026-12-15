@@ -41,8 +41,19 @@ pub(crate) fn text_window(
             .or_else(|| line.strip_suffix('\n'))
             .unwrap_or(line);
         let text = smelt_text::grapheme_prefix(body, TEXT_WINDOW_LINE_LIMIT);
-        display(index + 1, text);
-        out.push_str(text);
+        let line_number = index + 1;
+        if text.len() < body.len() {
+            let marked = format!(
+                "{text} [line {line_number} truncated: {} of {} bytes; use shell for the rest]",
+                text.len(),
+                body.len()
+            );
+            display(line_number, &marked);
+            out.push_str(&marked);
+        } else {
+            display(line_number, text);
+            out.push_str(text);
+        }
         out.push_str(smelt_text::slice(line, body.len()..line.len()));
     }
     Some(out)
@@ -129,7 +140,13 @@ mod tests {
     fn render_text_window_truncates_long_lines_on_grapheme_boundary() {
         let long = format!("{}e\u{301}x", "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1));
         let rendered = render_text_window(&long, 1, 1).unwrap();
-        assert_eq!(rendered, "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1));
+        assert_eq!(
+            rendered,
+            format!(
+                "{} [line 1 truncated: 1999 of 2003 bytes; use shell for the rest]",
+                "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1)
+            )
+        );
     }
 
     #[test]

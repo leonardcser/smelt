@@ -290,6 +290,21 @@ pub fn grapheme_suffix(s: &str, max_bytes: usize) -> &str {
     &s[start..]
 }
 
+/// Fit the start and end of text around a marker without splitting graphemes.
+/// Fall back to a prefix when the marker would consume the whole budget.
+pub fn truncate_middle(s: &str, max_bytes: usize, marker: &str) -> String {
+    if s.len() <= max_bytes {
+        return s.to_owned();
+    }
+    if max_bytes <= marker.len() {
+        return grapheme_prefix(s, max_bytes).to_owned();
+    }
+    let remaining = max_bytes - marker.len();
+    let head = grapheme_prefix(s, remaining.div_ceil(2));
+    let tail = grapheme_suffix(s, remaining / 2);
+    format!("{head}{marker}{tail}")
+}
+
 /// Trim leading whitespace without splitting a grapheme cluster.
 ///
 /// A cluster is removed only when every scalar in it is whitespace. This

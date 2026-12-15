@@ -351,31 +351,20 @@ smelt.transcript.register_tool("web_fetch", {
 
 smelt.tools.register(__smelt_internal.tools.with_watchdog({
   name = "web_fetch",
-  description = "Fetch a URL and extract relevant content using the given prompt. "
-    .. "The page is fetched, converted to markdown, then an isolated LLM call "
-    .. "extracts only what the prompt asks for.",
+  description = "Fetch an HTTP(S) page and extract answers with a separate model call.",
   override = true,
   access = "read",
   parameters = {
     type = "object",
     properties = {
-      url = {
-        type = "string",
-        description = "The URL to fetch (must start with http:// or https://)",
-      },
-      prompt = {
-        type = "string",
-        description = "What to extract or answer from the page content",
-      },
+      url = { type = "string" },
+      prompt = { type = "string", description = "What to extract." },
       format = {
         type = "string",
         enum = { "markdown", "text", "html" },
-        description = "Output format. Default: markdown",
+        description = "Default: markdown.",
       },
-      timeout = {
-        type = "integer",
-        description = "Timeout in seconds (max 120). Default: 30",
-      },
+      timeout = { type = "integer", description = "Seconds (default 30, max 120)." },
     },
     required = { "url", "prompt" },
   },

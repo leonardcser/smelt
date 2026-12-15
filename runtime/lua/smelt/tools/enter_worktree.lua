@@ -34,7 +34,7 @@ smelt.transcript.register_tool("enter_worktree", {
 
 smelt.tools.register({
   name = "enter_worktree",
-  description = "Create or open a managed git worktree and switch smelt's actual process working directory into it. Use this when the user asks to implement in a new worktree.",
+  description = "When requested, create or open a managed git worktree and switch the session directory to it.",
   -- Path rules on the worktree directory decide the access: "write" inside
   -- the workspace, "full" for an external `worktree_root`. An unknown
   -- directory counts as "full".
@@ -52,7 +52,7 @@ smelt.tools.register({
     properties = {
       name = {
         type = "string",
-        description = "Semantic worktree name. Smelt lowercases it, replaces spaces with dashes, removes unsafe folder characters, and deduplicates conflicts.",
+        description = "Short name, normalized and deduplicated automatically.",
       },
       base = {
         type = "string",

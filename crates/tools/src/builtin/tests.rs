@@ -251,6 +251,63 @@ async fn bash_runs_in_the_foreground_or_the_background() {
 }
 
 #[tokio::test]
+async fn large_shell_failure_keeps_the_middle_in_a_readable_log() {
+    let dir = TempDir::new().unwrap();
+    let tools = toolset(&dir);
+    let result = call(&tools, "bash", json!({
+        "command": "echo start; i=0; while [ $i -lt 1000 ]; do echo line-$i-界; i=$((i+1)); done; exit 7"
+    })).await;
+    assert!(result.is_error);
+    assert!(result.content.len() <= 8192);
+    assert!(result.content.starts_with("start"));
+    assert!(result.content.ends_with("process exited with code 7"));
+    assert!(!result.content.contains("line-500-"));
+    let path = result.metadata.unwrap()["output_path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(result.content.contains(&path));
+    let read = call(&tools, "read_file", json!({"file_path": path})).await;
+    assert!(read.content.contains("line-500-界"));
+    assert_eq!(read.content, *result.display_content[0].content);
+    drop(tools);
+    assert!(!std::path::Path::new(&path).exists());
+}
+
+#[tokio::test]
+async fn stopped_job_preview_points_to_a_log_that_survives_job_removal() {
+    let dir = TempDir::new().unwrap();
+    let tools = toolset(&dir);
+    let started = call(&tools, "bash", json!({
+        "command": "i=0; while [ $i -lt 1000 ]; do echo output-line-$i; i=$((i+1)); done; sleep 30",
+        "run_mode": "background_no_followup"
+    })).await;
+    let meta = started.metadata.unwrap();
+    let id = meta["background_id"].as_str().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        while !tools
+            .env()
+            .jobs
+            .snapshot_output(id)
+            .unwrap()
+            .text
+            .contains("output-line-999")
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let stopped = call(&tools, "stop_process", json!({"id": id})).await;
+    assert!(stopped.content.starts_with("process stopped"));
+    assert!(stopped.content.len() <= 8192);
+    let path = &stopped.metadata.unwrap()["output_path"];
+    assert_eq!(path, &meta["output_path"]);
+    let read = call(&tools, "read_file", json!({"file_path":path})).await;
+    assert!(read.content.contains("output-line-500"));
+}
+
+#[tokio::test]
 async fn bash_streams_its_output_to_the_call() {
     let dir = TempDir::new().unwrap();
     let tools = toolset(&dir);

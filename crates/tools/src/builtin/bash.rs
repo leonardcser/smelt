@@ -12,8 +12,7 @@ pub const MAX_TIMEOUT_MS: u64 = 600_000;
 
 macro_rules! description {
     () => {
-        "Run a non-interactive Bash command. Use a non-interactive alternative to editors, pagers, or interactive rebases, or ask the user to run them. \
-         Each call starts in the session working directory; `cd` does not persist. Prefer absolute paths. Limit long output with `head`, `tail`, or `grep`."
+        "Run non-interactive Bash in the session directory. `cd` resets each call. Avoid editors, pagers and interactive rebases. Large results include a preview and log path."
     };
 }
 
@@ -44,8 +43,7 @@ impl Tool for Bash {
         if self.background {
             concat!(
                 description!(),
-                " Use `run_mode`, not shell `&`, for background jobs. While waiting for a result, do other work or end the turn instead of sleeping or polling. \
-                 Use `read_file` with the returned output path or `stop_process` with the job ID. For unmanaged processes, verify the exact PID; avoid broad `pkill -f` or `killall` commands."
+                " Use run_mode, not &. Do other work or end the turn instead of polling. Use read_file on logs, stop_process on job IDs. For other processes verify the PID; avoid pkill -f and killall."
             )
         } else {
             description!()
@@ -56,21 +54,19 @@ impl Tool for Bash {
         let mut parameters = json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "Shell command to execute." },
-                "description": { "type": "string", "description": "Command summary (max 10 words)." },
-                "timeout_ms": { "type": "integer", "description": "Foreground timeout in milliseconds; default: 120000; max: 600000." },
+                "command": { "type": "string" },
+                "description": { "type": "string", "description": "Summary, max 10 words." },
+                "timeout_ms": { "type": "integer", "description": "Foreground: default 120000, max 600000." },
                 "run_mode": {
                     "type": "string",
                     "enum": ["foreground", "background", "background_no_followup"],
-                    "description": "foreground (default): wait for the result. Both background modes return a job ID immediately. \
-                        background delivers the result on exit, even after the turn ends. \
-                        background_no_followup neither keeps the session waiting nor delivers a result on exit (use for servers or watchers).",
+                    "description": "Default: foreground. Both background modes return a job ID. background reports on exit even after this turn; background_no_followup never notifies (servers, watchers).",
                 },
-                "background_on_timeout": { "type": "boolean", "description": "Foreground only: on timeout, keep running in background instead of stopping. Default: true." },
+                "background_on_timeout": { "type": "boolean", "description": "Keep running on timeout (default true)." },
                 "access": {
                     "type": "string",
                     "enum": ["read", "write", "full"],
-                    "description": "Omit unless you need more access than the current mode allows. read: write only to temp directories. write: also write to the workspace and tool caches. Both hide protected paths. full: no sandbox; may require approval.",
+                    "description": "Omit unless escalating. read writes only to temp; write adds workspace and caches. Both hide protected paths. full disables sandbox and may require approval.",
                 },
             },
             "required": ["command"],
@@ -219,11 +215,12 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
             content = format!("{content}\n\n{hint}");
         }
     }
-    ToolOutcome::new(
+    let outcome = ToolOutcome::new(
         content,
         out.is_error,
         (!metadata.is_empty()).then_some(Value::Object(metadata)),
-    )
+    );
+    super::process::shell_result(cx, outcome).await
 }
 
 /// A note for a sandboxed command that failed on a blocked path, so the

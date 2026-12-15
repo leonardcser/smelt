@@ -106,29 +106,7 @@ fn approx_token_count(text: &str) -> usize {
 }
 
 fn truncate_middle_to_bytes(content: &str, max_bytes: usize) -> String {
-    if content.len() <= max_bytes {
-        return content.to_string();
-    }
-
-    let marker = format!("\n\n{TRUNCATION_NOTICE}\n\n");
-    if max_bytes <= marker.len() {
-        return prefix_with_byte_budget(content, max_bytes);
-    }
-
-    let remaining = max_bytes - marker.len();
-    let head_budget = remaining / 2 + remaining % 2;
-    let tail_budget = remaining / 2;
-    let head = prefix_with_byte_budget(content, head_budget);
-    let tail = suffix_with_byte_budget(content, tail_budget);
-    format!("{head}{marker}{tail}")
-}
-
-fn prefix_with_byte_budget(content: &str, max_bytes: usize) -> String {
-    smelt_text::grapheme_prefix(content, max_bytes).to_string()
-}
-
-fn suffix_with_byte_budget(content: &str, max_bytes: usize) -> String {
-    smelt_text::grapheme_suffix(content, max_bytes).to_string()
+    smelt_text::truncate_middle(content, max_bytes, &format!("\n\n{TRUNCATION_NOTICE}\n\n"))
 }
 
 #[cfg(test)]
@@ -219,10 +197,11 @@ mod tests {
 
     #[test]
     fn byte_budget_truncation_keeps_grapheme_clusters_atomic() {
-        assert_eq!(prefix_with_byte_budget("e\u{301}x", 1), "");
-        assert_eq!(suffix_with_byte_budget("xe\u{301}", 2), "");
-        assert_eq!(prefix_with_byte_budget("👩\u{200d}💻x", 8), "");
-        assert_eq!(suffix_with_byte_budget("x🇨🇦", 4), "");
+        assert_eq!(truncate_middle_to_bytes("e\u{301}x", 1), "");
+        assert_eq!(
+            smelt_text::truncate_middle("e\u{301}xxe\u{301}", 5, "-"),
+            "-"
+        );
     }
 
     fn invocation(call_id: &str, content: String) -> ToolInvocation {

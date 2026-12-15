@@ -53,7 +53,8 @@ smelt.transcript.register_tool("bash", {
   end,
   body = function(block, ctx)
     local items = {}
-    local output = block.output
+    local fields = block.output and block.output.content_fields
+    local output = (fields and fields.captured) or block.output
     if output and (tonumber(output.content_bytes) or 0) > 0 then
       items[#items + 1] = transcript_defaults.render_tool_output(output, ctx)
     end

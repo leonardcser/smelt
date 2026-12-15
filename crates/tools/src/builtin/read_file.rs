@@ -22,29 +22,17 @@ impl Tool for ReadFile {
     }
 
     fn description(&self) -> &str {
-        "Reads a file from the local filesystem. Supports text files, provider-compatible image files (png, jpg/jpeg, gif, webp), SVG as text, and PDFs when the active model/provider can accept them."
+        "Read text (including SVG), notebooks, or supported images and PDFs. Use offset and limit for large files."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "file_path": {
-                    "type": "string",
-                    "description": "The absolute path to the file to read",
-                },
-                "offset": {
-                    "type": "integer",
-                    "description": "The line number to start reading from (1-based). Only provide if the file is too large to read at once.",
-                },
-                "limit": {
-                    "type": "integer",
-                    "description": "The number of lines to read. Only provide if the file is too large to read at once.",
-                },
-                "timeout_ms": {
-                    "type": "integer",
-                    "description": "Timeout in milliseconds (default: 15000)",
-                },
+                "file_path": { "type": "string", "description": "Absolute path." },
+                "offset": { "type": "integer", "description": "First line (1-based)." },
+                "limit": { "type": "integer", "description": "Lines to read (default 2000)." },
+                "timeout_ms": { "type": "integer", "description": "Default 15000." },
             },
             "required": ["file_path"],
         })

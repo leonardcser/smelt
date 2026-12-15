@@ -20,10 +20,7 @@ smelt.transcript.register_tool("show_image", {
 
 smelt.tools.register({
   name = "show_image",
-  description = "Show an image file to the user inline in their terminal (png, jpg/jpeg, gif, webp, bmp). "
-    .. "Use it to present a screenshot, chart, diagram, or any generated image. The user sees the image; "
-    .. "you do not. To look at an image yourself, use read_file. "
-    .. "Terminals without graphics support get a low-resolution color-block rendering.",
+  description = "Show an image to the user (PNG, JPEG, GIF, WebP, BMP). To inspect it yourself, use read_file.",
   access = "read",
   paths = function(args)
     return { args.file_path or "" }
@@ -34,7 +31,7 @@ smelt.tools.register({
     properties = {
       file_path = {
         type = "string",
-        description = "The absolute path to the image file to show",
+        description = "Absolute path.",
       },
     },
     required = { "file_path" },

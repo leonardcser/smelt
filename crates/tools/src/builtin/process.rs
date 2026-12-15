@@ -8,7 +8,7 @@ fn id_parameters() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "id": { "type": "string", "description": "Opaque background job id returned by bash, e.g. proc_123" },
+            "id": { "type": "string" },
         },
         "required": ["id"],
     })
@@ -23,7 +23,7 @@ impl Tool for StopProcess {
     }
 
     fn description(&self) -> &str {
-        "Stop a running background bash process by id and return its buffered output."
+        "Stop a background bash job by ID and return captured output."
     }
 
     fn parameters(&self) -> Value {
@@ -49,14 +49,81 @@ impl Tool for StopProcess {
                 Ok(output) => output,
                 Err(error) => return ToolOutcome::error(error),
             };
-            if !before.running {
-                return ToolOutcome::ok(with_output("process already exited", &before.text));
+            let log = cx.env.jobs.output_log(id);
+            let content = if before.running {
+                match cx.env.jobs.stop(id).await {
+                    Ok(output) => with_output("process stopped", &output.text),
+                    Err(error) => return ToolOutcome::error(error),
+                }
+            } else {
+                with_output("process already exited", &before.text)
+            };
+            let result = ToolOutcome::ok(content);
+            if let Some(log) = log {
+                if let Some(path) = log.finished_path() {
+                    let result = preview_result(result, path);
+                    if before.running {
+                        cx.env.jobs.retain_log(log);
+                    }
+                    return result;
+                }
             }
-            match cx.env.jobs.stop(id).await {
-                Ok(output) => ToolOutcome::ok(with_output("process stopped", &output.text)),
-                Err(error) => ToolOutcome::error(error),
-            }
+            shell_result(cx, result).await
         })
+    }
+}
+
+pub(super) async fn shell_result(cx: &Context, result: ToolOutcome) -> ToolOutcome {
+    if result.content.len() <= INLINE_OUTPUT_BYTES {
+        return result;
+    }
+    let jobs = cx.env.jobs.clone();
+    crate::tool::blocking(move || {
+        // Never discard output when the temporary file cannot be written.
+        Ok(match jobs.save_output(&result.content) {
+            Ok(path) => preview_result(result, &path),
+            Err(_) => result,
+        })
+    })
+    .await
+    .unwrap_or_else(ToolOutcome::error)
+}
+
+const INLINE_OUTPUT_BYTES: usize = 8 * 1024;
+
+fn preview_result(mut result: ToolOutcome, path: &std::path::Path) -> ToolOutcome {
+    if result.content.len() > INLINE_OUTPUT_BYTES {
+        let preview = output_preview(&result.content, path);
+        let captured = std::mem::replace(&mut result.content, preview);
+        result
+            .display_content
+            .push(protocol::ToolDisplayContent::new("captured", captured));
+        result.metadata.get_or_insert_with(|| json!({}))["output_path"] =
+            json!(path.to_string_lossy());
+    }
+    result
+}
+
+fn output_preview(text: &str, path: &std::path::Path) -> String {
+    let notice = format!(
+        "\n[preview of {} bytes; read_file: {}]\n",
+        text.len(),
+        path.display()
+    );
+    smelt_text::truncate_middle(text, INLINE_OUTPUT_BYTES, &notice)
+}
+
+impl crate::process::JobCompletion {
+    /// Keep the supervisor's captured output intact until delivery to the model.
+    pub fn into_model_output(self, jobs: &crate::process::JobSupervisor) -> String {
+        if self.output.len() > INLINE_OUTPUT_BYTES {
+            if let Some(log) = jobs.output_log(&self.id) {
+                if let Some(path) = log.finished_path() {
+                    return output_preview(&self.output, path);
+                }
+            }
+        }
+        self.output
     }
 }
 

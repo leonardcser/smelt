@@ -23,7 +23,8 @@ images (png, jpg/jpeg, gif, webp), SVG as text, and PDFs when the active
 model/provider accepts that media. Jupyter notebooks (`.ipynb`) are rendered as
 numbered cells with their type, source, and outputs. Use `offset` and `limit` to
 read a window of a large text file. The model receives source text without line
-numbers. The transcript shows numbered lines.
+numbers. The transcript shows numbered lines. Both flag lines shortened at the
+2,000-byte limit and show how many bytes were returned.
 
 | Parameter    | Description                               |
 | ------------ | ----------------------------------------- |
@@ -187,9 +188,17 @@ the next call.
 - Completed output remains available in a bounded recent-job cache; older
   snapshots are evicted by count or aggregate memory usage
 
+For results over 8 KiB, `bash` and `stop_process` return the beginning and end
+plus a temporary path for `read_file`. Background completion notices use the
+same preview. The file holds the captured output, subject to the existing
+2,000-line and 100,000-byte capture limits. Foreground and stopped results
+expire after 64 newer saved results or when the session clears its jobs.
+
 Background jobs, including foreground commands that time out, return a temporary
 output path. Use `read_file` on that path to inspect stdout and stderr. The file
-includes the exit status on completion and expires with the cached job.
+includes the exit status on completion and expires with the cached job. If
+`stop_process` stops a running job, its original path stays readable under the
+same retention limit as saved foreground results.
 Use `stop_process` with the returned job ID. `/ps`
 shows the same supervised jobs with bounded output, PID, and duration. Avoid
 broad filename-based cleanup with `pkill -f` or `killall`: it can stop smelt or

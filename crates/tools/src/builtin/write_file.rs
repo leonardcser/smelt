@@ -14,21 +14,15 @@ impl Tool for WriteFile {
     }
 
     fn description(&self) -> &str {
-        "Writes a file to the local filesystem. This tool will overwrite the existing file if there is one at the provided path."
+        "Create or overwrite a file. Read existing files first. Use edit_file for partial changes."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "file_path": {
-                    "type": "string",
-                    "description": "The absolute path to the file to write (must be absolute, not relative)",
-                },
-                "content": {
-                    "type": "string",
-                    "description": "The content to write to the file",
-                },
+                "file_path": { "type": "string", "description": "Absolute path." },
+                "content": { "type": "string" },
             },
             "required": ["file_path", "content"],
         })

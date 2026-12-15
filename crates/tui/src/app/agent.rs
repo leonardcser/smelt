@@ -1321,7 +1321,8 @@ impl TuiApp {
             completion.termination,
         )
         .ended_at(protocol::clock::unix_time_ms(self.core.clock.as_ref()));
-        let note = protocol::HistoryNote::delivery(event, completion.output);
+        let note =
+            protocol::HistoryNote::delivery(event, completion.into_model_output(&self.core.jobs));
         if self.enqueue_delivery(note).is_ok() {
             self.start_next_queued_input_if_idle();
         }

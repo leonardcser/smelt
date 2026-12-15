@@ -10,7 +10,7 @@ use crate::output_limit::{
 };
 use crate::workspace::{Process, ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace};
 use protocol::JobTermination;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -774,6 +774,7 @@ pub struct JobCompletion {
 
 struct JobSupervisorInner {
     jobs: Mutex<HashMap<String, Job>>,
+    saved_outputs: Mutex<VecDeque<Arc<OutputLog>>>,
     completion_tx: Mutex<Option<mpsc::UnboundedSender<JobCompletion>>>,
     pending_completions: Mutex<HashSet<String>>,
     position: AtomicUsize,
@@ -831,22 +832,33 @@ pub fn with_ending(
     }
 }
 
-struct OutputLog {
+pub(crate) struct OutputLog {
     path: tempfile::TempPath,
-    writer: Mutex<()>,
+    final_published: Mutex<bool>,
 }
 
 impl OutputLog {
     fn new() -> io::Result<Arc<Self>> {
-        let path = tempfile::Builder::new()
+        Self::create(None)
+    }
+
+    fn create(contents: Option<&str>) -> io::Result<Arc<Self>> {
+        use std::io::Write;
+        let mut file = tempfile::Builder::new()
             .prefix("smelt-")
             .suffix(".log")
-            .tempfile()?
-            .into_temp_path();
+            .tempfile()?;
+        if let Some(text) = contents {
+            file.write_all(text.as_bytes())?;
+        }
         Ok(Arc::new(Self {
-            path,
-            writer: Mutex::new(()),
+            path: file.into_temp_path(),
+            final_published: Mutex::new(contents.is_some()),
         }))
+    }
+
+    pub(crate) fn finished_path(&self) -> Option<&Path> {
+        (*self.final_published.lock().unwrap()).then_some(&self.path)
     }
 
     // Readers need atomic replacement, not durable fsyncs for a temporary log.
@@ -854,7 +866,10 @@ impl OutputLog {
         use std::io::Write;
         // Detaching and exiting may race. Serialize before taking the snapshot
         // so an older write cannot overwrite the exit status.
-        let _writer = self.writer.lock().unwrap();
+        let mut final_published = self.final_published.lock().unwrap();
+        if *final_published {
+            return Ok(());
+        }
         let snapshot = supervisor
             .jobs
             .lock()
@@ -865,8 +880,10 @@ impl OutputLog {
             return Ok(());
         };
         let mut file = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())?;
+        let finished = !output.running;
         writeln!(file, "{}", output.with_ending())?;
         file.persist(&*self.path)?;
+        *final_published = finished;
         Ok(())
     }
 }
@@ -1129,6 +1146,7 @@ impl JobSupervisor {
     pub fn new(workspace: Arc<dyn Workspace>) -> Self {
         Self(Arc::new(JobSupervisorInner {
             jobs: Mutex::new(HashMap::new()),
+            saved_outputs: Mutex::new(VecDeque::new()),
             completion_tx: Mutex::new(None),
             pending_completions: Mutex::new(HashSet::new()),
             position: AtomicUsize::new(0),
@@ -1406,8 +1424,27 @@ impl JobSupervisor {
     }
 
     pub(crate) fn output_path(&self, id: &str) -> Option<PathBuf> {
-        let jobs = self.0.jobs.lock().unwrap();
-        Some(jobs.get(id)?.log.as_ref()?.path.to_path_buf())
+        Some(self.output_log(id)?.path.to_path_buf())
+    }
+
+    pub(crate) fn output_log(&self, id: &str) -> Option<Arc<OutputLog>> {
+        self.0.jobs.lock().unwrap().get(id)?.log.clone()
+    }
+
+    pub(crate) fn save_output(&self, text: &str) -> io::Result<PathBuf> {
+        let log = OutputLog::create(Some(text))?;
+        let path = log.path.to_path_buf();
+        self.retain_log(log);
+        Ok(path)
+    }
+
+    /// Keep logs readable after foreground and stopped jobs leave the registry.
+    pub(crate) fn retain_log(&self, log: Arc<OutputLog>) {
+        let mut saved = self.0.saved_outputs.lock().unwrap();
+        saved.push_back(log);
+        if saved.len() > MAX_COMPLETED_JOBS {
+            saved.pop_front();
+        }
     }
 
     /// Returns bounded output without draining or removing the job.
@@ -1512,6 +1549,7 @@ impl JobSupervisor {
     }
 
     pub fn clear(&self) {
+        self.0.saved_outputs.lock().unwrap().clear();
         let jobs = {
             let mut registered = self.0.jobs.lock().unwrap();
             let mut jobs = Vec::with_capacity(registered.len());
@@ -2767,6 +2805,35 @@ mod tests {
         assert!(!out.content.contains("visual-ran"));
         let status = run_git(repo, &["status", "--porcelain"]);
         assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    }
+
+    #[tokio::test]
+    async fn large_completion_previews_the_existing_background_log() {
+        let supervisor = process_group_supervisor();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        supervisor.set_completion_sender(tx);
+        let id = supervisor
+            .spawn_background(
+                "i=0; while [ $i -lt 1000 ]; do echo output-line-$i; i=$((i+1)); done",
+                &ShellSpec::default(),
+                &test_cwd(),
+                Instant::now(),
+            )
+            .await
+            .unwrap();
+        let path = supervisor.output_path(&id).unwrap();
+        let completion = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(completion.output.contains("output-line-500"));
+        let preview = completion.into_model_output(&supervisor);
+        assert!(preview.len() <= 8 * 1024);
+        assert!(preview.contains(&*path.to_string_lossy()));
+        assert!(!preview.contains("output-line-500"));
+        let log = std::fs::read_to_string(path).unwrap();
+        assert!(log.contains("output-line-500"));
+        assert!(log.ends_with("process exited with code 0\n"));
     }
 
     #[tokio::test]

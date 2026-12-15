@@ -50,17 +50,14 @@ impl Tool for EditFile {
     }
 
     fn description(&self) -> &str {
-        "Batch exact replacements in one file. Match short, unique, non-overlapping regions of the original file. All edits succeed or none do."
+        "Read first. Atomically replace exact, non-overlapping matches in the original file. Use unique text unless replace_all."
     }
 
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "file_path": {
-                    "type": "string",
-                    "description": "The absolute path to the file to modify",
-                },
+                "file_path": { "type": "string", "description": "Absolute path." },
                 "edits": {
                     "type": "array", "minItems": 1,
                     "items": {

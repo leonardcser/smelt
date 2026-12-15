@@ -8,16 +8,13 @@ smelt.transcript.register_tool("load_skill", {
 
 smelt.tools.register({
   name = "load_skill",
-  description = "Load a skill by name to get specialized instructions and knowledge. Use this when a task matches one of the available skills listed in the system prompt.",
+  description = "Load a listed skill by name when it matches the task.",
   override = true,
   access = "read",
   parameters = {
     type = "object",
     properties = {
-      name = {
-        type = "string",
-        description = "The name of the skill to load",
-      },
+      name = { type = "string" },
     },
     required = { "name" },
   },
