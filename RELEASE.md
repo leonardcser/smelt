@@ -10,7 +10,9 @@ never edits `main`, creates commits, pushes generated changes, or moves tags.
 - Do not prepare or commit an agent version bump. CI owns release versioning.
 - Agent releases use SemVer tags such as `v0.5.0-alpha.13` or `v0.6.0`.
   Tags with prerelease suffixes produce GitHub prereleases.
-- Tag the exact commit that passed CI, from a clean and up-to-date `main`.
+- Tag the merged commit from a clean, up-to-date `main`. You can tag immediately
+  after merging. Each tag workflow validates its own checkout before publishing
+  without waiting for `main` CI or nightly checks.
 - Never move, force-push, delete, or reuse a release tag.
 - If publishing fails after a version becomes externally visible, prepare a new
   version and create a new tag.
@@ -56,19 +58,7 @@ Until 1.0:
    cargo xtask update-model-catalog
    ```
 
-3. Run the full validation suite on the exact source commit:
-
-   ```bash
-   cargo fmt -- --check
-   cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnings
-   cargo llvm-cov nextest --workspace --features smelt-tui/harness --fail-under-lines 80
-   cargo xtask gen-lua-docs
-   git diff --exit-code
-   ```
-
-4. Confirm CI passed on that exact commit. The coverage, Windows and fuzz jobs run
-   nightly only; trigger them with `gh workflow run CI` and confirm they pass too.
-5. Create and push the immutable tag:
+3. After merging, create and push the immutable tag:
 
    ```bash
    git switch main
@@ -130,9 +120,8 @@ canonical allowlist used by CI and the publication workflows.
 
 1. Update the selected crate version, its workspace dependency requirement in
    the root `Cargo.toml`, and `Cargo.lock` in a normal pull request.
-2. Run formatting, clippy, tests, and `cargo publish -p <crate> --dry-run`.
-3. Merge the version bump and confirm CI passed on that exact commit.
-4. Tag and push the versioned commit:
+2. Merge the version bump, then tag and push the versioned commit. The workflow
+   runs formatting, Clippy, tests and a publish dry run before publishing:
 
    ```bash
    git switch main

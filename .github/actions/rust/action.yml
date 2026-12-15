@@ -1,0 +1,23 @@
+name: Set up Rust
+description: Install the repository toolchain and cache dependencies
+inputs:
+  nextest:
+    description: Install cargo-nextest
+    default: 'false'
+  workspaces:
+    description: Cargo workspaces to cache
+    default: '.'
+  key:
+    description: Additional cache key
+    default: ''
+runs:
+  using: composite
+  steps:
+    - run: rustup toolchain install
+      shell: bash
+    - uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: ${{ inputs.workspaces }}
+        key: ${{ inputs.key }}
+    - if: inputs.nextest == 'true'
+      uses: taiki-e/install-action@nextest

@@ -42,12 +42,13 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          # Every release tag builds its own version of the docs.
-          fetch-depth: 0
+          # build_versions.py builds main plus every available release tag.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
       - name: Set up Python
         uses: actions/setup-python@v7
@@ -57,16 +58,18 @@ jobs:
       - name: Install zensical
         run: pip install zensical==0.0.50
 
-      - name: Build docs for main and every release
+      - name: Build docs
         run: python3 docs/build_versions.py
 
       - name: Upload pages artifact
+        if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
           path: docs/site
 
   deploy:
     name: Deploy
+    timeout-minutes: 15
     if: github.event_name == 'push' || github.event.workflow_run.conclusion == 'success'
     needs: build
     runs-on: ubuntu-latest

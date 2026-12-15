@@ -1,0 +1,22 @@
+name: PR title
+
+on:
+  pull_request_target:
+    types: [opened, reopened, edited]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  pr-title:
+    name: Validate PR Title
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check conventional commit format
+        uses: amannn/action-semantic-pull-request@v6
+        with:
+          headerPattern: '^(?=.{1,60}$)(\w*)(?:\(([\w$.\-*/ ]*)\))?!?: (.*)$'
+          headerPatternCorrespondence: type, scope, subject
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

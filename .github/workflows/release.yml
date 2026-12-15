@@ -9,15 +9,14 @@ jobs:
   test:
     name: Test
     runs-on: ubuntu-24.04
-
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - name: Checkout tagged source
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install pinned Rust
-        run: rustup toolchain install
 
       - name: Verify immutable release source
         env:
@@ -28,10 +27,12 @@ jobs:
           test "$RELEASE_TAG" = "v$VERSION"
           test "$(git rev-list -n 1 "$RELEASE_TAG")" = "$(git rev-parse HEAD)"
           git tag --points-at HEAD | grep -Fx "$RELEASE_TAG"
+          git merge-base --is-ancestor HEAD origin/main
           test -z "$(git status --porcelain)"
 
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
+        with:
+          nextest: 'true'
 
       - name: Materialize release version
         env:
@@ -39,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
-          cargo xtask prepare-release "$VERSION"
+          cargo run --locked -p xtask -- prepare-release "$VERSION"
           cargo metadata --locked --no-deps --format-version 1 > /tmp/cargo-metadata.json
           cargo metadata --locked --no-deps --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
           python3 - "$VERSION" <<'PY'
@@ -64,14 +65,11 @@ jobs:
               )
           PY
 
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
-
-      - name: Install ripgrep
-        run: sudo apt-get update && sudo apt-get install -y ripgrep
+      - name: Install ripgrep and bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
 
       - name: Check formatting
-        run: cargo fmt -- --check
+        run: cargo fmt --all --check
 
       - name: Run lints
         run: cargo clippy --locked --workspace --all-targets --features smelt-tui/harness -- -D warnings
@@ -86,6 +84,7 @@ jobs:
     name: Build (${{ matrix.target }})
     needs: test
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
     strategy:
       matrix:
         include:
@@ -111,11 +110,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install pinned Rust
-        run: |
-          rustup toolchain install
-          rustup target add ${{ matrix.target }}
-
       - name: Verify build source
         shell: bash
         run: |
@@ -130,14 +124,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y musl-tools
 
-      - name: Cache dependencies
-        uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust
         with:
           key: ${{ matrix.target }}
+      - run: rustup target add ${{ matrix.target }}
 
       - name: Materialize release version
         shell: bash
-        run: cargo xtask prepare-release "${GITHUB_REF_NAME#v}"
+        run: cargo run --locked -p xtask -- prepare-release "${GITHUB_REF_NAME#v}"
 
       - name: Build profile-guided Linux release
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -228,6 +222,7 @@ jobs:
     name: Create Release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
 
