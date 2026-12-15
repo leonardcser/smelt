@@ -280,6 +280,7 @@ fn started(call: &ToolCall) -> TurnEvent {
 
 fn finished(call: &ToolCall, result: ToolOutcome, elapsed_ms: Option<u64>) -> TurnEvent {
     TurnEvent::ToolFinished {
+        tool_name: call.name.clone(),
         invocation_id: call.invocation_id,
         call_id: call.call_id.clone(),
         result,

@@ -741,6 +741,8 @@ pub enum TurnEvent {
 
     /// A tool call has finished.
     ToolFinished {
+        /// Same name as on `ToolStarted`.
+        tool_name: String,
         invocation_id: InvocationId,
         call_id: String,
         result: ToolOutcome,

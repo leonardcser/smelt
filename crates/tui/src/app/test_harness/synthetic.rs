@@ -493,7 +493,19 @@ impl TestApp {
         result: protocol::ToolOutcome,
         elapsed_ms: Option<u64>,
     ) {
+        let tool_name = self
+            .tui
+            .conversation
+            .active()
+            .and_then(|turn| {
+                turn.pending
+                    .iter()
+                    .find(|tool| tool.invocation_id == invocation_id)
+            })
+            .map(|tool| tool.name.clone())
+            .unwrap_or_default();
         self.engine_event(protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
+            tool_name,
             invocation_id,
             call_id: call_id.into(),
             result,

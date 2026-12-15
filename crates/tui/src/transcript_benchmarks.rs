@@ -3529,6 +3529,7 @@ fn stream_benchmark_events(
         stream_engine_event(
             StreamEventKind::Lifecycle,
             protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
+                tool_name: "bash".into(),
                 invocation_id,
                 call_id: call_id.clone(),
                 result: protocol::ToolOutcome::new(output, false, None),
@@ -3736,6 +3737,7 @@ fn stream_benchmark_events(
                 events.push(stream_engine_event(
                     StreamEventKind::Lifecycle,
                     protocol::EngineEvent::Turn(TurnEvent::ToolFinished {
+                        tool_name: TOOL_NAMES[tool_index % TOOL_NAMES.len()].into(),
                         invocation_id: protocol::InvocationId::new(tool_index as u64 + 1),
                         call_id: format!("stream-benchmark-explore-{tool_index}"),
                         result: protocol::ToolOutcome::new(output, false, None),

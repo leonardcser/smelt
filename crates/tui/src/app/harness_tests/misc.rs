@@ -1026,6 +1026,7 @@ fn tool_output_paints_before_a_coalesced_tool_completion() {
     }))
     .expect("queue tool output");
     app.inject_engine(EngineEvent::Turn(TurnEvent::ToolFinished {
+        tool_name: "bash".into(),
         invocation_id,
         call_id,
         result: protocol::ToolOutcome::new("done".into(), false, None),
@@ -1093,6 +1094,7 @@ fn provider_tool_completion_reuses_streamed_content_identity() {
 
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id,
             call_id,
             result: protocol::ToolOutcome::new(
@@ -1298,6 +1300,7 @@ fn truncated_live_output_is_replaced_by_the_final_bounded_output() {
 
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id,
             call_id,
             result: protocol::ToolOutcome::new("line 1\nline 2\nline 3".into(), false, None),
@@ -1368,6 +1371,7 @@ fn oversized_provider_output_is_sliced_before_completion_and_turn_finalization()
 
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id,
             call_id,
             result: protocol::ToolOutcome::new(
@@ -1508,6 +1512,7 @@ fn oversized_output_does_not_block_an_independent_tool() {
     );
     assert!(
         app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id: second_invocation,
             call_id: "small-tool".into(),
             result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
@@ -1538,6 +1543,7 @@ fn oversized_output_does_not_block_an_independent_tool() {
 
     assert!(
         app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id: first_invocation,
             call_id: "large-tool".into(),
             result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
@@ -1598,6 +1604,7 @@ fn cancellation_discards_queued_provider_output_and_lifecycle_events() {
     );
     assert!(
         app.dispatch_engine_event(EngineEvent::Turn(TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id,
             call_id: "cancelled-large-tool".into(),
             result: protocol::ToolOutcome::new("ignored final output".into(), false, None),
@@ -1743,6 +1750,7 @@ fn repeated_provider_call_ids_keep_distinct_live_tool_blocks() {
     for ((invocation_id, _, _, output), block_id) in invocations.into_iter().zip(&block_ids) {
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
             TurnEvent::ToolFinished {
+                tool_name: "bash".into(),
                 invocation_id,
                 call_id: "duplicate".into(),
                 result: protocol::ToolOutcome::new(output.into(), false, None),
@@ -2659,6 +2667,7 @@ fn prepared_edit_file_diff_survives_promotion_until_tool_finish() {
 
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
+            tool_name: "edit_file".into(),
             invocation_id,
             call_id: call_id.clone(),
             result: protocol::ToolOutcome::new(
@@ -9830,6 +9839,7 @@ fn display_tool(
     let content = result.content.clone();
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(
         TurnEvent::ToolFinished {
+            tool_name: tool_name.into(),
             invocation_id,
             call_id,
             result,

@@ -540,19 +540,22 @@ impl Transcript {
                 .unwrap_or_else(|| ToolOutcome::new(content, false, None))
             });
             for step in &mut self.pending {
-                if step.remaining.remove(id) {
-                    if let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) {
-                        tool.result = result.clone();
-                        tool.elapsed_ms = elapsed_ms;
-                    }
-                    let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
-                        invocation_id,
-                        call_id: id.into(),
-                        result,
-                        elapsed_ms,
-                    }));
-                    break;
+                if !step.remaining.remove(id) {
+                    continue;
                 }
+                let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) else {
+                    continue;
+                };
+                tool.result = result.clone();
+                tool.elapsed_ms = elapsed_ms;
+                let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
+                    tool_name: tool.displayed_name(),
+                    invocation_id,
+                    call_id: id.into(),
+                    result,
+                    elapsed_ms,
+                }));
+                break;
             }
         }
         self.flush();
@@ -652,6 +655,7 @@ impl Transcript {
                     });
                     tool.result = result.clone();
                     let _ = self.tx.send(EngineEvent::Turn(TurnEvent::ToolFinished {
+                        tool_name: tool.displayed_name(),
                         invocation_id,
                         call_id: id.clone(),
                         result,

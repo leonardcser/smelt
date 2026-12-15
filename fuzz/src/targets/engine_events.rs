@@ -464,7 +464,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
                 EngineEvent::Turn(protocol::TurnEvent::ToolStarted {
                     invocation_id,
                     call_id: call_id.clone(),
-                    tool_name: small_text(name),
+                    tool_name: small_text(name.clone()),
                     args: HashMap::new(),
                     called_at_ms: model.sequence,
                 }),
@@ -481,6 +481,7 @@ fn apply(app: &mut TestApp, model: &mut Model, op: Op) {
             feed(
                 app,
                 EngineEvent::Turn(protocol::TurnEvent::ToolFinished {
+                    tool_name: small_text(name),
                     invocation_id,
                     call_id: call_id.clone(),
                     result: ToolOutcome::new(small_text(output), is_error, None),

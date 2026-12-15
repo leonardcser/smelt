@@ -276,6 +276,7 @@ fn apply(app: &mut TestApp, op: Op) {
         Op::ToolFinish { id, is_error, text } => feed(
             app,
             protocol::TurnEvent::ToolFinished {
+                tool_name: String::new(),
                 invocation_id: invocation_id(id),
                 call_id: call_id(id),
                 result: protocol::ToolOutcome::new(text.0, is_error, None),
@@ -460,6 +461,7 @@ fn known_tool_round_trip(app: &mut TestApp, id: u8, kind: u8, is_error: bool, bo
     feed(
         app,
         protocol::TurnEvent::ToolFinished {
+            tool_name: tool_name.to_string(),
             invocation_id,
             call_id,
             result: protocol::ToolOutcome::new(content, is_error, metadata),

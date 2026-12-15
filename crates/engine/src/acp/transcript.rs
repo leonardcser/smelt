@@ -305,11 +305,14 @@ impl Transcript {
             if !step.remaining.remove(id) {
                 continue;
             }
-            if let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) {
-                tool.result = result.clone();
-                tool.elapsed_ms = elapsed_ms;
-            }
+            let Some(tool) = step.tools.iter_mut().find(|tool| tool.call_id == id) else {
+                continue;
+            };
+            tool.result = result.clone();
+            tool.elapsed_ms = elapsed_ms;
+            let tool_name = tool.displayed_name();
             self.emit(EngineEvent::Turn(TurnEvent::ToolFinished {
+                tool_name,
                 invocation_id,
                 call_id: id.into(),
                 result,

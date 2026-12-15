@@ -141,6 +141,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
             let cid = call_id_string(call_id);
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::ToolFinished {
+                    tool_name: String::new(),
                     invocation_id,
                     call_id: cid,
                     result: ToolOutcome::new(content, is_error, None),

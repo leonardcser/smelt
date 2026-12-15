@@ -323,6 +323,7 @@ app_story!(
         }));
         ctx.advance_time(2_400);
         ctx.engine(EngineEvent::Turn(TurnEvent::ToolFinished {
+            tool_name: "bash".into(),
             invocation_id: protocol::InvocationId::new(100),
             call_id: "timestamp-bash".into(),
             result: protocol::ToolOutcome::new("passed".into(), false, None),
