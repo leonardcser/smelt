@@ -400,10 +400,12 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `]` | normal | `next_file` | Show the next file |
     | `ctrl+j` | normal | `next_file` | Show the next file |
     | `}` | normal | `next_hunk` | Jump to the next hunk |
+    | `alt+j` | normal | `next_repo` | Show the next repository |
     | `tab` | normal | `next_view` | Show the next view |
     | `[` | normal | `prev_file` | Show the previous file |
     | `ctrl+k` | normal | `prev_file` | Show the previous file |
     | `{` | normal | `prev_hunk` | Jump to the previous hunk |
+    | `alt+k` | normal | `prev_repo` | Show the previous repository |
     | `shift+tab` | normal | `prev_view` | Show the previous view |
     | `P` | normal | `pull` | Pull with rebase |
     | `p` | normal | `push` | Push the branch |

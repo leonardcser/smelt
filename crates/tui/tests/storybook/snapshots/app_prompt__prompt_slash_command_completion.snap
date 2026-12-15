@@ -1,11 +1,9 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 758
 expression: frame.text()
 ---
 
 
- /compact     compact conversation history
  /color       set or clear session color
  /clear       start new conversation
  /changelog   show release notes of recent smelt …
@@ -13,6 +11,7 @@ expression: frame.text()
  /brief       summarize planned or completed chan…
  /branch      fork current session
  /barrelroll  spin the screen one full turn
+ /access      manage session directory access wit…
 ──────────────────────────────────────────────────
  /
 ──────────────────────────────────────────────────

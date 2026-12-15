@@ -2,9 +2,9 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
- /brief       summarize planned or completed chan…
  /branch      fork current session
  /barrelroll  spin the screen one full turn
+ /access      manage session directory access wit…
   ◌ Stashed (ctrl+s to unstash)
 ──────────────────────────────────────────────────
  /
