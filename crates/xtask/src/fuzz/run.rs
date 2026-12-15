@@ -9,7 +9,7 @@
 //!   - `-dict=fuzz/dicts/<target>.dict` when that dictionary exists.
 //!   - optional `--cmin` minimizes an independently replayed corpus snapshot.
 //!
-//! No time budget - runs until crash or Ctrl-C. To bound a session, pass
+//! No time budget - runs until crash or Ctrl-C. To bound a run, pass
 //! `-max_total_time=<secs>` after the target. Only numeric tuning flags pass through.
 
 use super::build::{path_arg, Project};
@@ -119,12 +119,12 @@ fn tuning_flag(arg: &str) -> Result<(), String> {
         | "-print_full_coverage" => matches!(value, "0" | "1"),
         _ => {
             return Err(format!(
-                "unsupported campaign tuning flag `{flag}`; use --fork for parallelism"
+                "unsupported libFuzzer tuning flag `{flag}`; use --fork for parallelism"
             ))
         }
     };
     if !valid {
-        return Err(format!("invalid value for campaign tuning flag `{arg}`"));
+        return Err(format!("invalid value for libFuzzer tuning flag `{arg}`"));
     }
     Ok(())
 }

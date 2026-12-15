@@ -1,5 +1,5 @@
 //! Rotate healthy targets through a shared worker budget. Failed targets sit
-//! out the rest of the campaign; their corpora and artifacts stay in place.
+//! out the rest of the session; their corpora and artifacts stay in place.
 
 use super::build::Project;
 use super::process::{OutputMode, Termination};
@@ -39,8 +39,8 @@ impl Options {
 }
 
 pub(super) fn command() -> smelt_cli::Command {
-    smelt_cli::Command::new("campaign")
-        .about("Rotate selected targets (default: all), retiring failures until the next campaign")
+    smelt_cli::Command::new("session")
+        .about("Rotate selected targets (default: all), retiring failures until the next session")
         .operand(super::targets())
         .flag(
             Flag::new("cpus")
@@ -85,7 +85,7 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
     project.build_targets(&targets, &options.sanitizer)?;
     let logs =
         data.root
-            .join("campaigns")
+            .join("sessions")
             .join(format!("{}-{}", super::stamp(), std::process::id()));
     std::fs::create_dir_all(&logs)?;
     let summary = format!(
@@ -97,15 +97,15 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
             .map_or_else(|| "unlimited".into(), |d| format!("{}s", d.as_secs())),
         targets.join(", ")
     );
-    std::fs::write(logs.join("campaign.txt"), format!("{summary}\n"))?;
-    println!("campaign: {summary}\nfailure logs: {}", logs.display());
+    std::fs::write(logs.join("session.txt"), format!("{summary}\n"))?;
+    println!("session: {summary}\nfailure logs: {}", logs.display());
 
     let slots = options.cpus.min(targets.len());
     let waves = targets.len().div_ceil(slots) as u64;
     let seconds = options.duration.map_or(SLICE_SECONDS, |d| {
         d.as_secs().div_ceil(waves).min(SLICE_SECONDS)
     });
-    let campaign = Campaign {
+    let session = Session {
         project,
         data,
         logs,
@@ -123,7 +123,7 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
     });
     thread::scope(|scope| {
         for _ in 0..slots {
-            scope.spawn(|| campaign.rotate(&queue));
+            scope.spawn(|| session.rotate(&queue));
         }
     });
     project.runner.check_cancelled()?;
@@ -135,19 +135,19 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
         .map(|t| t.name.as_str())
         .collect();
     if !skipped.is_empty() {
-        eprintln!("campaign expired before running: {}", skipped.join(", "));
+        eprintln!("session expired before running: {}", skipped.join(", "));
     }
     if !queue.failed.is_empty() {
         bail!(
-            "campaign failures: {}; inspect {}",
+            "session failures: {}; inspect {}",
             queue.failed.join(", "),
-            campaign.logs.display()
+            session.logs.display()
         );
     }
     Ok(())
 }
 
-struct Campaign<'a> {
+struct Session<'a> {
     project: &'a Project,
     data: FuzzData,
     logs: PathBuf,
@@ -156,7 +156,7 @@ struct Campaign<'a> {
     seconds: u64,
 }
 
-impl Campaign<'_> {
+impl Session<'_> {
     fn remaining(&self) -> Duration {
         self.deadline.map_or(Duration::MAX, |end| {
             end.saturating_duration_since(Instant::now())
@@ -224,7 +224,7 @@ impl Campaign<'_> {
                 .runner
                 .run(command, Some(remaining.min(watchdog)), OutputMode::Capture)?;
         self.project.runner.check_cancelled()?;
-        // The campaign's deadline is not a target timeout. A libFuzzer timeout
+        // The session's deadline is not a target timeout. A libFuzzer timeout
         // still exits the binary unsuccessfully and leaves a diagnostic input.
         if output.termination.success()
             || (matches!(output.termination, Termination::TimedOut) && remaining <= watchdog)

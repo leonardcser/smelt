@@ -175,7 +175,7 @@ fn print_usage() {
         "  synth                                 generate a synthetic session for perf testing"
     );
     eprintln!("  update-model-catalog [API_JSON]       refresh the embedded models.dev snapshot");
-    eprintln!("  fuzz campaign [target...]             rotate targets within a worker budget");
+    eprintln!("  fuzz session [target...]             rotate targets within a worker budget");
     eprintln!("  fuzz run <target> [--fork N] [--cmin] fuzz a target until crash or Ctrl-C");
     eprintln!("  fuzz triage <target> <artifact>       shrink a crash into a JSON regression seed");
     eprintln!("  fuzz verify [target...]               build targets and replay regression seeds");

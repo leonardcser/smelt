@@ -544,7 +544,7 @@ impl<'a> Arbitrary<'a> for Scenario {
             let op = (LUAOP_BUILDERS[swarm.pick(u)?].1)(u)?;
             if op.is_reload() {
                 // Each reload rebuilds the whole runtime; a few reach every
-                // reload state, and dozens only slow the campaign.
+                // reload state, and dozens only slow the session.
                 if reloads == LUA_MAX_RELOADS {
                     continue;
                 }

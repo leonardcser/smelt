@@ -1,6 +1,9 @@
 # smelt fuzz
 
-Each target checks a specific surface against an oracle, not just "does not panic":
+These are smelt's randomized property tests. Each target runs smelt code from
+this repository in-process with generated inputs and checks it against an
+oracle, not just "does not panic". Targets never touch the network or other
+software. Failures become readable regression seeds that are fixed here.
 
 | target              | what it fuzzes                                                          | oracle                                                                                                          |
 | ------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -49,19 +52,19 @@ rustup component add llvm-tools-preview --toolchain nightly   # for coverage
 ## Workflow
 
 ```sh
-cargo xtask fuzz status                     # campaigns, corpora, seeds, artifacts, coverage growth
-cargo xtask fuzz campaign                  # rotate all targets until stopped
-cargo xtask fuzz campaign --cpus 4 --duration 43200  # 12 hours after the build
-cargo xtask fuzz campaign transcript_ops lua_loop   # selected targets only
+cargo xtask fuzz status                     # sessions, corpora, seeds, artifacts, coverage growth
+cargo xtask fuzz session                  # rotate all targets until stopped
+cargo xtask fuzz session --cpus 4 --duration 43200  # 12 hours after the build
+cargo xtask fuzz session transcript_ops lua_loop   # selected targets only
 cargo xtask fuzz run smelt_loop --fork 8    # fuzz until the first failure or Ctrl-C
 cargo xtask fuzz triage smelt_loop <artifact>
 cargo xtask fuzz coverage [target...]       # snapshot covered lines per target
 cargo xtask fuzz verify [target...]         # build targets, then replay their seeds
 ```
 
-### Campaigns
+### Sessions
 
-`campaign` builds the selected targets once (all by default). It uses half
+`session` builds the selected targets once (all by default). It uses half
 of the available CPUs rounded up unless `--cpus N` sets a different total
 fork budget. This limits fuzz workers, not build jobs or memory usage.
 `--duration SECONDS` starts after the build and includes corpus replay.
@@ -69,24 +72,21 @@ Without a duration the command runs until interrupted or all targets fail.
 
 Each target replays its corpus before its first turn. Healthy targets return
 to the end of the queue after at most five minutes of requested fuzz time,
-with shorter turns for short campaigns. Spare forks are shared among the
+with shorter turns for short sessions. Spare forks are shared among the
 remaining targets. A preflight or fuzz failure parks that target for the
-rest of this invocation. Other targets keep running. The campaign exits
+rest of this invocation. Other targets keep running. The session exits
 nonzero if any target failed. A short budget may expire before all targets
 run. Ctrl-C or SIGTERM stops the supervisor and its worker processes.
 
-Use `status` on the execution host to check active jobs and pending artifacts.
-The data root contains `campaigns/<run>/campaign.txt` with the starting HEAD
+Use `status` to check active jobs and pending artifacts.
+The data root contains `sessions/<run>/session.txt` with the starting HEAD
 and configuration, failure logs in that directory, and raw inputs in
 `artifacts/<target>/`. Review failures during the run or after it ends. A new
 invocation reuses the corpus and retries previously failed targets.
 
-For overnight runs start the command in a persistent terminal or job manager,
-not a transient SSH shell. For example, SSH to a host you control, change to
-a clean checkout of the intended revision, and start a `tmux` session there.
-Run the same commands as locally. Keep the checkout and build directory
-stable while the campaign runs. Use a separate checkout for fixes and copy
-only the relevant cases and logs. No remote configuration is required.
+For overnight runs start the command in `tmux` or a job manager so it
+survives logout. Keep the checkout and build directory stable while the
+session runs, and use a separate checkout for fixes.
 
 ### Single targets and triage
 
@@ -126,7 +126,7 @@ For `smelt_loop`, `engine_turns` and `claude_code`, tests also replay saved
 scenarios in filename order and then in reverse order in the same process.
 They compare UI state after each operation and the final render, or normalized
 engine events, and report the first differing step. This checks replay stability,
-not whether two campaigns generate the same inputs.
+not whether two sessions generate the same inputs.
 
 A `transcript_ops` seed can require an outcome from its last operation.
 `"expect": {"Agreement": "iw"}` requires `yiw` and `viw` to copy the same text.
@@ -152,10 +152,10 @@ cargo run --release --manifest-path fuzz/Cargo.toml --features scenario-tools --
 
 Corpora, artifacts and coverage history are shared by every worktree of a clone,
 under `$XDG_CACHE_HOME/smelt/fuzz/<repository>-<hash>/` (or `SMELT_FUZZ_HOME`).
-Each campaign gets a private `TMPDIR`, preferably on `/dev/shm`, holding
+Each session gets a private `TMPDIR`, preferably on `/dev/shm`, holding
 per-input scratch files and libFuzzer's fork and merge directories. For paths
 that libFuzzer cannot pass through a shell literally, the wrapper creates
-private symlinks there. The directory is removed when the campaign ends.
+private symlinks there. The directory is removed when the session ends.
 Coverage reports retain summaries and logs, not raw profiling data.
 Builds go to `<cargo target dir>/smelt-fuzz/<mode>/`, one directory per
 sanitizer and one for coverage.

@@ -260,32 +260,32 @@ fn run_preflights_then_fuzzes_with_a_private_tmpdir_and_dictionary() {
     let output = fixture.run(&args, "ok");
     assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
     let log = fixture.log();
-    let campaign = log.lines().last().unwrap();
-    assert!(campaign.starts_with("fuzz "), "{log}");
+    let session = log.lines().last().unwrap();
+    assert!(session.starts_with("fuzz "), "{log}");
     for expected in [
         "-fork=1",
         "-ignore_crashes=0",
         "-max_total_time=1",
         "/fuzz/dicts/text_ops.dict",
     ] {
-        assert!(campaign.contains(expected), "{campaign}");
+        assert!(session.contains(expected), "{session}");
     }
-    let tmpdir = campaign.split_whitespace().nth(1).unwrap();
+    let tmpdir = session.split_whitespace().nth(1).unwrap();
     assert!(
         tmpdir.starts_with("/dev/shm/smelt-fuzz-")
             || Path::new(tmpdir).starts_with(fixture.data().join("tmp")),
         "{tmpdir}"
     );
-    assert!(!Path::new(tmpdir).exists(), "scratch outlived the campaign");
+    assert!(!Path::new(tmpdir).exists(), "scratch outlived the session");
 
     let output = fixture.run(&["run", "text_ops", "-ignore_crashes=1"], "ok");
     assert_eq!(output.termination.code(), 2);
 }
 
 #[test]
-fn campaign_rejects_invalid_budgets_before_building() {
+fn session_rejects_invalid_budgets_before_building() {
     for (flag, value) in [("--cpus", "0"), ("--duration", "0"), ("--duration", "1h")] {
-        let args = ["campaign", flag, value];
+        let args = ["session", flag, value];
         assert!(
             super::Cli::parse(args.map(String::from)).is_err(),
             "{args:?}"
@@ -294,12 +294,9 @@ fn campaign_rejects_invalid_budgets_before_building() {
 }
 
 #[test]
-fn campaign_rotates_healthy_targets_and_retains_failures() {
+fn session_rotates_healthy_targets_and_retains_failures() {
     let fixture = Fixture::new();
-    let output = fixture.run(
-        &["campaign", "--cpus", "1", "--sanitizer", "none"],
-        "rotate",
-    );
+    let output = fixture.run(&["session", "--cpus", "1", "--sanitizer", "none"], "rotate");
     assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
     assert_eq!(
         fixture.log(),
@@ -311,14 +308,14 @@ fn campaign_rotates_healthy_targets_and_retains_failures() {
     assert!(output
         .stderr
         .text()
-        .contains("campaign failures: ansi_parser, smelt_loop, text_ops"));
-    let logs = std::fs::read_dir(fixture.data().join("campaigns"))
+        .contains("session failures: ansi_parser, smelt_loop, text_ops"));
+    let logs = std::fs::read_dir(fixture.data().join("sessions"))
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .path();
-    assert!(std::fs::read_to_string(logs.join("campaign.txt"))
+    assert!(std::fs::read_to_string(logs.join("session.txt"))
         .unwrap()
         .contains("HEAD 0123456789abcdef"));
     assert!(std::fs::read_to_string(logs.join("text_ops.log"))
@@ -331,11 +328,11 @@ fn campaign_rotates_healthy_targets_and_retains_failures() {
 }
 
 #[test]
-fn campaign_shares_workers_and_stops_at_deadline() {
-    let fixture = Fixture::with_prefix("campaign path ");
+fn session_shares_workers_and_stops_at_deadline() {
+    let fixture = Fixture::with_prefix("session path ");
     let output = fixture.run(
         &[
-            "campaign",
+            "session",
             "--cpus",
             "5",
             "--duration",
@@ -346,7 +343,7 @@ fn campaign_shares_workers_and_stops_at_deadline() {
         ],
         "countdown",
     );
-    output.success("bounded campaign").unwrap();
+    output.success("bounded session").unwrap();
     let log = fixture.log();
     assert_eq!(log.matches("preflight").count(), 2, "{log}");
     assert_eq!(log.matches("-fork=3").count(), 1, "{log}");
@@ -358,7 +355,7 @@ fn campaign_shares_workers_and_stops_at_deadline() {
 }
 
 #[test]
-fn campaign_aliases_paths_with_spaces_for_workers() {
+fn session_aliases_paths_with_spaces_for_workers() {
     let fixture = Fixture::with_prefix("smelt fuzz (test) ");
     let corpus = fixture.data().join("corpus/text_ops");
     std::fs::create_dir_all(&corpus).unwrap();
@@ -369,10 +366,10 @@ fn campaign_aliases_paths_with_spaces_for_workers() {
     let output = fixture.run(&["run", "text_ops", "--cmin", "-max_total_time=1"], "ok");
     assert_eq!(output.termination.code(), 43, "{}", output.stderr.text());
     let log = fixture.log();
-    let campaign = log.lines().last().unwrap();
-    assert!(campaign.starts_with("fuzz "), "{log}");
-    assert!(!campaign.contains("smelt fuzz"), "{campaign}");
-    assert!(campaign.contains("/tokens.dict"), "{campaign}");
+    let session = log.lines().last().unwrap();
+    assert!(session.starts_with("fuzz "), "{log}");
+    assert!(!session.contains("smelt fuzz"), "{session}");
+    assert!(session.contains("/tokens.dict"), "{session}");
     assert_eq!(std::fs::read(corpus.join("selected")).unwrap(), b"seed");
 }
 
@@ -471,9 +468,9 @@ fn signal_cancellation_cleans_up_the_tree_and_preserves_exit_code() {
 }
 
 #[test]
-fn campaign_hangup_cleans_up_workers() {
+fn session_hangup_cleans_up_workers() {
     let fixture = Fixture::new();
-    interrupt(&fixture, &["campaign", "text_ops"], libc::SIGHUP);
+    interrupt(&fixture, &["session", "text_ops"], libc::SIGHUP);
 }
 
 fn interrupt(fixture: &Fixture, args: &[&str], signal: i32) {

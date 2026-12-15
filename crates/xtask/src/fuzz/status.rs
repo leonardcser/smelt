@@ -182,8 +182,8 @@ fn print_processes(project: &Project) -> Result<()> {
         };
         // Show the supervisor even during builds and corpus replay.
         let name = name.rsplit('/').next().unwrap_or(name);
-        if name == "xtask" && words.clone().take(2).eq(["fuzz", "campaign"]) {
-            rows.push(format!("  campaign (pid {pid}, up {elapsed})"));
+        if name == "xtask" && words.clone().take(2).eq(["fuzz", "session"]) {
+            rows.push(format!("  session (pid {pid}, up {elapsed})"));
             continue;
         }
         let name = name.strip_prefix("worker-").unwrap_or(name);
@@ -197,9 +197,9 @@ fn print_processes(project: &Project) -> Result<()> {
         }
     }
     if rows.is_empty() {
-        println!("campaigns: none");
+        println!("sessions: none");
     } else {
-        println!("campaigns:\n{}", rows.join("\n"));
+        println!("sessions:\n{}", rows.join("\n"));
     }
     Ok(())
 }

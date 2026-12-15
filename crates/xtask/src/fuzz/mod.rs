@@ -7,10 +7,10 @@
 //! crate's `regression` test.
 
 mod build;
-mod campaign;
 mod coverage;
 mod process;
 mod run;
+mod session;
 mod status;
 mod triage;
 
@@ -35,7 +35,7 @@ struct Cli {
 
 enum FuzzCommand {
     Run(run::Options),
-    Campaign(campaign::Options),
+    Session(session::Options),
     Status,
     List,
     Build {
@@ -56,7 +56,7 @@ impl Cli {
         let (name, options) = matches.command().expect("fuzz requires a subcommand");
         let command = match name {
             "run" => FuzzCommand::Run(run::Options::read(options)),
-            "campaign" => FuzzCommand::Campaign(campaign::Options::read(options)),
+            "session" => FuzzCommand::Session(session::Options::read(options)),
             "status" => FuzzCommand::Status,
             "list" => FuzzCommand::List,
             "build" => FuzzCommand::Build {
@@ -86,10 +86,10 @@ fn command() -> smelt_cli::Command {
                 .help("Watchdog for each target or helper build"),
         )
         .command(run::command())
-        .command(campaign::command())
+        .command(session::command())
         .command(
             smelt_cli::Command::new("status")
-                .about("Summarize campaigns, corpora, seeds, artifacts, and coverage"),
+                .about("Summarize sessions, corpora, seeds, artifacts, and coverage"),
         )
         .command(smelt_cli::Command::new("list").about("Print every fuzz target name"))
         .command(
@@ -160,7 +160,7 @@ fn dispatch(root: PathBuf, cli: Cli) -> Result<()> {
     let project = build::Project::load(root, cli.build_timeout)?;
     let result = (|| match cli.command {
         FuzzCommand::Run(options) => run::run(&project, options),
-        FuzzCommand::Campaign(options) => campaign::run(&project, options),
+        FuzzCommand::Session(options) => session::run(&project, options),
         FuzzCommand::Build { targets, sanitizer } => {
             project.build_targets(&project.select(targets)?, &sanitizer)
         }
@@ -600,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn campaigns_have_independent_private_scratch() {
+    fn sessions_have_independent_private_scratch() {
         use std::os::unix::fs::PermissionsExt;
         let directory = tempfile::tempdir().unwrap();
         let data = FuzzData {

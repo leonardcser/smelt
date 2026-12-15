@@ -189,7 +189,7 @@ pub fn run(input: Input) {
 
     for op in input.ops.into_iter().take(MAX_OPS) {
         // Repeated self copy-paste doubles the source; past this size an
-        // input only slows the campaign.
+        // input only slows the session.
         if source.len() > MAX_SOURCE_BYTES {
             break;
         }
