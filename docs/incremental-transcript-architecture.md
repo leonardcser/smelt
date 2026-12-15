@@ -341,7 +341,6 @@ tied to the old session.
 
 ## Ownership
 
-
 The consolidated production path has one owner for each kind of state:
 
 - `Transcript` owns stable typed nodes, while `TranscriptContent` owns shared

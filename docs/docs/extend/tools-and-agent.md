@@ -102,17 +102,17 @@ lsp.setup({
 
 Each key under `servers` is a label of your choosing.
 
-| Field | Description |
-| ----- | ----------- |
-| `cmd` | Executable and arguments (required) |
-| `extensions` | File extensions handled, without dots |
-| `language_id` | LSP language id sent for opened documents |
-| `root_markers` | Files or directories searched upward to find the project root |
-| `init_timeout_ms` | Initialize timeout (default `120000`) |
-| `request_timeout_ms` | Per-request timeout (default `30000`) |
-| `startup_wait_ms` | Wait for a starting server or fresh diagnostics (default `5000`) |
-| `initialization_options` | JSON value sent in the initialize request |
-| `settings` | JSON workspace configuration sent after initialization |
+| Field                    | Description                                                      |
+| ------------------------ | ---------------------------------------------------------------- |
+| `cmd`                    | Executable and arguments (required)                              |
+| `extensions`             | File extensions handled, without dots                            |
+| `language_id`            | LSP language id sent for opened documents                        |
+| `root_markers`           | Files or directories searched upward to find the project root    |
+| `init_timeout_ms`        | Initialize timeout (default `120000`)                            |
+| `request_timeout_ms`     | Per-request timeout (default `30000`)                            |
+| `startup_wait_ms`        | Wait for a starting server or fresh diagnostics (default `5000`) |
+| `initialization_options` | JSON value sent in the initialize request                        |
+| `settings`               | JSON workspace configuration sent after initialization           |
 
 The plugin adds `language_server_status`, `outline`, `find_symbol`,
 `inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`,

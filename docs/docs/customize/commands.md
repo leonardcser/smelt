@@ -42,15 +42,15 @@ Arguments are appended: `/commit fix typos`.
 
 All fields are optional.
 
-| Key                | Description |
-| ------------------ | ----------- |
-| `description`      | Shown in the `/` picker |
-| `model`            | Model for this command. Prefer `provider/model`; a bare name works when unambiguous |
-| `provider`         | Provider used to resolve a bare `model` |
-| `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty` | Sampling overrides |
-| `reasoning_effort` | Reasoning level supported by the selected model |
-| `override`         | When true, replaces a built-in command of the same name |
-| `agent_skill`      | When true, also expose the command as a loadable [skill](../reference/api/skills.md) |
+| Key                                                        | Description                                                                          |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `description`                                              | Shown in the `/` picker                                                              |
+| `model`                                                    | Model for this command. Prefer `provider/model`; a bare name works when unambiguous  |
+| `provider`                                                 | Provider used to resolve a bare `model`                                              |
+| `temperature`, `top_p`, `top_k`, `min_p`, `repeat_penalty` | Sampling overrides                                                                   |
+| `reasoning_effort`                                         | Reasoning level supported by the selected model                                      |
+| `override`                                                 | When true, replaces a built-in command of the same name                              |
+| `agent_skill`                                              | When true, also expose the command as a loadable [skill](../reference/api/skills.md) |
 
 Frontmatter cannot change [tool permissions](../reference/permissions.md).
 

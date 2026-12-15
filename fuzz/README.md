@@ -2,28 +2,28 @@
 
 Each target checks a specific surface against an oracle, not just "does not panic":
 
-| target                  | what it fuzzes                                                              | oracle                                                                                            |
-| ----------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `smelt_loop`            | TUI event loop: keys, mouse, resize, engine events, tools, Lua reloads      | per-op state oracles (prompt model, permissions, tool ids, costs) and leak checks                  |
-| `lua_loop`              | Lua `smelt.*` API, keymaps and reloads                                      | recipes must succeed, registered handles resolve and run, runtime released                         |
-| `transcript_render`     | transcript-producing engine events and their rendering                      | structured markdown, ANSI and diff payloads + render invariants                                    |
-| `transcript_ops`        | transcript scrolling, cursor motion, mouse and Vim selection, copy          | semantic scroll trace oracles; selection keeps its text, copies what it highlights, `gv` and operator agreement |
-| `engine_events`         | the TUI applying engine lifecycle events and canonical history              | independent active-turn and canonical-history model                                                |
-| `edit_ops`              | editor core: buffer edits, vim keys, mouse, resize                          | text content model, undo round trip, grapheme-aligned cursor and selection                         |
-| `engine_turns`          | the real engine turn loop on scripted transport and virtual time            | tool pairing, turn lifecycle, steering, request-prefix stability                                   |
-| `provider_body`         | request bodies of all three wire formats and their configuration            | schema invariants + cache-prefix stability across history changes                                  |
-| `provider_stream`       | the production streaming parser of all three wire formats                   | logical response round trip, chunk-split invariance, cross-format equivalence                      |
-| `claude_code`           | native agent sessions over simulated stream-json pipes and virtual time     | turn lifecycle, prompt and note delivery, history, control replies and background tasks             |
-| `store_state`           | two store handles, retained snapshots, batches and foreign SQLite locks     | durable history, catalog, ownership, contention, forks and integrity                                 |
-| `parsers`               | Markdown, inline spans, diffs, file refs, prompt display                   | chunking invariance, width bounds, diff regeneration, boundary-aligned ranges                       |
-| `mermaid`               | diagram layout and rendering                                                | terminal widths and grapheme boundaries match the canvas                                           |
-| `html`                  | page text, Markdown conversion, search results and links                     | whitespace normalization, link resolution and uniqueness                                           |
-| `notebook`              | notebook edits and previews                                                  | file round trip, target cell isolation and unchanged files on error                                 |
-| `ansi_parser`           | ANSI parser, state scan, wrapping and emission                              | span invariants, state-scan differential, wrap bounds, `vt100` differential                        |
-| `term_input`            | terminal input decoder: keys, mouse, paste, probe replies                   | read-split invariance, encoded events decode back to themselves                                    |
-| `grid_invariants`       | terminal grid painting, snapshots, compositor and diff output               | wide-cell invariants, snapshot round trip, terminal output replayed in `vt100` equals the grid      |
-| `text_ops`              | `smelt_text` char, grapheme and cell helpers                                | exact reference model                                                                              |
-| `attached_ops`          | `AttachedTextMut` text with attachment markers                              | per-char reference model                                                                           |
+| target              | what it fuzzes                                                          | oracle                                                                                                          |
+| ------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `smelt_loop`        | TUI event loop: keys, mouse, resize, engine events, tools, Lua reloads  | per-op state oracles (prompt model, permissions, tool ids, costs) and leak checks                               |
+| `lua_loop`          | Lua `smelt.*` API, keymaps and reloads                                  | recipes must succeed, registered handles resolve and run, runtime released                                      |
+| `transcript_render` | transcript-producing engine events and their rendering                  | structured markdown, ANSI and diff payloads + render invariants                                                 |
+| `transcript_ops`    | transcript scrolling, cursor motion, mouse and Vim selection, copy      | semantic scroll trace oracles; selection keeps its text, copies what it highlights, `gv` and operator agreement |
+| `engine_events`     | the TUI applying engine lifecycle events and canonical history          | independent active-turn and canonical-history model                                                             |
+| `edit_ops`          | editor core: buffer edits, vim keys, mouse, resize                      | text content model, undo round trip, grapheme-aligned cursor and selection                                      |
+| `engine_turns`      | the real engine turn loop on scripted transport and virtual time        | tool pairing, turn lifecycle, steering, request-prefix stability                                                |
+| `provider_body`     | request bodies of all three wire formats and their configuration        | schema invariants + cache-prefix stability across history changes                                               |
+| `provider_stream`   | the production streaming parser of all three wire formats               | logical response round trip, chunk-split invariance, cross-format equivalence                                   |
+| `claude_code`       | native agent sessions over simulated stream-json pipes and virtual time | turn lifecycle, prompt and note delivery, history, control replies and background tasks                         |
+| `store_state`       | two store handles, retained snapshots, batches and foreign SQLite locks | durable history, catalog, ownership, contention, forks and integrity                                            |
+| `parsers`           | Markdown, inline spans, diffs, file refs, prompt display                | chunking invariance, width bounds, diff regeneration, boundary-aligned ranges                                   |
+| `mermaid`           | diagram layout and rendering                                            | terminal widths and grapheme boundaries match the canvas                                                        |
+| `html`              | page text, Markdown conversion, search results and links                | whitespace normalization, link resolution and uniqueness                                                        |
+| `notebook`          | notebook edits and previews                                             | file round trip, target cell isolation and unchanged files on error                                             |
+| `ansi_parser`       | ANSI parser, state scan, wrapping and emission                          | span invariants, state-scan differential, wrap bounds, `vt100` differential                                     |
+| `term_input`        | terminal input decoder: keys, mouse, paste, probe replies               | read-split invariance, encoded events decode back to themselves                                                 |
+| `grid_invariants`   | terminal grid painting, snapshots, compositor and diff output           | wide-cell invariants, snapshot round trip, terminal output replayed in `vt100` equals the grid                  |
+| `text_ops`          | `smelt_text` char, grapheme and cell helpers                            | exact reference model                                                                                           |
+| `attached_ops`      | `AttachedTextMut` text with attachment markers                          | per-char reference model                                                                                        |
 
 ## How a target is built
 
@@ -139,14 +139,14 @@ operation or a different motion fails the expectation.
 cargo run --release --manifest-path fuzz/Cargo.toml --features scenario-tools --bin fuzz_tool -- <command>
 ```
 
-| command                                 | what                                                         |
-| --------------------------------------- | ------------------------------------------------------------ |
-| `list`                                  | every target name                                            |
-| `decode <target> <artifact>`            | raw libFuzzer bytes to pretty JSON                           |
+| command                                 | what                                                           |
+| --------------------------------------- | -------------------------------------------------------------- |
+| `list`                                  | every target name                                              |
+| `decode <target> <artifact>`            | raw libFuzzer bytes to pretty JSON                             |
 | `replay <target> <case.json>`           | run in-process; on failure the last line is `fingerprint: ...` |
-| `replay smelt_loop <case.json> --trace` | also print prompt and transcript state after each op         |
-| `shrink <target> <in.json> <out.json>`  | structural shrink that keeps the fingerprint                 |
-| `play <case.json>`                      | step through a `smelt_loop` scenario visually                |
+| `replay smelt_loop <case.json> --trace` | also print prompt and transcript state after each op           |
+| `shrink <target> <in.json> <out.json>`  | structural shrink that keeps the fingerprint                   |
+| `play <case.json>`                      | step through a `smelt_loop` scenario visually                  |
 
 ## Where data lives
 

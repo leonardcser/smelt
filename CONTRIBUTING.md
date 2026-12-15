@@ -33,9 +33,14 @@ Search the open and closed issues first. If yours is new, open an issue.
   `cargo xtask gen-lua-docs` and commit the result.
 - Write `smelt` in lowercase everywhere.
 
+Install the Markdown formatter once with `cargo install rumdl --locked --version 0.4.0`.
+Run `rumdl fmt` from the repo root to align tables and normalize whitespace.
+`.rumdl.toml` excludes generated tables.
+
 Before you push, run the same checks as CI:
 
 ```bash
+rumdl fmt --check
 cargo fmt
 cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnings
 cargo nextest run --workspace --features smelt-tui/harness

@@ -44,22 +44,22 @@ use a neutral filename.
 
 ## Subcommands
 
-| Subcommand                       | Description                                                                                         |
-| -------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `smelt auth`                     | Provider picker for login/logout flows and API-key provider snippets                                |
-| `smelt config default`           | Print a default `init.lua` template with built-in setting values and commented examples             |
-| `smelt config check`             | Load your config without starting a session; exit 1 with the error if it fails                      |
-| `smelt diff [VIEW]`              | Review, stage, commit and push Git changes without an agent session                                 |
-| `smelt export history`           | Export semantic history rows for a saved session as JSONL                                           |
-| `smelt export requests`          | Export request audit entries for a saved session as JSONL                                           |
-| `smelt files [QUERY]`            | Find files by name and open them in your editor                                                     |
-| `smelt search [QUERY]`           | Search file contents and open matches in your editor                                                |
-| `smelt session doctor`           | Check session database integrity and storage sizes without changing data                            |
-| `smelt session backup`           | Copy every saved session into a new consistent database file                                        |
-| `smelt status`                   | Read the public status of one or all running smelt processes                                        |
-| `smelt upgrade`                  | Check for and install the newest smelt build                                                        |
-| `smelt upgrade check`            | Check for updates without installing                                                                |
-| `smelt upgrade status`           | Show installation progress or the last result                                                        |
+| Subcommand              | Description                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------- |
+| `smelt auth`            | Provider picker for login/logout flows and API-key provider snippets                    |
+| `smelt config default`  | Print a default `init.lua` template with built-in setting values and commented examples |
+| `smelt config check`    | Load your config without starting a session; exit 1 with the error if it fails          |
+| `smelt diff [VIEW]`     | Review, stage, commit and push Git changes without an agent session                     |
+| `smelt export history`  | Export semantic history rows for a saved session as JSONL                               |
+| `smelt export requests` | Export request audit entries for a saved session as JSONL                               |
+| `smelt files [QUERY]`   | Find files by name and open them in your editor                                         |
+| `smelt search [QUERY]`  | Search file contents and open matches in your editor                                    |
+| `smelt session doctor`  | Check session database integrity and storage sizes without changing data                |
+| `smelt session backup`  | Copy every saved session into a new consistent database file                            |
+| `smelt status`          | Read the public status of one or all running smelt processes                            |
+| `smelt upgrade`         | Check for and install the newest smelt build                                            |
+| `smelt upgrade check`   | Check for updates without installing                                                    |
+| `smelt upgrade status`  | Show installation progress or the last result                                           |
 
 `smelt diff`, `smelt files` and `smelt search` open the same tools as
 [`/diff`, `/files` and `/search`](commands.md), filling the terminal. They start
@@ -68,13 +68,13 @@ no agent session, and smelt quits when you close the tool. Each one also takes
 
 `smelt diff` and `/diff` options:
 
-| Flag              | Description                                                                         |
-| ----------------- | ----------------------------------------------------------------------------------- |
-| `[REVISION]`      | A revision to show in the history, or `BASE..HEAD` to review `HEAD` against `BASE` |
-| `-b, --branch`    | Review the branch against its base, by default `main` or `master`                   |
-| `--base <BASE>`   | Review the branch against `BASE`                                                    |
-| `--history`       | Open the commit history                                                             |
-| `-- <PATH>...`    | Show only changes to these paths, in every view                                     |
+| Flag            | Description                                                                        |
+| --------------- | ---------------------------------------------------------------------------------- |
+| `[REVISION]`    | A revision to show in the history, or `BASE..HEAD` to review `HEAD` against `BASE` |
+| `-b, --branch`  | Review the branch against its base, by default `main` or `master`                  |
+| `--base <BASE>` | Review the branch against `BASE`                                                   |
+| `--history`     | Open the commit history                                                            |
+| `-- <PATH>...`  | Show only changes to these paths, in every view                                    |
 
 `smelt diff main..feature` reviews the `feature` branch against `main` without
 a checkout. Either side of a range may be left out, and `...` works the same.
@@ -100,12 +100,12 @@ a checkout. Either side of a range may be left out, and `...` works the same.
 All saved sessions share one SQLite database. smelt returns freed pages to the
 filesystem as it deletes data, so no manual compaction step exists.
 
-| Command | Behavior |
-| ------- | -------- |
-| `session doctor` | Read-only schema and SQLite integrity check of the session database |
-| `session doctor <SESSION>` | Also report the row counts and stored bytes of one session (id or unique prefix) |
-| `session doctor ... --json` | Emit one JSON object suitable for automation |
-| `session backup <OUTPUT>` | Copy every saved session into a new database file with mode `0600`; never overwrite `<OUTPUT>` |
+| Command                     | Behavior                                                                                       |
+| --------------------------- | ---------------------------------------------------------------------------------------------- |
+| `session doctor`            | Read-only schema and SQLite integrity check of the session database                            |
+| `session doctor <SESSION>`  | Also report the row counts and stored bytes of one session (id or unique prefix)               |
+| `session doctor ... --json` | Emit one JSON object suitable for automation                                                   |
+| `session backup <OUTPUT>`   | Copy every saved session into a new database file with mode `0600`; never overwrite `<OUTPUT>` |
 
 Both commands are safe while smelt runs. `doctor` exits non-zero when the
 integrity check finds issues, so `smelt session doctor --json` works as a health
@@ -135,13 +135,13 @@ wake between turns.
 `smelt status` exposes a small, credential-free status record for shell prompts,
 window managers, notifications, and other local automation.
 
-| Flag          | Description |
-| ------------- | ----------- |
-| `--pid <PID>` | Read one running process |
-| `--all`       | List every live process, sorted by PID |
-| `--json`      | Emit the complete record or array as JSON |
+| Flag          | Description                                                 |
+| ------------- | ----------------------------------------------------------- |
+| `--pid <PID>` | Read one running process                                    |
+| `--all`       | List every live process, sorted by PID                      |
+| `--json`      | Emit the complete record or array as JSON                   |
 | `--file`      | With `--pid`, print the status file path without reading it |
-| `--dir`       | Print the status directory and do not read any status |
+| `--dir`       | Print the status directory and do not read any status       |
 
 Use either `--pid`, `--all`, or `--dir`. `--file` requires `--pid`; incompatible
 combinations are rejected. Human-readable `--pid` output prints every field as
@@ -150,37 +150,37 @@ table. Prefer `--json` for automation.
 
 JSON records contain:
 
-| Field | Values or meaning |
-| ----- | ----------------- |
-| `schema`, `app`, `version`, `pid` | Schema version, application name and version, and process id |
-| `state` | `idle`, `busy`, `waiting`, `completed`, or `needs_attention` |
-| `reason` | Optional `permission`, `question`, `turn_complete`, `error`, `auth`, `setup`, or `interrupted` |
-| `state_since_ms` | Unix timestamp of when the process entered `state` |
-| `focused` | Whether the terminal showing the process has focus |
-| `running_procs`, `running_agents` | Background processes and subagents the session runs |
-| `workspace` | Where the process works (see below) |
-| `session` | The session the process shows (see below) |
-| `updated_at_ms` | Unix timestamp of the latest status change |
+| Field                             | Values or meaning                                                                              |
+| --------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `schema`, `app`, `version`, `pid` | Schema version, application name and version, and process id                                   |
+| `state`                           | `idle`, `busy`, `waiting`, `completed`, or `needs_attention`                                   |
+| `reason`                          | Optional `permission`, `question`, `turn_complete`, `error`, `auth`, `setup`, or `interrupted` |
+| `state_since_ms`                  | Unix timestamp of when the process entered `state`                                             |
+| `focused`                         | Whether the terminal showing the process has focus                                             |
+| `running_procs`, `running_agents` | Background processes and subagents the session runs                                            |
+| `workspace`                       | Where the process works (see below)                                                            |
+| `session`                         | The session the process shows (see below)                                                      |
+| `updated_at_ms`                   | Unix timestamp of the latest status change                                                     |
 
 The `workspace` object contains:
 
-| Field | Values or meaning |
-| ----- | ----------------- |
-| `cwd` | Working directory of the process |
-| `root` | The Git checkout that contains `cwd`, or `cwd` outside a repository |
-| `project` | Project name: the main checkout's directory name |
-| `branch` | Optional current Git branch |
-| `worktree` | Optional name of the worktree smelt manages at `root` |
+| Field      | Values or meaning                                                   |
+| ---------- | ------------------------------------------------------------------- |
+| `cwd`      | Working directory of the process                                    |
+| `root`     | The Git checkout that contains `cwd`, or `cwd` outside a repository |
+| `project`  | Project name: the main checkout's directory name                    |
+| `branch`   | Optional current Git branch                                         |
+| `worktree` | Optional name of the worktree smelt manages at `root`               |
 
 The `session` object contains:
 
-| Field | Values or meaning |
-| ----- | ----------------- |
-| `id` | Session id, as `smelt --resume` takes it |
-| `title`, `slug` | Optional generated title and its short slug |
-| `parent_id` | Optional id of the session this one was forked from |
-| `mode`, `model` | Optional agent mode and model key |
-| `created_at_ms` | Unix timestamp of the session's creation |
+| Field           | Values or meaning                                   |
+| --------------- | --------------------------------------------------- |
+| `id`            | Session id, as `smelt --resume` takes it            |
+| `title`, `slug` | Optional generated title and its short slug         |
+| `parent_id`     | Optional id of the session this one was forked from |
+| `mode`, `model` | Optional agent mode and model key                   |
+| `created_at_ms` | Unix timestamp of the session's creation            |
 
 Scheduled continuations remain `busy`. Pending background work or result delivery
 reports `waiting`, unless the session is `completed`. Permissions, questions, and
@@ -213,12 +213,12 @@ Automatic installs need write access to the directory that holds `smelt`.
 immediately. If an upgrade is already running, the command reports its status
 instead of starting another.
 
-| Flag | Description |
-| ---- | ----------- |
-| `--background` | Run installation in the background |
-| `--channel stable` | Download the latest stable release |
-| `--channel unstable` | Build from `main` |
-| `--json` | Print one JSON result |
+| Flag                 | Description                        |
+| -------------------- | ---------------------------------- |
+| `--background`       | Run installation in the background |
+| `--channel stable`   | Download the latest stable release |
+| `--channel unstable` | Build from `main`                  |
+| `--json`             | Print one JSON result              |
 
 Without `--channel`, the command uses the `autoupgrade_channel` setting from
 your user config (`init.lua` and global plugins; project config is ignored). If
@@ -255,18 +255,18 @@ in Lua default to `openai-compatible` unless they set `type`):
 
 ## Behavior
 
-| Flag                         | Description                                                                                      |
-| ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `--prompt-file <PATH>`       | Read the initial message from a UTF-8 file; conflicts with the positional message                |
-| `--mode <MODE>`              | Starting mode: `read`, `plan`, `write`, `yolo`                                                 |
-| `--mode-cycle <MODES>`       | Modes for `Shift+Tab` cycling (comma-separated)                                                  |
+| Flag                         | Description                                                                                                                     |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `--prompt-file <PATH>`       | Read the initial message from a UTF-8 file; conflicts with the positional message                                               |
+| `--mode <MODE>`              | Starting mode: `read`, `plan`, `write`, `yolo`                                                                                  |
+| `--mode-cycle <MODES>`       | Modes for `Shift+Tab` cycling (comma-separated)                                                                                 |
 | `--reasoning-effort <LEVEL>` | Starting reasoning. Known labels: `off`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`; provider-defined labels are accepted |
-| `--reasoning-cycle <LEVELS>` | Levels for `Ctrl+T` cycling (comma-separated known or provider-defined labels)                    |
-| `--fast`                     | Request accelerated inference when the model supports it (see `fast_mode`) |
-| `--no-tool-calling`          | Disable tools (chat-only)                                                                        |
-| `--system-prompt <PROMPT>`   | Override the system prompt (string or file path)                                                 |
-| `--no-system-prompt`         | Disable system prompt and AGENTS.md                                                              |
-| `--set <KEY=VALUE>`          | Override a config setting (repeatable; see [Settings](../customize/settings.md) for valid keys) |
+| `--reasoning-cycle <LEVELS>` | Levels for `Ctrl+T` cycling (comma-separated known or provider-defined labels)                                                  |
+| `--fast`                     | Request accelerated inference when the model supports it (see `fast_mode`)                                                      |
+| `--no-tool-calling`          | Disable tools (chat-only)                                                                                                       |
+| `--system-prompt <PROMPT>`   | Override the system prompt (string or file path)                                                                                |
+| `--no-system-prompt`         | Disable system prompt and AGENTS.md                                                                                             |
+| `--set <KEY=VALUE>`          | Override a config setting (repeatable; see [Settings](../customize/settings.md) for valid keys)                                 |
 
 Models that don't support reasoning ignore the effort setting. If a model
 advertises its supported levels, an unsupported level is rejected. See
@@ -274,11 +274,11 @@ advertises its supported levels, an unsupported level is rejected. See
 
 ## Config
 
-| Flag              | Description                                                                                                 |
-| ----------------- | ----------------------------------------------------------------------------------------------------------- |
-| `--config <PATH>` | Load the user config from `PATH`: a directory laid out like `~/.config/smelt`, or a single Lua file           |
-| `--clean`         | Load no user config and no project `.smelt/` config; conflicts with `--config`                               |
-| `--lua <CODE>`    | Run `CODE` after all config loads (repeatable, in order)                                                    |
+| Flag              | Description                                                                                         |
+| ----------------- | --------------------------------------------------------------------------------------------------- |
+| `--config <PATH>` | Load the user config from `PATH`: a directory laid out like `~/.config/smelt`, or a single Lua file |
+| `--clean`         | Load no user config and no project `.smelt/` config; conflicts with `--config`                      |
+| `--lua <CODE>`    | Run `CODE` after all config loads (repeatable, in order)                                            |
 
 These flags work before or after a subcommand, so `smelt config check` and
 `smelt upgrade` read the same config the session would. A restart keeps them.
@@ -312,16 +312,16 @@ See [Headless sessions](../guide/headless.md#sessions).
 
 ## Runtime
 
-| Flag                  | Description                                                                   |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `--version` / `-v`    | Print the smelt build identity (same as `/version`)                           |
+| Flag                  | Description                                                                          |
+| --------------------- | ------------------------------------------------------------------------------------ |
+| `--version` / `-v`    | Print the smelt build identity (same as `/version`)                                  |
 | `--headless`          | No TUI; requires a message or `--prompt-file`. See [Headless](../guide/headless.md). |
 | `--acp`               | Run smelt as an [Agent Client Protocol (ACP) agent](../guide/editors.md) over stdio. |
-| `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)             |
-| `--verbose`           | Show tool output in headless mode                                             |
-| `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                             |
-| `--log-level <LEVEL>` | `debug`, `info`, `warn`, `error` (default: `info`)                            |
-| `--bench`             | Print timing summary on exit                                                  |
+| `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)                    |
+| `--verbose`           | Show tool output in headless mode                                                    |
+| `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                                    |
+| `--log-level <LEVEL>` | `debug`, `info`, `warn`, `error` (default: `info`)                                   |
+| `--bench`             | Print timing summary on exit                                                         |
 
 ## Exit status
 

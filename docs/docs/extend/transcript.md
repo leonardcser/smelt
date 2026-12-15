@@ -8,13 +8,13 @@ description: "Customize tool display, compose semantic transcript content and gr
 Transcript presentation is separate from [tool execution](tools-and-agent.md).
 Use the smallest change that fits:
 
-| Goal | API |
-| ---- | --- |
-| Change one tool's title or body | `smelt.transcript.register_tool` |
-| Replace a block or semantic part | `smelt.transcript.set_renderer` |
-| Wrap a renderer | `smelt.transcript.extend_renderer` |
-| Render a part's current composition | `smelt.transcript.render_part` |
-| Group adjacent related blocks | `smelt.transcript.groups.register` |
+| Goal                                | API                                |
+| ----------------------------------- | ---------------------------------- |
+| Change one tool's title or body     | `smelt.transcript.register_tool`   |
+| Replace a block or semantic part    | `smelt.transcript.set_renderer`    |
+| Wrap a renderer                     | `smelt.transcript.extend_renderer` |
+| Render a part's current composition | `smelt.transcript.render_part`     |
+| Group adjacent related blocks       | `smelt.transcript.groups.register` |
 
 These renderers return `smelt.layout` nodes, not the `smelt.ui` window
 trees used by [dialogs and overlays](ui.md). See the

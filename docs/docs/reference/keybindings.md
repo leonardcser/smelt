@@ -23,7 +23,7 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Ctrl+C`                        | Clear input (undoable) / cancel agent / quit              |
 | `Ctrl+G`                        | Move a foreground bash tool call to the background        |
 | `Ctrl+T`                        | Cycle reasoning effort                                    |
-| `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                 |
+| `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                   |
 | `Ctrl+End`                      | Jump the transcript to the bottom and follow it           |
 | `Esc`                           | Dismiss suggestion / dialog / unqueue messages            |
 | `Esc Esc`                       | Cancel agent / compaction / rewind                        |
@@ -74,22 +74,22 @@ How queueing and steering work while the agent responds is in
 
 ### Editing
 
-| Key                                           | Action                     |
-| --------------------------------------------- | -------------------------- |
-| `Backspace`                                   | Delete backward            |
-| `Delete` / `Ctrl+D`                           | Delete forward             |
-| `Alt+Backspace` / `Ctrl+W` / `Ctrl+Backspace` | Delete word backward       |
-| `Alt+D` / `Alt+Delete`                        | Delete word forward        |
-| `Cmd+Backspace`                               | Delete to start of line    |
-| `Ctrl+K`                                      | Kill to end of line        |
-| `Ctrl+U`                                      | Kill to start of line      |
-| `Ctrl+Y`                                      | Yank (paste killed text)   |
-| `Alt+Y`                                       | Yank-pop (cycle kill ring) |
-| `Alt+U`                                       | Uppercase word             |
-| `Alt+L`                                       | Lowercase word             |
-| `Alt+C`                                       | Capitalize word            |
-| `Ctrl+_` / `Cmd+Z`                            | Undo                       |
-| `Alt+_` / `Cmd+Shift+Z`                       | Redo                       |
+| Key                                           | Action                         |
+| --------------------------------------------- | ------------------------------ |
+| `Backspace`                                   | Delete backward                |
+| `Delete` / `Ctrl+D`                           | Delete forward                 |
+| `Alt+Backspace` / `Ctrl+W` / `Ctrl+Backspace` | Delete word backward           |
+| `Alt+D` / `Alt+Delete`                        | Delete word forward            |
+| `Cmd+Backspace`                               | Delete to start of line        |
+| `Ctrl+K`                                      | Kill to end of line            |
+| `Ctrl+U`                                      | Kill to start of line          |
+| `Ctrl+Y`                                      | Yank (paste killed text)       |
+| `Alt+Y`                                       | Yank-pop (cycle kill ring)     |
+| `Alt+U`                                       | Uppercase word                 |
+| `Alt+L`                                       | Lowercase word                 |
+| `Alt+C`                                       | Capitalize word                |
+| `Ctrl+_` / `Cmd+Z`                            | Undo                           |
+| `Alt+_` / `Cmd+Shift+Z`                       | Redo                           |
 | `Ctrl+X Ctrl+E`                               | Edit in `$VISUAL` or `$EDITOR` |
 
 When `smelt.settings.system_clipboard` is enabled (the default), `Ctrl+Y` and
@@ -146,21 +146,21 @@ insert, normal, and visual modes.
 
 In normal mode, several emacs-style keys take on their vim meanings:
 
-| Key      | Vim normal           | Insert / non-vim      |
-| -------- | -------------------- | --------------------- |
-| `Ctrl+U` | Half-page up         | Kill to start of line |
-| `Ctrl+D` | Half-page down       | Delete forward        |
-| `Ctrl+B` | Page up              | Back one character    |
-| `Ctrl+F` | Page down            | Forward one character |
-| `Ctrl+Y` | Scroll up one line   | Yank                  |
-| `Ctrl+E` | Scroll down one line | End of line           |
-| `Ctrl+J` | History next         | Insert newline        |
-| `Ctrl+K` | History prev         | Kill to end of line   |
-| `Ctrl+R` | Redo                 | History search        |
-| `v` / `V` | Visual / visual-line selection | n/a            |
-| `Ctrl+A` | Add to number        | Start of line         |
-| `Ctrl+X` | Subtract from number | `Ctrl+X Ctrl+E` chord |
-| `Ctrl+W` | No-op                | Delete word backward  |
+| Key       | Vim normal                     | Insert / non-vim      |
+| --------- | ------------------------------ | --------------------- |
+| `Ctrl+U`  | Half-page up                   | Kill to start of line |
+| `Ctrl+D`  | Half-page down                 | Delete forward        |
+| `Ctrl+B`  | Page up                        | Back one character    |
+| `Ctrl+F`  | Page down                      | Forward one character |
+| `Ctrl+Y`  | Scroll up one line             | Yank                  |
+| `Ctrl+E`  | Scroll down one line           | End of line           |
+| `Ctrl+J`  | History next                   | Insert newline        |
+| `Ctrl+K`  | History prev                   | Kill to end of line   |
+| `Ctrl+R`  | Redo                           | History search        |
+| `v` / `V` | Visual / visual-line selection | n/a                   |
+| `Ctrl+A`  | Add to number                  | Start of line         |
+| `Ctrl+X`  | Subtract from number           | `Ctrl+X Ctrl+E` chord |
+| `Ctrl+W`  | No-op                          | Delete word backward  |
 
 ??? note "Everything vim mode supports in the prompt"
 
@@ -219,17 +219,17 @@ Focus the transcript with `Ctrl+W` then `h` / `j` / `k` / `l` / `p` / `w` (any
 direction toggles). It shares the prompt's movement and selection keys. Editing
 keys do nothing there.
 
-| Key | Action |
-| --- | ------ |
-| `Ctrl+C` | Go back to the prompt |
-| `Enter` | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`) |
-| `O` | Open the block's full output: a tool's result, an agent's report or a background job's output |
-| `Ctrl+click` (vim: `gf`) | Open the link, email address or file path under the pointer |
-| `[` / `]` plus a kind | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call |
-| `Alt+Up` / `Alt+Down` | Previous / next block |
-| `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next user message |
-| `/` / `?` | Search forward / backward. `n` and `N` repeat |
-| `Ctrl+O` / `Tab` | Go back / forward through jumps |
+| Key                               | Action                                                                                        |
+| --------------------------------- | --------------------------------------------------------------------------------------------- |
+| `Ctrl+C`                          | Go back to the prompt                                                                         |
+| `Enter`                           | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`)                                      |
+| `O`                               | Open the block's full output: a tool's result, an agent's report or a background job's output |
+| `Ctrl+click` (vim: `gf`)          | Open the link, email address or file path under the pointer                                   |
+| `[` / `]` plus a kind             | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call    |
+| `Alt+Up` / `Alt+Down`             | Previous / next block                                                                         |
+| `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next user message                                                                  |
+| `/` / `?`                         | Search forward / backward. `n` and `N` repeat                                                 |
+| `Ctrl+O` / `Tab`                  | Go back / forward through jumps                                                               |
 
 Opening works in any block, such as messages, tool titles and bash commands. A
 path opens if the file exists, and a `:line:col` suffix jumps there.
@@ -337,6 +337,7 @@ Vim on, its Vim mode; otherwise a text input is in Insert and any other pane
 in Normal, so Normal-mode letters never fire while you type. `F1` lists the keys of the scopes around
 focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
+<!-- rumdl-disable -->
 <!-- KEYMAP_SCOPES_BEGIN -->
 <!-- Generated by the `keymap_scope_reference_is_current` test; run it with `SMELT_UPDATE_DOCS=1` to refresh. -->
 
@@ -821,6 +822,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | --- | ---- | ------ | ----------- |
     | `y` | normal | `copy` | Copy worktree status |
 <!-- KEYMAP_SCOPES_END -->
+<!-- rumdl-enable -->
 
 ## Esc chords
 

@@ -3,11 +3,11 @@
 smelt runs locally. A client presents the conversation, the harness runs it,
 and the workspace supplies file and process operations. None requires a server.
 
-| Role | Owns | Examples |
-| --- | --- | --- |
-| **Client** | Presentation and the user | TUI, headless output, ACP |
-| **Session** (the harness) | One agent's state and its model loop | turns, history, permissions, hooks, persistence, compaction |
-| **Workspace** (the execution environment) | Files and processes the agent works on | reads, writes, searches, shells |
+| Role                                      | Owns                                   | Examples                                                    |
+| ----------------------------------------- | -------------------------------------- | ----------------------------------------------------------- |
+| **Client**                                | Presentation and the user              | TUI, headless output, ACP                                   |
+| **Session** (the harness)                 | One agent's state and its model loop   | turns, history, permissions, hooks, persistence, compaction |
+| **Workspace** (the execution environment) | Files and processes the agent works on | reads, writes, searches, shells                             |
 
 ```mermaid
 flowchart TB
@@ -79,28 +79,28 @@ let (session, handle, events) = Session::new(core, lua, persistence);
 tokio::join!(session.run(), client(handle, events));
 ```
 
-| Command | Effect |
-| --- | --- |
-| `send(prompt)` | Runs a turn; ends with `SessionEvent::TurnEnded` |
-| `control(TurnControl)` | Steers a request, withdraws steers by ID, or cancels the running turn |
-| `cancel()` | Cancels the running turn; idle sessions ignore controls |
-| `list(query)` | Browses stored sessions without replacing the open one |
-| `answer(request_id, approval)` | Answers `SessionEvent::Approval` |
-| `set_mode(name)` | Switches mode from the next turn |
-| `open(Open::New \| Open::Resume(id))` | Replaces the open stored session |
-| `open(Open::Fork)` | Saves a nonempty persistent session and continues a copy |
-| `rewind(index)` | Removes the user prompt at that history index and everything after it |
-| `info()`, `history()` | Reads the session |
-| `shell(command, stdout, stderr)` | Streams a `!` command to two async writers. Drop the future to cancel. |
-| `attach()` | Makes this client the one the session reports to |
-| `close()` | Saves, waits until durable, ends the session |
+| Command                               | Effect                                                                 |
+| ------------------------------------- | ---------------------------------------------------------------------- |
+| `send(prompt)`                        | Runs a turn; ends with `SessionEvent::TurnEnded`                       |
+| `control(TurnControl)`                | Steers a request, withdraws steers by ID, or cancels the running turn  |
+| `cancel()`                            | Cancels the running turn; idle sessions ignore controls                |
+| `list(query)`                         | Browses stored sessions without replacing the open one                 |
+| `answer(request_id, approval)`        | Answers `SessionEvent::Approval`                                       |
+| `set_mode(name)`                      | Switches mode from the next turn                                       |
+| `open(Open::New \| Open::Resume(id))` | Replaces the open stored session                                       |
+| `open(Open::Fork)`                    | Saves a nonempty persistent session and continues a copy               |
+| `rewind(index)`                       | Removes the user prompt at that history index and everything after it  |
+| `info()`, `history()`                 | Reads the session                                                      |
+| `shell(command, stdout, stderr)`      | Streams a `!` command to two async writers. Drop the future to cancel. |
+| `attach()`                            | Makes this client the one the session reports to                       |
+| `close()`                             | Saves, waits until durable, ends the session                           |
 
-| Event | Meaning |
-| --- | --- |
-| `Output(SessionOutput)` | A turn event or a report about the session, including child agents |
-| `Approval(ApprovalRequest)` | A call the policy leaves to the user |
-| `Notice { kind, body }` | Something to tell the user |
-| `TurnEnded(TurnEnd)` | The turn ended: completed, interrupted, failed or never started |
+| Event                       | Meaning                                                            |
+| --------------------------- | ------------------------------------------------------------------ |
+| `Output(SessionOutput)`     | A turn event or a report about the session, including child agents |
+| `Approval(ApprovalRequest)` | A call the policy leaves to the user                               |
+| `Notice { kind, body }`     | Something to tell the user                                         |
+| `TurnEnded(TurnEnd)`        | The turn ended: completed, interrupted, failed or never started    |
 
 The session exposes `SessionOutput::Turn(TurnEvent)` and session reports,
 not `EngineEvent`. Tool dispatch, evaluation, core tool results and permission
@@ -117,13 +117,13 @@ calls still waiting.
 `smelt_tools::workspace::Workspace` supplies file and process operations to
 the tools and Lua. It is not a sandbox or a remote execution API.
 
-| Operation | Notes |
-| --- | --- |
-| `metadata`, `read`, `read_dir` | `read` returns the bytes, whole size and an opaque revision |
-| `write(path, bytes, condition)` | `Always`, `Create`, or `Unchanged(revision)`; returns the new revision |
-| `create_dir_all`, `remove`, `rename`, `copy` | |
-| `glob(pattern, dir, limits)` | Honors `.gitignore` |
-| `spawn(ProcessSpec)` | A `Task` ends when dropped; a `Job` gets its own scope and outlives its handle |
+| Operation                                    | Notes                                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------ |
+| `metadata`, `read`, `read_dir`               | `read` returns the bytes, whole size and an opaque revision                    |
+| `write(path, bytes, condition)`              | `Always`, `Create`, or `Unchanged(revision)`; returns the new revision         |
+| `create_dir_all`, `remove`, `rename`, `copy` |                                                                                |
+| `glob(pattern, dir, limits)`                 | Honors `.gitignore`                                                            |
+| `spawn(ProcessSpec)`                         | A `Task` ends when dropped; a `Job` gets its own scope and outlives its handle |
 
 A spawned `Process` gives its output streams, its exit, `terminate`, a
 `Terminator` usable from anywhere, and `settle`, which waits for all it

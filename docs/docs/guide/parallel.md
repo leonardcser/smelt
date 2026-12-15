@@ -55,9 +55,9 @@ subagents show up in `/subagents`. The viewer lists them with their live,
 read-only transcripts and does not pause your conversation. smelt itself has no
 built-in subagents ([why](design.md#no-built-in-subagents)).
 
-| Key      | Action |
-| -------- | ------ |
-| `Tab`    | Switch between the run list and the transcript |
-| `Enter`  | Show the selected run's transcript |
-| `Alt+S`  | Stop the selected run, when its owner supports it |
-| `Esc`    | Leave the transcript, or close the viewer |
+| Key     | Action                                            |
+| ------- | ------------------------------------------------- |
+| `Tab`   | Switch between the run list and the transcript    |
+| `Enter` | Show the selected run's transcript                |
+| `Alt+S` | Stop the selected run, when its owner supports it |
+| `Esc`   | Leave the transcript, or close the viewer         |

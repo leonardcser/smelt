@@ -16,15 +16,15 @@ compatibility inventory.
 
 ## Capability map
 
-| Plugin capability | Public API | Bundled use case | Lower-level options |
-| --- | --- | --- | --- |
-| Commands and input actions | `smelt.cmd`, `smelt.keymap`, `smelt.events` | command modules and `plugins/esc_chord.lua` | direct window key/event methods |
-| State and reload-safe work | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal` | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers |
-| Async I/O and cancellation | `smelt.spawn`, `smelt.task`, `smelt.fs`, `smelt.http`, `smelt.process` | LSP startup, compact requests, and filesystem tools | raw task and process control where documented |
-| Providers, tools, and permissions | `smelt.provider`, `smelt.tools`, `smelt.permissions`, `smelt.engine` hooks | compaction and bundled edit/write/notebook tools | provider middleware and low-level tool registration |
-| Composable terminal UI | `smelt.dialog`, `smelt.input`, `smelt.list`, `smelt.picker`, `smelt.ui` | confirm, picker, completer, and inspect UI | `smelt.buf`, `smelt.win`, `smelt.overlay`, `smelt.paint`, and `smelt.confirm.open` |
-| Transcript presentation | semantic `smelt.transcript` views, targets, renderer extensions, groups, and tool presentation | default transcript renderer and inspect views | direct buffer/window rendering primitives |
-| Session and user configuration | `smelt.settings`, `smelt.session`, `smelt.model`, `smelt.mode`, `smelt.reasoning` | bundled mode, title, predict, and compact plugins | low-level config/runtime status snapshots |
+| Plugin capability                 | Public API                                                                                     | Bundled use case                                         | Lower-level options                                                                |
+| --------------------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Commands and input actions        | `smelt.cmd`, `smelt.keymap`, `smelt.events`                                                    | command modules and `plugins/esc_chord.lua`              | direct window key/event methods                                                    |
+| State and reload-safe work        | `smelt.state`, `smelt.reg`, `smelt.timer`, `smelt.signal`                                      | model preferences, title, prediction, and status refresh | direct signal construction and low-level timers                                    |
+| Async I/O and cancellation        | `smelt.spawn`, `smelt.task`, `smelt.fs`, `smelt.http`, `smelt.process`                         | LSP startup, compact requests, and filesystem tools      | raw task and process control where documented                                      |
+| Providers, tools, and permissions | `smelt.provider`, `smelt.tools`, `smelt.permissions`, `smelt.engine` hooks                     | compaction and bundled edit/write/notebook tools         | provider middleware and low-level tool registration                                |
+| Composable terminal UI            | `smelt.dialog`, `smelt.input`, `smelt.list`, `smelt.picker`, `smelt.ui`                        | confirm, picker, completer, and inspect UI               | `smelt.buf`, `smelt.win`, `smelt.overlay`, `smelt.paint`, and `smelt.confirm.open` |
+| Transcript presentation           | semantic `smelt.transcript` views, targets, renderer extensions, groups, and tool presentation | default transcript renderer and inspect views            | direct buffer/window rendering primitives                                          |
+| Session and user configuration    | `smelt.settings`, `smelt.session`, `smelt.model`, `smelt.mode`, `smelt.reasoning`              | bundled mode, title, predict, and compact plugins        | low-level config/runtime status snapshots                                          |
 
 Bundled plugins use the public API whenever external plugins have the same
 need. Private capabilities are limited to runtime commit, rollback, scope, and

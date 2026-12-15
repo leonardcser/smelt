@@ -26,11 +26,11 @@ read a window of a large text file. The model receives source text without line
 numbers. The transcript shows numbered lines. Both flag lines shortened at the
 2,000-byte limit and show how many bytes were returned.
 
-| Parameter    | Description                               |
-| ------------ | ----------------------------------------- |
-| `file_path`  | Absolute path to the file (required)      |
-| `offset`     | 1-based line number to start reading from |
-| `limit`      | Number of lines to read (default: 2000)   |
+| Parameter    | Description                                   |
+| ------------ | --------------------------------------------- |
+| `file_path`  | Absolute path to the file (required)          |
+| `offset`     | 1-based line number to start reading from     |
+| `limit`      | Number of lines to read (default: 2000)       |
 | `timeout_ms` | Read timeout in milliseconds (default: 15000) |
 
 ### `show_image`
@@ -65,11 +65,11 @@ The confirm dialog shows a scrollable inline diff. For Jupyter notebooks, use
 
 Each edit accepts:
 
-| Parameter     | Description                                       |
-| ------------- | ------------------------------------------------- |
+| Parameter     | Description                                                           |
+| ------------- | --------------------------------------------------------------------- |
 | `old_string`  | Exact text to replace (required, unique unless `replace_all` is true) |
-| `new_string`  | Replacement text (required, must differ from old) |
-| `replace_all` | Replace every occurrence (default: false)         |
+| `new_string`  | Replacement text (required, must differ from old)                     |
+| `replace_all` | Replace every occurrence (default: false)                             |
 
 ### `edit_notebook`
 
@@ -151,13 +151,13 @@ Executes a non-interactive bash command and returns its output. Each call starts
 in the session's working directory; `cd` inside one command does not persist to
 the next call.
 
-| Parameter               | Description                                                                 |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `command`               | Shell command to execute (required)                                         |
-| `description`           | Short (max 10 words) description of what this command does                  |
-| `timeout_ms`            | Foreground timeout in milliseconds (default: 120000, max: 600000)           |
-| `run_mode`              | `foreground` (default), `background`, or `background_no_followup`           |
-| `background_on_timeout` | Move a foreground command to the background if it times out (default: true) |
+| Parameter               | Description                                                                  |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `command`               | Shell command to execute (required)                                          |
+| `description`           | Short (max 10 words) description of what this command does                   |
+| `timeout_ms`            | Foreground timeout in milliseconds (default: 120000, max: 600000)            |
+| `run_mode`              | `foreground` (default), `background`, or `background_no_followup`            |
+| `background_on_timeout` | Move a foreground command to the background if it times out (default: true)  |
 | `access`                | Sandbox level: `read`, `write` or `full` (default: the current mode's level) |
 
 **Behavior:**
@@ -225,9 +225,9 @@ project instructions, skills, session metadata, and the workspace the sandbox ma
 write use the new checkout. This differs from `cd` inside `bash`, which affects only
 that one shell process.
 
-| Parameter | Description |
-| --------- | ----------- |
-| `path` | Directory to enter, absolute, relative to the current cwd, or starting with `~` (required) |
+| Parameter | Description                                                                                |
+| --------- | ------------------------------------------------------------------------------------------ |
+| `path`    | Directory to enter, absolute, relative to the current cwd, or starting with `~` (required) |
 
 ### `enter_worktree`
 
@@ -236,10 +236,10 @@ of `switch_cwd`. Names are normalized, capped at 64 characters, and deduplicated
 The default base is `main`, then `master`, then `HEAD`; the configured
 `smelt.settings.worktree_root` controls where worktrees are stored.
 
-| Parameter | Description |
-| --------- | ----------- |
-| `name` | Semantic worktree name (required) |
-| `base` | Optional git base ref |
+| Parameter | Description                       |
+| --------- | --------------------------------- |
+| `name`    | Semantic worktree name (required) |
+| `base`    | Optional git base ref             |
 
 Managed worktree agents do not push, open pull requests, merge, or remove the
 worktree unless you explicitly ask. See
@@ -346,10 +346,10 @@ setting, id, and timestamps. It takes no parameters.
 Creates a goal when you explicitly ask to start or set one. It fails while an
 unfinished goal exists.
 
-| Parameter | Description |
-| --------- | ----------- |
-| `objective` | Objective to pursue (required) |
-| `summary` | Optional short label for the goal bar |
+| Parameter       | Description                                       |
+| --------------- | ------------------------------------------------- |
+| `objective`     | Objective to pursue (required)                    |
+| `summary`       | Optional short label for the goal bar             |
 | `auto_continue` | Continue automatically while idle (default: true) |
 
 ### `update_goal`
@@ -361,11 +361,11 @@ milestone. Updating progress never changes the goal state or auto-continue.
 
 Requires both `state` and `reason`. Use `update_goal` for progress instead.
 
-| `state` | Required `reason` |
-| ------- | ----------------- |
-| `done` | Current evidence that the full objective is complete. |
+| `state`   | Required `reason`                                                            |
+| --------- | ---------------------------------------------------------------------------- |
+| `done`    | Current evidence that the full objective is complete.                        |
 | `blocked` | Why no meaningful work can proceed without user input or an external change. |
-| `active` | Why an agent-created block no longer applies. |
+| `active`  | Why an agent-created block no longer applies.                                |
 
 `done` and `blocked` stop auto-continue. `active` restores the previous setting.
 Only the user can lift a manual pause or a block of unknown origin with `/goal resume`.

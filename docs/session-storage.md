@@ -8,20 +8,20 @@ not the session size.
 
 ## Layout
 
-| Table | Contents |
-| --- | --- |
-| `sessions` | Identity, parent, metadata, the running `history_len`, `record_count` and `text_bytes` totals, and the `preview`, the first 512 characters of the first user message, so the session list reads only this table |
-| `session_values` | Named values that change rarely, such as the first user message and the active checkpoint |
-| `history` | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need |
-| `side_rows` | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position |
-| `transcript` | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state |
-| `blobs` | Large JSON string contents, once each across the whole database, keyed by SHA-256 |
-| `blob_refs` | Which history, transcript and request rows hold which blobs |
-| `search_text` | Conversation text of each history item that has any: user input, assistant replies and compaction summaries |
-| `search` | FTS5 trigram index over `search_text`, kept in step by triggers |
-| `requests` | Request audit entries with `body`, `response` and `error` payloads |
-| `prompts` | Submitted prompts for input history recall |
-| `usage` | Tokens and cost per call, independent of session saves and deletion. The background writer folds older calls by UTC day, provider, model, session and background flag after a successful save. |
+| Table            | Contents                                                                                                                                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions`       | Identity, parent, metadata, the running `history_len`, `record_count` and `text_bytes` totals, and the `preview`, the first 512 characters of the first user message, so the session list reads only this table |
+| `session_values` | Named values that change rarely, such as the first user message and the active checkpoint                                                                                                                       |
+| `history`        | One row per model history item, with the cumulative user ordinal, mode and note columns that indexed queries need                                                                                               |
+| `side_rows`      | Turn metadata, metadata snapshots, context snapshots and checkpoint events, keyed by history position                                                                                                           |
+| `transcript`     | One row per transcript block, with cumulative row estimates at six widths, its search text and one payload of block, origin and tool state                                                                      |
+| `blobs`          | Large JSON string contents, once each across the whole database, keyed by SHA-256                                                                                                                               |
+| `blob_refs`      | Which history, transcript and request rows hold which blobs                                                                                                                                                     |
+| `search_text`    | Conversation text of each history item that has any: user input, assistant replies and compaction summaries                                                                                                     |
+| `search`         | FTS5 trigram index over `search_text`, kept in step by triggers                                                                                                                                                 |
+| `requests`       | Request audit entries with `body`, `response` and `error` payloads                                                                                                                                              |
+| `prompts`        | Submitted prompts for input history recall                                                                                                                                                                      |
+| `usage`          | Tokens and cost per call, independent of session saves and deletion. The background writer folds older calls by UTC day, provider, model, session and background flag after a successful save.                  |
 
 Files a session owns, such as Claude Code plans and its native session link, live in
 `<state>/artifacts/<id>/`.
@@ -186,14 +186,14 @@ one of 4,000, with realistic tool output, reasoning and images, and checks that 
 interactions users wait on stay flat. `--state-dir` measures a copy of a real
 state directory instead; `--mutate` also forks and deletes its largest session.
 
-| Measurement (synthetic, 2.1 GB of JSON) | Result |
-| --- | --- |
-| Database size | 417 MiB |
-| Save, first tenth of the long session / last tenth (p95) | 19 ms / 26 ms |
-| Resume of the long session (p95) | 17 ms |
-| Session search: rare / common / absent word (p95) | 0.8 / 28 / 0.4 ms |
-| Transcript search over 16,000 records: hit / full miss | 1.8 / 133 ms |
-| Fork / delete of the long session | 0.61 / 0.47 s |
+| Measurement (synthetic, 2.1 GB of JSON)                  | Result            |
+| -------------------------------------------------------- | ----------------- |
+| Database size                                            | 417 MiB           |
+| Save, first tenth of the long session / last tenth (p95) | 19 ms / 26 ms     |
+| Resume of the long session (p95)                         | 17 ms             |
+| Session search: rare / common / absent word (p95)        | 0.8 / 28 / 0.4 ms |
+| Transcript search over 16,000 records: hit / full miss   | 1.8 / 133 ms      |
+| Fork / delete of the long session                        | 0.61 / 0.47 s     |
 
 On a copy of 391 real sessions (2.7 GB in the previous layout, 1.8 GB now), the
 largest session resumes in 59 ms at p95, session search stays below 2 ms, and

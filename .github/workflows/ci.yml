@@ -33,6 +33,15 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: python3 scripts/ci.py
 
+  markdown:
+    name: Markdown formatting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: pip install rumdl==0.4.0
+      - run: rumdl fmt --check
+
   lint:
     name: Lint
     needs: changes
@@ -355,7 +364,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [changes, lint, test, sdk, coverage, linux-static, latest-stable, library-msrv, macos-sandbox, windows-install, fuzz-seeds, fuzz-smoke]
+    needs: [changes, markdown, lint, test, sdk, coverage, linux-static, latest-stable, library-msrv, macos-sandbox, windows-install, fuzz-seeds, fuzz-smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

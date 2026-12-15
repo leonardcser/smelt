@@ -24,11 +24,11 @@ outside it.
 
 ## Modes
 
-| Mode    | Runs without asking | Above that | `bash` runs in                      |
-| ------- | ------------------- | ---------- | ----------------------------------- |
-| `plan`  | `read`              | denied     | the read sandbox                    |
-| `read`  | `read`              | asks       | the read sandbox                    |
-| `write` | `read`, `write`     | asks       | the write sandbox                   |
+| Mode    | Runs without asking | Above that | `bash` runs in                            |
+| ------- | ------------------- | ---------- | ----------------------------------------- |
+| `plan`  | `read`              | denied     | the read sandbox                          |
+| `read`  | `read`              | asks       | the read sandbox                          |
+| `write` | `read`, `write`     | asks       | the write sandbox                         |
 | `yolo`  | everything          | never asks | no sandbox, unless a `"deny"` rule exists |
 
 Register your own mode:
@@ -120,14 +120,14 @@ private key. Other processes with access to that agent can request signatures to
 The dialog shows the call, a preview (a diff for edits) and a question. A write
 to a file that does not exist yet says **Create** instead of **Edit**.
 
-| Call                     | Question                       |
-| ------------------------ | ------------------------------ |
-| An edit in the project   | Edit this file?                |
-| An edit outside it       | Edit outside the project?      |
-| An `"ask"` path          | Read `<path>`? / Edit `<path>`? |
-| `bash` in the sandbox    | Run this command?              |
-| `bash` at `full`         | Run without the sandbox?       |
-| Any other tool           | Run `<tool>`?                  |
+| Call                   | Question                        |
+| ---------------------- | ------------------------------- |
+| An edit in the project | Edit this file?                 |
+| An edit outside it     | Edit outside the project?       |
+| An `"ask"` path        | Read `<path>`? / Edit `<path>`? |
+| `bash` in the sandbox  | Run this command?               |
+| `bash` at `full`       | Run without the sandbox?        |
+| Any other tool         | Run `<tool>`?                   |
 
 | Option                              | Effect                                                    |
 | ----------------------------------- | --------------------------------------------------------- |
@@ -233,13 +233,13 @@ such as a plan, needs only `read`. A `write` tool without `paths` is `full`.
 The commands a tool starts run in the call's [sandbox](#the-sandbox). See
 [Tools](../extend/tools-and-agent.md).
 
-| Built-in tools                                                                      | Access                                  |
-| ----------------------------------------------------------------------------------- | --------------------------------------- |
-| `read_file`, `glob`, `grep`, `show_image`                                           | `read`, `full` for an `"ask"` path      |
-| `web_fetch`, `web_search`, `load_skill`, `ask_user_question` | `read`                                  |
-| `edit_file`, `write_file`, `edit_notebook`, `switch_cwd`, `enter_worktree`          | `write`, `full` outside the workspace   |
-| `stop_process`, `smelt_reload`                                                      | `write`                                 |
-| `bash`                                                                              | See [The Sandbox](#the-sandbox)         |
+| Built-in tools                                                             | Access                                |
+| -------------------------------------------------------------------------- | ------------------------------------- |
+| `read_file`, `glob`, `grep`, `show_image`                                  | `read`, `full` for an `"ask"` path    |
+| `web_fetch`, `web_search`, `load_skill`, `ask_user_question`               | `read`                                |
+| `edit_file`, `write_file`, `edit_notebook`, `switch_cwd`, `enter_worktree` | `write`, `full` outside the workspace |
+| `stop_process`, `smelt_reload`                                             | `write`                               |
+| `bash`                                                                     | See [The Sandbox](#the-sandbox)       |
 
 MCP tools are `read` with `readOnlyHint`, else `full`. Claude Code native
 tools use the declaration of the smelt tool they map to (`Write` →

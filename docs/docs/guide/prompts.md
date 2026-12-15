@@ -39,12 +39,12 @@ it with its image.
 **Modes** set what the agent may do without asking. Press `Shift+Tab` to cycle
 them. The status bar shows the current one.
 
-| Mode      | What it does |
-| --------- | ------------ |
+| Mode      | What it does                                                                                                               |
+| --------- | -------------------------------------------------------------------------------------------------------------------------- |
 | **Read**  | Default. Reads run freely, and commands run in a sandbox that may write only temp files. Asks before changing the project. |
-| **Plan**  | Read-only. The agent drafts a plan with `present_plan`. Writes are denied except saved plan drafts. |
-| **Write** | Edits and sandboxed commands inside the workspace run without asking. Anything outside it asks. |
-| **Yolo**  | Everything runs without asking and without a sandbox. |
+| **Plan**  | Read-only. The agent drafts a plan with `present_plan`. Writes are denied except saved plan drafts.                        |
+| **Write** | Edits and sandboxed commands inside the workspace run without asking. Anything outside it asks.                            |
+| **Yolo**  | Everything runs without asking and without a sandbox.                                                                      |
 
 For bigger changes, start in **Plan**, read the plan, then switch to **Write**.
 Start in a mode with `--mode`, and pick which modes `Shift+Tab` cycles with

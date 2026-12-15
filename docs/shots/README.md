@@ -6,9 +6,9 @@ Each one is written as a replay (`docs/docs/assets/replays/*.json`) that
 cannot run the player, so the `demo` scene is also rendered to `assets/demo.gif` by that same
 player, frame by frame, in headless Chromium.
 
-| Output | Source | Provider |
-| ------ | ------ | -------- |
-| `replays/{prompt,approval}.json` (one frame each) | `stills` in `src/scenes.ts` | Scripted mock (deterministic, offline) |
+| Output                                                    | Source                         | Provider                                                                                                                                   |
+| --------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `replays/{prompt,approval}.json` (one frame each)         | `stills` in `src/scenes.ts`    | Scripted mock (deterministic, offline)                                                                                                     |
 | `replays/<scene>.json`, plus `assets/demo.gif` for `demo` | same-named entries in `scenes` | Live `codex/gpt-6-luna` (`plugin`, `files`, `contents`, `context`, `graphics`, `vim`, `rewind` and the theme scenes use the scripted mock) |
 
 ## Run

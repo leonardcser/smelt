@@ -1,0 +1,13 @@
+[global]
+enable = ["MD009", "MD010", "MD012", "MD047", "MD060"]
+include = ["*.md", "docs/**/*.md", "crates/*/README.md", "crates/*/CHANGELOG.md", "fuzz/README.md"]
+# Skip generated pages and tables, plus runtime prompts.
+exclude = [
+  "docs/docs/changelog/index.md",
+  "docs/docs/reference/api/**",
+  "runtime/**",
+  "crates/*/src/**",
+]
+
+[MD060]
+style = "aligned"

@@ -177,13 +177,13 @@ rather than reporting success.
 
 ## Exit codes
 
-| Code | Meaning |
-| ---- | ------- |
-| 0    | The model turn or shell escape completed successfully |
+| Code | Meaning                                                                                                                           |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | The model turn or shell escape completed successfully                                                                             |
 | 1    | Missing message, startup/auth failure, interactive-only slash command, shell launch failure, or a session that could not be saved |
-| 2    | Invalid CLI syntax or option value |
-| 3    | The model turn failed after dispatch, including provider, stream, and engine failures |
-| 130  | Interrupted by `SIGINT` / `SIGTERM` (Ctrl-C) |
+| 2    | Invalid CLI syntax or option value                                                                                                |
+| 3    | The model turn failed after dispatch, including provider, stream, and engine failures                                             |
+| 130  | Interrupted by `SIGINT` / `SIGTERM` (Ctrl-C)                                                                                      |
 
 Shell escapes otherwise return the child command's status, so they may return
 nonzero codes not listed above. In text mode, model-turn details are written to

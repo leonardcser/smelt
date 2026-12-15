@@ -7,11 +7,11 @@ description: "Compose buffers, windows and layouts into overlays, dialogs and pi
 
 Build UI from three primitives:
 
-| Primitive | Role |
-| --------- | ---- |
-| `smelt.buf` | Text, styled spans and marks |
-| `smelt.win` | A buffer's view, input behavior and window options |
-| `smelt.ui` | Window arrangement, frames, padding and resizable splits |
+| Primitive   | Role                                                     |
+| ----------- | -------------------------------------------------------- |
+| `smelt.buf` | Text, styled spans and marks                             |
+| `smelt.win` | A buffer's view, input behavior and window options       |
+| `smelt.ui`  | Window arrangement, frames, padding and resizable splits |
 
 Mount the layout in an overlay or dialog, or place it in the main screen.
 Pickers add selection and filtering to these building blocks. All UI operations
@@ -71,13 +71,13 @@ smelt.overlay.new({
 
 **Anchor** decides where the overlay lives:
 
-| Anchor | Placement |
-| ------ | --------- |
-| `dock_bottom` (default) | Docked above the statusline |
-| `dock_top`, `dock_left`, `dock_right` | Docked to that edge (statusline row stays reserved) |
-| `center` | Centered on screen |
-| `screen_at` | Absolute; pair with `corner`, `row`, `col` |
-| `win` | Attached to another window; pair with `target`, `attach`, `row_offset`, `col_offset` |
+| Anchor                                | Placement                                                                            |
+| ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `dock_bottom` (default)               | Docked above the statusline                                                          |
+| `dock_top`, `dock_left`, `dock_right` | Docked to that edge (statusline row stays reserved)                                  |
+| `center`                              | Centered on screen                                                                   |
+| `screen_at`                           | Absolute; pair with `corner`, `row`, `col`                                           |
+| `win`                                 | Attached to another window; pair with `target`, `attach`, `row_offset`, `col_offset` |
 
 **Size**: `width` and `height` are fixed; `max_width` and `max_height` shrink to
 fit up to a cap. Don't set both fixed and max on one axis. Values are a number of
@@ -93,12 +93,12 @@ returns that value, or `nil` when the user dismisses the dialog.
 `spec.panels` stacks the body: each entry is `{ win_or_node, height? }`, a window
 or a `smelt.ui` node. Build the windows with these constructors:
 
-| Constructor | Window |
-| ----------- | ------ |
-| `smelt.ui.text(opts)` | Read-only `text`, `markdown`, styled `lines` or a live `buf` |
-| `smelt.dialog.menu(items, opts)` | Numbered choices; `menu:win()` is the window |
-| `smelt.input.new(opts)` | Single-line text input; `input:win()` is the window |
-| `smelt.list.new(opts)` | Filterable list of any items; `list:win()` is the window |
+| Constructor                      | Window                                                       |
+| -------------------------------- | ------------------------------------------------------------ |
+| `smelt.ui.text(opts)`            | Read-only `text`, `markdown`, styled `lines` or a live `buf` |
+| `smelt.dialog.menu(items, opts)` | Numbered choices; `menu:win()` is the window                 |
+| `smelt.input.new(opts)`          | Single-line text input; `input:win()` is the window          |
+| `smelt.list.new(opts)`           | Filterable list of any items; `list:win()` is the window     |
 
 Pass `lines = function() ... end` to `ui.text` to load rows asynchronously.
 The window shows a loading row or error and cancels the task on panel teardown.

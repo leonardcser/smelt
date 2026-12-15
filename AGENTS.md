@@ -20,6 +20,11 @@ cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnin
 # coverage gate (needs cargo-llvm-cov; CI requires 80% lines)
 CARGO_INCREMENTAL=0 cargo llvm-cov nextest --workspace --features smelt-tui/harness --fail-under-lines 80
 
+# Markdown (handwritten docs only, run from the repo root)
+cargo install rumdl --locked --version 0.4.0  # once
+rumdl fmt          # align tables and normalize whitespace
+rumdl fmt --check  # CI
+
 # regenerate Lua API stubs and reference docs (commit the result)
 cargo xtask gen-lua-docs
 

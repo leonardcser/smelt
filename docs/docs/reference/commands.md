@@ -10,52 +10,52 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 
 ## Built-in commands
 
-| Command                                  | Description |
-| ---------------------------------------- | ----------- |
-| `/goal [objective|subcommand]`           | Create, inspect, pause, resume, block, complete, or clear a persistent session goal |
-| `/clear`, `/new`                         | Start a new conversation |
-| `/rewind`                                | Rewind to a previous turn (same as `Esc Esc`) |
-| `/resume`                                | Resume a saved session |
-| `/diff [--branch] [--base <base>] [--history] [revision] [-- path...]` | Review working changes, branch commits, history, or one revision |
-| `/session`                               | Show session, worktree, model, usage, and history metadata |
-| `/compact [instructions]`                | Summarize older history now and choose what to keep (smelt also does this automatically) |
-| `/fork`, `/branch`                       | Fork the current session |
-| `/export`                                | Export conversation; prompts for clipboard or file |
-| `/copy [--role ROLE] [--headers] [N]`    | Copy the newest matching conversation messages to the system clipboard |
-| `/yank ...`                              | Alias for `/copy` |
-| `/model [provider/model]`                | Switch model (opens picker if no name given) |
-| `/fast [on|off|toggle]`                  | Toggle accelerated inference when the active model supports it |
-| `/theme [name]`                          | Preview a bundled UI and syntax theme for this session |
-| `/color [name]`                          | Pick or set a session color. Use `/color default` to clear the override. |
-| `/stats`                                 | Show token usage statistics |
-| `/context`                               | Show context usage as a colored grid |
-| `/usage`, `/cost`                        | Show session cost and active-provider usage limits |
-| `/thinking [mode]`                       | Set thinking block presentation: `open`, `close`, `peek`, `toggle` |
-| `/reasoning [level]`                     | Pick a model-supported reasoning effort, or set one explicitly |
-| `/ps`                                    | Manage background processes |
-| `/notify [once|on|off|clear|status]`      | Override turn-end terminal notifications for this session |
-| `/history`                               | Fuzzy-search prompt history (also `Ctrl+R`) |
-| `/nohl`                                  | Clear active search highlights |
-| `/messages`                              | Show recorded errors, warnings, and notices |
-| `/skills`                                | Show loaded skills and their source locations |
-| `/mcp`                                   | Show MCP servers, lifecycle state, and tool names |
-| `/worktree [name] [--base ref]`          | Pick, create, or enter a managed git worktree |
-| `/wt [name] [-b ref]`                    | Alias for `/worktree` |
-| `/cwd [path]`                            | Show or switch the working directory |
-| `/help`                                  | Show keybindings (also `F1`) |
-| `/docs`                                  | Open the smelt documentation in your browser |
-| `/tip`                                   | Show a discovery tip, even when automatic tips are off |
-| `/btw <question>`                        | Ask a side question; answer streams into a dialog |
-| `/brief [scope] [focus]`                 | Summarize planned or completed changes compactly |
-| `/handoff [focus]`                       | Write a continuation handoff for another agent |
-| `/reflect [focus]`                       | Step back and rethink recent changes before moving on |
-| `/simplify [focus]`                      | Review changed code for reuse, quality, and efficiency |
-| `/trust`                                 | Trust the current project's `.smelt/` content |
-| `/reload`                                | Reload Lua config, prompt inputs, and the active model's context-window limit without restarting (also `F5`) |
-| `/version`                               | Show the running build identity as a notification |
-| `/changelog`                             | Open the release notes of recent smelt releases |
-| `/upgrade [check\|status]`                | Update smelt, check for updates, or view installation progress |
-| `/exit`, `/quit`                         | Exit (also `:q`, `:qa`, `:wq`, `:wqa`) |
+| Command                                                                | Description                                                                                                  |
+| ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `/goal [objective|subcommand]`                                         | Create, inspect, pause, resume, block, complete, or clear a persistent session goal                          |
+| `/clear`, `/new`                                                       | Start a new conversation                                                                                     |
+| `/rewind`                                                              | Rewind to a previous turn (same as `Esc Esc`)                                                                |
+| `/resume`                                                              | Resume a saved session                                                                                       |
+| `/diff [--branch] [--base <base>] [--history] [revision] [-- path...]` | Review working changes, branch commits, history, or one revision                                             |
+| `/session`                                                             | Show session, worktree, model, usage, and history metadata                                                   |
+| `/compact [instructions]`                                              | Summarize older history now and choose what to keep (smelt also does this automatically)                     |
+| `/fork`, `/branch`                                                     | Fork the current session                                                                                     |
+| `/export`                                                              | Export conversation; prompts for clipboard or file                                                           |
+| `/copy [--role ROLE] [--headers] [N]`                                  | Copy the newest matching conversation messages to the system clipboard                                       |
+| `/yank ...`                                                            | Alias for `/copy`                                                                                            |
+| `/model [provider/model]`                                              | Switch model (opens picker if no name given)                                                                 |
+| `/fast [on|off|toggle]`                                                | Toggle accelerated inference when the active model supports it                                               |
+| `/theme [name]`                                                        | Preview a bundled UI and syntax theme for this session                                                       |
+| `/color [name]`                                                        | Pick or set a session color. Use `/color default` to clear the override.                                     |
+| `/stats`                                                               | Show token usage statistics                                                                                  |
+| `/context`                                                             | Show context usage as a colored grid                                                                         |
+| `/usage`, `/cost`                                                      | Show session cost and active-provider usage limits                                                           |
+| `/thinking [mode]`                                                     | Set thinking block presentation: `open`, `close`, `peek`, `toggle`                                           |
+| `/reasoning [level]`                                                   | Pick a model-supported reasoning effort, or set one explicitly                                               |
+| `/ps`                                                                  | Manage background processes                                                                                  |
+| `/notify [once|on|off|clear|status]`                                   | Override turn-end terminal notifications for this session                                                    |
+| `/history`                                                             | Fuzzy-search prompt history (also `Ctrl+R`)                                                                  |
+| `/nohl`                                                                | Clear active search highlights                                                                               |
+| `/messages`                                                            | Show recorded errors, warnings, and notices                                                                  |
+| `/skills`                                                              | Show loaded skills and their source locations                                                                |
+| `/mcp`                                                                 | Show MCP servers, lifecycle state, and tool names                                                            |
+| `/worktree [name] [--base ref]`                                        | Pick, create, or enter a managed git worktree                                                                |
+| `/wt [name] [-b ref]`                                                  | Alias for `/worktree`                                                                                        |
+| `/cwd [path]`                                                          | Show or switch the working directory                                                                         |
+| `/help`                                                                | Show keybindings (also `F1`)                                                                                 |
+| `/docs`                                                                | Open the smelt documentation in your browser                                                                 |
+| `/tip`                                                                 | Show a discovery tip, even when automatic tips are off                                                       |
+| `/btw <question>`                                                      | Ask a side question; answer streams into a dialog                                                            |
+| `/brief [scope] [focus]`                                               | Summarize planned or completed changes compactly                                                             |
+| `/handoff [focus]`                                                     | Write a continuation handoff for another agent                                                               |
+| `/reflect [focus]`                                                     | Step back and rethink recent changes before moving on                                                        |
+| `/simplify [focus]`                                                    | Review changed code for reuse, quality, and efficiency                                                       |
+| `/trust`                                                               | Trust the current project's `.smelt/` content                                                                |
+| `/reload`                                                              | Reload Lua config, prompt inputs, and the active model's context-window limit without restarting (also `F5`) |
+| `/version`                                                             | Show the running build identity as a notification                                                            |
+| `/changelog`                                                           | Open the release notes of recent smelt releases                                                              |
+| `/upgrade [check\|status]`                                             | Update smelt, check for updates, or view installation progress                                               |
+| `/exit`, `/quit`                                                       | Exit (also `:q`, `:qa`, `:wq`, `:wqa`)                                                                       |
 
 ### Context size
 
@@ -66,15 +66,15 @@ window size, and percentage used. Each square represents an equal share of the
 window. Overfull contexts use a full grid and show a percentage above 100%.
 If the window size is unknown, the grid shows the composition of used context.
 
-| Legend | What it contains |
-| --- | --- |
-| System | smelt's built-in agent rules, or your `--system-prompt` override. |
-| Skills | Available skill names and short descriptions, not their full guides. |
+| Legend       | What it contains                                                                              |
+| ------------ | --------------------------------------------------------------------------------------------- |
+| System       | smelt's built-in agent rules, or your `--system-prompt` override.                             |
+| Skills       | Available skill names and short descriptions, not their full guides.                          |
 | Instructions | Global `~/.config/smelt/AGENTS.md` and the nearest project `AGENTS.md` and `AGENTS.local.md`. |
-| Plugins | Extra agent instructions added by enabled Lua plugins. |
-| Tools | Names, descriptions, and input schemas for tools the agent can call. |
-| History | Messages, tool results, loaded guides, and any compaction summary. |
-| Free | Context space left for more input. |
+| Plugins      | Extra agent instructions added by enabled Lua plugins.                                        |
+| Tools        | Names, descriptions, and input schemas for tools the agent can call.                          |
+| History      | Messages, tool results, loaded guides, and any compaction summary.                            |
+| Free         | Context space left for more input.                                                            |
 
 The command is local: it makes no model request and adds no conversation history.
 The `~` marker means an estimate: UTF-8 bytes divided by four, not a provider
@@ -160,17 +160,17 @@ Refreshes preserve collapsed folders and restore selection and scroll position
 when possible.
 If a refresh fails, the previous view stays with a `stale - r refresh` marker.
 
-| Key | Action |
-| --- | ------ |
-| `Tab` / `Shift-Tab` | Next/previous view |
-| `Ctrl-W w`, `Ctrl-W h` / `l` | Switch between files and diff |
-| `[` / `]` | Previous/next file |
-| `{` / `}` | Previous/next hunk |
-| `s` / `u`, `-` | Stage/unstage the selected file, folder, or section; `-` toggles by section |
-| `Enter` | Expand/collapse unchanged context, or open a file or folder from the tree |
-| `v` / `V`, `y` | Visual selection and copy |
-| `r` | Refresh |
-| `q`, `Esc`, `Ctrl-C` | Close |
+| Key                          | Action                                                                      |
+| ---------------------------- | --------------------------------------------------------------------------- |
+| `Tab` / `Shift-Tab`          | Next/previous view                                                          |
+| `Ctrl-W w`, `Ctrl-W h` / `l` | Switch between files and diff                                               |
+| `[` / `]`                    | Previous/next file                                                          |
+| `{` / `}`                    | Previous/next hunk                                                          |
+| `s` / `u`, `-`               | Stage/unstage the selected file, folder, or section; `-` toggles by section |
+| `Enter`                      | Expand/collapse unchanged context, or open a file or folder from the tree   |
+| `v` / `V`, `y`               | Visual selection and copy                                                   |
+| `r`                          | Refresh                                                                     |
+| `q`, `Esc`, `Ctrl-C`         | Close                                                                       |
 
 Vim motions (`j`/`k`, `gg`/`G`, `w`/`b`, counts, `Ctrl-U`/`Ctrl-D`) work in both
 panes. `Ctrl-W >`, `<` and `=` resize the panes.

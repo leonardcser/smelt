@@ -6,10 +6,10 @@ smelt is beta until 1.0 and only the latest release is supported. Older
 releases do not receive security fixes. Upgrade before reporting or verifying a
 fix.
 
-| Version | Supported |
-| ------- | --------- |
-| Latest release | Yes |
-| Older releases | No |
+| Version        | Supported |
+| -------------- | --------- |
+| Latest release | Yes       |
+| Older releases | No        |
 
 ## Reporting a vulnerability
 

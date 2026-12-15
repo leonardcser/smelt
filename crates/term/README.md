@@ -68,16 +68,16 @@ against any writer, for tests or custom output.
 All examples are tiny and self-contained. Run them with
 `cargo run -p smelt-term --example <name>`.
 
-| Example   | Shows                                                           |
-| --------- | --------------------------------------------------------------- |
-| `hello`   | Hello world: one leaf, styled text, quit on any key.            |
-| `counter` | Redraw loop with key handling.                                  |
-| `list`    | Scrollable, selectable list (`j`/`k`).                          |
-| `mouse`   | Clickable buttons with `HitRegistry`.                           |
-| `layout`  | `vbox` / `hbox`, constraints, borders, titles, padding.         |
-| `fit`     | `Constraint::Fit` sizing a pane to its content.                 |
+| Example   | Shows                                                                                        |
+| --------- | -------------------------------------------------------------------------------------------- |
+| `hello`   | Hello world: one leaf, styled text, quit on any key.                                         |
+| `counter` | Redraw loop with key handling.                                                               |
+| `list`    | Scrollable, selectable list (`j`/`k`).                                                       |
+| `mouse`   | Clickable buttons with `HitRegistry`.                                                        |
+| `layout`  | `vbox` / `hbox`, constraints, borders, titles, padding.                                      |
+| `fit`     | `Constraint::Fit` sizing a pane to its content.                                              |
 | `ansi`    | Pager for piped colored output: `cargo test 2>&1 \| cargo run -p smelt-term --example ansi`. |
-| `split`   | Mouse-draggable split divider with `Surface::handle_mouse`.     |
+| `split`   | Mouse-draggable split divider with `Surface::handle_mouse`.                                  |
 
 ## API map
 

@@ -78,14 +78,14 @@ smelt.mcp.register("filesystem", {
 })
 ```
 
-| Field         | Description |
-| ------------- | ----------- |
-| `description` | Summary shown by `/mcp` |
-| `command`     | Executable, as a string or an argv array |
-| `args`        | Extra arguments appended to `command` |
-| `env`         | Environment variables for the server process |
+| Field         | Description                                                     |
+| ------------- | --------------------------------------------------------------- |
+| `description` | Summary shown by `/mcp`                                         |
+| `command`     | Executable, as a string or an argv array                        |
+| `args`        | Extra arguments appended to `command`                           |
+| `env`         | Environment variables for the server process                    |
 | `timeout`     | Connect and tool-call timeout in milliseconds (default `30000`) |
-| `enabled`     | Set `false` to skip connecting on startup (default `true`) |
+| `enabled`     | Set `false` to skip connecting on startup (default `true`)      |
 
 MCP tools appear to the agent as `servername_toolname` (for example
 `filesystem_read_file`). A tool the server marks `readOnlyHint` counts as a read;

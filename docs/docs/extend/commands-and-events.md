@@ -32,17 +32,17 @@ values that persist, such as the current mode. Event handlers receive
 a `Reg`; call `:remove()` to unsubscribe. A name is either an event or a signal,
 never both, and passing one to the other API raises an error.
 
-| Kind   | Name              | Payload                                  | When |
-| ------ | ----------------- | ---------------------------------------- | ---- |
-| event  | `session_started` | session id (string)                      | A session was loaded |
-| event  | `turn_start`      | none                                     | The agent started a turn |
-| event  | `turn_end`        | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted |
-| event  | `tool_start`      | `{ tool, args }`                         | A tool call began |
-| event  | `tool_end`        | `{ tool, is_error, elapsed_ms }`         | A tool call finished |
-| event  | `input_submit`    | submitted text                           | You submitted a message |
-| signal | `mode`            | `"read"`, `"plan"`, `"write"`, `"yolo"` | The mode changed |
-| signal | `agent_status`    | `"idle"`, `"working"`, `"blocked"`       | The agent started or stopped working, or began waiting on you: a permission request or a question |
-| signal | `cwd_root`        | canonical absolute path (string)         | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
+| Kind   | Name              | Payload                                                         | When                                                                                                |
+| ------ | ----------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| event  | `session_started` | session id (string)                                             | A session was loaded                                                                                |
+| event  | `turn_start`      | none                                                            | The agent started a turn                                                                            |
+| event  | `turn_end`        | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
+| event  | `tool_start`      | `{ tool, args }`                                                | A tool call began                                                                                   |
+| event  | `tool_end`        | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
+| event  | `input_submit`    | submitted text                                                  | You submitted a message                                                                             |
+| signal | `mode`            | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
+| signal | `agent_status`    | `"idle"`, `"working"`, `"blocked"`                              | The agent started or stopped working, or began waiting on you: a permission request or a question   |
+| signal | `cwd_root`        | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
 
 The complete lists are the `smelt.events.Name` and `smelt.signal.Name` aliases in
 [Types](../reference/api/types.md).
