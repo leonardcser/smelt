@@ -376,9 +376,13 @@ impl FsOp {
                 .read_dir(&path)
                 .map_err(io)?
                 .into_iter()
-                .map(|entry| entry.path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .into(),
+                .map(|entry| {
+                    serde_json::json!({
+                        "path": entry.path.to_string_lossy(),
+                        "kind": entry.kind.as_str(),
+                    })
+                })
+                .collect(),
             FsOp::Glob {
                 pattern,
                 path,

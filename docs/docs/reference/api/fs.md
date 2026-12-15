@@ -55,11 +55,11 @@ it, a file that is not UTF-8 fails. Returns the text, or `nil, err`.
 ## `smelt.fs.read_dir`
 
 ```lua
-fun(path: string): string[]?, string?
+fun(path: string): { path: string, kind: "file"|"dir"|"other" }[]?, string?
 ```
 
-List the full paths of the entries directly under directory `path`, in no
-particular order. Returns the paths, or `nil, err`.
+List entries directly under `path` in no particular order, or return
+`nil, err`. Each entry has its full path and kind, following symlinks.
 
 ## `smelt.fs.remove`
 

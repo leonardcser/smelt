@@ -234,20 +234,16 @@ end
 local M = {}
 
 local function register_dir(dir)
-  local paths = smelt.fs.read_dir(dir)
-  if not paths then return end
+  local entries = smelt.fs.read_dir(dir)
+  if not entries then return end
 
   -- Sort for deterministic registration order; the picker is sorted
   -- separately by the completer.
   local files = {}
-  for _, path in ipairs(paths) do
-    local name = smelt.path.basename(path) or ""
-    if name:sub(-3) == ".md" then
-      local stem = name:sub(1, -4)
-      if stem ~= "" and not stem:find("[/.]") then
-        files[#files + 1] = { stem = stem, path = path }
-      end
-    end
+  for _, entry in ipairs(entries) do
+    local name = smelt.path.basename(entry.path) or ""
+    local stem = entry.kind == "file" and name:match("^([^/.]+)%.md$")
+    if stem then files[#files + 1] = { stem = stem, path = entry.path } end
   end
   table.sort(files, function(a, b) return a.stem < b.stem end) -- deterministic order
 

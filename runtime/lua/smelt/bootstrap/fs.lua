@@ -31,9 +31,9 @@ function smelt.fs.stat(path)
   return run("stat", false, { path = path })
 end
 
---- List the full paths of the entries directly under directory `path`, in no
---- particular order. Returns the paths, or `nil, err`.
----@type fun(path: string): string[]?, string?
+--- List entries directly under `path` in no particular order, or return
+--- `nil, err`. Each entry has its full path and kind, following symlinks.
+---@type fun(path: string): { path: string, kind: "file"|"dir"|"other" }[]?, string?
 function smelt.fs.read_dir(path)
   return run("read_dir", false, { path = path })
 end

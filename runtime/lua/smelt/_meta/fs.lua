@@ -32,9 +32,9 @@ fs.mkdir = nil
 ---@type fun(path: string, opts: { max_bytes: integer? }?): string?, string?
 fs.read = nil
 
---- List the full paths of the entries directly under directory `path`, in no
---- particular order. Returns the paths, or `nil, err`.
----@type fun(path: string): string[]?, string?
+--- List entries directly under `path` in no particular order, or return
+--- `nil, err`. Each entry has its full path and kind, following symlinks.
+---@type fun(path: string): { path: string, kind: "file"|"dir"|"other" }[]?, string?
 fs.read_dir = nil
 
 --- Delete the file, symlink or empty directory at `path`. With
