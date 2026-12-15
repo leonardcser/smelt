@@ -4,7 +4,7 @@
 
 use super::{withdraw_steers, Runner};
 use crate::control::Control;
-use crate::services::{Events, OutputSink, ToolCall, Verdict};
+use crate::services::{Events, OutputSink, ToolCall, ToolResult, Verdict};
 use futures_util::future::BoxFuture;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use futures_util::FutureExt;
@@ -16,8 +16,7 @@ use tokio::sync::mpsc;
 /// What a round of tool calls left.
 pub(super) struct ToolRound {
     pub(super) cancelled: bool,
-    /// Steers received while the calls ran, for the round's commit boundary.
-    pub(super) steers: Vec<Control>,
+    pub(super) finish: Option<super::Completion>,
     /// One per call, in the order the model made them.
     pub(super) invocations: Vec<ToolInvocation>,
 }
@@ -26,11 +25,12 @@ struct PlannedCall {
     call: ToolCall,
     start: Instant,
     execution: Option<ToolExecutionMode>,
+    rejection: Option<String>,
 }
 
 enum Step {
     Checked(Verdict),
-    Finished(ToolOutcome),
+    Finished(ToolResult),
 }
 
 type Outcomes = Vec<Option<(ToolOutcome, Option<u64>)>>;
@@ -46,7 +46,13 @@ impl Runner<'_> {
             .iter()
             .map(|tc| {
                 let invocation_id = InvocationId::next();
-                let args = serde_json::from_str(&tc.function.arguments).unwrap_or_default();
+                let (args, rejection) = match serde_json::from_str(&tc.function.arguments) {
+                    Ok(args) => (args, None),
+                    Err(error) => (
+                        Default::default(),
+                        Some(format!("invalid tool arguments: {error}")),
+                    ),
+                };
                 let start = self.clock.instant_now();
                 let output_tx = output_tx.clone();
                 let call_id = tc.id.clone();
@@ -57,7 +63,7 @@ impl Runner<'_> {
                         name: tc.function.name.clone(),
                         args,
                         called_at_ms: protocol::clock::unix_time_ms(self.clock),
-                        cancel: self.cancel.child_token(),
+                        context: self.context(),
                         output: OutputSink::new(move |line| {
                             let _ = output_tx.send(TurnEvent::ToolOutput {
                                 invocation_id,
@@ -68,6 +74,7 @@ impl Runner<'_> {
                     },
                     start,
                     execution: self.tools.execution(&tc.function.name),
+                    rejection,
                 }
             })
             .collect();
@@ -83,10 +90,18 @@ impl Runner<'_> {
         // Every call that has not finished is checked before it may start,
         // in the order the model made them. Cancellation is not checked here:
         // a call left without an outcome would leave the step unpaired.
+        let terminal = planned.iter().any(|p| tools.is_terminal(&p.call.name));
+        let mixed = planned.len() > 1 && terminal;
         for (index, planned) in planned.iter().enumerate() {
-            if planned.execution.is_none() {
-                let outcome =
-                    ToolOutcome::new(format!("unknown tool: {}", planned.call.name), true, None);
+            let rejection = if mixed {
+                Some("a terminal tool must be called alone".to_owned())
+            } else if planned.execution.is_none() {
+                Some(format!("unknown tool: {}", planned.call.name))
+            } else {
+                planned.rejection.clone()
+            };
+            if let Some(reason) = rejection {
+                let outcome = ToolOutcome::error(reason);
                 events(rejected(
                     &planned.call,
                     outcome.clone(),
@@ -103,8 +118,31 @@ impl Runner<'_> {
             );
         }
 
+        // A terminal batch has exactly one call. Only its acknowledgement
+        // reaches observers and history, never the application's value.
+        let mut finish = None;
+        let mut record = |index: usize, result: ToolResult| {
+            let planned = &planned[index];
+            let outcome = match result {
+                ToolResult::Output(outcome) if outcome.is_error => outcome,
+                result if terminal => {
+                    let result = match result {
+                        ToolResult::Json(value) => value,
+                        ToolResult::Output(outcome) => outcome.content.into(),
+                    };
+                    finish = Some(super::Completion::Tool {
+                        name: planned.call.name.clone(),
+                        result,
+                    });
+                    ToolOutcome::ok("Finished")
+                }
+                result => result.into_outcome(),
+            };
+            let elapsed = elapsed_ms(planned.start);
+            events(finished(&planned.call, outcome.clone(), elapsed));
+            (outcome, elapsed)
+        };
         let mut sequential = Vec::new();
-        let mut steers = Vec::new();
         let mut deferred = Vec::new();
         let cancelled = loop {
             if running.is_empty() {
@@ -115,9 +153,10 @@ impl Runner<'_> {
             }
             tokio::select! {
                 biased;
+                () = self.cancel.cancelled() => break true,
                 Some(control) = self.controls.recv() => match control {
                     Control::Cancel => self.cancel.cancel(),
-                    steer @ Control::Steer { .. } => steers.push(steer),
+                    steer @ Control::Steer { .. } => self.pending_steers.push(steer),
                     Control::Withdraw(ids) => {
                         withdraw_steers(&mut self.steers, events, self.turn_id, &ids);
                     }
@@ -147,9 +186,7 @@ impl Runner<'_> {
                         }
                         Step::Finished(outcome) => {
                             forward_output(&mut output, events);
-                            let elapsed_ms = elapsed_ms(planned.start);
-                            events(finished(&planned.call, outcome.clone(), elapsed_ms));
-                            outcomes[index] = Some((outcome, elapsed_ms));
+                            outcomes[index] = Some(record(index, outcome));
                         }
                     }
                 }
@@ -172,26 +209,24 @@ impl Runner<'_> {
         for index in sequential {
             let planned = &planned[index];
             let outcome = if sequential_cancelled {
-                cancelled_outcome()
+                cancelled_outcome().into()
             } else {
                 events(started(&planned.call));
                 let outcome = self
-                    .wait_for_tool(tools.call(&planned.call), &mut output, &mut steers)
+                    .wait_for_tool(tools.call(&planned.call), &mut output)
                     .await;
                 forward_output(&mut output, events);
                 outcome.unwrap_or_else(|| {
                     sequential_cancelled = true;
-                    cancelled_outcome()
+                    cancelled_outcome().into()
                 })
             };
-            let elapsed_ms = elapsed_ms(planned.start);
-            events(finished(&planned.call, outcome.clone(), elapsed_ms));
-            outcomes[index] = Some((outcome, elapsed_ms));
+            outcomes[index] = Some(record(index, outcome));
         }
 
         ToolRound {
+            finish,
             cancelled: cancelled || sequential_cancelled,
-            steers,
             invocations: pair_invocations(tool_calls, &planned, outcomes),
         }
     }
@@ -200,19 +235,19 @@ impl Runner<'_> {
     /// steers, which wait for the round's commit. `None` when cancelled.
     async fn wait_for_tool(
         &mut self,
-        mut call: BoxFuture<'_, ToolOutcome>,
+        mut call: BoxFuture<'_, ToolResult>,
         output: &mut mpsc::UnboundedReceiver<TurnEvent>,
-        steers: &mut Vec<Control>,
-    ) -> Option<ToolOutcome> {
+    ) -> Option<ToolResult> {
         loop {
             tokio::select! {
                 biased;
+                () = self.cancel.cancelled() => return None,
                 Some(control) = self.controls.recv() => match control {
                     Control::Cancel => {
                         self.cancel.cancel();
                         return None;
                     }
-                    steer @ Control::Steer { .. } => steers.push(steer),
+                    steer @ Control::Steer { .. } => self.pending_steers.push(steer),
                     other => self.apply(other),
                 },
                 Some(line) = output.recv() => (self.events)(line),
@@ -379,11 +414,12 @@ mod tests {
                 name: "f".into(),
                 args: Default::default(),
                 called_at_ms,
-                cancel: Default::default(),
+                context: Default::default(),
                 output: OutputSink::discard(),
             },
             start: Instant::now(),
             execution: Some(ToolExecutionMode::Concurrent),
+            rejection: None,
         }
     }
 

@@ -76,6 +76,7 @@ pub(crate) fn conversation_text(item: &HistoryItem) -> Option<std::borrow::Cow<'
             | protocol::UserHistoryContent::Delivery { .. } => None,
         },
         HistoryItem::Assistant(step) => step.content.as_ref().map(|content| content.text_content()),
+        HistoryItem::Summary { summary, .. } => Some(summary.as_str().into()),
         HistoryItem::Note(HistoryNote::Compaction { text }) => Some(text.as_str().into()),
         HistoryItem::System { .. } | HistoryItem::Note(_) => None,
     }

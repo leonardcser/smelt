@@ -19,23 +19,58 @@ pub struct AskResponseFormat {
     pub schema: serde_json::Value,
 }
 
-/// How to compact a conversation: summarize its older messages and keep the
-/// most recent exchanges word for word.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionPrompt {
+    #[default]
+    Default,
+    Append(String),
+    /// The entire task message, without the default task or intent anchors.
+    Replace(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Threshold {
+    Tokens(u32),
+    /// Inactive with an unknown context window.
+    ContextPercent(u8),
+}
+
+/// How to summarize older exchanges. Explicit requests ignore automatic triggers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Compaction {
-    /// Exchanges at the end kept word for word. An exchange is one user
-    /// message, or one assistant message with the tool results answering it.
+    pub threshold: Option<Threshold>,
+    pub recover_on_context_limit: bool,
+    /// Exchanges to retain verbatim, counting each assistant step and its
+    /// tool results together.
     pub keep_recent: usize,
-    /// What the summary should pay special attention to.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instructions: Option<String>,
+    pub prompt: CompactionPrompt,
+    /// Model-facing introduction to a checkpoint. May be empty.
+    pub prefix: String,
 }
 
 impl Default for Compaction {
     fn default() -> Self {
         Self {
+            threshold: None,
+            recover_on_context_limit: true,
             keep_recent: 1,
-            instructions: None,
+            prompt: CompactionPrompt::Default,
+            prefix: crate::COMPACTION_SUMMARY_PREFIX.trim_end().into(),
+        }
+    }
+}
+
+impl Compaction {
+    pub fn should_compact(&self, estimate: u32, context_window: Option<u32>) -> bool {
+        match self.threshold {
+            None => false,
+            Some(Threshold::Tokens(limit)) => estimate >= limit,
+            Some(Threshold::ContextPercent(p)) => context_window.is_some_and(|limit| {
+                limit > 0 && u64::from(estimate) * 100 >= u64::from(limit) * u64::from(p)
+            }),
         }
     }
 }
@@ -118,6 +153,14 @@ pub struct ModelError {
     /// Human-readable single-line description (newlines collapsed to spaces).
     pub message: String,
 }
+
+impl std::fmt::Display for ModelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ModelError {}
 
 impl ModelError {
     /// The model gave no answer, stopping for `stop_reason` when it said why.

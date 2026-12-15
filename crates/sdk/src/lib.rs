@@ -1,59 +1,36 @@
-//! Build coding agents and agent harnesses on the foundations smelt runs on.
-//!
-//! An [`Agent`] holds a conversation with one model. Each [`Agent::send`]
-//! runs a turn: it asks the model, runs the tool calls the model makes, and
-//! asks again until the model answers. Everything a turn does arrives as a
-//! [`TurnEvent`].
+//! Model requests and tool-using agents with application-owned history.
 //!
 //! ```no_run
-//! # async fn demo() {
-//! use smelt_sdk::{Agent, ModelTarget, TurnEvent};
-//!
-//! let model = ModelTarget::new(
-//!     "anthropic",
-//!     "https://api.anthropic.com/v1",
-//!     std::env::var("ANTHROPIC_API_KEY").unwrap(),
-//!     "claude-sonnet-5-5",
-//! );
-//! let mut agent = Agent::new(model)
-//!     .system_prompt("You are a coding agent.")
-//!     .tools(smelt_sdk::tools::Toolset::builtin("."));
-//! agent
-//!     .send("List the files here.", &|event| {
-//!         if let TurnEvent::TextDelta { delta } = event {
-//!             print!("{delta}");
-//!         }
-//!     })
-//!     .await;
-//! # }
+//! # async fn demo() -> Result<(), Box<dyn std::error::Error>> {
+//! use smelt_sdk::{Budget, Client, model_from_env};
+//! let model = model_from_env(None)?;
+//! let client = Client::new();
+//! let title = client.ask(&model, "Name a star").max_tokens(8).text().await?;
+//! let agent = client.agent(&model).budget(Budget::new().max_rounds(4));
+//! let outcome = agent.turn(title).session_id("stars").run().await;
+//! println!("{}", outcome.final_text()?);
+//! let next = agent.turn("How far away?").history(outcome.history).run().await;
+//! # Ok(()) }
 //! ```
 //!
-//! [`model_from_env`] picks the model from the usual provider variables
-//! instead.
+//! [`Agent::turn`] consumes and returns owned history. [`Agent::conversation`]
+//! retains it for sequential use. [`Agent::tools`], [`Agent::hooks`],
+//! [`Agent::policy`] and [`Agent::on_event`] add sources in registration order.
+//! Schema-derived tools (`typed-tools`) are available by default. Enable
+//! `tools` for built-ins or `mcp` for MCP sources. Nothing is registered implicitly.
 //!
-//! A harness shapes a turn through three traits:
-//!
-//! - [`Tools`] offers tools and runs their calls. [`tools::Toolset`] holds
-//!   built-in tools and your own [`tools::Tool`]s, `mcp::tools::McpTools`
-//!   those of MCP servers, and [`CombinedTools`] offers several sources as one.
-//!   [`tools::Tool::describe`] tells the model about a tool in your own words.
-//! - [`Policy`] decides whether a call may run, as by asking the user.
-//! - [`Hooks`] edits requests and responses and sees every request attempt,
-//!   as for logging.
-//!
-//! When a conversation outgrows its model's context window, [`compact`]
-//! summarizes its older messages. [`Agent::compaction`] does it on its own
-//! when a turn hits the limit, and [`Agent::compact`] on demand.
-//!
-//! [`TurnSettings`] say how a conversation talks to its model. To steer or
-//! cancel a turn while it runs, use [`run`] with a [`Turn`] instead of an
-//! [`Agent`]. For one request outside the conversation, such as a title,
-//! use [`ask`] with an [`Ask`].
-//!
-//! The layers underneath stay available: [`llm`] talks to model providers,
-//! [`kernel`] runs turns, and [`protocol`] holds the types they share.
+//! Use [`kernel`] for direct control of requests and turns, [`llm`] for
+//! providers and [`protocol`] for shared data types.
 
+mod agent;
+mod client;
 mod env_model;
+#[cfg(feature = "typed-tools")]
+mod tool;
+pub use agent::{Agent, Conversation, TurnRequest};
+pub use client::{Client, EventContext, Inference};
+#[cfg(feature = "typed-tools")]
+pub use tool::{Tool, ToolSchemaError};
 
 pub use env_model::{model_from_env, EnvModelError, DEFAULT_ANTHROPIC_MODEL};
 pub use protocol;
@@ -65,11 +42,13 @@ pub use smelt_mcp as mcp;
 pub use smelt_tools as tools;
 
 pub use protocol::{
-    Compaction, Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget,
-    ReasoningEffort, StartTurnInput, TokenUsage, ToolOutcome, TurnEvent,
+    Content, HistoryItem, Message, ModelError, ModelErrorKind, ModelTarget, ReasoningEffort,
+    StartTurnInput, TokenUsage, ToolExecutionMode, ToolOutcome, TurnEvent,
 };
 pub use smelt_kernel::{
-    ask, compact, run, Agent, AllowAll, Ask, BoxFuture, CombinedTools, Compacted, Control,
-    Controls, Hooks, NoHooks, NoTools, Outcome, OutputSink, Policy, Services, ToolCall,
-    ToolOutputBudget, Tools, Turn, TurnSettings, Verdict,
+    BoxFuture, Budget, BudgetKind, CombinedHooks, CombinedPolicies, CombinedTools, Compaction,
+    CompactionContext, CompactionPrompt, CompactionReason, Completion, Hooks, Outcome,
+    OutcomeError, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision, Threshold,
+    ToolCall, ToolOutputBudget, ToolResult, Tools, TurnContext, TurnError, TurnStats, Verdict,
 };
+pub use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};

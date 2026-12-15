@@ -8,12 +8,14 @@
 //! through [`Services::events`], steers it with [`Control`]s, and cancels it
 //! with [`Control::Cancel`] or by dropping the future.
 
-mod agent;
 mod ask;
+mod chain;
 mod compact;
+mod compaction;
 mod control;
 mod errors;
 mod estimate;
+mod outcome;
 mod result_dedup;
 mod services;
 mod settings;
@@ -25,21 +27,23 @@ mod trim;
 mod turn;
 mod usage;
 
-pub use agent::Agent;
 pub use ask::{ask, Ask};
-pub use compact::{boundary, compact, summary_message, Compacted};
+pub use chain::{CombinedHooks, CombinedPolicies};
+pub use compact::{message_boundary, summarize_messages};
+pub use compaction::{compact_history, CompactionContext, CompactionReason};
 pub use control::{Control, Controls};
 pub use estimate::serialized_json_len;
 /// The future type the kernel's traits return.
 pub use futures_util::future::BoxFuture;
-pub use protocol::Compaction;
+pub use outcome::{Budget, BudgetKind, Completion, Outcome, OutcomeError, TurnError, TurnStats};
+pub use protocol::{Compaction, CompactionPrompt, Threshold};
 pub use result_dedup::dedup_tool_results;
 pub use services::{
     AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,
     PreparedRequestMessages, RequestAttempt, RequestDecision, RequestPurpose, Services, ToolCall,
-    Tools, Verdict,
+    ToolResult, Tools, TurnContext, Verdict,
 };
 pub use settings::TurnSettings;
 pub use stream::{normalize_reasoning_summary, ReasoningSummaryPhase};
 pub use trim::ToolOutputBudget;
-pub use turn::{run, Outcome, Turn};
+pub use turn::{run, Turn};

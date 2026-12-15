@@ -149,9 +149,11 @@ impl smelt_kernel::Tools for CountingTools {
     fn call<'a>(
         &'a self,
         _call: &'a smelt_kernel::ToolCall,
-    ) -> futures_util::future::BoxFuture<'a, protocol::ToolOutcome> {
+    ) -> futures_util::future::BoxFuture<'a, smelt_kernel::ToolResult> {
         self.executions.fetch_add(1, Ordering::SeqCst);
-        Box::pin(std::future::ready(protocol::ToolOutcome::ok("executed")))
+        Box::pin(std::future::ready(
+            protocol::ToolOutcome::ok("executed").into(),
+        ))
     }
 }
 

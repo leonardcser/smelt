@@ -2,10 +2,7 @@
 //! so the conversation fits its model's context window again.
 
 use futures_util::future::BoxFuture;
-use protocol::{
-    compaction_summary_content, Compaction, Content, Message, ModelError, ModelErrorKind, Role,
-    COMPACTION_SUMMARY_PREFIX,
-};
+use protocol::{Compaction, Content, Message, ModelError, ModelErrorKind, Role};
 
 /// What the model is asked to write. Everything before it mirrors the
 /// conversation, so the request shares the conversation's prompt cache.
@@ -28,40 +25,23 @@ const EMPTY_RETRIES: usize = 2;
 /// Fresh starts after the model calls tools again despite the denial.
 const TOOL_CALL_RESTARTS: usize = 2;
 
-/// A summary that stands in for the messages before `first_kept`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Compacted {
-    pub summary: String,
-    /// Index of the first message kept word for word.
-    pub first_kept: usize,
-}
-
-impl Compacted {
-    /// `messages` with the summarized ones replaced by the summary.
-    pub fn apply(&self, messages: &[Message]) -> Vec<Message> {
-        let kept = messages.get(self.first_kept..).unwrap_or_default();
-        std::iter::once(summary_message(&self.summary))
-            .chain(kept.iter().cloned())
-            .collect()
-    }
-}
-
-/// The message that carries `summary` into a conversation.
-pub fn summary_message(summary: &str) -> Message {
-    Message::user(compaction_summary_content(summary))
-}
-
 /// Where the messages kept by `keep_recent` begin, or `None` when nothing
 /// before them is worth summarizing: no messages, or only an earlier summary.
-pub fn boundary(messages: &[Message], keep_recent: usize) -> Option<usize> {
+pub fn message_boundary(messages: &[Message], keep_recent: usize) -> Option<usize> {
     let starts = exchange_starts(messages);
-    let summarized = starts.len().saturating_sub(keep_recent);
-    let worth_it = match summarized {
-        0 => false,
-        1 => !messages.first().is_some_and(is_summary),
-        _ => true,
-    };
-    worth_it.then(|| starts.get(summarized).copied().unwrap_or(messages.len()))
+    let count = plan(
+        starts.len(),
+        keep_recent,
+        messages.first().is_some_and(is_summary),
+    )?;
+    Some(starts.get(count).copied().unwrap_or(messages.len()))
+}
+
+/// Both wire and semantic histories count whole exchanges. A checkpoint
+/// with no new exchanges is never a useful summary request.
+pub(crate) fn plan(exchanges: usize, keep_recent: usize, checkpoint: bool) -> Option<usize> {
+    let count = exchanges.saturating_sub(keep_recent);
+    (count > usize::from(checkpoint)).then_some(count)
 }
 
 /// Summarizes the older messages of `messages`, keeping the recent ones
@@ -72,19 +52,27 @@ pub fn boundary(messages: &[Message], keep_recent: usize) -> Option<usize> {
 /// The model may not call tools. Calls are answered with a denial and the
 /// request is retried, as is an empty answer. `Ok(None)` means nothing was
 /// old enough to summarize.
-pub async fn compact<'a>(
+pub async fn summarize_messages<'a>(
     messages: &[Message],
     compaction: &Compaction,
-    mut answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
-) -> Result<Option<Compacted>, ModelError> {
-    let Some(first_kept) = boundary(messages, compaction.keep_recent) else {
+    answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
+) -> Result<Option<String>, ModelError> {
+    let Some(first_kept) = message_boundary(messages, compaction.keep_recent) else {
         return Ok(None);
     };
-    let mut request = messages[..first_kept].to_vec();
-    request.push(Message::user(Content::text(task(
-        compaction.instructions.as_deref(),
-        messages,
-    ))));
+    let prompt = task(&compaction.prompt, messages);
+    summarize(&messages[..first_kept], prompt, answer)
+        .await
+        .map(Some)
+}
+
+pub(crate) async fn summarize<'a>(
+    messages: &[Message],
+    prompt: String,
+    mut answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
+) -> Result<String, ModelError> {
+    let mut request = messages.to_vec();
+    request.push(Message::user(Content::text(prompt)));
 
     let mut empty_retries = 0;
     let mut restarts = 0;
@@ -126,12 +114,7 @@ pub async fn compact<'a>(
             .map(|content| smelt_text::trim_whitespace(&content.text_content()).to_string())
             .filter(|summary| !summary.is_empty());
         match summary {
-            Some(summary) => {
-                return Ok(Some(Compacted {
-                    summary,
-                    first_kept,
-                }))
-            }
+            Some(summary) => return Ok(summary),
             None if empty_retries == EMPTY_RETRIES => {
                 return Err(ModelError {
                     kind: ModelErrorKind::EmptyAnswer,
@@ -168,8 +151,14 @@ fn exchange_starts(messages: &[Message]) -> Vec<usize> {
     starts
 }
 
-fn is_summary(message: &Message) -> bool {
-    message.role == Role::User && text(message).starts_with(COMPACTION_SUMMARY_PREFIX.trim_end())
+pub(crate) fn is_summary(message: &Message) -> bool {
+    message.role == Role::User
+        && message.content.as_ref().is_some_and(|content| {
+            matches!(
+                protocol::classify_user_history_content(content),
+                protocol::UserHistoryContent::CompactionSummary { .. }
+            )
+        })
 }
 
 fn text(message: &Message) -> String {
@@ -182,7 +171,13 @@ fn text(message: &Message) -> String {
 
 /// The final request message: the summary task, then what to pay attention
 /// to, from `instructions` and the latest user messages of `messages`.
-fn task(instructions: Option<&str>, messages: &[Message]) -> String {
+pub(crate) fn task(prompt: &protocol::CompactionPrompt, messages: &[Message]) -> String {
+    use protocol::CompactionPrompt;
+    let instructions = match prompt {
+        CompactionPrompt::Replace(task) => return task.clone(),
+        CompactionPrompt::Append(extra) => Some(extra.as_str()),
+        CompactionPrompt::Default => None,
+    };
     let instructions = instructions
         .map(smelt_text::trim_whitespace)
         .filter(|text| !text.is_empty());
@@ -299,8 +294,8 @@ mod tests {
             }
         }
 
-        async fn compact(&mut self, messages: &[Message]) -> Result<Option<Compacted>, ModelError> {
-            compact(messages, &Compaction::default(), |request| {
+        async fn compact(&mut self, messages: &[Message]) -> Result<Option<String>, ModelError> {
+            summarize_messages(messages, &Compaction::default(), |request| {
                 self.requests.push(request);
                 Box::pin(std::future::ready(self.replies.remove(0)))
             })
@@ -311,18 +306,21 @@ mod tests {
     #[test]
     fn the_boundary_keeps_a_tool_exchange_whole() {
         let messages = conversation();
-        assert_eq!(boundary(&messages, 1), Some(4));
-        assert_eq!(boundary(&messages, 2), Some(3));
-        assert_eq!(boundary(&messages, 3), Some(1));
-        assert_eq!(boundary(&messages, 4), None);
-        assert_eq!(boundary(&messages, 0), Some(messages.len()));
+        assert_eq!(message_boundary(&messages, 1), Some(4));
+        assert_eq!(message_boundary(&messages, 2), Some(3));
+        assert_eq!(message_boundary(&messages, 3), Some(1));
+        assert_eq!(message_boundary(&messages, 4), None);
+        assert_eq!(message_boundary(&messages, 0), Some(messages.len()));
     }
 
     #[test]
     fn a_lone_earlier_summary_is_not_summarized_again() {
-        let messages = vec![summary_message("before"), user("next")];
-        assert_eq!(boundary(&messages, 1), None);
-        assert_eq!(boundary(&[user("a"), user("b")], 1), Some(1));
+        let messages = vec![
+            Message::user(protocol::compaction_summary_content("before")),
+            user("next"),
+        ];
+        assert_eq!(message_boundary(&messages, 1), None);
+        assert_eq!(message_boundary(&[user("a"), user("b")], 1), Some(1));
     }
 
     #[tokio::test]
@@ -332,17 +330,13 @@ mod tests {
 
         let compacted = script.compact(&messages).await.unwrap().unwrap();
 
-        assert_eq!(compacted.summary, "the summary");
+        assert_eq!(compacted, "the summary");
         let request = &script.requests[0];
         assert_eq!(request[..4], messages[..4]);
         let task = text(&request[4]);
         assert!(task.starts_with("The conversation above is becoming long."));
         assert!(task.contains("<user_message index=\"1\">\nfix the bug\n</user_message>"));
         assert!(task.contains("<user_message index=\"2\">\nnow test it\n</user_message>"));
-        assert_eq!(
-            compacted.apply(&messages),
-            [summary_message("the summary"), user("now test it")]
-        );
     }
 
     #[tokio::test]
@@ -356,7 +350,7 @@ mod tests {
 
         let compacted = script.compact(&messages).await.unwrap().unwrap();
 
-        assert_eq!(compacted.summary, "summary");
+        assert_eq!(compacted, "summary");
         let [first, denied, restarted] = &script.requests[..] else {
             panic!("expected three requests");
         };

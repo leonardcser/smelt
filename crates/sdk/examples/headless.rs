@@ -2,8 +2,8 @@
 //! runs every command without asking, prints its answer and exits.
 //!
 //! ```sh
-//! ANTHROPIC_API_KEY=... cargo run -p smelt-sdk --example headless -- "make the tests pass"
-//! echo "make the tests pass" | OPENAI_API_KEY=... cargo run -p smelt-sdk --example headless -- --model gpt-5 --max-steps 30
+//! ANTHROPIC_API_KEY=... cargo run -p smelt-sdk --features tools --example headless -- "make the tests pass"
+//! echo "make the tests pass" | OPENAI_API_KEY=... cargo run -p smelt-sdk --features tools --example headless -- --model gpt-5 --max-steps 30
 //! ```
 //!
 //! The task is the arguments, or stdin when there are none. Commands and
@@ -13,10 +13,8 @@
 //! the task fails or hits the limit, and 2 on bad usage.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{model_from_env, Agent, Compaction, Content, HistoryItem, TurnEvent};
+use smelt_sdk::{model_from_env, Budget, Client, Compaction, TurnEvent};
 use std::io::Read;
-use std::sync::atomic::{AtomicU32, Ordering};
-use tokio::sync::Notify;
 
 const SYSTEM_PROMPT: &str = "You are a coding agent working alone on a task. Use the bash \
     tool to inspect and change files in the working directory. Read before you edit, verify \
@@ -74,45 +72,28 @@ async fn main() {
     let options = parse_args().unwrap_or_else(|error| exit_with(2, error));
     let model = model_from_env(options.model).unwrap_or_else(|error| exit_with(2, error));
     let cwd = std::env::current_dir().expect("current directory");
-    let mut agent = Agent::new(model)
+    let agent = Client::new()
+        .agent(&model)
         .system_prompt(SYSTEM_PROMPT)
         .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }))
-        .compaction(Compaction::default());
-
-    let steps = AtomicU32::new(0);
-    let limit_reached = Notify::new();
-    let show = |event: TurnEvent| match event {
-        TurnEvent::ToolStarted { args, .. } => {
-            let command = args.get("command").and_then(|c| c.as_str());
-            eprintln!("$ {}", command.unwrap_or_default());
-        }
-        TurnEvent::ToolOutput { line, .. } => eprintln!("  {line}"),
-        TurnEvent::ToolFinished { .. } => {
-            let done = steps.fetch_add(1, Ordering::Relaxed) + 1;
-            if options.max_steps.is_some_and(|max| done >= max) {
-                limit_reached.notify_one();
+        .compaction(Compaction::default())
+        .budget(Budget {
+            max_tool_calls: options.max_steps.map(|steps| steps as usize),
+            ..Budget::default()
+        })
+        .on_event(|_, event| match event {
+            TurnEvent::ToolStarted { args, .. } => {
+                let command = args.get("command").and_then(|c| c.as_str());
+                eprintln!("$ {}", command.unwrap_or_default());
             }
-        }
-        _ => {}
-    };
-
-    let outcome = tokio::select! {
-        outcome = agent.send(options.task.trim(), &show) => outcome,
-        _ = limit_reached.notified() => exit_with(1, "stopped: reached --max-steps"),
-    };
-    if let Some(error) = outcome.error {
-        exit_with(
-            1,
-            format!("error ({}): {}", error.kind.as_str(), error.message),
-        );
-    }
-    if let Some(HistoryItem::Assistant(step)) = outcome.history.last() {
-        println!(
-            "{}",
-            step.content
-                .as_ref()
-                .map(Content::text_content)
-                .unwrap_or_default()
-        );
-    }
+            TurnEvent::ToolOutput { line, .. } => eprintln!("  {line}"),
+            _ => {}
+        });
+    let outcome = agent.turn(options.task.trim()).run().await;
+    println!(
+        "{}",
+        outcome
+            .final_text()
+            .unwrap_or_else(|error| exit_with(1, error))
+    );
 }

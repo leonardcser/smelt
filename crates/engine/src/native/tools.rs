@@ -5,8 +5,7 @@
 use crate::EngineEventSender;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, StreamExt};
 use protocol::{
-    AgentMode, Decision, EngineEvent, InvocationId, ToolDef, ToolEvaluation, ToolMetadata,
-    ToolOutcome,
+    AgentMode, Decision, EngineEvent, InvocationId, ToolEvaluation, ToolMetadata, ToolOutcome,
 };
 use serde_json::Value;
 use smelt_kernel::Tools;
@@ -133,10 +132,10 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
         &mut self,
         call: Call<R>,
         tx: &EngineEventSender,
-        tools: &[ToolDef],
+        payload: &protocol::StartTurnPayload,
         core_tools: &'a dyn Tools,
     ) {
-        if tools.iter().any(|tool| tool.name == call.tool_name) {
+        if payload.tools.iter().any(|tool| tool.name == call.tool_name) {
             let request_id = crate::agent::next_request_id();
             let _ = tx.send(EngineEvent::ToolDispatch {
                 request_id,
@@ -168,7 +167,11 @@ impl<'a, R: Send + 'a> SmeltTools<'a, R> {
             name: call.tool_name.clone(),
             args: call.args.clone(),
             called_at_ms: 0,
-            cancel: self.cancel.child_token(),
+            context: smelt_kernel::TurnContext::new(
+                payload.session_id.as_str(),
+                payload.turn_id,
+                self.cancel.child_token(),
+            ),
             output,
         };
         self.running.push(Box::pin(async move {

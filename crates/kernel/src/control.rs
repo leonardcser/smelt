@@ -10,7 +10,9 @@ pub enum Control {
     /// Stop the turn. Unfinished tool calls answer as cancelled.
     Cancel,
     /// Add input to the conversation. The turn reports it with `Steered`
-    /// once it joins, or `Withdrawn` when withdrawn first.
+    /// once it joins, or `Withdrawn` when withdrawn first. Input already
+    /// received at a terminal tool or budget boundary joins history without
+    /// starting another request. The host retains unacknowledged input.
     Steer {
         id: SteerId,
         input: StartTurnInput,

@@ -4611,7 +4611,7 @@ fn headless_stream_output_limit_is_incomplete() {
 }
 
 #[test]
-fn headless_stream_output_limited_tools_execute_then_stop() {
+fn headless_stream_output_limit_keeps_partial_text_without_running_tools() {
     let body = format!(
         "{}{}{}data: [DONE]\n\n",
         stream_content(),
@@ -4619,35 +4619,16 @@ fn headless_stream_output_limited_tools_execute_then_stop() {
         stream_finish_reason("length"),
     );
     let trial = run_headless_stream(&[body], StreamEnding::Eof);
-    assert_eq!(
-        trial.tool_effect.as_deref(),
-        Some("recorded"),
-        "{:?}",
-        trial.events
-    );
     assert_output_limit(&trial, 1);
+    assert!(trial.tool_effect.is_none());
+    assert!(!trial
+        .events
+        .iter()
+        .any(|ev| ev.get("ToolStarted").is_some()));
     let assistant = last_stream_assistant(&trial);
     assert_eq!(assistant["content"], "partial 界");
     assert_eq!(assistant["reasoning"], "thinking");
-    let invocations = assistant["invocations"]
-        .as_array()
-        .expect("committed tool results");
-    assert_eq!(invocations.len(), 1);
-    assert_eq!(invocations[0]["call_id"], "probe-1");
-    assert_eq!(invocations[0]["name"], "stream_probe");
-    assert_eq!(invocations[0]["result"]["content"], "recorded");
-    assert_eq!(invocations[0]["result"]["is_error"], false);
-    let tool_finished = trial
-        .events
-        .iter()
-        .position(|ev| ev.get("ToolFinished").is_some())
-        .expect("ToolFinished");
-    let error_index = trial
-        .events
-        .iter()
-        .position(|ev| ev.get("TurnError").is_some())
-        .unwrap();
-    assert!(tool_finished < error_index);
+    assert!(assistant.get("invocations").is_none());
 }
 
 #[test]
@@ -4883,9 +4864,14 @@ fn headless_responses_output_limit_validates_tools_before_execution() {
             "json",
             "openai",
         );
+        assert!(trial.tool_effect.is_none());
+        assert!(!trial
+            .events
+            .iter()
+            .any(|ev| ev.get("ToolStarted").is_some()));
         if valid {
             assert_output_limit(&trial, 1);
-            assert_eq!(trial.tool_effect.as_deref(), Some("recorded"));
+            assert!(last_stream_assistant(&trial).get("invocations").is_none());
         } else {
             assert_stream_failure_attempts(&trial, "tool-call arguments", 3);
         }

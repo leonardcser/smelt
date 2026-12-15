@@ -66,6 +66,9 @@ jobs:
       - name: Run lints
         run: cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnings
 
+      - name: Lint SDK with optional integrations
+        run: cargo clippy -p smelt-sdk --all-targets --all-features -- -D warnings
+
       - name: Check fuzz crate formatting
         run: cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
@@ -133,6 +136,11 @@ jobs:
 
       - name: Run tests
         run: cargo nextest run --workspace --features smelt-tui/harness
+
+      - name: Test minimal SDK
+        run: |
+          cargo nextest run -p smelt-sdk --no-default-features
+          cargo test -p smelt-sdk --doc --no-default-features
 
   coverage:
     name: Coverage

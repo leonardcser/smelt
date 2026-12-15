@@ -205,6 +205,7 @@ pub(crate) fn imported_history(history: &[HistoryItem]) -> String {
                     ));
                 }
             }
+            HistoryItem::Summary { summary, .. } => entries.push(format!("Summary: {summary}")),
             HistoryItem::Note(note) => entries.push(format!("Note: {}", note.to_model_text())),
             HistoryItem::System { content } => {
                 entries.push(format!("System: {}", content.text_content()));

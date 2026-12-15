@@ -738,7 +738,11 @@ impl Runtime<'_> {
                     parent_call_id,
                     tool_name,
                     args,
-                    self.smelt_tools.call_cancel(),
+                    smelt_kernel::TurnContext::new(
+                        self.payload.session_id.as_str(),
+                        self.payload.turn_id,
+                        self.smelt_tools.call_cancel(),
+                    ),
                 ),
                 self.session.core_tools,
             ),

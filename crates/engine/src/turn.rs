@@ -79,7 +79,7 @@ pub(crate) async fn run(
                     reasoning_effort,
                     fast_mode,
                     cache_ttl_long: request_config.cache_ttl_long,
-                    session_id,
+                    session_id: session_id.clone(),
                     ..TurnSettings::new(model_target)
                 },
                 input,
@@ -158,7 +158,7 @@ pub(crate) async fn run(
                             parent_call_id,
                             tool_name,
                             args,
-                            bg_cancel.child_token(),
+                            smelt_kernel::TurnContext::new(session_id.as_str(), turn_id, bg_cancel.child_token()),
                         );
                         nested_calls.push(Box::pin(async move {
                             (request_id, crate::run_core_tool(core_tools, call).await)
@@ -374,9 +374,13 @@ impl Tools for Frontend<'_> {
             .or_else(|| self.core_tools.execution(name))
     }
 
+    fn is_terminal(&self, name: &str) -> bool {
+        self.host_execution(name).is_none() && self.core_tools.is_terminal(name)
+    }
+
     /// Runs `call`. A message the user gave with its approval reaches the
     /// model with the result.
-    fn call<'c>(&'c self, call: &'c ToolCall) -> BoxFuture<'c, ToolOutcome> {
+    fn call<'c>(&'c self, call: &'c ToolCall) -> BoxFuture<'c, smelt_kernel::ToolResult> {
         let message = self
             .approval_messages
             .lock()
@@ -395,17 +399,21 @@ impl Tools for Frontend<'_> {
                 result
                     .await
                     .unwrap_or_else(|_| ToolOutcome::new("cancelled".into(), true, None))
+                    .into()
             })
         } else {
             self.core_tools.call(call)
         };
         let Some(message) = message else { return run };
+        if self.is_terminal(&call.name) {
+            return run;
+        }
         Box::pin(async move {
-            let mut outcome = run.await;
+            let mut outcome = run.await.into_outcome();
             outcome
                 .content
                 .push_str(&format!("\n\nUser message: {message}"));
-            outcome
+            outcome.into()
         })
     }
 }
@@ -567,6 +575,7 @@ impl HostHooks {
 impl Hooks for HostHooks {
     fn on_tool_results(
         &self,
+        _: smelt_kernel::TurnContext,
         invocations: &mut [protocol::ToolInvocation],
         history: &[protocol::HistoryItem],
     ) {
@@ -575,13 +584,13 @@ impl Hooks for HostHooks {
 
     fn prepare_request<'a>(
         &'a self,
-        turn_id: u64,
+        context: smelt_kernel::TurnContext,
         messages: PreparedRequestMessages,
         estimated_tokens: u32,
     ) -> BoxFuture<'a, RequestDecision> {
         let reply = self.call(
             |reply| HostCall::PrepareRequest {
-                turn_id,
+                turn_id: context.turn_id,
                 messages,
                 estimated_tokens,
                 reply,
@@ -593,12 +602,12 @@ impl Hooks for HostHooks {
 
     fn on_response<'a>(
         &'a self,
-        turn_id: u64,
+        context: smelt_kernel::TurnContext,
         message: protocol::Message,
     ) -> BoxFuture<'a, Option<protocol::Message>> {
         self.call(
             |reply| HostCall::ProviderResponse {
-                turn_id,
+                turn_id: context.turn_id,
                 message,
                 reply,
             },
@@ -608,12 +617,12 @@ impl Hooks for HostHooks {
 
     fn recover_context_limit<'a>(
         &'a self,
-        turn_id: u64,
+        context: smelt_kernel::TurnContext,
         messages: Vec<protocol::Message>,
     ) -> BoxFuture<'a, RequestDecision> {
         let reply = self.call(
             |reply| HostCall::RecoverFromContextLimit {
-                turn_id,
+                turn_id: context.turn_id,
                 messages,
                 reply,
             },

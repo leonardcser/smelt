@@ -1515,7 +1515,11 @@ impl Runtime<'_> {
                     parent_call_id,
                     tool_name,
                     args,
-                    self.native.smelt_tools.call_cancel(),
+                    smelt_kernel::TurnContext::new(
+                        self.payload.session_id.as_str(),
+                        self.payload.turn_id,
+                        self.native.smelt_tools.call_cancel(),
+                    ),
                 ),
                 self.session.core_tools,
             ),
@@ -1834,12 +1838,9 @@ impl Runtime<'_> {
         match next {
             Some(Next::Run(call)) => {
                 let tx = self.session_tx();
-                self.native.smelt_tools.run(
-                    call,
-                    &tx,
-                    &self.payload.tools,
-                    self.session.core_tools,
-                );
+                self.native
+                    .smelt_tools
+                    .run(call, &tx, &self.payload, self.session.core_tools);
             }
             Some(Next::Ask(id, call, metadata)) => {
                 let gate = Gate {

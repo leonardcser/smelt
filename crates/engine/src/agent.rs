@@ -285,7 +285,7 @@ impl Answerer {
         };
         let messages = std::mem::take(&mut task.messages);
         let mut attempts = 0;
-        let compacted = smelt_kernel::compact(&messages, &compaction, |messages| {
+        let summary = smelt_kernel::summarize_messages(&messages, &compaction, |messages| {
             if attempts > 0 {
                 let _ = tx.send(EngineEvent::EngineAskDraftRejected { id: task.id });
             }
@@ -297,9 +297,7 @@ impl Answerer {
             Box::pin(async move { self.answer(&attempt, tx, cancel).await })
         })
         .await?;
-        Ok(compacted.map(|compacted| {
-            Message::assistant(Some(Content::text(compacted.summary)), None, None)
-        }))
+        Ok(summary.map(|summary| Message::assistant(Some(Content::text(summary)), None, None)))
     }
 
     async fn answer(

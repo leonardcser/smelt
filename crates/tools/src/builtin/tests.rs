@@ -3,7 +3,6 @@ use protocol::ToolOutcome;
 use serde_json::{json, Value};
 use smelt_kernel::{ToolCall, Tools};
 use tempfile::TempDir;
-use tokio_util::sync::CancellationToken;
 
 fn args(value: Value) -> Args {
     serde_json::from_value(value).unwrap()
@@ -16,13 +15,17 @@ fn tool_call(name: &str, value: Value) -> ToolCall {
         name: name.into(),
         args: args(value),
         called_at_ms: 0,
-        cancel: CancellationToken::new(),
+        context: Default::default(),
         output: smelt_kernel::OutputSink::discard(),
     }
 }
 
 async fn call(tools: &Toolset, name: &str, value: Value) -> ToolOutcome {
-    tools.call(&tool_call(name, value)).await
+    execute(tools, &tool_call(name, value)).await
+}
+
+async fn execute(tools: &Toolset, call: &ToolCall) -> ToolOutcome {
+    tools.call(call).await.into_outcome()
 }
 
 fn toolset(dir: &TempDir) -> Toolset {
@@ -226,7 +229,7 @@ async fn bash_streams_its_output_to_the_call() {
         ..tool_call("bash", json!({ "command": "echo one; echo two" }))
     };
 
-    let outcome = tools.call(&call).await;
+    let outcome = execute(&tools, &call).await;
 
     assert!(!outcome.is_error, "{outcome:?}");
     assert_eq!(*lines.lock().unwrap(), ["one", "two"]);
@@ -237,9 +240,9 @@ async fn bash_stops_when_its_call_is_cancelled() {
     let dir = TempDir::new().unwrap();
     let tools = toolset(&dir);
     let call = tool_call("bash", json!({ "command": "sleep 30" }));
-    let cancel = call.cancel.clone();
+    let cancel = call.context.cancel.clone();
 
-    let (outcome, ()) = tokio::join!(tools.call(&call), async {
+    let (outcome, ()) = tokio::join!(execute(&tools, &call), async {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         cancel.cancel();
     });

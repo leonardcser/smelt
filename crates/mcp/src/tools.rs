@@ -45,10 +45,10 @@ impl Tools for McpTools {
         self.def_for(name).map(|_| ToolExecutionMode::Concurrent)
     }
 
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, smelt_kernel::ToolResult> {
         Box::pin(async move {
             let Some(def) = self.def_for(&call.name) else {
-                return ToolOutcome::error(format!("tool not found: {}", call.name));
+                return ToolOutcome::error(format!("tool not found: {}", call.name)).into();
             };
             let args =
                 serde_json::to_value(&call.args).unwrap_or(Value::Object(Default::default()));
@@ -63,6 +63,7 @@ impl Tools for McpTools {
                 },
                 Err(error) => ToolOutcome::error(error),
             }
+            .into()
         })
     }
 }

@@ -1,6 +1,48 @@
 //! Token usage a request reports, priced for its model.
 
+use crate::{Events, Hooks, RequestAttempt, RequestPurpose};
 use protocol::{ModelTarget, TokenUsage, TurnEvent};
+use smelt_llm::ProviderError;
+
+/// The provider calls back through a shared `Fn` for every completed
+/// attempt, including retries. Never hold the lock while invoking user code.
+#[derive(Default)]
+pub(crate) struct Accounting(std::sync::Mutex<Totals>);
+
+#[derive(Default)]
+pub(crate) struct Totals {
+    pub attempts: usize,
+    pub usage: TokenUsage,
+}
+
+impl Accounting {
+    pub fn record(&self, attempt: RequestAttempt<'_>, hooks: &dyn Hooks, events: Events<'_>) {
+        let mut totals = self.0.lock().unwrap();
+        totals.attempts += 1;
+        match attempt.info.result {
+            Ok(response) => totals.usage.accumulate(&response.usage),
+            Err(ProviderError::MalformedResponse { usage, .. }) => totals.usage.accumulate(usage),
+            Err(_) => {}
+        }
+        drop(totals);
+        if let Err(ProviderError::MalformedResponse { usage, .. }) = attempt.info.result {
+            if usage.has_any() {
+                let background = matches!(attempt.purpose, RequestPurpose::Ask { .. });
+                events(usage_event(
+                    attempt.model,
+                    usage.as_ref().clone(),
+                    None,
+                    background,
+                ));
+            }
+        }
+        hooks.on_request_attempt(&attempt);
+    }
+
+    pub fn finish(self) -> Totals {
+        self.0.into_inner().unwrap()
+    }
+}
 
 /// The `TokenUsage` event for `usage` on `target`, with its cost when the
 /// model's pricing is known. `background` marks requests outside the turn.

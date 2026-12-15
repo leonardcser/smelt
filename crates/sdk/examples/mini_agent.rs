@@ -3,22 +3,22 @@
 //! Ctrl-D quits.
 //!
 //! ```sh
-//! OPENAI_API_KEY=... SMELT_MODEL=gpt-5 cargo run -p smelt-sdk --example mini_agent
-//! OPENAI_BASE_URL=http://localhost:11434/v1 SMELT_MODEL=qwen3 cargo run -p smelt-sdk --example mini_agent
-//! ANTHROPIC_API_KEY=... cargo run -p smelt-sdk --example mini_agent
+//! OPENAI_API_KEY=... SMELT_MODEL=gpt-5 cargo run -p smelt-sdk --features tools --example mini_agent
+//! OPENAI_BASE_URL=http://localhost:11434/v1 SMELT_MODEL=qwen3 cargo run -p smelt-sdk --features tools --example mini_agent
+//! ANTHROPIC_API_KEY=... cargo run -p smelt-sdk --features tools --example mini_agent
 //! ```
 //!
 //! `smelt_sdk::model_from_env` describes the variables.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{model_from_env, Agent, Compaction, TurnEvent};
+use smelt_sdk::{model_from_env, Client, Compaction, TurnEvent};
 use std::io::{BufRead, Write};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent in a terminal. Use the bash tool to \
     inspect and change files in the working directory. Read before you edit, verify your \
     changes, and end with a short summary of what you did.";
 
-fn show(event: TurnEvent) {
+fn show(_: smelt_sdk::EventContext<'_>, event: &TurnEvent) {
     match event {
         TurnEvent::TextDelta { delta } => {
             print!("{delta}");
@@ -49,10 +49,13 @@ async fn main() {
         std::process::exit(2);
     });
     let cwd = std::env::current_dir().expect("current directory");
-    let mut agent = Agent::new(model)
+    let agent = Client::new()
+        .agent(&model)
         .system_prompt(SYSTEM_PROMPT)
         .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }))
+        .on_event(show)
         .compaction(Compaction::default());
+    let mut conversation = agent.conversation();
 
     loop {
         print!("\n> ");
@@ -62,7 +65,7 @@ async fn main() {
             continue;
         }
         tokio::select! {
-            _ = agent.send(input.trim(), &show) => println!(),
+            _ = conversation.send(input.trim()) => println!(),
             _ = tokio::signal::ctrl_c() => eprintln!("\nstopped"),
         }
     }

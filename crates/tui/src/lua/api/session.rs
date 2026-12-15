@@ -151,7 +151,9 @@ fn conversation_row(item: &protocol::HistoryItem) -> Option<ConversationRow> {
     let (role, content) = match item {
         protocol::HistoryItem::User { content, .. } => ("user", content),
         protocol::HistoryItem::Assistant(step) => ("assistant", step.content.as_ref()?),
-        protocol::HistoryItem::System { .. } | protocol::HistoryItem::Note(_) => return None,
+        protocol::HistoryItem::System { .. }
+        | protocol::HistoryItem::Summary { .. }
+        | protocol::HistoryItem::Note(_) => return None,
     };
     Some(ConversationRow {
         role,

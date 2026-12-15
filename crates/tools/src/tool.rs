@@ -291,22 +291,19 @@ impl Tools for Toolset {
         self.get(name).map(|tool| tool.execution())
     }
 
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, smelt_kernel::ToolResult> {
         match self.get(&call.name) {
             Some(tool) => {
                 let tool = Arc::clone(tool);
                 let output = call.output.clone();
                 let cx = Context {
-                    cancel: call.cancel.clone(),
+                    cancel: call.context.cancel.clone(),
                     output: Some(Arc::new(move |line| output.line(line))),
                     ..Context::new(self.env.clone())
                 };
-                Box::pin(async move { tool.call(&call.args, &cx).await })
+                Box::pin(async move { tool.call(&call.args, &cx).await.into() })
             }
-            None => Box::pin(std::future::ready(ToolOutcome::error(format!(
-                "unknown tool: {}",
-                call.name
-            )))),
+            None => smelt_kernel::NoTools.call(call),
         }
     }
 }

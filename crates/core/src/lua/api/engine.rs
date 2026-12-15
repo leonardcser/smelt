@@ -439,9 +439,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     keep_recent: spec
                         .keep_recent
                         .unwrap_or(protocol::Compaction::default().keep_recent),
-                    instructions: spec.instructions,
+                    prompt: spec.instructions.map(protocol::CompactionPrompt::Append).unwrap_or_default(),
+                    ..Default::default()
                 };
-                let Some(first_kept) = smelt_kernel::boundary(&messages, compaction.keep_recent)
+                let Some(first_kept) = smelt_kernel::message_boundary(&messages, compaction.keep_recent)
                 else {
                     return Ok((None, None));
                 };

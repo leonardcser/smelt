@@ -202,6 +202,7 @@ async fn mid_turn_messages_snapshot_never_contains_orphan_tool_call() {
         for (i, item) in hist.iter().enumerate() {
             match item {
                 HistoryItem::System { .. } => eprintln!("  [{i}] system"),
+                HistoryItem::Summary { .. } => eprintln!("  [{i}] summary"),
                 HistoryItem::User { .. } => eprintln!("  [{i}] user"),
                 HistoryItem::Assistant(turn) => eprintln!(
                     "  [{i}] assistant invocations={:?}",

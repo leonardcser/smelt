@@ -619,7 +619,9 @@ fn replay<R: AsyncBufRead + Unpin>(client: &AcpClient<R>, history: &[protocol::H
                     ));
                 }
             }
-            protocol::HistoryItem::System { .. } | protocol::HistoryItem::Note(_) => {}
+            protocol::HistoryItem::System { .. }
+            | protocol::HistoryItem::Summary { .. }
+            | protocol::HistoryItem::Note(_) => {}
         }
     }
 }

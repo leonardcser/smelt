@@ -25,6 +25,25 @@ pub struct Services<'a> {
     pub events: Events<'a>,
 }
 
+/// Identity and cancellation scoped to a turn. Session IDs come from the
+/// application, not from tool arguments or the model.
+#[derive(Clone, Debug, Default)]
+pub struct TurnContext {
+    pub session_id: Arc<str>,
+    pub turn_id: u64,
+    pub cancel: CancellationToken,
+}
+
+impl TurnContext {
+    pub fn new(session_id: impl Into<Arc<str>>, turn_id: u64, cancel: CancellationToken) -> Self {
+        Self {
+            session_id: session_id.into(),
+            turn_id,
+            cancel,
+        }
+    }
+}
+
 /// One call the model made.
 #[derive(Clone, Debug)]
 pub struct ToolCall {
@@ -34,8 +53,8 @@ pub struct ToolCall {
     pub name: String,
     pub args: HashMap<String, Value>,
     pub called_at_ms: u64,
-    /// Fires when the call should stop, before the turn stops awaiting it.
-    pub cancel: CancellationToken,
+    /// The token is a child of the turn's token, scoped to this call.
+    pub context: TurnContext,
     /// Where the call streams its output while it runs.
     pub output: OutputSink,
 }
@@ -65,6 +84,30 @@ impl std::fmt::Debug for OutputSink {
     }
 }
 
+/// Tool data, not a control signal. [`Tools::is_terminal`] determines the
+/// destination of successful results before any handlers run.
+#[derive(Debug, PartialEq)]
+pub enum ToolResult {
+    Output(ToolOutcome),
+    Json(Value),
+}
+
+impl From<ToolOutcome> for ToolResult {
+    fn from(outcome: ToolOutcome) -> Self {
+        Self::Output(outcome)
+    }
+}
+
+impl ToolResult {
+    /// Render an ordinary tool's result for the model.
+    pub fn into_outcome(self) -> ToolOutcome {
+        match self {
+            Self::Output(outcome) => outcome,
+            Self::Json(value) => ToolOutcome::ok(value.to_string()),
+        }
+    }
+}
+
 /// The tools a turn offers the model.
 pub trait Tools: Send + Sync {
     /// The tools the model may call. Read before every request, so the set
@@ -74,8 +117,57 @@ pub trait Tools: Send + Sync {
     /// How tool `name` runs, or `None` when there is no such tool.
     fn execution(&self, name: &str) -> Option<ToolExecutionMode>;
 
+    /// A terminal call must be alone. Success returns the JSON value (or
+    /// plain output text) to the application, not the model. Errors allow
+    /// repair. Mixed batches are rejected before policy checks or side effects.
+    fn is_terminal(&self, _name: &str) -> bool {
+        false
+    }
+
     /// Runs an allowed call.
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome>;
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolResult>;
+
+    /// Restrict both visibility and dispatch. Works on individual sources
+    /// and on an entire collection, even when definitions change at runtime.
+    fn only(self, names: &[&str]) -> impl Tools
+    where
+        Self: Sized,
+    {
+        SelectedTools {
+            source: self,
+            names: names.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+}
+
+struct SelectedTools<T> {
+    source: T,
+    names: std::collections::HashSet<String>,
+}
+
+impl<T: Tools> Tools for SelectedTools<T> {
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        let mut defs = self.source.definitions();
+        defs.retain(|def| self.names.contains(&def.function.name));
+        defs
+    }
+    fn execution(&self, name: &str) -> Option<ToolExecutionMode> {
+        if self.names.contains(name) {
+            self.source.execution(name)
+        } else {
+            None
+        }
+    }
+    fn is_terminal(&self, name: &str) -> bool {
+        self.names.contains(name) && self.source.is_terminal(name)
+    }
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolResult> {
+        if self.names.contains(&call.name) {
+            self.source.call(call)
+        } else {
+            NoTools.call(call)
+        }
+    }
 }
 
 /// Tools from several sources, offered as one. A tool name belongs to the
@@ -118,7 +210,12 @@ impl Tools for CombinedTools {
         self.source(name)?.execution(name)
     }
 
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
+    fn is_terminal(&self, name: &str) -> bool {
+        self.source(name)
+            .is_some_and(|source| source.is_terminal(name))
+    }
+
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolResult> {
         match self.source(&call.name) {
             Some(source) => source.call(call),
             None => NoTools.call(call),
@@ -138,11 +235,10 @@ impl Tools for NoTools {
         None
     }
 
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
-        Box::pin(std::future::ready(ToolOutcome::error(format!(
-            "tool not found: {}",
-            call.name
-        ))))
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolResult> {
+        Box::pin(std::future::ready(
+            ToolOutcome::error(format!("tool not found: {}", call.name)).into(),
+        ))
     }
 }
 
@@ -174,7 +270,7 @@ pub trait Hooks: Send + Sync {
     /// A request is about to go out with `messages`.
     fn prepare_request<'a>(
         &'a self,
-        _turn_id: u64,
+        _context: TurnContext,
         _messages: PreparedRequestMessages,
         _estimated_tokens: u32,
     ) -> BoxFuture<'a, RequestDecision> {
@@ -184,25 +280,41 @@ pub trait Hooks: Send + Sync {
     /// The model answered `message`. `Some` replaces it before it is kept.
     fn on_response<'a>(
         &'a self,
-        _turn_id: u64,
+        _context: TurnContext,
         _message: Message,
     ) -> BoxFuture<'a, Option<Message>> {
         Box::pin(std::future::ready(None))
     }
 
     /// The conversation outgrew the model's context window. A replacement
-    /// retries the request once; `Continue` fails the turn.
+    /// retries the request once. `Continue` falls through to the turn's
+    /// compaction policy or fails the turn if recovery is disabled.
     fn recover_context_limit<'a>(
         &'a self,
-        _turn_id: u64,
+        _context: TurnContext,
         _messages: Vec<Message>,
     ) -> BoxFuture<'a, RequestDecision> {
         Box::pin(std::future::ready(RequestDecision::Continue))
     }
 
+    /// Called once per actual compaction, before any summary requests. Returning
+    /// an error leaves history unchanged. Handle errors locally for best effort.
+    fn before_compact<'a>(
+        &'a self,
+        _context: crate::CompactionContext<'a>,
+    ) -> BoxFuture<'a, Result<(), protocol::ModelError>> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// A round of calls finished with `invocations`, which join `history`
     /// next. Editing their results changes what the model sees.
-    fn on_tool_results(&self, _invocations: &mut [ToolInvocation], _history: &[HistoryItem]) {}
+    fn on_tool_results(
+        &self,
+        _context: TurnContext,
+        _invocations: &mut [ToolInvocation],
+        _history: &[HistoryItem],
+    ) {
+    }
 
     /// An attempt at a provider request finished, failed ones included, as
     /// for logging every request.
@@ -308,8 +420,8 @@ mod tests {
                 .then_some(ToolExecutionMode::Concurrent)
         }
 
-        fn call<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
-            Box::pin(std::future::ready(ToolOutcome::ok(self.0)))
+        fn call<'a>(&'a self, _call: &'a ToolCall) -> BoxFuture<'a, ToolResult> {
+            Box::pin(std::future::ready(ToolOutcome::ok(self.0).into()))
         }
     }
 
@@ -320,7 +432,7 @@ mod tests {
             name: name.into(),
             args: HashMap::new(),
             called_at_ms: 0,
-            cancel: CancellationToken::new(),
+            context: TurnContext::default(),
             output: OutputSink::discard(),
         }
     }
@@ -344,9 +456,17 @@ mod tests {
                 ("b".into(), "second".into()),
             ]
         );
-        assert_eq!(tools.call(&call("shared")).await.content, "first");
-        assert_eq!(tools.call(&call("b")).await.content, "second");
-        assert!(tools.call(&call("missing")).await.is_error);
+        assert_eq!(
+            tools.call(&call("shared")).await,
+            ToolOutcome::ok("first").into()
+        );
+        assert_eq!(
+            tools.call(&call("b")).await,
+            ToolOutcome::ok("second").into()
+        );
+        assert!(
+            matches!(tools.call(&call("missing")).await, ToolResult::Output(out) if out.is_error)
+        );
     }
 
     #[test]

@@ -442,13 +442,14 @@ impl smelt_kernel::Tools for BlockingTools {
     fn call<'a>(
         &'a self,
         call: &'a smelt_kernel::ToolCall,
-    ) -> futures_util::future::BoxFuture<'a, protocol::ToolOutcome> {
+    ) -> futures_util::future::BoxFuture<'a, smelt_kernel::ToolResult> {
         Box::pin(async move {
             let Some(release) = self.releases.get(&call.name) else {
-                return protocol::ToolOutcome::error(format!("tool not found: {}", call.name));
+                return protocol::ToolOutcome::error(format!("tool not found: {}", call.name))
+                    .into();
             };
             let _permit = release.acquire().await.expect("tool release semaphore");
-            protocol::ToolOutcome::ok(format!("{} finished", call.name))
+            protocol::ToolOutcome::ok(format!("{} finished", call.name)).into()
         })
     }
 }

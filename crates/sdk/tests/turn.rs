@@ -1,13 +1,12 @@
 //! Drives whole turns and asks through the public API against a scripted provider.
 
-use futures_util::future::BoxFuture;
-use futures_util::FutureExt;
 use protocol::clock::RealClock;
 use protocol::{
     Content, HistoryItem, ModelConfig, ModelTarget, StartTurnInput, SteerId, ToolExecutionMode,
     ToolOutcome, TurnEvent,
 };
 use serde_json::{json, Value};
+use smelt_kernel::BoxFuture;
 use smelt_kernel::{
     AllowAll, Control, NoHooks, Services, ToolCall, ToolOutputBudget, Tools, Turn, TurnSettings,
 };
@@ -188,18 +187,20 @@ impl Tools for ReadFile {
         (name == "read_file").then_some(self.execution)
     }
 
-    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, ToolOutcome> {
-        self.cancels.lock().unwrap().push(call.cancel.clone());
-        async move {
+    fn call<'a>(&'a self, call: &'a ToolCall) -> BoxFuture<'a, smelt_kernel::ToolResult> {
+        self.cancels
+            .lock()
+            .unwrap()
+            .push(call.context.cancel.clone());
+        Box::pin(async move {
             if matches!(self.execution, ToolExecutionMode::Sequential) {
                 self.started.notify_one();
                 self.release.notified().await;
             }
             let path = call.args["path"].as_str().unwrap_or_default();
             call.output.line(format!("reading {path}"));
-            ToolOutcome::new(format!("contents of {path}"), false, None)
-        }
-        .boxed()
+            ToolOutcome::ok(format!("contents of {path}")).into()
+        })
     }
 }
 
@@ -254,7 +255,7 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
 
     let outcome = smelt_kernel::run(turn("read a.txt"), services, &mut controls).await;
 
-    assert_eq!(outcome.error, None);
+    outcome.result.as_ref().unwrap();
     assert_eq!(
         recorder.milestones(),
         [
@@ -349,7 +350,7 @@ async fn steer_during_a_sequential_tool_follows_its_result() {
         host
     );
 
-    assert_eq!(outcome.error, None);
+    outcome.result.as_ref().unwrap();
     assert_eq!(
         recorder.milestones(),
         [
@@ -441,14 +442,19 @@ async fn an_agent_compacts_when_a_turn_outgrows_the_context_window() {
         message_reply("the summary"),
         text_reply("second answer"),
     ]);
-    let mut agent = smelt_kernel::Agent::new(model())
-        .client(client(&script))
+    let agent = smelt_sdk::Client::from(client(&script))
+        .agent(&model())
+        .budget(smelt_kernel::Budget::new().max_rounds(1))
         .compaction(smelt_kernel::Compaction::default());
+    let mut agent = agent.conversation();
+    agent.send("first question").await;
+    let outcome = agent.send("second question").await;
+    assert_eq!(outcome.stats.rounds, 1);
+    assert_eq!(outcome.stats.compactions, 1);
+    assert_eq!(outcome.stats.provider_attempts, 3);
+    assert_eq!(outcome.usage.prompt_tokens, Some(10));
 
-    agent.send("first question", &|_| {}).await;
-    let outcome = agent.send("second question", &|_| {}).await;
-
-    assert_eq!(outcome.error, None);
+    outcome.result.as_ref().unwrap();
     let requests = script.requests();
     let summarize = request_text(&requests[2]);
     assert!(summarize.contains("first question"));
@@ -457,8 +463,11 @@ async fn an_agent_compacts_when_a_turn_outgrows_the_context_window() {
     assert!(retried.contains("the summary"));
     assert!(!retried.contains("first answer"));
     assert!(retried.contains("second question"));
-    assert_eq!(agent.history.len(), 3, "summary, question, answer");
+    assert_eq!(agent.history().len(), 3, "summary, question, answer");
 }
+
+#[path = "turn/agent.rs"]
+mod agent;
 
 /// Every text a request carries, joined.
 fn request_text(request: &Value) -> String {

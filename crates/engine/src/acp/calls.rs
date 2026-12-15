@@ -266,7 +266,7 @@ impl Runtime<'_> {
             Some(Next::Run(call)) => self.smelt_tools.run(
                 call,
                 &self.session_tx(),
-                &self.payload.tools,
+                &self.payload,
                 self.session.core_tools,
             ),
             Some(Next::Ask(id, call, metadata)) => {

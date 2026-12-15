@@ -454,7 +454,7 @@ fn kept_history_items(
                     });
                 }
             }
-            HistoryItem::Note(_) | HistoryItem::System { .. } => {}
+            HistoryItem::Note(_) | HistoryItem::System { .. } | HistoryItem::Summary { .. } => {}
         }
     }
     kept
@@ -523,6 +523,7 @@ fn append_session_history(
                 *command,
                 *sent_at_ms,
             ),
+            HistoryItem::Summary { summary, .. } => push_summary_block(transcript, idx, summary),
             HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, idx, turn),
             HistoryItem::Note(note) => push_note_block(transcript, lua, idx, note),
             HistoryItem::System { .. } => {}
@@ -730,7 +731,7 @@ fn fallback_transcript_index_for_history_index(
 
 fn fallback_history_item_block_count(item: &HistoryItem) -> usize {
     match item {
-        HistoryItem::User { .. } => 1,
+        HistoryItem::User { .. } | HistoryItem::Summary { .. } => 1,
         HistoryItem::Note(note) => usize::from(note.kind() != protocol::HistoryNoteKind::Context),
         HistoryItem::System { .. } => 0,
         HistoryItem::Assistant(turn) => {
@@ -775,6 +776,16 @@ pub(crate) fn delivery_block(note: &protocol::HistoryNote) -> Option<Block> {
         event: note.delivery_event().cloned().unwrap_or_default(),
         body: note.delivery_body().map(Into::into),
     })
+}
+
+fn push_summary_block(transcript: &mut Transcript, index: usize, summary: &str) {
+    transcript.push_with_origin(
+        Block::Compacted {
+            summary: summary.to_owned(),
+            kept: Vec::new(),
+        },
+        smelt_core::BlockOrigin::History(index),
+    );
 }
 
 fn push_note_block(
@@ -2029,6 +2040,9 @@ impl TuiApp {
                 ),
                 HistoryItem::Assistant(turn) => {
                     push_assistant_blocks(&mut transcript, &lua, history_index, turn)
+                }
+                HistoryItem::Summary { summary, .. } => {
+                    push_summary_block(&mut transcript, history_index, summary)
                 }
                 HistoryItem::Note(note) => {
                     push_note_block(&mut transcript, &lua, history_index, note)

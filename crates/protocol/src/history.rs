@@ -50,6 +50,12 @@ pub enum HistoryItem {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         image_placement: Option<ImagePlacement>,
     },
+    /// A checkpoint, distinct from a real user message and from a note
+    /// that merely reports that compaction happened.
+    Summary {
+        prefix: String,
+        summary: String,
+    },
     Assistant(AssistantStep),
     Note(HistoryNote),
 }
@@ -1255,10 +1261,15 @@ pub fn classify_user_history_content(content: &Content) -> UserHistoryContent {
 }
 
 pub fn compaction_summary_content(summary: &str) -> Content {
-    Content::text(format!(
-        "{}\n{summary}",
-        COMPACTION_SUMMARY_PREFIX.trim_end()
-    ))
+    summary_content(COMPACTION_SUMMARY_PREFIX.trim_end(), summary)
+}
+
+fn summary_content(prefix: &str, summary: &str) -> Content {
+    if prefix.is_empty() {
+        Content::text(summary)
+    } else {
+        Content::text(format!("{prefix}\n{summary}"))
+    }
 }
 
 pub fn note_from_user_content(content: &Content) -> Option<HistoryNote> {
@@ -1301,6 +1312,7 @@ fn history_item_transcript_projection(item: &HistoryItem) -> Option<HistoryTrans
             UserHistoryContent::ModeChange { .. } => Some(HistoryTranscriptProjection::Mode),
             UserHistoryContent::Delivery { .. } => Some(HistoryTranscriptProjection::Delivery),
         },
+        HistoryItem::Summary { .. } => Some(HistoryTranscriptProjection::Compacted),
         HistoryItem::Assistant(_) => Some(HistoryTranscriptProjection::Assistant),
         HistoryItem::Note(note) => match note.kind() {
             HistoryNoteKind::ModeChange => Some(HistoryTranscriptProjection::Mode),
@@ -1432,6 +1444,9 @@ pub fn history_to_messages(items: &[HistoryItem]) -> Vec<Message> {
             HistoryItem::User { content, .. } => {
                 out.push(Message::user(content.clone()));
             }
+            HistoryItem::Summary { prefix, summary } => {
+                out.push(Message::user(summary_content(prefix, summary)));
+            }
             HistoryItem::Note(note) => {
                 out.push(Message::user(Content::text(note.to_model_text())));
             }
@@ -1478,7 +1493,10 @@ pub fn history_to_messages(items: &[HistoryItem]) -> Vec<Message> {
 /// Keep this in lockstep with [`history_to_messages`].
 pub fn history_item_message_count(item: &HistoryItem) -> usize {
     match item {
-        HistoryItem::System { .. } | HistoryItem::User { .. } | HistoryItem::Note(_) => 1,
+        HistoryItem::System { .. }
+        | HistoryItem::User { .. }
+        | HistoryItem::Summary { .. }
+        | HistoryItem::Note(_) => 1,
         HistoryItem::Assistant(turn) => 1 + turn.invocations.len(),
     }
 }

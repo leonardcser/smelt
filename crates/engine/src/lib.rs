@@ -368,7 +368,10 @@ pub(crate) async fn run_core_tool(
     if tools.execution(&call.name).is_none() {
         return protocol::ToolOutcome::error(format!("tool not found: {}", call.name));
     }
-    tools.call(&call).await
+    if tools.is_terminal(&call.name) {
+        return protocol::ToolOutcome::error("terminal tools require a direct model call");
+    }
+    tools.call(&call).await.into_outcome()
 }
 
 /// The call a running frontend tool makes of a core tool.
@@ -377,7 +380,7 @@ pub(crate) fn nested_call(
     parent_call_id: String,
     name: String,
     args: std::collections::HashMap<String, serde_json::Value>,
-    cancel: smelt_llm::CancellationToken,
+    context: smelt_kernel::TurnContext,
 ) -> smelt_kernel::ToolCall {
     smelt_kernel::ToolCall {
         invocation_id: parent_invocation_id,
@@ -385,7 +388,7 @@ pub(crate) fn nested_call(
         name,
         args,
         called_at_ms: 0,
-        cancel,
+        context,
         output: smelt_kernel::OutputSink::discard(),
     }
 }

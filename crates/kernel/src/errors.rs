@@ -1,7 +1,19 @@
 //! How a turn reads provider failures.
 
-use protocol::ModelErrorKind;
-use smelt_llm::ProviderError;
+use protocol::{ModelError, ModelErrorKind};
+use smelt_llm::{Ending, ProviderError};
+
+/// A provider can return valid text or complete tool arguments even when
+/// the response as a whole was cut short.
+pub(crate) fn require_complete(ending: Ending) -> Result<(), ModelError> {
+    if ending == Ending::OutputLimit {
+        return Err(ModelError {
+            kind: ModelErrorKind::InvalidResponse,
+            message: "Response incomplete: provider reached the output token limit.".into(),
+        });
+    }
+    Ok(())
+}
 
 /// The stable kind of a provider error, as hosts report it.
 pub(crate) fn classify_provider_error(e: &ProviderError) -> ModelErrorKind {
