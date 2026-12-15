@@ -1,5 +1,5 @@
-use crate::fs::{checked_edit_file, checked_plan_edit_file};
-use crate::tool::{blocking, bool_arg, str_arg};
+use crate::fs::{checked_edit_batch, checked_plan_edit_batch, Replacement};
+use crate::tool::{blocking, str_arg};
 use crate::{Args, Context, Tool};
 use futures_util::future::BoxFuture;
 use protocol::ToolExecutionMode;
@@ -15,9 +15,7 @@ pub struct EditFile;
 
 struct Edit {
     path: String,
-    old: String,
-    new: String,
-    all: bool,
+    replacements: Result<Vec<Replacement>, String>,
 }
 
 impl Edit {
@@ -29,9 +27,19 @@ impl Edit {
             } else {
                 cx.resolve(path).to_string_lossy().into_owned()
             },
-            old: str_arg(args, "old_string").to_string(),
-            new: str_arg(args, "new_string").to_string(),
-            all: bool_arg(args, "replace_all").unwrap_or(false),
+            replacements: match args.get("edits") {
+                Some(_)
+                    if ["old_string", "new_string", "replace_all"]
+                        .iter()
+                        .any(|key| args.contains_key(*key)) =>
+                {
+                    Err("put all replacements inside edits".into())
+                }
+                Some(value) => serde_json::from_value(value.clone()).map_err(|err| err.to_string()),
+                None => serde_json::from_value(json!(args))
+                    .map(|one| vec![one])
+                    .map_err(|err| err.to_string()),
+            },
         }
     }
 }
@@ -42,7 +50,7 @@ impl Tool for EditFile {
     }
 
     fn description(&self) -> &str {
-        "Perform exact string replacements in files. By default, old_string must be unique; set replace_all to replace every match."
+        "Batch exact replacements in one file. Match short, unique, non-overlapping regions of the original file. All edits succeed or none do."
     }
 
     fn parameters(&self) -> Value {
@@ -53,20 +61,20 @@ impl Tool for EditFile {
                     "type": "string",
                     "description": "The absolute path to the file to modify",
                 },
-                "old_string": {
-                    "type": "string",
-                    "description": "The text to replace",
-                },
-                "new_string": {
-                    "type": "string",
-                    "description": "Replacement text. Must differ from old_string.",
-                },
-                "replace_all": {
-                    "type": "boolean",
-                    "description": "Replace every old_string match. Defaults to false.",
-                },
+                "edits": {
+                    "type": "array", "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
+                            "replace_all": {"type": "boolean", "description": "Replace every match. Defaults to false."}
+                        },
+                        "required": ["old_string", "new_string"]
+                    }
+                }
             },
-            "required": ["file_path", "old_string", "new_string"],
+            "required": ["file_path", "edits"],
         })
     }
 
@@ -96,14 +104,7 @@ impl Tool for EditFile {
         let workspace = cx.env.workspace.clone();
         Box::pin(async move {
             let plan = blocking(move || {
-                checked_plan_edit_file(
-                    workspace.as_ref(),
-                    &edit.path,
-                    &edit.old,
-                    &edit.new,
-                    edit.all,
-                    &files,
-                )
+                checked_plan_edit_batch(workspace.as_ref(), &edit.path, &edit.replacements?, &files)
             })
             .await?;
             Ok(json!({
@@ -126,12 +127,10 @@ impl Tool for EditFile {
             .and_then(Value::as_u64);
         Box::pin(async move {
             let edited = blocking(move || {
-                checked_edit_file(
+                checked_edit_batch(
                     workspace.as_ref(),
                     &edit.path,
-                    &edit.old,
-                    &edit.new,
-                    edit.all,
+                    &edit.replacements?,
                     &files,
                     expected_revision,
                 )

@@ -2918,7 +2918,7 @@ mod tests {
             "<attached_file path=\"{path}\" tool=\"read_file\" already_read=\"true\" source=\"user_attachment\">"
         )));
         assert!(expanded.contains("Called the read_file tool with the following input:"));
-        assert!(expanded.contains("   1\thello"));
+        assert!(expanded.contains("\nhello"));
         assert!(app.tui.core.files.has(&path));
     }
 

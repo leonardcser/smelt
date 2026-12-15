@@ -8,29 +8,44 @@ use std::path::{Path, PathBuf};
 
 pub const TEXT_WINDOW_LINE_LIMIT: usize = 2000;
 
-/// Lines `offset..offset + limit` of `content`, 1-based, each numbered and cut
-/// to `TEXT_WINDOW_LINE_LIMIT` graphemes. `None` when `offset` is past the end.
+/// Raw 1-based window with original line endings and bounded line lengths.
 pub fn render_text_window(content: &str, offset: usize, limit: usize) -> Option<String> {
-    let lines: Vec<&str> = content.lines().collect();
-    if lines.is_empty() {
-        return (offset <= 1).then(String::new);
-    }
+    text_window(content, offset, limit, |_, _| {})
+}
+
+pub(crate) fn text_window(
+    content: &str,
+    offset: usize,
+    limit: usize,
+    mut display: impl FnMut(usize, &str),
+) -> Option<String> {
     let start = offset.max(1) - 1;
-    if start >= lines.len() {
-        return None;
+    let total = content.lines().count();
+    if start >= total {
+        return (start == 0).then(String::new);
     }
-    let end = start.saturating_add(limit).min(lines.len());
-    Some(
-        lines[start..end]
-            .iter()
-            .enumerate()
-            .map(|(i, line)| {
-                let line = smelt_text::grapheme_prefix(line, TEXT_WINDOW_LINE_LIMIT);
-                format!("{:4}\t{}", start + i + 1, line)
-            })
-            .collect::<Vec<_>>()
-            .join("\n"),
-    )
+    let end = start.saturating_add(limit).min(total);
+    let mut out = if start != 0 || end != total {
+        format!("[lines {}-{end} of {total}]\n", start + 1)
+    } else {
+        String::new()
+    };
+    for (index, line) in content
+        .split_inclusive('\n')
+        .enumerate()
+        .skip(start)
+        .take(limit)
+    {
+        let body = line
+            .strip_suffix("\r\n")
+            .or_else(|| line.strip_suffix('\n'))
+            .unwrap_or(line);
+        let text = smelt_text::grapheme_prefix(body, TEXT_WINDOW_LINE_LIMIT);
+        display(index + 1, text);
+        out.push_str(text);
+        out.push_str(smelt_text::slice(line, body.len()..line.len()));
+    }
+    Some(out)
 }
 
 /// What a file holds, judged from its first bytes.
@@ -114,10 +129,7 @@ mod tests {
     fn render_text_window_truncates_long_lines_on_grapheme_boundary() {
         let long = format!("{}e\u{301}x", "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1));
         let rendered = render_text_window(&long, 1, 1).unwrap();
-        assert_eq!(
-            rendered,
-            format!("   1\t{}", "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1))
-        );
+        assert_eq!(rendered, "a".repeat(TEXT_WINDOW_LINE_LIMIT - 1));
     }
 
     #[test]
@@ -478,31 +490,6 @@ pub fn checked_write_file(
     Ok(content.len())
 }
 
-fn validate_edit_replacement(
-    content: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
-) -> Result<(), String> {
-    if old_string == new_string {
-        return Err("old_string and new_string are identical".into());
-    }
-    if old_string.is_empty() {
-        return Err("old_string not found in file".into());
-    }
-
-    let count = content.matches(old_string).count();
-    if count == 0 {
-        return Err("old_string not found in file".into());
-    }
-    if count > 1 && !replace_all {
-        return Err(format!(
-            "old_string matched {count} times; make it unique or set replace_all to true"
-        ));
-    }
-    Ok(())
-}
-
 /// The model writes `\n` for a new line. In a file with CRLF line ends,
 /// text of several lines matches only in those ends, and the edit keeps them.
 fn in_file_line_ends<'a>(
@@ -518,20 +505,59 @@ fn in_file_line_ends<'a>(
     }
 }
 
-fn plan_edit_file(
-    content: String,
-    old_string: &str,
-    new_string: &str,
+#[derive(serde::Deserialize)]
+pub(crate) struct Replacement {
+    old_string: String,
+    new_string: String,
+    #[serde(default)]
     replace_all: bool,
-) -> Result<EditFileOutcome, String> {
-    let (old_string, new_string) = in_file_line_ends(&content, old_string, new_string);
-    validate_edit_replacement(&content, &old_string, &new_string, replace_all)?;
+}
 
-    let new_content = if replace_all {
-        content.replace(&*old_string, &new_string)
-    } else {
-        content.replacen(&*old_string, &new_string, 1)
-    };
+fn plan_edit_batch(content: String, edits: &[Replacement]) -> Result<EditFileOutcome, String> {
+    if edits.is_empty() {
+        return Err("edits must not be empty".into());
+    }
+    let mut ranges = Vec::new();
+    for (i, edit) in edits.iter().enumerate() {
+        let (old, new) = in_file_line_ends(&content, &edit.old_string, &edit.new_string);
+        let error = |message: String| {
+            if edits.len() == 1 {
+                message
+            } else {
+                format!("edit {}: {message}", i + 1)
+            }
+        };
+        if old == new {
+            return Err(error("old_string and new_string are identical".into()));
+        }
+        let mut matches = content.match_indices(old.as_ref());
+        let Some((first, _)) = matches.next().filter(|_| !old.is_empty()) else {
+            return Err(error("old_string not found in file".into()));
+        };
+        if edit.replace_all {
+            ranges.extend(matches.map(|(start, _)| (start..start + old.len(), new.clone())));
+        } else {
+            let count = 1 + matches.count();
+            if count > 1 {
+                return Err(error(format!(
+                    "old_string matched {count} times; make it unique or set replace_all to true"
+                )));
+            }
+        }
+        ranges.push((first..first + old.len(), new));
+    }
+    ranges.sort_unstable_by_key(|(range, _)| range.start);
+    let mut new_content = String::with_capacity(content.len());
+    let mut cursor = 0;
+    for (range, new) in ranges {
+        if range.start < cursor {
+            return Err("overlapping edits; merge them into one replacement".into());
+        }
+        new_content.push_str(smelt_text::slice(&content, cursor..range.start));
+        new_content.push_str(&new);
+        cursor = range.end;
+    }
+    new_content.push_str(smelt_text::slice(&content, cursor..content.len()));
 
     Ok(EditFileOutcome {
         old_content: content,
@@ -539,17 +565,15 @@ fn plan_edit_file(
     })
 }
 
-pub fn checked_plan_edit_file(
+pub(crate) fn checked_plan_edit_batch(
     workspace: &dyn Workspace,
     path: &str,
-    old_string: &str,
-    new_string: &str,
-    replace_all: bool,
+    edits: &[Replacement],
     cache: &FileStateCache,
 ) -> Result<PreparedEditFile, String> {
     validate_edit_file_path(path)?;
     let cached = fresh_cached_state(workspace, cache, path, "file")?;
-    let outcome = plan_edit_file(cached.content, old_string, new_string, replace_all)?;
+    let outcome = plan_edit_batch(cached.content, edits)?;
     Ok(PreparedEditFile {
         outcome,
         revision: cached.revision,
@@ -565,9 +589,24 @@ pub fn checked_edit_file(
     cache: &FileStateCache,
     expected_revision: Option<u64>,
 ) -> Result<EditFileOutcome, String> {
+    let edit = Replacement {
+        old_string: old_string.into(),
+        new_string: new_string.into(),
+        replace_all,
+    };
+    checked_edit_batch(workspace, path, &[edit], cache, expected_revision)
+}
+
+pub(crate) fn checked_edit_batch(
+    workspace: &dyn Workspace,
+    path: &str,
+    edits: &[Replacement],
+    cache: &FileStateCache,
+    expected_revision: Option<u64>,
+) -> Result<EditFileOutcome, String> {
     validate_edit_file_path(path)?;
     let cached = verified_file_state(workspace, cache, path, "file", expected_revision)?;
-    let outcome = plan_edit_file(cached.content, old_string, new_string, replace_all)?;
+    let outcome = plan_edit_batch(cached.content, edits)?;
     checked_replace(
         workspace,
         cache,
@@ -584,6 +623,22 @@ mod edit_file_tests {
     use super::*;
     use crate::workspace::MemoryWorkspace;
 
+    fn plan_edit_file(
+        content: String,
+        old: &str,
+        new: &str,
+        replace_all: bool,
+    ) -> Result<EditFileOutcome, String> {
+        plan_edit_batch(
+            content,
+            &[Replacement {
+                old_string: old.into(),
+                new_string: new.into(),
+                replace_all,
+            }],
+        )
+    }
+
     const CONTENT: &str = "alpha\nbeta\nalpha\n";
 
     const PATH: &str = "/work/a.txt";
@@ -599,8 +654,17 @@ mod edit_file_tests {
     #[test]
     fn prepared_edit_rejects_a_newer_read_snapshot() {
         let (workspace, cache, _) = workspace_with("old");
-        let prepared =
-            checked_plan_edit_file(&workspace, PATH, "old", "new", false, &cache).unwrap();
+        let prepared = checked_plan_edit_batch(
+            &workspace,
+            PATH,
+            &[Replacement {
+                old_string: "old".into(),
+                new_string: "new".into(),
+                replace_all: false,
+            }],
+            &cache,
+        )
+        .unwrap();
         let changed = workspace
             .write(
                 Path::new(PATH),

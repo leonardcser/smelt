@@ -50,10 +50,19 @@ pub fn project_context(
         smelt_core::lua::ToolVisibility::Interactive => engine::SystemPromptBehavior::Interactive,
         smelt_core::lua::ToolVisibility::Headless => engine::SystemPromptBehavior::Autonomous,
     };
+    let mut tools = lua.tool_defs(smelt_core::lua::ToolVisibility::Interactive);
+    if core
+        .skills
+        .as_ref()
+        .and_then(|skills| skills.prompt_section())
+        .is_none()
+    {
+        tools.retain(|tool| tool.name != "load_skill");
+    }
     protocol::AgentProjectContext {
         cwd: core.env.cwd(),
         system_prompt: system(core, &lua.system_prompt_fragments(), behavior),
-        tools: lua.tool_defs(smelt_core::lua::ToolVisibility::Interactive),
+        tools,
     }
 }
 

@@ -278,7 +278,7 @@ mod tests {
         assert!(expanded.contains(&format!(
             "<attached_file path=\"{path}\" tool=\"read_file\" already_read=\"true\" source=\"user_attachment\">"
         )));
-        assert!(expanded.contains("   1\thello"));
+        assert!(expanded.contains("\nhello"));
         assert!(cache.has(&path));
     }
 

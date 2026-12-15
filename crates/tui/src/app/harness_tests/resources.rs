@@ -1459,8 +1459,7 @@ async fn codex_read_file_reads_svg_as_text() {
         "unexpected attachments: {attachments:?}"
     );
     assert!(
-        content
-            .contains("   1\t<svg xmlns=\"http://www.w3.org/2000/svg\"><text>relay</text></svg>"),
+        content.contains("<svg xmlns=\"http://www.w3.org/2000/svg\"><text>relay</text></svg>"),
         "{content}"
     );
 }

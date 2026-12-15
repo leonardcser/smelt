@@ -38,10 +38,13 @@ end
 smelt.transcript.register_tool("read_file", {
   body = function(block, ctx)
     if not block.output then return nil end
-    return transcript_defaults.render_tool_output_tail(block.output, ctx)
+    local fields = block.output.content_fields
+    return transcript_defaults.render_tool_output_tail((fields and fields.numbered) or block.output, ctx)
   end,
   compact = function(block)
-    return tostring((block.output and block.output.content_lines) or 0) .. " lines"
+    local fields = block.output and block.output.content_fields
+    local output = (fields and fields.numbered) or block.output
+    return tostring((output and output.content_lines) or 0) .. " lines"
   end,
 })
 

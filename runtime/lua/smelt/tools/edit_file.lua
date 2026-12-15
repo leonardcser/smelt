@@ -66,6 +66,7 @@ end
 
 local function replacement_line_detail(block)
   local args = block.args or {}
+  if args.edits then return line_label(#args.edits, "edit") end
   local old = argument_field(block, "old_string")
   local new = argument_field(block, "new_string")
   local old_lines = (old and old.content_lines) or smelt.text.line_count(args.old_string or "")

@@ -49,13 +49,15 @@ async fn glob_lists_matches_relative_to_the_working_directory() {
 }
 
 #[tokio::test]
-async fn read_file_numbers_lines_and_skips_an_unchanged_reread() {
+async fn read_file_returns_raw_text_and_skips_an_unchanged_reread() {
     let dir = TempDir::new().unwrap();
     std::fs::write(dir.path().join("a.txt"), "one\ntwo\n").unwrap();
     let tools = toolset(&dir);
 
     let first = call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
-    assert_eq!(first.content, "   1\tone\n   2\ttwo");
+    assert_eq!(first.content, "one\ntwo\n");
+    assert_eq!(first.display_content[0].name, "numbered");
+    assert_eq!(*first.display_content[0].content, "   1\tone\n   2\ttwo");
 
     let again = call(&tools, "read_file", json!({ "file_path": "a.txt" })).await;
     assert!(again.content.starts_with("file unchanged since last read"));
@@ -66,7 +68,34 @@ async fn read_file_numbers_lines_and_skips_an_unchanged_reread() {
         json!({ "file_path": "a.txt", "offset": 2, "limit": 1 }),
     )
     .await;
-    assert_eq!(window.content, "   2\ttwo");
+    assert_eq!(window.content, "[lines 2-2 of 2]\ntwo\n");
+}
+
+#[tokio::test]
+async fn batch_edits_match_original_content_and_commit_together() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("a.txt");
+    std::fs::write(&path, "α one two\r\n").unwrap();
+    let tools = toolset(&dir);
+    let read = call(&tools, "read_file", json!({"file_path":"a.txt"})).await;
+    assert_eq!(read.content, "α one two\r\n");
+    for second in ["missing", "one two", "o"] {
+        let result = call(&tools, "edit_file", json!({"file_path":"a.txt", "edits":[
+            {"old_string":"one", "new_string":"two"}, {"old_string":second, "new_string":"three"}
+        ]})).await;
+        assert!(result.is_error);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), read.content);
+    }
+    let result = call(
+        &tools,
+        "edit_file",
+        json!({"file_path":"a.txt", "edits":[
+            {"old_string":"two", "new_string":"three"}, {"old_string":"one", "new_string":"two"}
+        ]}),
+    )
+    .await;
+    assert!(!result.is_error, "{}", result.content);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "α two three\r\n");
 }
 
 #[tokio::test]
@@ -308,7 +337,7 @@ async fn file_tools_work_on_the_workspace_they_are_given() {
     assert_eq!(found.content, "src/a.rs");
 
     let read = call(&tools, "read_file", json!({ "file_path": "src/a.rs" })).await;
-    assert_eq!(read.content, "   1\tfn a() {}");
+    assert_eq!(read.content, "fn a() {}\n");
 
     let edited = call(
         &tools,

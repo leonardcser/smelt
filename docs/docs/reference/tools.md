@@ -22,7 +22,8 @@ Reads a file from the local filesystem. Supports text, provider-compatible
 images (png, jpg/jpeg, gif, webp), SVG as text, and PDFs when the active
 model/provider accepts that media. Jupyter notebooks (`.ipynb`) are rendered as
 numbered cells with their type, source, and outputs. Use `offset` and `limit` to
-read a window of a large text file.
+read a window of a large text file. The model receives source text without line
+numbers. The transcript shows numbered lines.
 
 | Parameter    | Description                               |
 | ------------ | ----------------------------------------- |
@@ -56,14 +57,16 @@ syntax-highlighted preview of the new content.
 
 ### `edit_file`
 
-Performs exact string replacement in a file. `old_string` must be unique in the
-file unless `replace_all` is true. Refuses Jupyter notebooks (use
-`edit_notebook`). The confirm dialog shows a scrollable inline diff.
+Applies a non-empty array of `edits` to one `file_path`. All replacements match
+the original file. If any match fails or overlaps another, nothing is written.
+The confirm dialog shows a scrollable inline diff. For Jupyter notebooks, use
+`edit_notebook`.
+
+Each edit accepts:
 
 | Parameter     | Description                                       |
 | ------------- | ------------------------------------------------- |
-| `file_path`   | Absolute path to the file (required)              |
-| `old_string`  | Text to replace (required)                        |
+| `old_string`  | Exact text to replace (required, unique unless `replace_all` is true) |
 | `new_string`  | Replacement text (required, must differ from old) |
 | `replace_all` | Replace every occurrence (default: false)         |
 
@@ -309,7 +312,8 @@ by injecting only the knowledge relevant to the current task.
 ### `load_skill`
 
 Loads a skill by name to give the agent specialized instructions and knowledge
-for a task. See [Skills](../customize/agent.md#skills)
+for a task. The tool is available when the skill index contains at least one
+skill, including bundled skills. See [Skills](../customize/agent.md#skills)
 for how to create and organize skills.
 
 | Parameter | Description                          |

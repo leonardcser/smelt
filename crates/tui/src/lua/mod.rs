@@ -3570,7 +3570,7 @@ mod tests {
 
         let (content, is_error) = completion.expect("read_file completion");
         assert!(!is_error, "{content}");
-        assert!(content.contains("   2\tvisible"), "{content}");
+        assert_eq!(content.lines().nth(1), Some("visible"));
     }
 
     #[test]

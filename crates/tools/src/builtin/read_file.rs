@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 const UNCHANGED: &str =
     "file unchanged since last read; use the earlier read_file tool_result instead of re-reading";
 
-/// Reads a text file as numbered lines, a notebook as rendered cells, and an
+/// Reads a text file as raw source, a notebook as rendered cells, and an
 /// image or PDF as an attachment.
 ///
 /// Re-reading the same range of an unchanged file returns a short note
@@ -127,18 +127,32 @@ fn read(shown: &str, offset: usize, limit: usize, cx: &Context) -> ToolOutcome {
         return ToolOutcome::ok(UNCHANGED);
     }
 
+    let mut numbered = String::new();
     let rendered = if crate::notebook::is_notebook_path(&path) {
         match crate::notebook::render_notebook_text_from_raw(&raw, offset, limit) {
             Ok(rendered) => Some(rendered),
             Err(error) => return ToolOutcome::error(error),
         }
     } else {
-        crate::fs::render_text_window(&raw, offset, limit)
+        crate::fs::text_window(&raw, offset, limit, |number, line| {
+            use std::fmt::Write;
+            if !numbered.is_empty() {
+                numbered.push('\n');
+            }
+            write!(numbered, "{number:4}\t{line}").unwrap();
+        })
     };
+    let mut result =
+        ToolOutcome::ok(rendered.unwrap_or_else(|| "offset beyond end of file".to_string()));
+    if !numbered.is_empty() {
+        result
+            .display_content
+            .push(protocol::ToolDisplayContent::new("numbered", numbered));
+    }
     cx.env
         .files
         .record_read(&path, raw, (offset, limit), revision);
-    ToolOutcome::ok(rendered.unwrap_or_else(|| "offset beyond end of file".to_string()))
+    result
 }
 
 /// The file at `path` as an attachment the model sees with the result.
