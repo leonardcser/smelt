@@ -16,34 +16,62 @@
   <a href="https://github.com/leonardcser/smelt/issues">Issues</a>
 </p>
 
-> [!WARNING]
-> smelt is beta until 1.0. Interfaces may change between releases, so stay on
-> the latest version.
+**smelt is a lightweight coding agent for your terminal.**
 
-## Why
+## Why smelt?
 
-Most coding agents are heavy and hard to change. smelt installs as one small
-binary, uses less memory, and you reshape it with plain Lua files that reload
-live.
+- Ready to type in 24 ms, using 22 MiB of memory at launch.
+- Use Claude Code, Codex, GitHub Copilot, or a local model.
+- Change tools, keys, and the UI in Lua without restarting.
+- Use Vim motions in both the prompt and the transcript.
+- Stays fast in sessions with thousands of messages.
 
 <p align="center">
   <img src="assets/demo.gif" alt="smelt running a coding task in the terminal" width="800">
 </p>
 
-## What's inside
+## Quick start
 
-- **Lua plugins.** Edit a Lua file to change keymaps, commands, tools or the UI.
-  Changes apply live, with no restart and no build.
-- **Own terminal renderer.** Built from scratch for the terminal, so typing and
-  scrolling stay instant even in sessions with tens of thousands of messages.
-  [Why not `ratatui`?](https://smeltagent.dev/guide/design/#a-terminal-renderer-of-our-own)
-- **Vim editor.** The same motions work in the prompt and the transcript, so you
-  can search and yank agent output without the mouse.
-- **No config needed.** Run with flags, or use `smelt auth` for ChatGPT, GitHub
-  Copilot, and Kimi Code.
+On Linux or macOS, install smelt into `~/.local/bin`:
 
-Why we made these choices, and what they cost:
-[Why smelt](https://smeltagent.dev/guide/design/).
+```bash
+curl -fsSL https://smeltagent.dev/install.sh | sh
+```
+
+On Windows, download the [latest release](https://github.com/leonardcser/smelt/releases/latest),
+extract it, and put `smelt.exe` on your `PATH`.
+[More install options](https://smeltagent.dev/guide/getting-started/#install)
+
+Run `smelt` in your project directory. If prompted, choose a provider and sign
+in. Then type a request and press `Enter`:
+
+> Where does this project start, and how do I run the tests?
+
+smelt starts in **Read** mode and asks before editing files. Press `Shift+Tab`
+to switch modes, type `/model` to change models, or press `F1` for help.
+
+> [!NOTE]
+> smelt is in beta. Interfaces may change before 1.0.
+
+## Choose a provider
+
+- **ChatGPT, GitHub Copilot, or Kimi Code:** Run `smelt auth` to sign in once
+  with your subscription.
+- **[Claude Code](https://smeltagent.dev/customize/providers/#claude-code):**
+  Run `claude auth login`, then pick a Claude Code model in `/model`. Claude Code
+  runs the agent and handles authentication. smelt provides the UI and permissions.
+- **[ACP agents](https://smeltagent.dev/customize/providers/#acp-agents):** Register
+  an agent such as Antigravity in `init.lua` and sign in with its CLI.
+
+For an **OpenAI-compatible endpoint**, pass the model and server URL directly:
+
+```bash
+# Local model with Ollama
+smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
+
+# OpenAI with your key in OPENAI_API_KEY
+smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
+```
 
 ## Benchmarks
 
@@ -56,71 +84,13 @@ from 2026-12-11 to 2026-12-13. Lower is better.
 | CPU in 5 idle minutes | 0.6 ms | 41 ms - 1.6 s |
 | Memory after 64 turns | 93 MiB | 183 - 683 MiB |
 
-[Method](https://smeltagent.dev/guide/benchmarks/)
-· [Full results and code](https://leonardcser.github.io/harness-lab/resources/)
+[Benchmark results and method](https://smeltagent.dev/guide/benchmarks/)
 
-## Install
+## Learn more
 
-```bash
-curl -fsSL https://smeltagent.dev/install.sh | sh
-```
-
-Or grab a prebuilt binary (Linux and macOS on x86_64 and aarch64, Windows on
-x86_64) from the [Releases](https://github.com/leonardcser/smelt/releases) page.
-Extract the archive and put `smelt` (`smelt.exe` on Windows) on your `PATH`, or
-install from source:
-
-```bash
-cargo install --locked --git https://github.com/leonardcser/smelt.git smelt-agent
-```
-
-## Run
-
-**Subscription providers** (ChatGPT Pro/Plus, GitHub Copilot, Kimi Code):
-
-```bash
-smelt auth                          # one-time login
-smelt                               # provider auto-detected from credentials
-```
-
-**Claude Code** (runs your installed Claude Code agent):
-
-```bash
-claude auth login                   # authenticate through Claude Code
-smelt                               # claude-code models appear in the picker
-```
-
-Claude Code owns authentication, the agent loop, native tools, and context
-management. smelt provides the terminal UI, permissions, and additional tools
-through MCP. It does not copy subscription credentials or impersonate Claude
-Code's API requests. See
-[the Claude Code provider docs](https://smeltagent.dev/latest/customize/providers/#claude-code)
-for configuration and limitations. smelt is not affiliated with Anthropic.
-
-**ACP agents** such as Antigravity: register the agent in `init.lua` and sign
-in with its own CLI. See
-[the ACP provider docs](https://smeltagent.dev/latest/customize/providers/#acp-agents).
-
-**API-key providers** (any OpenAI-compatible endpoint):
-
-```bash
-# local model via Ollama
-smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
-
-# OpenAI, Anthropic, OpenRouter, etc.
-smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
-```
-
-Or just run `smelt` with no arguments and follow the wizard. The default mode
-cycle is Read → Plan → Write → Yolo. Plan mode is bundled and autoloaded.
-Optional bundled plugins include `which_key` and LSP-backed semantic code
-tools; enable them from `~/.config/smelt/init.lua`.
-
-## Docs
-
-Full documentation for configuration, Lua API, keybindings, permissions,
-providers, and plugin authoring lives at
-**[smeltagent.dev](https://smeltagent.dev/)**.
+- [Customize smelt](https://smeltagent.dev/customize/) with `~/.config/smelt/init.lua`.
+- [Permissions](https://smeltagent.dev/reference/permissions/) explains when smelt asks for approval.
+- [Why smelt](https://smeltagent.dev/guide/design/) covers the terminal renderer and other design choices.
 
 ## License
 
