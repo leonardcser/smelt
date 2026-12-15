@@ -1,6 +1,9 @@
 -- Built-in /help command. Responsive info viewer of all keybindings.
 
 local NS_HELP = smelt.ns("smelt.help")
+local declare = smelt.ui.declare
+local FOOTER = declare("help.footer")
+declare("help", { host = "viewer", panels = { "body" } })
 
 local GAP = "    "
 local SECTION_INDENT = "  "
@@ -192,12 +195,7 @@ end
 local active
 
 local function close()
-  local view = active
-  if not view then return end
-  active = nil
-  if view.overlay then view.overlay:close() end
-  if view.leaf then view.leaf:close() end
-  if view.task_id then smelt.task.resume(view.task_id, nil) end
+  if active then active:close() end
 end
 
 -- What the prompt does with typed text, beyond its keys.
@@ -295,19 +293,12 @@ local function toggle()
     return
   end
 
-  local view = {}
-  active = view
-  smelt.spawn(function()
-    if active ~= view then return end
+  local sections, mode = scope_sections()
+  if smelt.prompt.win:focused() then table.insert(sections, 1, PROMPT_INPUT) end
+  local global = binding_entries("", mode)
+  if #global > 0 then sections[#sections + 1] = { title = "more keys", entries = global } end
 
-    local sections, mode = scope_sections()
-    if smelt.prompt.win:focused() then table.insert(sections, 1, PROMPT_INPUT) end
-    -- Global Lua bindings that describe themselves, from plugins and config.
-    local global = binding_entries("", mode)
-    if #global > 0 then sections[#sections + 1] = { title = "more keys", entries = global } end
-    local size = smelt.terminal.size()
-    local width = overlay_content_width(size.width)
-
+  local function body(ctx)
     local buf = smelt.buf.new({ readonly = true })
     local leaf = smelt.win.new(buf, {
       surface     = "readonly_text",
@@ -315,11 +306,9 @@ local function toggle()
       hide_cursor = true,
       vim_enabled = smelt.settings.vim and true or false,
     })
-    view.leaf = leaf
-
     local function paint()
-      local content_width = leaf:content_width() or width
-      local lines, marks = build_layout(sections, content_width)
+      local width = leaf:content_width() or overlay_content_width(smelt.terminal.size().width)
+      local lines, marks = build_layout(ctx.data, width)
       buf:set_lines(lines):clear_ns(NS_HELP)
       for _, mark in ipairs(marks) do
         local opts = { style = mark.opts, end_col = mark.end_col }
@@ -330,25 +319,21 @@ local function toggle()
     paint()
     leaf:on("resized", paint)
 
-    view.overlay = smelt.overlay.new({
-      anchor = "center",
-      border = "none",
-      modal  = true,
-      width  = "85%",
-      height = "75%",
-      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
-        border = { all = "Comment" },
-        title = smelt.dialog.title({
-          { text = " help ", style = { bold = true } },
-          { text = "(F1 to close) ", style = { fg = "grey" } },
-        }),
-      }),
-    })
+    return leaf
+  end
 
-    leaf:scope("dialog.viewer", { close = close })
-    leaf:on("dismiss", close)
-    smelt.task.external(function(id) view.task_id = id end)
-  end)
+  active = smelt.ui.show({
+    name = "help", data = sections, placement = "center", scope = "dialog.viewer",
+    title = {
+      { text = "help ", style = { bold = true } },
+      { text = "(F1 to close)", style = { fg = "grey" } },
+    },
+    panels = {
+      { body, name = "body", height = "fill" },
+      { smelt.ui.slot(FOOTER), height = "fit" },
+    },
+    on_close = function() active = nil end,
+  })
 end
 
 smelt.cmd.register("help", toggle, { desc = "show keybindings" })

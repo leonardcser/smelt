@@ -1037,6 +1037,43 @@ impl Ui {
         )
     }
 
+    /// Measure a layout containing a virtual list. Its buffer only contains
+    /// the materialized slice, not the logical number of visible rows.
+    pub fn measure_list_layout(
+        &self,
+        tree: &LayoutTree,
+        cap: (u16, u16),
+        list: WinId,
+        rows: u16,
+    ) -> (u16, Rect) {
+        struct ListSizer<'a> {
+            base: UiLeafSizer<'a>,
+            list: PaintId,
+            rows: u16,
+        }
+        impl layout::LeafSizer for ListSizer<'_> {
+            fn leaf_natural_size(&self, id: PaintId, cap: (u16, u16)) -> (u16, u16) {
+                let (width, height) = self.base.leaf_natural_size(id, cap);
+                (width, if id == self.list { self.rows } else { height })
+            }
+        }
+        let sizer = ListSizer {
+            base: UiLeafSizer {
+                wins: &self.wins,
+                bufs: &self.bufs,
+            },
+            list: list.into(),
+            rows,
+        };
+        let (_, height) = tree.natural_size_with(cap, &sizer);
+        let area = Rect::new(0, 0, cap.0, height);
+        (
+            height,
+            tree.leaf_rect(list.into(), area, &sizer)
+                .unwrap_or_default(),
+        )
+    }
+
     fn resolve_splits(&self) -> HashMap<WinId, Rect> {
         let sizer = UiLeafSizer {
             wins: &self.wins,
@@ -1570,7 +1607,22 @@ impl Ui {
         let Some(pos) = self.modals.iter().position(|(mid, _)| *mid == id) else {
             return Vec::new();
         };
-        self.modals.remove(pos);
+        let (_, modal) = self.modals.remove(pos);
+        // A docked dialog can close before the next root layout is mounted.
+        // Don't refocus one of its own leaves, or skip over an unmounted
+        // opener (e.g. the prompt) into an unrelated older window.
+        if matches!(modal.owner, ModalOwner::Docked(_))
+            && self.focus.is_some_and(|win| modal.contains(win))
+        {
+            self.focus = None;
+            while let Some(prior) = self.focus_history.pop() {
+                if !modal.contains(prior) {
+                    self.set_focus(prior);
+                    break;
+                }
+            }
+        }
+        self.callbacks.retire_layout(ScopeOwner::Modal(id));
         self.callbacks.clear_scope(ScopeOwner::Modal(id))
     }
 
@@ -1602,11 +1654,14 @@ impl Ui {
     }
 
     pub fn focused_modal(&self) -> Option<ModalId> {
-        let focus = self.focus?;
+        self.modal_for_leaf(self.focus?)
+    }
+
+    pub fn modal_for_leaf(&self, win: WinId) -> Option<ModalId> {
         self.modals
             .iter()
             .rev()
-            .find_map(|(id, modal)| modal.contains(focus).then_some(*id))
+            .find_map(|(id, modal)| modal.contains(win).then_some(*id))
     }
 
     pub fn active_modal_blocks_agent(&self) -> bool {
@@ -1631,7 +1686,33 @@ impl Ui {
             .find_map(|(id, modal)| (modal.owner == ModalOwner::Overlay(overlay)).then_some(*id))
     }
 
-    pub fn sync_overlay_modal(&mut self, overlay: OverlayId) {
+    /// Replace the presentation, not the caller's windows. A detached window
+    /// retains its cursor and buffer, but no longer has screen coordinates.
+    pub fn set_overlay_layout(&mut self, id: OverlayId, layout: LayoutTree) {
+        let Some(overlay) = self.overlay_mut(id) else {
+            return;
+        };
+        let previous = overlay.layout.leaves_in_order();
+        overlay.set_layout(layout);
+        for leaf in previous {
+            let win = WinId(leaf.0);
+            if !self.layout_trees().any(|tree| tree.contains_leaf(win)) {
+                if let Some(window) = self.wins.get_mut(&win) {
+                    window.viewport = None;
+                    window.begin_viewport_prepare();
+                }
+            }
+        }
+        self.sync_overlay_modal(id);
+        if self
+            .capture
+            .is_some_and(|target| !self.capture_target_alive(target))
+        {
+            self.clear_capture();
+        }
+    }
+
+    fn sync_overlay_modal(&mut self, overlay: OverlayId) {
         let Some((is_modal, blocks_agent, leaves)) = self.overlay(overlay).map(|value| {
             (
                 value.modal,
@@ -1719,6 +1800,7 @@ impl Ui {
     pub fn overlay_close(&mut self, id: OverlayId) -> Option<Overlay> {
         let pos = self.overlays.iter().position(|(oid, _)| *oid == id)?;
         let (_, removed) = self.overlays.remove(pos);
+        self.callbacks.retire_layout(ScopeOwner::Overlay(id));
         self.named_overlays.unbind_by_id(id);
         if let Some(modal) = self.modal_for_overlay(id) {
             let _ = self.modal_close(modal);
@@ -1740,25 +1822,7 @@ impl Ui {
             }
         }
 
-        if let Some(focused) = self.focus {
-            if removed.layout.contains_leaf(focused) {
-                self.focus = None;
-                while let Some(prior) = self.focus_history.pop() {
-                    if self.overlay_for_leaf(prior).is_some()
-                        || self.decoration_for_leaf(prior).is_some()
-                    {
-                        self.focus = Some(prior);
-                        break;
-                    }
-                    if self.splits().contains_leaf(prior)
-                        && self.wins.get(&prior).is_some_and(|w| w.accepts_focus())
-                    {
-                        self.focus = Some(prior);
-                        break;
-                    }
-                }
-            }
-        }
+        self.restore_focus_after_close(&removed.layout);
         // A restored leaf inside the active modal keeps focus; only stray focus
         // moves to the modal's default leaf.
         let focus_in_modal = self
@@ -1825,26 +1889,19 @@ impl Ui {
                 self.clear_capture();
             }
         }
-        if let Some(focused) = self.focus {
-            if removed.layout.contains_leaf(focused) {
-                self.focus = None;
-                while let Some(prior) = self.focus_history.pop() {
-                    if self.overlay_for_leaf(prior).is_some()
-                        || self.decoration_for_leaf(prior).is_some()
-                    {
-                        self.focus = Some(prior);
-                        break;
-                    }
-                    if self.splits().contains_leaf(prior)
-                        && self.wins.get(&prior).is_some_and(|w| w.accepts_focus())
-                    {
-                        self.focus = Some(prior);
-                        break;
-                    }
+        self.restore_focus_after_close(&removed.layout);
+        Some(removed)
+    }
+
+    fn restore_focus_after_close(&mut self, layout: &LayoutTree) {
+        if self.focus.is_some_and(|win| layout.contains_leaf(win)) {
+            self.focus = None;
+            while let Some(prior) = self.focus_history.pop() {
+                if self.set_focus(prior) {
+                    break;
                 }
             }
         }
-        Some(removed)
     }
 
     /// Remove the windows a closed layout showed, with the decorations they
@@ -2247,9 +2304,25 @@ impl Ui {
         self.callbacks.take_closed()
     }
 
-    /// Whether removed windows have Lua `Close` handlers still to run.
+    /// Transfer a mounted layout's cleanup after the replacement is accepted.
+    #[must_use]
+    pub fn replace_layout_cleanup(
+        &mut self,
+        owner: ScopeOwner,
+        cleanup: Option<LuaHandle>,
+    ) -> Option<LuaHandle> {
+        match cleanup {
+            Some(handle) => self.callbacks.layouts.insert(owner, handle),
+            None => self.callbacks.layouts.remove(&owner),
+        }
+    }
+
+    pub fn take_retired_layouts(&mut self) -> Vec<LuaHandle> {
+        std::mem::take(&mut self.callbacks.retired_layouts)
+    }
+
     pub fn has_closed_handlers(&self) -> bool {
-        self.callbacks.has_closed()
+        self.callbacks.has_closed() || !self.callbacks.retired_layouts.is_empty()
     }
 
     /// Bind a key to a callback. Returns the displaced callback, if any.
@@ -2294,25 +2367,30 @@ impl Ui {
         self.callbacks.clear_scope(owner)
     }
 
+    /// Declared keymap scope of a window or container, if any.
+    pub fn scope_name(&self, owner: ScopeOwner) -> Option<&str> {
+        self.callbacks.scope(owner).map(|frame| frame.name.as_str())
+    }
+
     /// Keymap scopes around the focused window, innermost first: the window
-    /// itself, its modal, then its overlay. Containers without a scope are
+    /// itself, its panel, its modal, then its overlay. Containers without a scope are
     /// skipped.
     pub fn scope_chain(&self) -> Vec<(ScopeOwner, &str)> {
-        let Some(win) = self.focus else {
-            return Vec::new();
-        };
+        self.focus
+            .map(|win| self.window_scopes(win))
+            .unwrap_or_default()
+    }
+
+    pub fn window_scopes(&self, win: WinId) -> Vec<(ScopeOwner, &str)> {
         [
             Some(ScopeOwner::Win(win)),
-            self.focused_modal().map(ScopeOwner::Modal),
+            Some(ScopeOwner::Panel(win)),
+            self.modal_for_leaf(win).map(ScopeOwner::Modal),
             self.overlay_for_leaf(win).map(ScopeOwner::Overlay),
         ]
         .into_iter()
         .flatten()
-        .filter_map(|owner| {
-            self.callbacks
-                .scope(owner)
-                .map(|frame| (owner, frame.name.as_str()))
-        })
+        .filter_map(|owner| self.scope_name(owner).map(|scope| (owner, scope)))
         .collect()
     }
 

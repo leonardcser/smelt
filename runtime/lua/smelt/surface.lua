@@ -5,32 +5,27 @@
 local M = {}
 M.__index = M
 
---- A surface for one tool. `opts.standalone` fills the terminal; otherwise
---- the tool's overlay takes `opts.width` and `opts.height`, fractions of the
---- terminal.
-function M.new(opts)
-  return setmetatable({
-    standalone = opts.standalone == true,
-    width_share = opts.width,
-    height_share = opts.height,
-  }, M)
+function M.new(name, standalone, defaults)
+  local size = standalone and { width = "100%", height = "100%" }
+    or smelt.ui.presentation(name, defaults or { width = "85%", height = "75%" })
+  return setmetatable({ standalone = standalone, size = size }, M)
 end
 
-local function percent(share) return math.floor(share * 100 + 0.5) .. "%" end
-
---- Open the tool's modal overlay, sized for this surface. Takes the options
---- of `smelt.overlay.new` but `width`, `height` and `modal`.
 function M:overlay(opts)
-  opts.width = self.standalone and "100%" or percent(self.width_share)
-  opts.height = self.standalone and "100%" or percent(self.height_share)
-  opts.modal = true
-  return smelt.overlay.new(opts)
+  opts.width, opts.height = self.size.width, self.size.height
+  opts.anchor, opts.border, opts.modal = "center", "none", true
+  self.host = smelt.overlay.new(opts)
+  return self.host
 end
 
---- Columns the tool's overlay gets.
+-- Estimate only until the first layout. The compositor owns actual geometry.
 function M:width()
-  local width = smelt.terminal.size().width or 80
-  return self.standalone and width or math.floor(width * self.width_share)
+  local rect = self.host and self.host:rect()
+  if rect then return rect.width end
+  local width = smelt.terminal.size().width
+  local value = self.size.width
+  if type(value) == "number" then return math.min(width, value) end
+  return math.floor(width * (tonumber(value:match("^(%d+)%%$")) or 100) / 100)
 end
 
 --- Report that the tool cannot run, before it closes. A standalone tool

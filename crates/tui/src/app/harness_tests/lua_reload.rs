@@ -416,7 +416,7 @@ fn candidate_layout_registration_does_not_invoke_committed_composer() {
 
     assert!(app.run_lua(&format!(
         r#"
-        smelt.ui.set_layout(function()
+        smelt.ui.source('screen', 'root', function()
           error({marker:?})
         end)
         "#
@@ -2104,7 +2104,7 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
         r#"
             smelt.cmd.register("open_modal", function()
                 smelt.spawn(function()
-                    local leaf = smelt.dialog.text({ text = "hello" })
+                    local leaf = smelt.ui.text({ text = "hello" })
                     smelt.dialog.new({
                         title = "test",
                         max_height = "50%",

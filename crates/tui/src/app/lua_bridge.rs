@@ -136,6 +136,19 @@ impl TuiApp {
             })
             .collect();
         if let Some(win) = self.ui.focus() {
+            // A docked picker borrows the prompt as its filter, without
+            // replacing any bindings the user installed on that window.
+            if win == crate::app::PROMPT_WIN {
+                if let Some(picker) = self.overlays.prompt_picker() {
+                    let owner = ScopeOwner::Overlay(picker.overlay);
+                    if let Some(scope) = self.ui.scope_name(owner) {
+                        links.push(KeymapLink {
+                            owner: LinkOwner::Lua(owner),
+                            scope: scope.to_string(),
+                        });
+                    }
+                }
+            }
             if let Some(scope) = self.native_scope(win) {
                 links.push(KeymapLink {
                     owner: LinkOwner::Native(win),
@@ -394,6 +407,14 @@ impl TuiApp {
     pub(crate) fn drain_lua_invocations(&mut self) {
         let work = self.lua.shared().begin_work();
         for _ in 0..crate::lua::LUA_WORK_BATCH {
+            for handle in self.ui.take_retired_layouts() {
+                let lua = self.lua.lua().clone();
+                if let Err(error) = crate::lua::scope_app(self, move || {
+                    crate::lua::api::overlay_layout::release_layout(&lua, handle)
+                }) {
+                    self.record_lua_error(format!("layout cleanup: {error}"));
+                }
+            }
             // A callback may remove windows; their close handlers run next.
             for (win, handle) in self.ui.take_closed_handlers() {
                 self.invoke_lua_callback(handle, win, &crate::smelt_edit::Payload::None);

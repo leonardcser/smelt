@@ -1,6 +1,7 @@
 local sqlite = __smelt_internal.sqlite
 
 --- A SQLite connection. Operations except close yield and raise on error.
+--- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
 --- Parameters are positional arrays of numbers, strings or booleans. Use
 --- SQL `NULL` literals for nulls. NULL result fields are absent.
 ---@class smelt.sqlite.Database
@@ -10,6 +11,7 @@ local sqlite = __smelt_internal.sqlite
 ---@field close fun(self: smelt.sqlite.Database) Release the connection.
 local Database = {}
 Database.__index = Database
+function Database:__close() self:close() end
 
 local function open(path)
   local handle = smelt.task.external(function(id) sqlite.__open(id, path) end)

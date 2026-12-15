@@ -1,5 +1,7 @@
 -- Built-in /ps command. Lists background shell commands and opens their logs.
 
+local declare = smelt.ui.declare
+local LIST, LOGS = declare("ps"), declare("ps.logs")
 local DIALOG_HEIGHT = "60%"
 
 smelt.keymap.scope("ps", {
@@ -129,17 +131,17 @@ local function show_logs(job)
   end
   refresh()
 
-  local meta_leaf = smelt.dialog.text({ buf = meta_buf, wrap = false })
+  local meta_leaf = smelt.ui.text({ buf = meta_buf, wrap = false })
   meta_leaf:on("resized", function(ctx)
     meta_width = (ctx and ctx.content_width) or meta_leaf:content_width() or meta_width
     refresh()
   end)
-  local log_leaf = smelt.dialog.text({ buf = log_buf, interactive = true })
+  local log_leaf = smelt.ui.text({ buf = log_buf, interactive = true })
   log_leaf:set_scroll("tail")
   local timer = smelt.timer.every(1000, refresh)
 
   smelt.dialog.new({
-    name = "ps.logs",
+    name = LOGS,
     title  = "ps " .. tostring(job.id or ""),
     height = DIALOG_HEIGHT,
     panels = {
@@ -186,7 +188,7 @@ local function open_ps()
     local kill_key = smelt.keymap.label(smelt.keymap.key_for("ps", "kill", "i"))
     local timer = smelt.timer.every(1000, refresh_list)
     local picked = smelt.dialog.new({
-      name = "ps",
+      name = LIST,
       title = kill_key and ("ps · " .. kill_key .. ": kill") or "ps",
       height = DIALOG_HEIGHT,
       panels = { { list:win(), height = "fill" } },

@@ -1791,7 +1791,7 @@ impl TuiApp {
             if agent_session {
                 // Seed a minimal splits tree (transcript + prompt) so overlay
                 // anchors resolve before the first render frame. The Lua
-                // composer (registered by `runtime/lua/smelt/layout.lua`)
+                // composer in `runtime/lua/smelt/ui/screen.lua`
                 // replaces this on the next render once `bring_up_lua` runs
                 // and `prompt_chrome.lua` / `statusline.lua` have allocated
                 // their windows.

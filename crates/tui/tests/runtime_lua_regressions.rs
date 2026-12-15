@@ -1,6 +1,23 @@
 const DIALOG_LUA: &str = include_str!("../../../runtime/lua/smelt/dialog.lua");
 const PS_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/ps.lua");
 const BAR_LUA: &str = include_str!("../../../runtime/lua/smelt/_bar.lua");
+
+fn install_source_registry(lua: &mlua::Lua) {
+    let registry = lua
+        .load(include_str!("../../../runtime/lua/smelt/ui/registry.lua"))
+        .eval::<mlua::Table>()
+        .unwrap();
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .get::<mlua::Table>("loaded")
+        .unwrap()
+        .set("smelt.ui.registry", registry)
+        .unwrap();
+    lua.load(include_str!("../../../runtime/lua/smelt/ui/catalog.lua"))
+        .exec()
+        .unwrap();
+}
 const DETACH_LUA: &str = include_str!("../../../runtime/lua/smelt/_detach.lua");
 const PROMPT_CHROME_LUA: &str = include_str!("../../../runtime/lua/smelt/prompt_chrome.lua");
 const COPY_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/copy.lua");
@@ -203,11 +220,6 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
         package.preload["smelt.usage_provider"] = function()
           return assert(load(__USAGE_PROVIDER_LUA, "smelt/usage_provider.lua"))()
         end
-        package.loaded["smelt.progress"] = {{
-          bar = function()
-            return {{ {{ text = "[bar]" }} }}
-          end,
-        }}
         package.loaded["smelt.modal"] = {{ open = function() end }}
 
         local stubs = {stubs}
@@ -237,7 +249,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
             pricing = function() return {{ source = "none" }} end,
           }},
           session = {{ status = function() return {{ cost = 0 }} end }},
-          text = {{ format_cost = function() return "$0.00" end }},
+          text = {{ format_cost = function() return "$0.00" end, width = utf8.len, fit = function(s) return s end }},
           __now = 1700000000,
           time = {{ now_ms = function() return smelt.__now * 1000 end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(fmt, opts) return os.date(fmt, ((opts and opts.at) or smelt.__now * 1000) // 1000) end }},
           auth = stubs.auth,
@@ -252,12 +264,17 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
             end,
           }},
           ui = {{
+            show = function(spec)
+              smelt.__close = function() end
+              for _, panel in ipairs(spec.panels) do panel[1]() end
+            end,
+            composer = function() return function(_, opts) return opts.default end end,
             leaf = function(win) return win end,
             frame = function(node) return node end,
             vbox = function(children) return children end,
+            text = function(opts) return opts end,
           }},
           dialog = {{
-            text = function(opts) return opts end,
             menu = function(items, opts)
               smelt.__actions = items
               smelt.__submit = function(choice) return opts.on_submit(nil, choice) end
@@ -266,10 +283,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
                 set_items = function(_, value) smelt.__actions = value end,
               }}
             end,
-            new = function(spec)
-              smelt.__close = function() end
-              for _, panel in ipairs(spec.panels) do panel[1]() end
-            end,
+
           }},
         }}
         smelt.auth.usage_scope = function() return "test-account" end
@@ -277,6 +291,10 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
     ))
     .exec()
     .expect("install usage command stubs");
+    install_source_registry(&lua);
+    lua.load(include_str!("../../../runtime/lua/smelt/ui/charts.lua"))
+        .exec()
+        .expect("load charts");
     lua.load(USAGE_LUA).exec().expect("load usage command");
 
     let rendered: String = lua
@@ -824,6 +842,7 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
     ))
     .exec()
     .expect("install worktree command stubs");
+    install_source_registry(&lua);
     lua.load(WORKTREE_COMMAND_LUA)
         .set_name("commands/worktree.lua")
         .exec()
@@ -958,7 +977,7 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
     )
     .exec()
     .expect("install dialog stubs");
-    lua.load("smelt.style = __smelt_style_stub()")
+    lua.load("smelt.style = __smelt_style_stub(); smelt.ui = { composer = function() end }")
         .exec()
         .unwrap();
     let environment = bootstrap_fixture_environment(&lua, "dialog.lua");
@@ -1654,6 +1673,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
     .exec()
     .expect("install fake smelt api");
 
+    install_source_registry(&lua);
     let bar_src = BAR_LUA.to_string();
     let bar_loader = lua
         .create_function(move |lua, ()| {
@@ -1662,6 +1682,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
                 smelt.style = __smelt_style_stub()
                 __smelt_internal = {
                   signal = { on_shared = smelt.signal.on },
+                  reg = { render = function(fn, ...) return fn(...) end },
                   prompt = { __empty = function() return smelt.prompt.text() == "" end },
                 }
                 "#,
@@ -2117,6 +2138,7 @@ fn load_banner_plugin(lua: &mlua::Lua, launch: bool) {
     .exec()
     .expect("install fake smelt api");
 
+    install_source_registry(lua);
     let loader_src = BANNER_LUA.to_string();
     let loader = lua
         .create_function(move |lua, ()| lua.load(&loader_src).eval::<mlua::Value>())
@@ -2152,10 +2174,13 @@ fn banner_labels_stay_single_line_with_ellipsis_across_resizes() {
         banner_resize()
         assert(banner_lines[2] == string.rep("v", 63) .. "…")
 
-        smelt.banner.source("upgrade", function() return "update ready" end)
+        local replacement = smelt.banner.source("upgrade", function() return "update ready" end)
         smelt.banner.refresh()
         assert(banner_lines[2]:match("^ *update ready$") ~= nil)
         assert(#banner_lines == 2)
+        replacement:remove()
+        smelt.banner.refresh()
+        assert(banner_lines[2] == string.rep("v", 63) .. "…")
         "#,
     )
     .exec()
@@ -2538,6 +2563,7 @@ fn install_scroll_pills_fixture(lua: &mlua::Lua) {
     .exec()
     .expect("install fake smelt api");
 
+    install_source_registry(lua);
     let bars = lua
         .load(BAR_LUA)
         .eval::<mlua::Table>()

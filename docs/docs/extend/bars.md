@@ -158,12 +158,11 @@ Create a named bar and place `bar:node()` in the main layout:
 local tabs = smelt.bar.new({ name = "tabs", bg = "SmeltStatusBg", min_rows = 0 })
 tabs:add("sessions", function() return { text = " main " } end)
 
-local default = require("smelt.layout").compose
-smelt.ui.set_layout(function(state)
-  local node = tabs:node()
+smelt.ui.source("screen", "body", function(ctx)
+  local node, rows = tabs:node()
   return smelt.ui.vbox({
-    { height = "fit", node },
-    { height = "fill", default(state) },
+    { node, height = rows },
+    { ctx.next(), height = "fill" },
   })
 end)
 ```

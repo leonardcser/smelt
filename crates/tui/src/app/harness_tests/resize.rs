@@ -55,7 +55,7 @@ fn open(app: &mut TestApp, placement: &str) {
         assert(#leaves == 3 and leaves[1] == a and leaves[3] == c and leaves[1] ~= c)
     "#).unwrap();
     match placement {
-        "root" => app.run_lua_result("smelt.ui.set_layout(function() return split_layout end)").unwrap(),
+        "root" => app.run_lua_result("root = smelt.ui.source('screen', 'root', function() return split_layout end)").unwrap(),
         "overlay" => app.run_lua_result("surface = smelt.overlay.new({layout = split_layout, anchor = 'center', width = 120, height = 30, border = 'none'})").unwrap(),
         "dialog" => app.run_lua_result("surface = smelt.dialog.new({panels = {{split_layout}}, height = 28, focus = a})").unwrap(),
         _ => unreachable!(),
@@ -194,7 +194,7 @@ fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
         .unwrap();
         let mount = match placement {
             "overlay" => "smelt.overlay.new({layout = pair(c, d)})",
-            "root" => "smelt.ui.set_layout(function() return pair(c, d) end)",
+            "root" => "root = smelt.ui.source('screen', 'root', function() return pair(c, d) end)",
             "dialog" => "smelt.dialog.new({panels = {{pair(c, d)}}, focus = c})",
             "decoration" => "a:decorate({layout = pair(c, d)})",
             _ => unreachable!(),
@@ -215,7 +215,7 @@ fn retained_splits_reject_cross_surface_mounts_and_allow_named_refresh() {
                     .any(|entry| entry.full.contains("only once")),
                 "{placement}"
             );
-            app.run_lua_result("smelt.ui.set_layout(nil)").unwrap();
+            app.run_lua_result("root:remove()").unwrap();
         } else {
             app.run_lua_result(&format!(
                 "local ok, err = pcall(function() {mount} end); assert(not ok and tostring(err):find('only once'), tostring(err))"
@@ -237,8 +237,8 @@ fn retained_splits_reject_duplicate_mounts_inside_dialog_stages() {
         local c = smelt.win.new(smelt.buf.new())
         local split = ui.split('horizontal')
         smelt.dialog.new({panels = {{split:layout(ui.leaf(a), ui.leaf(b))}}, focus = a})
-        smelt.ui.set_layout(function(state)
-            return split:layout(state.dialog, ui.leaf(c))
+        smelt.ui.source('screen', 'root', function(ctx)
+            return split:layout(ctx.data.dialog, ui.leaf(c))
         end)
     "#,
     )
@@ -387,7 +387,7 @@ fn retained_lua_split_controls_survive_replacing_children_and_restore_preference
         retained = ui.split('horizontal', {size = 40, resize = 'cells', min_first = 15, min_second = 18,
             divider = {normal = {fg = '#123456', bg = '#654321'}, active = {fg = '#abcdef'}}})
         child = b
-        smelt.ui.set_layout(function()
+        root = smelt.ui.source('screen', 'root', function()
             return retained:layout(ui.leaf(a), ui.leaf(child))
         end)
     "#).unwrap();
@@ -487,6 +487,8 @@ fn split_options_and_dialog_composition_are_validated() {
             assert(not pcall(ui.split, 'horizontal', {size = size}), tostring(size))
         end
         assert(not pcall(ui.split, 'horizontal', {resize = 'unknown'}))
+        assert(not pcall(ui.split, 'horizontal', {pane = 'third'}))
+        assert(not pcall(ui.source, 'screen.left', 'bad', function() end, {height = 'wide'}))
         assert(not pcall(function() a:resize('depth', 1) end))
         assert(not pcall(smelt.dialog.new, {panels = {}}))
         assert(not pcall(smelt.dialog.new, {panels = {{ui.vbox({})}}}))
@@ -575,7 +577,7 @@ fn fixed_cell_split_restores_user_width_after_terminal_clamping() {
         local ui = smelt.ui
         local body = ui.split('horizontal', {size = 40, min_first = 15, min_second = 18, resize = 'cells'})
             :layout(ui.leaf(a), ui.leaf(b))
-        smelt.ui.set_layout(function() return body end)
+        root = smelt.ui.source('screen', 'root', function() return body end)
     "#,
     )
     .unwrap();
@@ -610,8 +612,10 @@ fn removing_a_captured_split_restores_content_dragging() {
         initial.y + 2,
     );
     assert!(app.ui_probe().capture().is_some());
-    app.run_lua_result("smelt.ui.set_layout(function() return smelt.ui.leaf(a) end)")
-        .unwrap();
+    app.run_lua_result(
+        "root = smelt.ui.source('screen', 'root', function() return smelt.ui.leaf(a) end)",
+    )
+    .unwrap();
     paint(&mut app);
     assert!(app.ui_probe().capture().is_none());
     let area = rect(&app, "resize.a");
@@ -641,6 +645,68 @@ fn removing_a_captured_split_restores_content_dragging() {
 }
 
 #[test]
+fn screen_split_drag_keeps_right_width_and_panel_constraints() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        smelt.settings.splits['screen.right'] = 24
+        ui.source('screen.left', 'notes', function()
+            left = ui.text({text = 'left'})
+            return left
+        end, {height = 'fill'})
+        ui.source('screen.right', 'list', function()
+            list = ui.text({text = 'right'})
+            return list
+        end, {height = 'fill', order = 1})
+        ui.source('screen.right', 'footer', function()
+            footer = ui.text({text = 'footer'})
+            return footer
+        end, {height = 3, order = 2})
+        ui.source('screen.right', 'footer', function() return nil end, {height = 7, order = 0})
+    "#,
+    )
+    .unwrap();
+    paint(&mut app);
+    app.run_lua_result(
+        r#"
+        assert(left:rect().height == list:rect().height + 3)
+        assert(footer:rect().height == 3 and footer:rect().y > list:rect().y)
+        assert(list:rect().width == 24, list:rect().width)
+    "#,
+    )
+    .unwrap();
+    let x = 120 - 24 - 1;
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), x, 4);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), x - 5, 4);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), x - 5, 4);
+    app.set_terminal_size(140, 32);
+    paint(&mut app);
+    app.run_lua_result(
+        r#"
+        assert(list:rect().width == 29 and list:rect().x == 111)
+        assert(smelt.state.persistent('splits')['screen.right'] == 29)
+    "#,
+    )
+    .unwrap();
+    app.set_terminal_size(55, 25);
+    paint(&mut app);
+    assert_eq!(
+        app.ui_probe()
+            .split_rect(crate::app::PROMPT_WIN)
+            .unwrap()
+            .width,
+        55
+    );
+    app.set_terminal_size(120, 30);
+    paint(&mut app);
+    app.run_lua_result("assert(list:rect().width == 29)")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
     let mut app = TestApp::builder().build();
     open(&mut app, "root");
@@ -650,7 +716,7 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
         smelt.settings.splits.test_view = 30
         keyed = ui.split('horizontal', {key = 'test_view', size = 40, resize = 'cells', min_first = 15, min_second = 18})
         assert(keyed:size() == 30)
-        smelt.ui.set_layout(function()
+        root = smelt.ui.source('screen', 'root', function()
             return keyed:layout(ui.leaf(a), ui.leaf(b))
         end)
     "#,

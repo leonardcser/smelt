@@ -1,5 +1,7 @@
 -- Session metadata and lifecycle commands: /session, /clear, /new, /fork, /branch.
 
+local TARGET = smelt.ui.declare("session", { host = "viewer", panels = { "info" } })
+
 smelt.keymap.scope("session.info", {
   desc = "/session viewer",
   extends = "dialog.viewer",
@@ -163,12 +165,12 @@ end
 smelt.cmd.register("session", function()
   local info = smelt.session.info()
   local styled, plain = session_lines(info)
-  smelt.dialog.new({
-    name = "session",
+  smelt.ui.show({
+    name = TARGET, data = info,
     title = "session",
     max_height = "70%",
     panels = { { function()
-      return smelt.dialog.text({ lines = styled, interactive = true, wrap = false })
+      return smelt.ui.text({ lines = styled, interactive = true, wrap = false })
     end, name = "info" } },
     scope = "session.info",
     actions = {

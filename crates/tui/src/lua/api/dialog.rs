@@ -72,8 +72,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "dialog",
-        "Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.",
+        "Docked and centered dialogs. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes; `dialog:wait()` yields for its result. A docked dialog replaces the composer block. Optional viewers can also appear in screen slots. UiHost-only.",
         Tier::UiHost,
+    )?;
+    module.private_fn(
+        "panel_scope",
+        &["win", "scope", "actions"],
+        |lua, (win, scope, actions): (super::win::LuaWin, String, mlua::Table)| {
+            super::keymap::install_scope(
+                lua,
+                crate::smelt_edit::ScopeOwner::Panel(win.id),
+                scope,
+                Some(actions),
+            )
+        },
     )?;
     module.private_fn("__close_all", &[], |_, ()| -> LuaResult<()> {
         crate::lua::with_ui_host(|host| host.close_modals());
@@ -82,7 +94,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     module.private_fn(
         "__open",
         &["opts"],
-        |_, (opts,): (LuaDialogOpenOpts,)| -> LuaResult<LuaDockedDialog> {
+        |lua, (opts,): (LuaDialogOpenOpts,)| -> LuaResult<LuaDockedDialog> {
             if smelt_core::lua::reg::RegistrationScope::active() {
                 return Err(mlua::Error::external(
                     "view factories return layouts; open dialogs outside construction",
@@ -114,6 +126,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 )
             })
             .map_err(mlua::Error::external)?;
+            super::overlay_layout::mount_layout(
+                lua,
+                crate::smelt_edit::ScopeOwner::Modal(modal),
+                opts.get("cleanup")?,
+            )?;
             Ok(LuaDockedDialog { id, modal })
         },
     )?;

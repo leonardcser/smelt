@@ -390,8 +390,23 @@ end
 
 A one-row prompt: `smelt.prompt.top:configure({ visible = false })` and
 `smelt.prompt.bottom:configure({ visible = false })`.
-`smelt.prompt.node({ input_rows, max_rows })` returns the whole prompt block
-for a custom `smelt.ui.set_layout` composer.
+Use `smelt.ui.source("screen.left", "files", factory, { height = "fill" })`
+for a draggable sidebar. A factory returns fresh windows or a layout. Wrap
+`screen`'s `center`, `body` or `root` with `ctx.next()` to change structure;
+those callbacks run on resize. Rearrange borrowed nodes such as `ctx.parts.body`
+and `ctx.parts.statusline` in `root`. `smelt.ui.slots()` returns records with
+`name`, supported `options`, `structural` and `destination`. `ui.sources(target)`
+lists panels or stages and their possible `parts` even before first use.
+Use `ui.configure("stats", { placement = "screen.right" })` to move a viewer.
+Use `ui.show` for placeable displays and `dialog.new` for required interactions.
+`ui.presentation(name)` reads resolved preferences. Declare lazy targets with
+`ui.declare("notes", { host = "viewer", panels = { "summary" } })`
+or structural parts with `ui.composer("browser", { root = { "list", "preview" } })`.
+Rearrange `picker.root` with `ui.source("picker", "root", fn)` and rebind
+`picker` or `picker.prompt` actions rather than intercepting window keys.
+Use `ui.source("dialog", "frame", fn)` for shared chrome or
+`ui.source("files", "root", fn)` to arrange existing `ctx.parts` nodes.
+For another status row, set `row = 2` on a bar item.
 
 ### Customize jump pills
 
@@ -729,18 +744,16 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.bar` - Bars: rows of items from named sources, laid out as a filled strip or a rule.
 - `smelt.buf` - Buffer handle constructor.
 - `smelt.confirm` - Confirm dialog primitives - preview dispatch and choice resolution.
-- `smelt.dialog` - Root-docked modal dialogs.
+- `smelt.dialog` - Docked and centered dialogs.
 - `smelt.history` - Prompt history entries and search.
 - `smelt.input` - Single-line input handle constructor.
 - `smelt.list` - Selectable list of arbitrary items.
-- `smelt.metrics` - Usage ledger access.
 - `smelt.overlay` - Overlay handle constructor.
 - `smelt.paint` - Register Lua callbacks against custom paint regions.
 - `smelt.picker` - Pickers: choose one item from a list.
 - `smelt.style` - Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - `smelt.terminal` - Terminal integration helpers.
 - `smelt.tips` - Discovery tips shown in the prompt bar and banner.
-- `smelt.ui` - Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 - `smelt.vim` - Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - `smelt.win` - Window handle constructor.
 - `smelt.work` - Push background work-state tokens.
@@ -758,5 +771,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.session` - The running session: id, live status, model-visible messages and context checkpoints.
 - `smelt.theme` - List bundled colorschemes, or apply, read, and override the active one.
 - `smelt.transcript` - Transcript display policy and rendered transcript inspection.
+- `smelt.ui` - Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 
 <!-- API_INDEX_END -->

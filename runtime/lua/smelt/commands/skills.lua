@@ -30,39 +30,12 @@ local function build_lines()
   return lines, dim_ranges
 end
 
-smelt.cmd.register("skills", function()
-  smelt.spawn(function()
-    local lines, dim_ranges = build_lines()
-    local buf = smelt.buf.new({ readonly = true })
-    buf:set_lines(lines)
-    for i, range in ipairs(dim_ranges) do
-      if range.finish > range.start then
-        buf:mark(NS_DIM, i, range.start, { end_col = range.finish, style = { dim = true } })
-      end
+require("smelt.viewer")("skills", "show loaded skills", function(buf)
+  local lines, dim_ranges = build_lines()
+  buf:set_lines(lines)
+  for i, range in ipairs(dim_ranges) do
+    if range.finish > range.start then
+      buf:mark(NS_DIM, i, range.start, { end_col = range.finish, style = { dim = true } })
     end
-
-    local leaf = smelt.win.new(buf, {
-      surface     = "readonly_text",
-      wrap        = true,
-      vim_enabled = smelt.settings.vim and true or false,
-    })
-
-    smelt.overlay.new({
-      anchor = "center",
-      border = "none",
-      modal  = true,
-      width  = "85%",
-      height = "75%",
-      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
-        border = { all = "Comment" },
-        title = smelt.dialog.title(" skills "),
-      }),
-    })
-
-    smelt.task.external(function(id)
-      local function close() leaf:close(); smelt.task.resume(id, nil) end
-      leaf:scope("dialog.view", { close = close })
-      leaf:on("dismiss", close)
-    end)
-  end)
-end, { desc = "show loaded skills" })
+  end
+end)

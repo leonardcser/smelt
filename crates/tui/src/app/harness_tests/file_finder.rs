@@ -67,6 +67,33 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
 }
 
 #[test]
+fn file_finder_rearranges_live_controls_and_keeps_selection() {
+    let (_dir, mut app) = fixture_app();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.source('files', 'root', function(ctx)
+            local p = ctx.parts
+            return ui.vbox({
+                { p.input, height = 1 },
+                { ui.hbox({{ p.preview, width = '50%' }, { p.list, width = 'fill' }}), height = 'fill' },
+            })
+        end)
+        smelt.terminal.open_editor = function(path) opened_file = path; return true end
+        smelt.cmd.run('files')
+        "#,
+    ).unwrap();
+    let frame = wait_for_frame(&mut app, "alpha_preview");
+    let col = |s| frame.lines().find_map(|line| line.find(s)).unwrap();
+    assert!(col("alpha_preview") < col("alpha.rs"), "{frame}");
+    app.type_text("alpha");
+    app.press(KeyCode::Enter);
+    app.run_lua_result("assert(opened_file:match('alpha.rs$'))")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn file_finder_search_preview_accept_and_dismiss() {
     let (dir, mut app) = fixture_app();
     std::fs::write(dir.path().join("beta.txt"), "beta preview\n".repeat(318)).unwrap();

@@ -42,11 +42,11 @@ fn open_ask_user_question_dialog(ctx: &mut AppStoryCtx) {
 app_story!(composed_dialog_picker_views, |ctx| {
     ctx.set_viewport(64, 20);
     ctx.run_lua(r#"
-        smelt.dialog.compose = function(body, opts)
-            return smelt.ui.frame(body, {
-                border = "rounded", padding = 1, title = opts.title,
+        smelt.ui.source("dialog", "frame", function(ctx)
+            return smelt.ui.frame(ctx.parts.body, {
+                border = "rounded", padding = 1, title = ctx.data.title,
             })
-        end
+        end)
         local input = smelt.input.new({
             placeholder = "filter checks", pad_left = 1, pad_right = 1, scrollbar = false,
         })
@@ -239,12 +239,9 @@ app_story!(diff_overlay_narrow, |ctx| {
 });
 
 app_story!(stats_dialog, |ctx| {
-    // `/stats` opens a docked-bottom dialog with
-    // `smelt.metrics.stats_text()` as the body. Pin the rendered
-    // panel so any drift in `stats_text` or the dialog chrome lands
-    // in this snapshot.
     ctx.set_viewport(70, 12);
     ctx.run_command("stats");
+    ctx.wait_for_text("No metrics recorded yet.");
     ctx.assert_snapshot();
 });
 

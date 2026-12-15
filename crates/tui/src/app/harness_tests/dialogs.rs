@@ -115,7 +115,7 @@ fn open_root_test_dialog(app: &mut TestApp) {
     assert!(app.run_lua(
         r#"
         smelt.dialog.new({
-          panels = { { smelt.dialog.text({ text = "Review this action" }), height = "fit" } },
+          panels = { { smelt.ui.text({ text = "Review this action" }), height = "fit" } },
           blocks_agent = true,
         })
         "#
@@ -158,9 +158,9 @@ fn wrapped_menu_uses_its_layout_width_before_first_paint() {
             else
                 local side = smelt.win.new(smelt.buf.new())
                 smelt.dialog.new({title = "menu", panels = {{ menu}}})
-                smelt.ui.set_layout(function(state)
+                smelt.ui.source('screen', 'root', function(ctx)
                     return ui.split("horizontal", {size = "50%", min_first = 0, min_second = 0})
-                        :layout(ui.leaf(side), state.dialog)
+                        :layout(ui.leaf(side), ctx.data.dialog)
                 end)
             end
         "#,
@@ -294,7 +294,7 @@ fn retained_renderer_tracks_layout_size_without_resize_callbacks() {
         r#"
         local header_buf = smelt.buf.new({readonly = true})
         header_buf:set_lines({"Header"})
-        local header = smelt.dialog.text({buf = header_buf})
+        local header = smelt.ui.text({buf = header_buf})
         local buf = smelt.buf.new()
         local leaf = smelt.win.new(buf, {kind = "list", wrap = false})
         render_calls = 0
@@ -679,7 +679,7 @@ fn dialogs_dismiss_from_the_keyboard_without_mouse_focus() {
     assert!(app.run_lua(
         r#"smelt.dialog.new({
           title = "viewer",
-          panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } },
+          panels = { { smelt.ui.text({ text = "read only", interactive = true }) } },
           scope = "dialog.viewer",
         })"#
     ));
@@ -775,7 +775,7 @@ fn deferred_lua_focus_commits_app_pane_only_after_layout_accepts_it() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        smelt.ui.set_layout(function()
+        smelt.ui.source('screen', 'root', function()
           return smelt.ui.leaf(smelt.prompt.win)
         end)
         "#,
@@ -790,7 +790,7 @@ fn deferred_lua_focus_commits_app_pane_only_after_layout_accepts_it() {
     assert!(app
         .exec_lua_entry(
             r#"
-            smelt.ui.set_layout(function()
+            smelt.ui.source('screen', 'root', function()
               return smelt.ui.leaf(smelt.transcript.win)
             end)
             smelt.transcript.win:focus()
@@ -818,7 +818,7 @@ fn failed_root_dialog_open_does_not_pollute_dialog_stack() {
 
     assert!(app.run_lua(
         r#"
-        local leaf = smelt.dialog.text({ text = "Review this action" })
+        local leaf = smelt.ui.text({ text = "Review this action" })
         local ok = pcall(function()
           smelt.dialog.new({
             panels = { { leaf, height = "fit" } },
@@ -837,7 +837,7 @@ fn root_dialog_can_disable_top_edge_resize() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        local leaf = smelt.dialog.text({ text = "Fixed dialog" })
+        local leaf = smelt.ui.text({ text = "Fixed dialog" })
         smelt.dialog.new({
           panels = { { leaf, height = "fit" } },
           resizable = false,
@@ -861,7 +861,7 @@ fn root_dialog_uses_safe_fallback_when_custom_composer_omits_it() {
     open_root_test_dialog(&mut app);
     assert!(app.run_lua(
         r#"
-        smelt.ui.set_layout(function()
+        smelt.ui.source('screen', 'root', function()
           return smelt.ui.leaf(smelt.prompt.win)
         end)
         "#
@@ -891,13 +891,13 @@ fn root_dialog_uses_safe_fallback_when_custom_composer_duplicates_it() {
     open_root_test_dialog(&mut app);
     assert!(app.run_lua(
         r#"
-        smelt.ui.set_layout(function(state)
-          if not state.dialog then
+        smelt.ui.source('screen', 'root', function(ctx)
+          if not ctx.data.dialog then
             return smelt.ui.leaf(smelt.prompt.win)
           end
           return smelt.ui.vbox({
-            { state.dialog, height = "fill" },
-            { state.dialog, height = "fill" },
+            { ctx.data.dialog, height = "fill" },
+            { ctx.data.dialog, height = "fill" },
           })
         end)
         "#
@@ -915,17 +915,17 @@ fn root_dialog_rejects_retained_stage_from_nested_dialog() {
     assert!(app.run_lua(
         r#"
         local retained
-        smelt.ui.set_layout(function(state)
-          if not state.dialog then
+        smelt.ui.source('screen', 'root', function(ctx)
+          if not ctx.data.dialog then
             return smelt.ui.leaf(smelt.prompt.win)
           end
           if not retained then
-            retained = state.dialog
-            return state.dialog
+            retained = ctx.data.dialog
+            return ctx.data.dialog
           end
           return smelt.ui.vbox({
             { retained, height = "fill" },
-            { state.dialog, height = "fill" },
+            { ctx.data.dialog, height = "fill" },
           })
         end)
         "#
@@ -962,8 +962,8 @@ fn expanding_root_dialog_preserves_focused_panel() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        local first = smelt.dialog.text({ text = "First panel", interactive = true })
-        local second = smelt.dialog.text({ text = "Second panel", interactive = true })
+        local first = smelt.ui.text({ text = "First panel", interactive = true })
+        local second = smelt.ui.text({ text = "Second panel", interactive = true })
         smelt.dialog.new({
           panels = {
             { first, height = "fit" },
@@ -1043,9 +1043,15 @@ fn notification_tracks_prompt_layout_after_dialog_close() {
     // Switch to the minimal layout and back without replacing the notification.
     for with_aux in [true, false, true] {
         app.run_lua_result(if with_aux {
-            "smelt.ui.set_layout(require('smelt.layout').compose)"
+            "if minimal then minimal:remove() end"
         } else {
-            "smelt.ui.set_layout(nil)"
+            r#"local ui = smelt.ui
+            minimal = ui.source('screen', 'center', function()
+                return ui.vbox({
+                    { ui.leaf(smelt.transcript.win), height = 'fill' },
+                    { ui.leaf(smelt.prompt.win), height = 1 },
+                })
+            end)"#
         })
         .unwrap();
         let frame = app.render_to_frame();
@@ -1150,7 +1156,7 @@ fn readonly_dialog_arrows_move_without_vim() {
         r#"
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha", "bravo", "charlie" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1184,7 +1190,7 @@ fn vim_readonly_dialog_arrows_and_vim_motions_move_cursor() {
         r#"
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha one", "bravo two", "charlie three", "delta four", "echo five", "foxtrot six" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1227,7 +1233,7 @@ fn vim_readonly_dialog_visual_modes_copy_character_and_whole_buffer() {
         r#"
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha beta", "gamma", "delta" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1336,7 +1342,7 @@ fn vim_visual_viewer_owned_keys_preempt_dialog_keymaps() {
           extends = "dialog",
           keys = { { "", "l", "close" }, { "", "q", "close" } },
         })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1378,7 +1384,7 @@ fn vim_visual_global_keymap_overrides_viewer_default() {
         end)
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha beta", "gamma" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1408,7 +1414,7 @@ fn vim_pending_viewer_sequence_preempts_dialog_keymap() {
         smelt.keymap.scope("test.viewer", { extends = "dialog", keys = { { "", "q", "close" } } })
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha beta", "gamma" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1456,7 +1462,7 @@ fn vim_readonly_dialog_escape_exits_visual_before_dialog_keymap() {
         smelt.keymap.scope("test.esc", { extends = "dialog", keys = { { "", "<Esc>", "close" } } })
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha beta", "gamma" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -1504,7 +1510,7 @@ fn vim_readonly_dialog_visual_selection_is_painted() {
         r#"
         local buf = smelt.buf.new({ readonly = true })
         buf:set_lines({ "alpha beta", "gamma" })
-        local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+        local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
         smelt.dialog.new({
           title = "viewer",
           height = 4,
@@ -2394,7 +2400,7 @@ fn top_border_drag_ignores_dialog_min_and_max_height() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        local leaf = smelt.dialog.text({ text = "Tall dialog" })
+        local leaf = smelt.ui.text({ text = "Tall dialog" })
         smelt.dialog.new({
           min_height = "50%",
           max_height = "60%",
@@ -2432,12 +2438,12 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
     open_root_test_dialog(&mut app);
     assert!(app.run_lua(
         r#"
-        smelt.ui.set_layout(function(state)
-          if not state.dialog then
+        smelt.ui.source('screen', 'root', function(ctx)
+          if not ctx.data.dialog then
             return smelt.ui.leaf(smelt.prompt.win)
           end
           return smelt.ui.vbox({
-            { state.dialog, height = "fill" },
+            { ctx.data.dialog, height = "fill" },
           })
         end)
         "#
@@ -3230,7 +3236,7 @@ fn chained_dialog_opens_before_the_frame_that_follows_the_closing_key() {
         local function page(title)
           local buf = smelt.buf.new({ readonly = true })
           buf:set_lines({ title })
-          local leaf = smelt.dialog.text({ buf = buf, interactive = true })
+          local leaf = smelt.ui.text({ buf = buf, interactive = true })
           return smelt.dialog.new({
             title = title,
             height = 4,
@@ -3505,7 +3511,7 @@ fn plain_buffer_source_shows_in_a_dialog() {
           smelt.dialog.new({
             title = "plain",
             min_height = "30%",
-            panels = { { smelt.dialog.text({ buf = buf }), height = "fill" } },
+            panels = { { smelt.ui.text({ buf = buf }), height = "fill" } },
           }):wait()
         end)
         "#
@@ -3658,7 +3664,7 @@ fn dialog_wait_yields_for_the_resolved_value_and_closes_on_cancel() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
-        first = smelt.dialog.new({ panels = { { smelt.dialog.text({ text = "first" }) } } })
+        first = smelt.dialog.new({ panels = { { smelt.ui.text({ text = "first" }) } } })
         assert(not pcall(first.wait, first), "wait outside a task raises")
         smelt.spawn(function() result = first:wait() end)
         "#,
@@ -3671,7 +3677,7 @@ fn dialog_wait_yields_for_the_resolved_value_and_closes_on_cancel() {
         r#"
         assert(result == "ok", tostring(result))
         assert(first:wait() == "ok", "a resolved dialog returns at once")
-        second = smelt.dialog.new({ panels = { { smelt.dialog.text({ text = "second" }) } } })
+        second = smelt.dialog.new({ panels = { { smelt.ui.text({ text = "second" }) } } })
         waiting = smelt.spawn(function() second:wait() end)
         "#,
     )
@@ -3689,9 +3695,9 @@ fn rejected_dialog_construction_keeps_the_active_dialog() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
-        first_leaf = smelt.dialog.text({ text = "first dialog" })
+        first_leaf = smelt.ui.text({ text = "first dialog" })
         first = smelt.dialog.new({ panels = { { first_leaf, height = "fit" } } })
-        second_leaf = smelt.dialog.text({ text = "second dialog" })
+        second_leaf = smelt.ui.text({ text = "second dialog" })
         "#,
     )
     .unwrap();
@@ -3733,7 +3739,7 @@ fn dialog_with_invalid_actions_is_rejected_before_opening() {
     let mut app = TestApp::builder().build();
     let rejected = app.run_lua_result(
         r#"
-        leaf = smelt.dialog.text({ text = "never shown" })
+        leaf = smelt.ui.text({ text = "never shown" })
         smelt.dialog.new({
           panels = { { leaf, height = "fit" } },
           actions = { close = "not a function" },

@@ -591,7 +591,7 @@ local LOOK = {
 ---@class smelt.bar.Bar
 ---@field name string The name given to `smelt.bar.new`.
 ---@field win smelt.win.Win? Source-rendering window. Overlay bars have none while unmounted or using a replacement view.
----@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. The Reg removes only this registration, not a later replacement.
+---@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
 ---@field add_builtin fun(self: smelt.bar.Bar, name: string, source: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil))): smelt.Reg Add a default source retrievable with builtin(name). Prefer constructor sources for a new bar.
 ---@field remove fun(self: smelt.bar.Bar, name: string) Remove every source named `name`.
 ---@field clear fun(self: smelt.bar.Bar) Remove every source, built-in ones included.
@@ -696,7 +696,9 @@ function Bar:rows()
     return select(2, smelt.ui.measure(view.node, self.hosted and self.context.width or (self.items_width or size.width), size.height))
   end
   if self.layout == "rule" then return 1 end
-  items_of(self, self.items_width)
+  -- Measurement can trigger a lazy refresh, including background tasks
+  -- and animation timers owned by this bar rather than its layout.
+  if not self.items then __smelt_internal.reg.render(items_of, self) end
   return math.max(self.min_rows, #self.item_rows)
 end
 
@@ -735,7 +737,7 @@ end
 local function build_view(bar, factory)
   local leaves
   local node, owner = __smelt_internal.ui.build_view(function(ctx)
-    local node = factory(ctx)
+    local node = __smelt_internal.ui.views():expand(factory(ctx))
     leaves = smelt.ui.leaves(node)
     return node
   end, bar.context, bar.presentation and bar.presentation.node)
@@ -875,7 +877,7 @@ function Bar:add(name, handler, opts)
   if type(render) ~= "function" then
     error(self.name .. ":add: source must be a function or { render, signals }", 2)
   end
-  local entry = { name = name, handler = render, dependencies = {} }
+  local entry = { name = name, handler = render, order = 0, signals = type(handler) == "table" and handler.signals }
   for key, value in pairs(opts or {}) do
     if key == "row" or key == "priority" then
       assert(math.type(value) == "integer", "bar source " .. key .. ": expected integer")
@@ -885,9 +887,14 @@ function Bar:add(name, handler, opts)
     entry.presentation = entry.presentation or {}
     entry.presentation[key] = value
   end
-  if type(handler) == "table" then
+  return self.sources:add(entry)
+end
+
+local function switch_source(self, entry, old)
+  if entry then
+    entry.dependencies = {}
     local ok, err = pcall(function()
-      for _, signal in ipairs(handler.signals or {}) do
+      for _, signal in ipairs(entry.signals or {}) do
         local key, project = signal, nil
         if type(signal) == "table" then key, project = signal[1], signal[2] end
         assert(project == nil or type(project) == "function", "bar source: signal projection must be a function")
@@ -915,27 +922,7 @@ function Bar:add(name, handler, opts)
     end)
     if not ok then detach(self, entry); error(err, 2) end
   end
-  local replaced = false
-  for i, src in ipairs(self.sources) do
-    if src.name == name then
-      detach(self, src)
-      self.sources[i] = entry
-      replaced = true
-      break
-    end
-  end
-  if not replaced then self.sources[#self.sources + 1] = entry end
-  self:invalidate()
-  return smelt.reg.new(function()
-    for i, src in ipairs(self.sources) do
-      if src == entry then
-        detach(self, src)
-        table.remove(self.sources, i)
-        self:invalidate()
-        return
-      end
-    end
-  end)
+  if old then detach(self, old); old.dependencies = nil end
 end
 
 function Bar:add_builtin(name, source)
@@ -945,19 +932,11 @@ function Bar:add_builtin(name, source)
 end
 
 function Bar:remove(name)
-  for i = #self.sources, 1, -1 do
-    if self.sources[i].name == name then
-      detach(self, self.sources[i])
-      table.remove(self.sources, i)
-    end
-  end
-  self:invalidate()
+  self.sources:remove(name)
 end
 
 function Bar:clear()
-  for _, src in ipairs(self.sources) do detach(self, src) end
-  self.sources = {}
-  self:invalidate()
+  for i = #self.sources, 1, -1 do self:remove(self.sources[i].name) end
 end
 
 function Bar:builtin(name)
@@ -1118,7 +1097,6 @@ local function new_bar(opts, hosted)
     context = { state = {}, width = smelt.terminal.size().width },
     min_rows = opts.min_rows or 1,
     defaults = defaults,
-    sources = {}, -- ordered { name, handler } pairs
     signal_groups = {},
     builtins = {},
     items = nil, -- collected on demand, dropped on invalidate
@@ -1127,6 +1105,9 @@ local function new_bar(opts, hosted)
     paints = {}, -- cells of the items with a `paint`, as last laid out
   }, Bar)
   for key, value in pairs(defaults) do bar[key] = value end
+  bar.sources = require("smelt.ui.registry").new(
+    function() bar:invalidate() end,
+    function(entry, old) switch_source(bar, entry, old) end)
   bar.schedule = function(ms) bar:invalidate_after(ms) end
 
   bar.context.invalidate_after = bar.schedule

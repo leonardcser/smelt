@@ -16,7 +16,7 @@ local PANEL_W = 52
 local PANEL_H = 30
 
 local function panel_title()
-	return smelt.dialog.title({
+	return smelt.ui.title({
 		{ text = " debug ", style = { bold = true } },
 		{ text = "(F3 to close) ", style = { fg = "grey" } },
 	})

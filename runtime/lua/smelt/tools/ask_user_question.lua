@@ -25,14 +25,15 @@ local function tab_strip(questions, state, current)
   end
   tab("Submit", current > #questions, false)
   spans[#spans] = { text = " →", style = { dim = true } }
-  return smelt.dialog.text({ lines = { spans } })
+  return smelt.ui.text({ lines = { spans } })
 end
 
+local TARGET = smelt.ui.declare("ask_user_question")
 local function open(spec, strip)
   local panels = spec.panels
   if strip then table.insert(panels, 1, { strip, height = "fit" }) end
   return smelt.dialog.new({
-    name         = "ask_user_question",
+    name         = TARGET,
     title        = spec.title,
     blocks_agent = true,
     max_height   = "fill",
@@ -80,7 +81,7 @@ local function ask(questions, state, i, paged)
     return items
   end
 
-  local question = smelt.dialog.text({ markdown = q.question or "" })
+  local question = smelt.ui.text({ markdown = q.question or "" })
   -- Free-text input for a custom answer, shown below the options.
   local other = smelt.input.new({
     text = st.draft,

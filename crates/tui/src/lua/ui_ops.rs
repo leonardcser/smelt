@@ -28,6 +28,7 @@ pub(crate) fn build_layout_tree(
     use crate::lua::api::overlay_layout::{ContainerKind, LayoutNode};
 
     Ok(match node {
+        LayoutNode::Slot(..) => return Err("unmounted ui.slot in layout".into()),
         LayoutNode::DialogStage { id } => {
             let modal = app
                 .ui
@@ -121,7 +122,11 @@ pub(crate) fn validate_split_mounts<'a>(
     Ok(())
 }
 
-pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, String> {
+pub(crate) fn open_overlay(
+    app: &mut TuiApp,
+    opts: mlua::Table,
+    layout_node: &crate::lua::api::overlay_layout::LayoutNode,
+) -> Result<crate::smelt_edit::OverlayId, String> {
     // Parse the full opts up front so a named re-open refreshes the whole
     // layout (not just title/border) - structural edits to a plugin's
     // overlay tree hot-reload in place. `size_override` on the existing
@@ -131,15 +136,6 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
         app.ui.theme().lookup(group)
     })
     .map_err(|e| format!("overlay title: {e}"))?;
-    let layout_ud: mlua::AnyUserData = opts
-        .get("layout")
-        .map_err(|_| "overlay.open: missing `layout = <smelt.ui.Node>`".to_string())?;
-    let layout_node = {
-        let borrowed = layout_ud
-            .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
-            .map_err(|e| format!("overlay.open: `layout` must be a smelt.ui.Node: {e}"))?;
-        borrowed.0.clone()
-    };
     let (term_w, term_h) = app.ui.terminal_size();
     let anchor = parse_overlay_anchor(&opts, term_w, term_h)?;
     let reserve = match opts
@@ -192,7 +188,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
     let min_height = parse_overlay_constraint_opt(&opts, "min_height", "overlay.min_height")?;
 
     let mut window_leaves: Vec<WinId> = Vec::new();
-    let layout = build_layout_tree(app, &layout_node, &mut window_leaves)?;
+    let layout = build_layout_tree(app, layout_node, &mut window_leaves)?;
 
     let replaced = name
         .as_deref()
@@ -210,7 +206,6 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
         if let Some((id, ov)) = app.ui.reopen_named_overlay(n) {
             ov.frame_border = border;
             ov.frame_title = title;
-            ov.set_layout(layout);
             ov.anchor = anchor;
             ov.reserve = reserve;
             ov.width = width;
@@ -225,8 +220,8 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
             ov.transparent = transparent;
             ov.draggable = draggable;
             ov.resizable = resizable;
-            app.ui.sync_overlay_modal(id);
-            return Ok(id.0 as u64);
+            app.ui.set_overlay_layout(id, layout);
+            return Ok(id);
         }
     }
 
@@ -253,7 +248,7 @@ pub(crate) fn open_overlay(app: &mut TuiApp, opts: mlua::Table) -> Result<u64, S
         app.ui.name_overlay(n, id);
     }
     app.ui.prime_overlay_viewports();
-    Ok(id.0 as u64)
+    Ok(id)
 }
 
 /// First-frame prime: render every window leaf's buffer at its width so
@@ -292,10 +287,7 @@ pub(crate) fn set_overlay_layout(
         |_| false,
     )?;
     prime_window_leaves(app, &window_leaves);
-    if let Some(overlay) = app.ui.overlay_mut(id) {
-        overlay.set_layout(layout);
-    }
-    app.ui.sync_overlay_modal(id);
+    app.ui.set_overlay_layout(id, layout);
     app.ui.prime_overlay_viewports();
     Ok(true)
 }
@@ -923,22 +915,26 @@ pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, 
         crate::picker::PickerPlacement::PromptDocked { .. }
     );
 
-    let header = opts
-        .get::<Option<crate::lua::api::overlay_layout::LuaUiLayout>>("header")
-        .map_err(|e| format!("picker header: {e}"))?
-        .map(|node| {
-            let tree = build_layout_tree(app, &node.0, &mut Vec::new())?;
-            validate_split_mounts(&tree, app.ui.layout_trees(), |_| false)?;
-            Ok::<_, String>(tree)
-        })
-        .transpose()?;
+    let leaf = opts
+        .get::<crate::lua::api::win::LuaWin>("list")
+        .map_err(|e| e.to_string())?
+        .id;
+    let node = opts
+        .get::<crate::lua::api::overlay_layout::LuaUiLayout>("layout")
+        .map_err(|e| e.to_string())?;
+    let mut windows = Vec::new();
+    let tree = build_layout_tree(app, &node.0, &mut windows)?;
+    if windows.iter().filter(|&&w| w == leaf).count() != 1 {
+        return Err("layout must contain the picker list exactly once".into());
+    }
+    validate_split_mounts(&tree, app.ui.layout_trees(), |_| false)?;
     crate::picker::open(
         app,
         items,
         0,
         placement,
         crate::picker::PickerOptions {
-            header,
+            layout: Some(crate::picker::PickerLayout { leaf, tree }),
             focusable,
             blocks_agent: false,
             owned_by: crate::smelt_edit::Owner::Lua,

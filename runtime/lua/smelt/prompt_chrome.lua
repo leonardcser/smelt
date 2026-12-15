@@ -614,7 +614,8 @@ function smelt.prompt.node(opts)
     { height = aux_rows, aux_node },
     { height = queue_rows, queue_node },
     { height = top_rows, top_node },
-    { height = input_rows, ui.leaf(smelt.prompt.win) },
+    -- A fitting parent must not rewrap the entire input to measure this leaf.
+    { height = input_rows, ui.leaf(smelt.prompt.win, { size = { 0, input_rows } }) },
     { height = bottom_rows, bottom_node },
   })
   return node, aux_rows + queue_rows + top_rows + input_rows + bottom_rows

@@ -7,7 +7,7 @@ expression: frame.text()
 
 
 
-    ┌ run checks ──────────────────────────────────────────┐
+    ╭ run checks ──────────────────────────────────────────╮
     │                                                      │
     │                                                      │
     │  Use the same chrome around a centered action modal  │
@@ -15,7 +15,7 @@ expression: frame.text()
     │                     run     cancel                   │
     │                                                      │
     │                                                      │
-    └──────────────────────────────────────────────────────┘
+    ╰──────────────────────────────────────────────────────╯
 
   tip ctrl+enter / ctrl+q, steer the current response without…
 ────────────────────────────────────────────────────────────────

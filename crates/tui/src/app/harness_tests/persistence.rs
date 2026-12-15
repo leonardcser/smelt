@@ -3322,7 +3322,7 @@ fn session_switch_dismisses_suspended_ownership_conflict_notification() {
     reader.load_session_by_id(&owned_session_id);
     assert!(reader.run_lua(
         r#"
-        local leaf = smelt.dialog.text({ text = "Review this action" })
+        local leaf = smelt.ui.text({ text = "Review this action" })
         smelt.dialog.new({
           panels = { { leaf, height = "fit" } },
           blocks_agent = true,

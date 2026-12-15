@@ -6,9 +6,12 @@
 --     dimmed while a refresh is in flight and bright once fresh.
 --   * Closing the dialog unsubscribes from further updates.
 
+local declare = smelt.ui.declare
+local TARGET = declare("usage", { host = "viewer", panels = { "pricing", "provider" } })
+local RESET = declare("usage.reset")
+local compose = smelt.ui.composer("usage.provider", { root = { "report", "actions" } })
 local cache = require("smelt.commands.usage.cache")
 local usage_provider = require("smelt.usage_provider").detect
-local progress = require("smelt.progress")
 local modal = require("smelt.modal")
 
 local DIM = { fg = "Comment" }
@@ -58,31 +61,6 @@ local function reset_text(value)
   local formatted = format_time(value, "%b %d %H:%M")
   if not formatted then return nil end
   return "resets " .. formatted
-end
-
-local function usage_row(label, ratio, percent_text, reset_hint, label_width, percent_width)
-  label_width = label_width or #tostring(label or "")
-  percent_width = percent_width or #tostring(percent_text or "")
-  local out = row(span(string.format("  %-" .. tostring(label_width) .. "s  ", label), DIM))
-  for _, part in ipairs(progress.bar(ratio, { width = 18 })) do out[#out + 1] = part end
-  out[#out + 1] = span("  " .. string.format("%-" .. tostring(percent_width) .. "s", percent_text), VALUE)
-  if reset_hint and reset_hint ~= "" then out[#out + 1] = span("  " .. reset_hint, DIM) end
-  return out
-end
-
-local function usage_table_lines(rows)
-  local label_width = 0
-  local percent_width = 0
-  for _, item in ipairs(rows or {}) do
-    label_width = math.max(label_width, #tostring(item.label or ""))
-    percent_width = math.max(percent_width, #tostring(item.percent or ""))
-  end
-
-  local lines = {}
-  for _, item in ipairs(rows or {}) do
-    lines[#lines + 1] = usage_row(item.label, item.ratio or 0, item.percent or "", item.reset, label_width, percent_width)
-  end
-  return lines
 end
 
 -- ── Reset-credit presentation and redemption ───────────────────────────
@@ -218,12 +196,12 @@ local function usage_lines(title, report)
     local ratio = limit > 0 and used / limit or 0
     rendered[#rendered + 1] = {
       label = usage.label,
-      ratio = math.max(0, math.min(ratio, 1)),
-      percent = limit > 0 and string.format("%.0f%% used", ratio * 100) or tostring(used) .. " used",
-      reset = reset_text(usage.reset_at_ms),
+      ratio = ratio,
+      value = limit > 0 and string.format("%.0f%% used", ratio * 100) or tostring(used) .. " used",
+      note = reset_text(usage.reset_at_ms),
     }
   end
-  append(lines, usage_table_lines(rendered))
+  append(lines, smelt.ui.meters(rendered, 18))
   return lines
 end
 
@@ -252,7 +230,7 @@ end
 local function loading_provider_lines(title)
   return {
     text_row(title, HEAD),
-    usage_row("loading", 0, "refreshing…", nil, 18),
+    smelt.ui.meters({ { label = "loading", ratio = 0, value = "refreshing…" } }, 18)[1],
   }
 end
 
@@ -346,7 +324,7 @@ local function provider_panel()
     lines[#lines + 1] = { span("This spends one of your available reset credits.", DIM) }
     lines[#lines + 1] = { span("Available: ", DIM), span(tostring(count), VALUE) }
     modal.open({
-      name = "usage.reset",
+      name = RESET,
       title = "usage limit reset",
       lines = lines,
       actions = {
@@ -423,20 +401,23 @@ local function provider_panel()
       cache.prefetch(key, fetch)
     end)
   end
-  local content = smelt.dialog.text({ buf = buf, wrap = false })
+  local content = smelt.ui.leaf(smelt.ui.text({ buf = buf, wrap = false }))
   local actions = smelt.ui.frame(smelt.ui.leaf(actions_menu:win()), { border = { style = "dashed", top = "Comment" } })
-  return smelt.ui.vbox({ { smelt.ui.leaf(content), height = "fit" }, { actions, height = "fit" } }, { justify = "space-between" })
+  local layout = smelt.ui.vbox({ { content, height = "fit" }, { actions, height = "fit" } }, { justify = "space-between" })
+  return compose("root", {
+    default = layout, parts = { report = content, actions = actions }, data = { refresh = refresh_usage },
+  })
 end
 
 local function pricing_panel()
   local lines = cost_and_pricing_lines()
   lines[#lines + 1] = blank()
-  return smelt.dialog.text({ lines = lines, wrap = false })
+  return smelt.ui.text({ lines = lines, wrap = false })
 end
 
 local function open_usage()
-  smelt.dialog.new({
-    name = "usage",
+  smelt.ui.show({
+    name = TARGET,
     title = "usage",
     max_height = "50%",
     min_height = 0,

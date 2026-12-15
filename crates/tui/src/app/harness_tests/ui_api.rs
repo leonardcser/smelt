@@ -225,6 +225,29 @@ fn window_options_are_read_once_before_host_mutation() {
 }
 
 #[test]
+fn removing_a_bar_replacement_restores_its_predecessors_signals() {
+    let mut app = TestApp::builder().build();
+    app.exec_lua_entry(
+        r#"
+        local bar = smelt.statusline
+        bar:clear()
+        smelt.signal.new('restore.value', 1)
+        bar:add('item', { signals = {'restore.value'}, render = function()
+            return { text = 'original ' .. smelt.signal.get('restore.value') }
+        end })
+        replacement = bar:add('item', function() return { text = 'replacement' } end)
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("replacement"));
+    app.run_lua_result("replacement:remove()").unwrap();
+    assert!(app.render_to_frame().text().contains("original 1"));
+    app.run_lua_result("smelt.signal.set('restore.value', 2)")
+        .unwrap();
+    assert!(app.render_to_frame().text().contains("original 2"));
+}
+
+#[test]
 fn source_subscriptions_follow_registration_lifetime() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
@@ -433,12 +456,11 @@ fn width_dependent_bar_height_is_correct_on_the_first_frame() {
     assert!(app.run_lua(
         r#"
       local ui = smelt.ui
-      local default = require("smelt.layout").compose
       local side = smelt.win.new(smelt.buf.new(), { surface = "inert" })
       __views = {}
       smelt.transcript.watch_view(function(view) __views[#__views + 1] = view.viewport.height end)
-      ui.set_layout(function(state)
-        return ui.hbox({ { width = "fill", default(state) }, { width = 30, ui.leaf(side) } })
+      ui.source('screen', 'root', function(ctx)
+        return ui.hbox({ { width = "fill", ctx.next() }, { width = 30, ui.leaf(side) } })
       end)
     "#
     ));
@@ -468,11 +490,10 @@ fn non_converging_layout_is_bounded_and_reported() {
         r#"
       __passes, __view_calls = 0, 0
       smelt.transcript.watch_view(function() __view_calls = __view_calls + 1 end)
-      local default = require("smelt.layout").compose
-      smelt.ui.set_layout(function(state)
+      smelt.ui.source('screen', 'root', function(ctx)
         __passes = __passes + 1
         smelt.ui.invalidate()
-        return default(state)
+        return ctx.next()
       end)
     "#,
     )
@@ -820,9 +841,8 @@ fn replacement_views_can_reuse_their_retained_split() {
       end
       smelt.statusline:set_view(__split_view)
       __unrelated_split = ui.split('horizontal')
-      local default = require('smelt.layout').compose
-      ui.set_layout(function(state)
-        return __unrelated_split:layout(default(state), ui.vbox({}))
+      ui.source('screen', 'root', function(ctx)
+        return __unrelated_split:layout(ctx.next(), ui.vbox({}))
       end)
     "#,
     )
@@ -894,14 +914,14 @@ fn view_factories_cannot_open_dialogs() {
         r#"
       local ok, err = pcall(function()
         smelt.statusline:set_view(function()
-          local panel = smelt.dialog.text({ text = 'unexpected dialog' })
+          local panel = smelt.ui.text({ text = 'unexpected dialog' })
           smelt.dialog.new({ panels = { { panel } } })
           error('reject dialog view')
         end)
       end)
       assert(not ok and tostring(err):find('open dialogs outside construction'), tostring(err))
       assert(smelt.dialog.current() == nil, 'dialog escaped rejected view construction')
-      local panel = smelt.dialog.text({ text = 'normal dialog' })
+      local panel = smelt.ui.text({ text = 'normal dialog' })
       local dialog = smelt.dialog.new({ panels = { { panel } } })
       assert(smelt.dialog.current() ~= nil)
       dialog:close()
@@ -957,7 +977,7 @@ fn close_handlers_run_once_after_the_window_is_removed() {
         pair:close()
         smelt.dialog.new({
           title = "viewer",
-          panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } },
+          panels = { { smelt.ui.text({ text = "read only", interactive = true }) } },
           scope = "dialog.viewer",
           on_close = function() closed[#closed + 1] = "dialog" end,
         })

@@ -701,10 +701,6 @@ impl PlatformLuaHost<'_> {
     pub(crate) fn ui_size(&self) -> (u16, u16) {
         (self.app.last_width, self.app.last_height)
     }
-
-    pub(crate) fn usage_entries(&self) -> Vec<smelt_store::UsageEntry> {
-        self.app.core.sessions.store().usage().unwrap_or_default()
-    }
 }
 
 pub(crate) struct UiLuaHost<'a> {
@@ -730,7 +726,13 @@ impl UiLuaHost<'_> {
     pub(crate) fn focus_window(&mut self, id: crate::smelt_edit::WinId) {
         let focused = self.app.focus_window(id);
         let owner = self.app.lua_owner();
-        if !focused && self.app.ui.active_modal().is_none() && owner.layout_refresh_pending() {
+        // A source can request focus while its first layout is being built,
+        // after the pending refresh was consumed but before the leaf mounts.
+        if !focused
+            && self.app.ui.active_modal().is_none()
+            && (owner.layout_refresh_pending()
+                || smelt_core::lua::reg::RegistrationScope::owns("window", id.0))
+        {
             owner.request_focus_after_layout(id);
         }
     }
@@ -816,7 +818,8 @@ impl UiLuaHost<'_> {
                         );
                     }
                 }
-                LayoutNode::Frame { .. }
+                LayoutNode::Slot(..)
+                | LayoutNode::Frame { .. }
                 | LayoutNode::Split { .. }
                 | LayoutNode::Container { .. } => {}
             }
@@ -1080,8 +1083,12 @@ impl UiLuaHost<'_> {
         self.app.close_overlay(overlay);
     }
 
-    pub(crate) fn open_overlay(&mut self, options: mlua::Table) -> Result<u64, String> {
-        crate::lua::ui_ops::open_overlay(self.app, options)
+    pub(crate) fn open_overlay(
+        &mut self,
+        options: mlua::Table,
+        layout: &crate::lua::api::overlay_layout::LayoutNode,
+    ) -> Result<crate::smelt_edit::OverlayId, String> {
+        crate::lua::ui_ops::open_overlay(self.app, options, layout)
     }
 
     pub(crate) fn set_overlay_layout(

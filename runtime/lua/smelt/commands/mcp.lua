@@ -82,37 +82,10 @@ local function build_lines()
   return lines, marks
 end
 
-smelt.cmd.register("mcp", function()
-  smelt.spawn(function()
-    local lines, marks = build_lines()
-    local buf = smelt.buf.new({ readonly = true })
-    buf:set_lines(lines)
-    for _, m in ipairs(marks) do
-      buf:mark(m.ns, m.line, m.start_col, m.opts)
-    end
-
-    local leaf = smelt.win.new(buf, {
-      surface     = "readonly_text",
-      wrap        = true,
-      vim_enabled = smelt.settings.vim and true or false,
-    })
-
-    smelt.overlay.new({
-      anchor = "center",
-      border = "none",
-      modal  = true,
-      width  = "85%",
-      height = "75%",
-      layout = smelt.ui.frame(smelt.ui.leaf(leaf), {
-        border = { all = "Comment" },
-        title = smelt.dialog.title(" mcp "),
-      }),
-    })
-
-    smelt.task.external(function(id)
-      local function close() leaf:close(); smelt.task.resume(id, nil) end
-      leaf:scope("dialog.view", { close = close })
-      leaf:on("dismiss", close)
-    end)
-  end)
-end, { desc = "show MCP servers and tools" })
+require("smelt.viewer")("mcp", "show MCP servers and tools", function(buf)
+  local lines, marks = build_lines()
+  buf:set_lines(lines)
+  for _, m in ipairs(marks) do
+    buf:mark(m.ns, m.line, m.start_col, m.opts)
+  end
+end)

@@ -183,6 +183,8 @@ local function banner_text()
   end
 end
 
+local declare = smelt.ui.declare
+local UPGRADE, CHANGELOG = declare("upgrade"), declare("changelog")
 smelt.banner.source("upgrade", function()
   local suffix = banner_text()
   return suffix and { suffix = suffix }
@@ -514,9 +516,9 @@ smelt.cmd.register("upgrade", function(args)
     if not status_view then
       local buf = smelt.buf.new({ readonly = true })
       buf:set_source("Reading upgrade status…")
-      local text = smelt.dialog.text({ buf = buf })
+      local text = smelt.ui.text({ buf = buf })
       smelt.dialog.new({
-        name = "upgrade",
+        name = UPGRADE,
         title = "upgrade status",
         max_height = "50%",
         panels = { { text } },
@@ -577,9 +579,9 @@ end
 smelt.cmd.register("changelog", function()
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
   buf:set_source(session.notes or "_Fetching release notes…_")
-  local text = smelt.dialog.text({ buf = buf, interactive = true })
+  local text = smelt.ui.text({ buf = buf, interactive = true })
   smelt.dialog.new({
-    name = "changelog",
+    name = CHANGELOG,
     title = "changelog",
     min_height = "30%",
     max_height = "70%",

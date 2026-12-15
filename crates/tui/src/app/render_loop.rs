@@ -882,13 +882,12 @@ impl TuiApp {
         // Prompt-docked pickers size themselves to the headroom above the
         // prompt chrome; recompute them whenever the main layout changes.
         crate::picker::sync_layouts(self);
-        if applying_deferred_layout {
-            if let Some(focus) = self.lua.shared().take_focus_after_layout() {
-                self.focus_window(focus);
-            }
-            if self.ui.focus().is_none() && self.ui.active_modal().is_none() {
-                self.focus_window(self.app_focus.win());
-            }
+        if let Some(focus) = self.lua.shared().take_focus_after_layout() {
+            self.focus_window(focus);
+        }
+        if applying_deferred_layout && self.ui.focus().is_none() && self.ui.active_modal().is_none()
+        {
+            self.focus_window(self.app_focus.win());
         }
         let prompt_rect = if self.has_docked_dialog() {
             // Keep the hidden prompt's parser/cursor projection current without
@@ -1458,12 +1457,8 @@ impl TuiApp {
         ])
     }
 
-    /// Invoke the Lua main-layout composer if one is registered via
-    /// `smelt.ui.set_layout(fn)`. Returns `None` when no composer is
-    /// registered, the resolved function is missing/invalid, the
-    /// callback errors, or the returned userdata isn't a `LuaUiLayout`.
-    /// [`Self::fallback_main_layout`] runs in any `None` case so the screen
-    /// stays usable when a plugin is buggy.
+    /// Ask the active runtime to compose the screen. Reject invalid trees
+    /// before committing the new views, then use [`Self::fallback_main_layout`].
     fn invoke_lua_layout_composer(
         &mut self,
         term_w: u16,
@@ -1472,13 +1467,9 @@ impl TuiApp {
     ) -> Option<crate::smelt_edit::LayoutTree> {
         let dialog = self.active_docked_dialog();
         let lua = self.lua.lua();
-        let shared = self.lua.shared();
-        let composer_func: Option<mlua::Function> = {
-            let guard = shared.main_layout_composer.lock().ok()?;
-            let handle = guard.as_ref()?;
-            lua.registry_value::<mlua::Function>(&handle.key).ok()
-        };
-        let func = composer_func?;
+        let func =
+            smelt_core::lua::module::internal_api_function(lua, "smelt.ui", "compose_screen")
+                .ok()?;
         let state = lua.create_table().ok()?;
         let _ = state.set("term_w", term_w);
         let _ = state.set("term_h", term_h);
@@ -1491,15 +1482,28 @@ impl TuiApp {
                 .ok()?;
             let _ = state.set("dialog", layout);
         }
-        let result: mlua::Result<mlua::AnyUserData> =
+        let result: mlua::Result<(mlua::AnyUserData, mlua::Function)> =
             crate::lua::scope_app(self, move || func.call((state,)));
-        let ud = match result {
-            Ok(ud) => ud,
+        let (ud, finish) = match result {
+            Ok(result) => result,
             Err(e) => {
-                self.record_lua_error(format!("smelt.ui.set_layout composer: {e}"));
+                self.record_lua_error(format!("screen composer: {e}"));
                 return None;
             }
         };
+        let tree = self.resolve_main_layout(ud, dialog);
+        let accepted = tree.is_some();
+        if let Err(e) = crate::lua::scope_app(self, move || finish.call::<()>(accepted)) {
+            self.record_lua_error(format!("screen cleanup: {e}"));
+        }
+        tree
+    }
+
+    fn resolve_main_layout(
+        &mut self,
+        ud: mlua::AnyUserData,
+        dialog: Option<crate::smelt_edit::ContainerId>,
+    ) -> Option<crate::smelt_edit::LayoutTree> {
         let node = ud
             .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
             .ok()?
@@ -1509,13 +1513,13 @@ impl TuiApp {
         match dialog {
             Some(_) if active_stage_count != 1 || total_stage_count != 1 => {
                 self.record_lua_error(format!(
-                    "smelt.ui.set_layout composer must include only the active dialog stage exactly once (found {active_stage_count} active, {total_stage_count} total); using the safe fallback layout"
+                    "screen composer must include only the active dialog stage exactly once (found {active_stage_count} active, {total_stage_count} total); using the safe fallback layout"
                 ));
                 return None;
             }
             None if total_stage_count != 0 => {
                 self.record_lua_error(
-                    "smelt.ui.set_layout composer included a dialog stage when no dialog is active; using the safe fallback layout"
+                    "screen composer included a dialog stage when no dialog is active; using the safe fallback layout"
                         .into(),
                 );
                 return None;
@@ -1536,7 +1540,7 @@ impl TuiApp {
         match layout {
             Ok(tree) => Some(tree),
             Err(e) => {
-                self.record_lua_error(format!("smelt.ui.set_layout composer tree: {e}"));
+                self.record_lua_error(format!("screen composer tree: {e}"));
                 None
             }
         }
@@ -2400,7 +2404,7 @@ mod tests {
 
         app.run_lua_result(
             r#"
-            smelt.ui.set_layout(function()
+            root = smelt.ui.source('screen', 'root', function()
               return smelt.ui.leaf(retained_renderer_win)
             end)
             "#,
@@ -2428,12 +2432,12 @@ mod tests {
             "recomputing an unchanged layout must retain the rendered content"
         );
 
-        app.run_lua_result("smelt.ui.set_layout(nil)").unwrap();
+        app.run_lua_result("root:remove()").unwrap();
         app.render_silent();
         assert_eq!(app.lua_int_global("retained_renderer_calls"), Some(3));
         app.run_lua_result(
             r#"
-            smelt.ui.set_layout(function()
+            root = smelt.ui.source('screen', 'root', function()
                 return smelt.ui.leaf(retained_renderer_win)
             end)
         "#,
@@ -2452,7 +2456,7 @@ mod tests {
             smelt.prompt.aux.win:set_renderer(function()
               _G.prompt_aux_renderer_calls = _G.prompt_aux_renderer_calls + 1
             end)
-            smelt.ui.set_layout(function()
+            root = smelt.ui.source('screen', 'root', function()
               return smelt.ui.leaf(smelt.prompt.aux.win)
             end)
             "#,
@@ -2481,7 +2485,7 @@ mod tests {
             smelt.prompt.queue.win:set_renderer(function()
               _G.prompt_queue_renderer_calls = _G.prompt_queue_renderer_calls + 1
             end)
-            smelt.ui.set_layout(function()
+            root = smelt.ui.source('screen', 'root', function()
               _G.prompt_queue_layout_calls = _G.prompt_queue_layout_calls + 1
               return (smelt.prompt.queue:node())
             end)
@@ -2516,7 +2520,7 @@ mod tests {
         app.run_lua_result(
             r#"
             _G.retained_layout_calls = 0
-            smelt.ui.set_layout(function()
+            root = smelt.ui.source('screen', 'root', function()
               _G.retained_layout_calls = _G.retained_layout_calls + 1
               return smelt.ui.leaf(smelt.transcript.win)
             end)

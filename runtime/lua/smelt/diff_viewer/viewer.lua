@@ -9,6 +9,10 @@
 -- key binding, task step or timer runs. Handlers read the panes as they are,
 -- so a burst of keys lands where the last key leaves it.
 
+local declare = smelt.ui.declare
+local HEADER, SIDEBAR = declare("diff.header"), declare("diff.sidebar")
+local compose = smelt.ui.composer("diff", { root = { "list", "preview" } }, "overlay")
+
 -- A view: Status (see `status`), or Branch or History (see `list`).
 ---@class smelt.diff_viewer.View
 ---@field name "status"|"branch"|"history"
@@ -94,7 +98,13 @@ function Viewer:cleanup()
   self.closed = true
   self.worker:close()
   self.header:close()
-  for _, v in pairs(self.views) do v:stop() end
+  for _, v in pairs(self.views) do
+    v:stop()
+    v.sidebar:close()
+    v.preview:close()
+    if v.info then v.info:close() end
+  end
+  self.input:close()
   if active == self then active = nil end
 end
 
@@ -292,7 +302,7 @@ end
 function Viewer:divider_column()
   local v = self:current()
   local files, detail, top = v.sidebar:rect(), (v.info or v.preview):rect(), self.header_win:rect()
-  if self.single_pane or not (files and detail and top) then return nil end
+  if not (files and detail and top) then return nil end
   local column = files.x + files.width
   if detail.x ~= column + 1 then return nil end
   return column - top.x
@@ -305,58 +315,47 @@ end
 function Viewer:render()
   if self.closed then return end
   local v = self:current()
-  local shown = {}
-  local function leaf(win)
-    shown[win] = true
-    return ui.leaf(win)
-  end
-  -- The split draws the only divider.
-  local files = leaf(v.sidebar)
-  local detail = leaf(v.preview)
+  local files = ui.vbox({
+    { ui.leaf(v.sidebar), height = "fill" },
+    { ui.slot(SIDEBAR, { data = self.current_name }), height = "fit" },
+  })
+  local detail = ui.leaf(v.preview)
   if v.info then
     detail = ui.vbox({
-      { leaf(v.info), height = 3 },
-      { ui.frame(leaf(v.preview), { border = { top = "Comment" } }), height = "fill" },
+      { ui.leaf(v.info), height = 3 },
+      { ui.frame(detail, { border = { top = "Comment" } }), height = "fill" },
     })
   end
-  local body = files
-  if not self.single_pane then
-    body = self.split:layout(files, detail)
-  elseif v.focus == "files" then
-    shown[v.preview] = nil
-    if v.info then shown[v.info] = nil end
-  else
-    body = detail
-    shown[v.sidebar] = nil
-  end
+  local focus = v.focus == "files" and "list" or "preview"
+  local parts = { list = files, preview = detail }
+  local body = compose("root", {
+    default = self.single_pane and parts[focus] or self.split:layout(files, detail), parts = parts,
+    required = self.single_pane and { focus } or { "list", "preview" },
+    data = { view = self.current_name, base = self.base, head = self.head, paths = self.paths,
+      width = self.surface:width(), compact = self.single_pane, focus = focus },
+  })
   local rows = { { body, height = "fill" } }
   if self.query then
-    rows[#rows + 1] = { ui.frame(leaf(self.input), { border = { top = "Comment" },
-      title = smelt.dialog.title(self.query == "base" and " comparison base " or " revision ") }), height = 2 }
-  end
-  -- Windows left out of the layout close, so hidden ones stay as empty rows.
-  local hidden = { self.input }
-  for _, name in ipairs(VIEWS) do
-    local w = self.views[name]
-    hidden[#hidden + 1] = w.sidebar
-    hidden[#hidden + 1] = w.preview
-    hidden[#hidden + 1] = w.info
-  end
-  for _, win in pairs(hidden) do
-    if not shown[win] then
-      shown[win] = true
-      rows[#rows + 1] = { ui.leaf(win), height = 0 }
-    end
+    rows[#rows + 1] = { ui.frame(ui.leaf(self.input), { border = { top = "Comment" },
+      title = smelt.ui.title(self.query == "base" and " comparison base " or " revision ") }), height = 2 }
   end
   local content = ui.vbox(rows)
   if not self.standalone then
     content = ui.frame(content, { border = { left = "Comment", right = "Comment", bottom = "Comment" } })
   end
-  local root = ui.vbox({ { leaf(self.header_win), height = 1 }, { content, height = "fill" } })
-  self.overlay = self.surface:overlay({
-    name = "smelt.diff", anchor = "center", border = "none",
-    layout = root, scope = "diff", actions = self.actions,
+  local root = ui.vbox({
+    { ui.leaf(self.header_win), height = 1 },
+    { ui.slot(HEADER, { data = self.current_name }), height = "fit" },
+    { content, height = "fill" },
   })
+  if self.overlay then
+    self.overlay:set_layout(root)
+  else
+    self.overlay = self.surface:overlay({
+      name = "smelt.diff",
+      layout = root, scope = "diff", actions = self.actions,
+    })
+  end
 end
 
 function Viewer:switch_view(name)
@@ -485,10 +484,8 @@ function Viewer:wire()
     if name then self:switch_view(name) end
   end)
   header:on("resized", function()
-    if self:narrow() ~= self.single_pane then
-      self.single_pane = not self.single_pane
-      self:render()
-    end
+    self.single_pane = self:narrow()
+    self:render()
     self:render_header()
   end)
   -- Unhandled dismiss chords close the overlay through its first leaf.
@@ -552,7 +549,7 @@ function M.open(opts)
   local self = setmetatable({}, Viewer)
   active = self
   self.cwd = smelt.os.cwd()
-  self.surface = require("smelt.surface").new({ standalone = opts.standalone, width = 0.94, height = 0.85 })
+  self.surface = require("smelt.surface").new("diff", opts.standalone, { width = "94%", height = "85%" })
   self.standalone = self.surface.standalone
   self.current_name = opts.view or "status"
   self.base, self.head = opts.base, opts.head

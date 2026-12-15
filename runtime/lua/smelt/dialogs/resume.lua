@@ -16,6 +16,8 @@ local session_tree = require("smelt.session_tree")
 
 local NS_STATE = smelt.ns("smelt.resume.state")
 
+local finder = require("smelt.widgets.finder")("resume")
+
 smelt.keymap.scope("resume", {
   desc = "/resume session picker",
   actions = {
@@ -90,7 +92,6 @@ local function time_ago(ts_ms, now_ms)
 end
 
 local LEADING, SIZE_COL, TIME_COL, GAP = 1, SIZE_WIDTH, 4, 1
-local PREVIEW_MIN_TERM_WIDTH = 100
 
 local function make_render(now_ms)
   return function(entry)
@@ -199,18 +200,9 @@ smelt.cmd.register("resume", function()
     local input = smelt.input.new({ pad_left = 1, pad_right = 1, placeholder = "filter sessions…" })
     local input_leaf, input_buf = input:win(), input:buf()
 
-    local ui_size = smelt.terminal.size()
-    local show_preview = (ui_size.width or 80) >= PREVIEW_MIN_TERM_WIDTH
-    local preview_buf, preview_leaf, preview
-    if show_preview then
-      preview_buf = smelt.buf.new({ readonly = true })
-      preview_buf:set_lines({ "" })
-      preview_leaf = smelt.win.new(preview_buf, {
-        surface = "selectable_text",
-        pad_left = 0, pad_right = 0, wrap = false, scrollbar = true,
-      })
-      preview = require("smelt.session_preview").new(preview_buf, preview_leaf)
-    end
+    local preview_buf = smelt.buf.new({ readonly = true })
+    local preview_leaf = smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = 0, pad_right = 0 })
+    local preview = require("smelt.session_preview").new(preview_buf, preview_leaf)
 
     local list = smelt.list.new({
       surface    = "list_inert",
@@ -229,16 +221,17 @@ smelt.cmd.register("resume", function()
     end
 
     local function preview_size()
-      if not preview_leaf then return 80, 1 end
       local width = preview_leaf:content_width() or 80
       local rect = preview_leaf:rect() or {}
       local height = math.max(1, rect.height or 1)
       return width, height
     end
 
+    local on_select, selected = require("smelt.ui.selection")()
     local function render_preview()
-      if not show_preview then return end
       local e = list:selected()
+      selected(e)
+      if not preview_leaf:rect() then preview:cancel(); return end
       if not e then
         preview:clear()
         preview_buf:set_lines({ "  (no session selected)" })
@@ -295,8 +288,9 @@ smelt.cmd.register("resume", function()
       if resolved then return end
       resolved = true
       if content_search then content_search:remove() end
-      if preview then preview:cancel() end
+      preview:cancel()
       if overlay then overlay:close() end
+      preview_leaf:close()
       smelt.task.resume(task_id, value)
     end
 
@@ -313,15 +307,12 @@ smelt.cmd.register("resume", function()
       if not search_content() then refilter() end
     end)
     list_leaf:on("selection_changed", function() render_preview() end)
-    list_leaf:on("resized", function() select_bottom() end)
-    if show_preview then
-      preview_leaf:on("resized", function() render_preview() end)
-    end
+    preview_leaf:on("resized", render_preview)
     input_leaf:on("submit", function() submit() end)
     list_leaf:on("submit", function() submit() end)
     input_leaf:on("dismiss", function() close(nil) end)
     list_leaf:on("dismiss", function() close(nil) end)
-    if show_preview then preview_leaf:on("dismiss", function() close(nil) end) end
+    preview_leaf:on("dismiss", function() close(nil) end)
 
     -- Moving the cursor fires `selection_changed`, which renders the preview.
     input_leaf:scope("list.nav", smelt.list.nav(function(delta) list:move_cursor(delta) end))
@@ -366,59 +357,17 @@ smelt.cmd.register("resume", function()
       refilter()
     end
 
-    -- Results and filter share one frame: the filter's top edge is the
-    -- separator. With a preview, the split divider is the shared right edge.
-    local list_edge = { top = "Comment", left = "Comment" }
-    local input_edge = { top = "Comment", left = "Comment", bottom = "Comment" }
-    if not show_preview then
-      list_edge.right = "Comment"
-      input_edge.right = "Comment"
-    end
-    local list_layout = smelt.ui.frame(smelt.ui.leaf(list_leaf), {
-      border = list_edge,
-      title = smelt.dialog.title(" sessions "),
-    })
-    local input_layout = smelt.ui.frame(smelt.ui.leaf(input_leaf), {
-      border = input_edge,
-    })
-    local left = smelt.ui.vbox({
-      { list_layout,  height = "fill" },
-      { input_layout, height = 3      },
-    }, { gap = 0 })
-    local root = left
-    if show_preview then
-      -- Dragging the divider resizes the results and the preview.
-      local split = smelt.ui.split("horizontal", { key = "resume", size = "40%", min_first = 30, min_second = 30 })
-      root = split:layout(left, smelt.ui.frame(smelt.ui.leaf(preview_leaf), {
-        border = { top = "Comment", bottom = "Comment", right = "Comment" },
-        title = smelt.dialog.title(" transcript "),
-      }))
-    end
-
-    local views <close> = __smelt_internal.dialog.views()
-    local extra = views:layout("resume")
-    if extra then
-      root = smelt.ui.vbox({ { extra, height = "fit" }, { root, height = "fill" } })
-    end
-    overlay = smelt.overlay.new({
-      anchor = "center",
-      border = "none",
-      modal  = true,
-      width  = "85%",
-      height = "75%",
-      layout = root,
-      scope  = "resume",
+    overlay = finder({
+      list = list_leaf, input = input_leaf, preview = preview_leaf, on_select = on_select,
+      key = "resume", title = " sessions ", preview_title = " transcript ",
+      surface = require("smelt.surface").new("resume"), on_resize = render_preview,
       actions = {
-        open             = submit,
-        close            = function() close(nil) end,
-        toggle_workspace = toggle_workspace,
-        delete           = delete_selected,
+        open = submit, close = function() close(nil) end,
+        toggle_workspace = toggle_workspace, delete = delete_selected,
       },
     })
-    views:mount(input_leaf)
     -- Populate once the overlay has resolved the list width.
     refilter()
-    input_leaf:focus()
 
     local picked = smelt.task.external(function(id) task_id = id end)
     if picked then smelt.session.load(picked.id) end

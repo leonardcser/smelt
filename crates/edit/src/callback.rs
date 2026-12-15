@@ -189,6 +189,8 @@ pub struct CallbackCtx<'a> {
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ScopeOwner {
     Win(WinId),
+    /// An embedded view has no modal or overlay to carry its parent scope.
+    Panel(WinId),
     Modal(ModalId),
     Overlay(OverlayId),
 }
@@ -216,6 +218,9 @@ pub(crate) struct Callbacks {
     key_fallback: HashMap<WinId, Callback>,
     /// Keymap scope frames of windows, modals and overlays.
     scopes: HashMap<ScopeOwner, ScopeFrame>,
+    /// Layout cleanup is independent of keymaps and of any particular leaf.
+    pub(crate) layouts: HashMap<ScopeOwner, LuaHandle>,
+    pub(crate) retired_layouts: Vec<LuaHandle>,
     /// Native keymap scopes of windows, whose actions the host implements.
     /// They sit under the window's own scope frame.
     base_scopes: HashMap<WinId, &'static str>,
@@ -315,6 +320,7 @@ impl Callbacks {
             }
         }
         lua_ids.extend(self.clear_scope(ScopeOwner::Win(win)));
+        lua_ids.extend(self.clear_scope(ScopeOwner::Panel(win)));
         self.base_scopes.remove(&win);
         lua_ids
     }
@@ -342,8 +348,16 @@ impl Callbacks {
         callbacks.base_scopes.retain(|win, _| keep(*win));
         // Scope frames hold Lua callbacks only; native scopes stay.
         callbacks.scopes.clear();
+        callbacks.layouts.clear();
+        callbacks.retired_layouts.clear();
         callbacks.closed.clear();
         callbacks
+    }
+
+    pub(crate) fn retire_layout(&mut self, owner: ScopeOwner) {
+        if let Some(handle) = self.layouts.remove(&owner) {
+            self.retired_layouts.push(handle);
+        }
     }
 
     /// Take the Lua `Close` handlers of windows removed since the last call.

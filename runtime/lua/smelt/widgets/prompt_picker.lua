@@ -208,15 +208,7 @@ function __smelt_internal.picker.open_prompt(picker, spec)
       picker:_finish(item and { action = action, index = index, item = item } or nil)
     end
 
-    -- Picker renders reversed: index 1 is at the bottom (closest to prompt).
-    -- Up moves toward worse matches; Down toward better (closer to prompt).
-    picker:_add(prompt:key("up",    function() move(1)  end))
-    picker:_add(prompt:key("down",  function() move(-1) end))
-    picker:_add(prompt:key("c-k",   function() move(1)  end))
-    picker:_add(prompt:key("c-j",   function() move(-1) end))
-    picker:_add(prompt:key("c-p",   function() move(1)  end))
-    picker:_add(prompt:key("c-n",   function() move(-1) end))
-    picker:_add(prompt:key("enter", function()
+    picker:_bind(-1, move, function()
       if persistent then
         local picked = current[selected]
         if not picked or synthetic(picked) then return end
@@ -231,18 +223,17 @@ function __smelt_internal.picker.open_prompt(picker, spec)
         if item then smelt.prompt.set_text("") end
         accept("enter", item, index)
       end
-    end))
-    picker:_add(prompt:key("tab", function()
+    end, function()
       local item, index = current[selected], original_index()
       if synthetic(item) then return end
       if item then smelt.prompt.set_text(type(item) == "string" and item or item.label) end
       accept("tab", item, index)
-    end))
-    picker:_add(prompt:key("esc", function() picker:_dismiss() end))
-    picker:_add(prompt:key("c-c", function() picker:_dismiss() end))
+    end)
 
-    picker:_add(prompt:on("text_changed", function(ctx)
-      query = ctx.text or ""
+    picker._sync = function()
+      local text = smelt.prompt.text() or ""
+      if text == query then return end
+      query = text
       if provider_fn then
         apply_provider_rows(false, true)
         return
@@ -254,7 +245,8 @@ function __smelt_internal.picker.open_prompt(picker, spec)
       selected = 1
       handle:set_items(picker_rows(current, spec), 1)
       fire_on_select()
-    end))
+    end
+    picker:_add(prompt:on("text_changed", picker._sync))
   end
 
   if not provider_fn then

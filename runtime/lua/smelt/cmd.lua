@@ -88,6 +88,7 @@ end
 -- unregisters the command.
 ---@type fun(name: string, opts: table?): smelt.Reg
 function smelt.cmd.register_picker(name, opts)
+  smelt.ui.declare(name, { host = "picker" })
   opts = opts or {}
 
   local args = opts.args

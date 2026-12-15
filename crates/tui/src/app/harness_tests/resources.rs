@@ -823,6 +823,114 @@ fn compaction_on_codex_runs_on_the_main_model() {
 }
 
 #[test]
+fn model_switch_remounts_only_screen_sources_that_read_model_context() {
+    let mut app = TestApp::builder().build();
+    add_reasoning_capable_model(&mut app);
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(
+        r#"
+        mounts = 0
+        smelt.ui.source('screen.top', 'stable', function()
+            mounts = mounts + 1
+            return smelt.ui.text({text = 'stable panel'})
+        end)
+        smelt.ui.source('screen.top', 'model', function(ctx)
+            return smelt.ui.text({text = 'active: ' .. ctx.model})
+        end)
+        smelt.ui.source('screen.top', 'conditional', function(ctx)
+            if ctx.provider == 'openai' then return smelt.ui.text({text = 'provider panel'}) end
+        end)
+    "#,
+    )
+    .unwrap();
+    let initial = app.render_to_frame().text();
+    assert!(
+        initial.contains("active: test-model") && !initial.contains("provider panel"),
+        "{initial}"
+    );
+    app.run_lua_result("smelt.model.set('openai/reasoning-model')")
+        .unwrap();
+    app.settle_lua();
+    let switched = app.render_to_frame().text();
+    assert!(
+        switched.contains("active: reasoning-model") && switched.contains("provider panel"),
+        "{switched}"
+    );
+    assert_eq!(app.eval_lua::<u32>("return mounts").unwrap(), 1);
+    app.assert_invariants();
+}
+
+#[test]
+fn embedded_viewer_retains_siblings_across_source_and_model_changes() {
+    let mut app = TestApp::builder().build();
+    add_reasoning_capable_model(&mut app);
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        builds, closes, releases = 0, 0, 0
+        view = ui.show({name = 'custom', placement = 'screen.right', panels = {
+            {function()
+                builds = builds + 1
+                stable = ui.text({text = 'stable'})
+                return stable
+            end, name = 'summary'},
+            {function(ctx) return ui.text({text = ctx.model}) end, name = 'model'},
+        }, on_close = function() closes = closes + 1 end})
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("test-model"));
+    app.run_lua_result(
+        r#"
+        extra = smelt.ui.source('custom', 'extra', function()
+            smelt.reg.new(function() releases = releases + 1 end)
+            return smelt.ui.text({text = 'new detail'})
+        end)
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("new detail"));
+    app.run_lua_result("assert(#view:leaves() == 3); smelt.model.set('openai/reasoning-model')")
+        .unwrap();
+    app.settle_lua();
+    assert!(app.render_to_frame().text().contains("reasoning-model"));
+    app.run_lua_result("extra:remove()").unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        "assert(#view:leaves() == 2 and builds == 1 and releases == 1 and closes == 0)",
+    )
+    .unwrap();
+    app.run_lua_result("hide = smelt.ui.remove('custom', 'model')")
+        .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        "assert(#view:leaves() == 1); hide_summary = smelt.ui.remove('custom', 'summary')",
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        "assert(#view:leaves() == 0 and not stable:buf()); hide:remove(); hide_summary:remove()",
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(#view:leaves() == 2 and builds == 2)")
+        .unwrap();
+    app.set_terminal_size(45, 20);
+    app.render_silent();
+    app.run_lua_result("assert(#view:leaves() == 0 and not stable:buf() and closes == 0)")
+        .unwrap();
+    app.set_terminal_size(100, 30);
+    app.render_silent();
+    app.run_lua_result("assert(builds == 3); view:close()")
+        .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(closes == 1 and not stable:buf())")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn model_switch_updates_reasoning_levels_for_active_provider() {
     let mut app = TestApp::builder().build();
     add_reasoning_capable_model(&mut app);

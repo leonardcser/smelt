@@ -1,5 +1,7 @@
 -- /files and /search: find workspace or Git-tracked files by name, or search
 -- their contents, with a source preview beside the results.
+local finder = require("smelt.widgets.finder")
+local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
 local nearby = require("smelt.nearby")
 local provider_rows = require("smelt.widgets.provider_rows")
 
@@ -125,14 +127,13 @@ local function shell(spec)
     name = spec.name .. ".preview", surface = "selectable_text", wrap = false, scrollbar = true, gutter = "line_numbers",
   })
   local show, forget = previewer(preview, preview_buf)
-  -- The preview needs room beside the list; narrower terminals show the list alone.
-  local function wants_preview() return (smelt.terminal.size().width or 80) >= 100 end
-  local show_preview = wants_preview()
   local shown = {}
+  local on_select, selected = require("smelt.ui.selection")()
   -- Show `targets[1]` and keep the others ready (see `previewer`).
   function ui.preview(targets)
     shown = targets
-    if show_preview then show(targets) end
+    selected(targets[1])
+    if preview:rect() then show(targets) end
   end
 
   -- Open `path` in the editor. A standalone picker stays open for the next
@@ -154,7 +155,10 @@ local function shell(spec)
     forget()
     spec.close()
     if overlay then overlay:close() end
+    preview:close()
+    count_win:close()
   end
+  input:on("close", ui.close)
 
   -- End the picker because it cannot run, saying why.
   function ui.fail(reason)
@@ -170,53 +174,18 @@ local function shell(spec)
   ui.list_win:on("selection_changed", spec.selected)
   for _, win in ipairs({ input, ui.list_win, preview }) do win:on("dismiss", ui.close) end
 
-  -- Dragging the divider resizes the results and the preview; the handle
-  -- outlives remounts so the chosen width survives terminal resizes.
-  local split = smelt.ui.split("horizontal", { key = "file_finder", size = spec.list_width or "40%", min_first = 30, min_second = 30 })
-  local function mount()
-    -- Results and input share one frame: the input's top edge is the
-    -- separator. With a preview, the split divider is the shared right edge.
-    -- Filling the terminal, the picker keeps only those inner lines.
-    local framed = not spec.surface.standalone
-    local edge = framed and "Comment" or nil
-    local list_edge = { top = edge, left = edge }
-    local input_edge = { top = "Comment", left = edge, bottom = edge }
-    if not show_preview then
-      list_edge.right = edge
-      input_edge.right = edge
-    end
-    local left = smelt.ui.vbox({
-      { smelt.ui.frame(smelt.ui.leaf(ui.list_win), { border = list_edge }), height = "fill" },
-      { smelt.ui.frame(smelt.ui.hbox({
-        { smelt.ui.leaf(input), width = "fill" },
-        { smelt.ui.leaf(count_win, { size = count_size }), width = "fit" },
-      }, { gap = 0 }), { border = input_edge }), height = framed and 3 or 2 },
-    }, { gap = 0 })
-    local root = left
-    if show_preview then
-      root = split:layout(left, smelt.ui.frame(smelt.ui.leaf(preview), framed and {
-        border = { top = "Comment", bottom = "Comment", right = "Comment" },
-        title = smelt.dialog.title(" preview "),
-      } or {}))
-    end
-    overlay = spec.surface:overlay({
-      name = spec.name, anchor = "center", border = "none", layout = root,
-      scope = "file_finder", actions = actions,
-    })
-  end
-  mount()
-  input:focus()
+  overlay = finders[spec.name]({
+    list = ui.list_win, input = input, preview = preview, on_select = on_select,
+    count = smelt.ui.leaf(count_win, { size = count_size }),
+    key = "file_finder", size = spec.list_width, name = spec.name,
+    surface = spec.surface, actions = actions,
+    on_resize = function()
+      if preview:rect() then show(shown) else forget() end
+    end,
+  })
   if spec.layout then
     ui.list_win:set_renderer(function() if not ui.closed then spec.layout() end end)
   end
-  ui.list_win:on("resized", function()
-    local wide = wants_preview()
-    if ui.closed or wide == show_preview then return end
-    show_preview = wide
-    mount()
-    input:focus()
-    if wide then show(shown) end
-  end)
   return ui
 end
 
@@ -474,15 +443,15 @@ local function options(query, flags)
   return { tracked = flags.git, regex = flags.regex, query = query }
 end
 
-local function opener(open)
+local function opener(name, open)
   return function(opts, standalone)
     if active then return end
     active = true
-    opts.surface = require("smelt.surface").new({ standalone = standalone, width = 0.85, height = 0.75 })
+    opts.surface = require("smelt.surface").new(name, standalone)
     open(opts)
   end
 end
-local files, search = opener(open_files), opener(open_search)
+local files, search = opener("files", open_files), opener("search", open_search)
 
 smelt.cmd.register("files", function(_, args, flags) files(options(args[1], flags)) end,
   { desc = "find workspace or Git-tracked files", spec = require("smelt.subcommands.files"), busy = "run" })

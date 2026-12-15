@@ -1,4 +1,5 @@
 -- Compacts older history while preserving a live recent suffix.
+local TARGET = smelt.ui.declare("compact")
 local recovery_open = false
 local pending_recovery
 
@@ -9,7 +10,7 @@ local function offer_context_recovery()
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
-			local explanation = smelt.dialog.text({
+			local explanation = smelt.ui.text({
 				markdown = "This model cannot compact the current history.\n\n"
 					.. "Archive and continue saves the full history locally and starts a fresh session "
 					.. "on the selected model. The old session stays available.",
@@ -20,13 +21,15 @@ local function offer_context_recovery()
 				"Archive and continue",
 			})
 			return smelt.dialog.new({
-				name = "compact",
+				name = TARGET,
 				title = "context limit",
 				blocks_agent = true,
 				focus = choices:win(),
 				on_close = function() recovery_open = false end,
-				panels = { { explanation, height = "fit" } },
-				bottom_panels = { { choices:win(), height = "fit" } },
+				layout = smelt.ui.vbox({
+					{ smelt.ui.slot(TARGET, { panels = { { explanation } } }), height = "fit" },
+					{ smelt.ui.leaf(choices:win()), height = "fit" },
+				}, { justify = "space-between" }),
 			}):wait()
 		end)
 		recovery_open = false

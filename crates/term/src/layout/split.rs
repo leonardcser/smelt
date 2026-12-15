@@ -53,7 +53,7 @@ impl SplitRatio {
     }
 }
 
-/// Preferred first-pane size, excluding the divider. Persist these plain values,
+/// Preferred pane size, excluding the divider. Persist these plain values,
 /// not a `SplitId`. Geometry clamps the preference without overwriting it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SplitSize {
@@ -89,7 +89,7 @@ impl Default for SplitSize {
 /// How a user resize is retained when the terminal changes size.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SplitResizeMode {
-    /// Keep the chosen first-pane cell count, for sidebars and tool panels.
+    /// Keep the chosen pane cell count, for sidebars and tool panels.
     Cells,
     /// Keep the chosen fraction of available space.
     #[default]
@@ -116,7 +116,9 @@ impl DividerStyles {
 /// Construction options, copied into an immutable retained split configuration.
 #[derive(Clone, Copy, Debug)]
 pub struct SplitOptions {
-    /// Initial first-pane preference, also used by `Split::reset`.
+    /// Pane whose preferred size is stored, independent of divider coordinates.
+    pub pane: super::SplitPane,
+    /// Initial preference, also used by `Split::reset`.
     pub size: SplitSize,
     /// Pane minima including child chrome. Each pane reserves at least one cell
     /// when space permits; zero is treated as one.
@@ -129,6 +131,7 @@ pub struct SplitOptions {
 impl Default for SplitOptions {
     fn default() -> Self {
         Self {
+            pane: super::SplitPane::First,
             size: SplitSize::default(),
             minimum: [1, 1],
             resize_mode: SplitResizeMode::default(),
@@ -241,7 +244,25 @@ impl Split {
             },
         };
         let [min_first, min_second] = self.0.options.minimum;
-        [first.max(min_first).max(preferred), second.max(min_second)]
+        let mut sizes = [first.max(min_first), second.max(min_second)];
+        let pane = self.0.options.pane as usize;
+        sizes[pane] = sizes[pane].max(preferred);
+        sizes
+    }
+
+    // Convert between the stored pane extent and the divider's offset from
+    // the start. Minima and pointer coordinates always use the latter.
+    fn pane_offset(&self, cells: u16, available: u16) -> u16 {
+        match self.0.options.pane {
+            super::SplitPane::First => cells,
+            super::SplitPane::Second => available.saturating_sub(cells),
+        }
+    }
+
+    fn position(&self, available: u16) -> u16 {
+        let (min, max) = self.bounds(available);
+        self.pane_offset(self.preferred_size().resolve(available), available)
+            .clamp(min, max)
     }
 
     fn bounds(&self, available: u16) -> (u16, u16) {
@@ -263,9 +284,7 @@ impl Split {
         let extent = self.axis().extent(inner);
         let gap = u16::from(extent >= 3);
         let available = extent.saturating_sub(gap);
-        let wanted = self.preferred_size().resolve(available);
-        let (min, max) = self.bounds(available);
-        let first = wanted.clamp(min, max);
+        let first = self.position(available);
         let second = available - first;
         let (panes, divider) = match self.axis() {
             Axis::Horizontal => (
@@ -308,9 +327,10 @@ impl Split {
         }
         let (min, max) = self.bounds(available);
         let cells = cells.clamp(i32::from(min), i32::from(max)) as u16;
-        if self.preferred_size().resolve(available).clamp(min, max) == cells {
+        if self.position(available) == cells {
             return false;
         }
+        let cells = self.pane_offset(cells, available);
         self.set_preferred_size(match self.0.options.resize_mode {
             SplitResizeMode::Cells => SplitSize::Cells(cells),
             SplitResizeMode::Proportional => SplitSize::ratio(cells, available).unwrap(),

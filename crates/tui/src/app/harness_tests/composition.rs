@@ -182,15 +182,135 @@ fn bubble_view_reuses_user_content_without_default_panel() {
 }
 
 #[test]
+fn viewer_placement_preserves_commands_focus_and_scoped_work() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(100, 32);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        opens, releases = 0, 0
+        ui.source('stats', 'overview', function(ctx)
+            opens = opens + 1
+            smelt.reg.new(function() releases = releases + 1 end)
+            return ui.vbox({
+                {ui.leaf(ui.text({text = 'side stats'})), height = 1},
+                {ctx.next(), height = 'fill'},
+            })
+        end)
+        floating = ui.configure('stats', { placement = 'center', width = 70 })
+        side = ui.configure('stats', { placement = 'screen.right' })
+        smelt.cmd.run('stats')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("side stats"), "{frame}");
+    app.set_terminal_size(110, 33);
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        assert(opens == 1 and releases == 0)
+        assert(smelt.dialog.current() == nil and smelt.prompt.win:focused())
+        local stats = smelt.dialog.current('stats'):leaves()[1]
+        local found
+        for _, row in ipairs(smelt.ui.windows()) do
+            if row.win == stats then found = row end
+        end
+        assert(found and found.owner == 'screen' and found.target == 'stats' and found.source == 'overview')
+        assert(not found.focused and found.rect.width < 40 and #found.scopes > 0)
+        side:remove()
+        smelt.cmd.run('stats')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    app.render_silent();
+    app.run_lua_result("assert(smelt.dialog.current():leaves()[1]:rect().width == 68)")
+        .unwrap();
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    app.run_lua_result("assert(smelt.dialog.current() == nil and releases == 2)")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn embedded_viewers_share_slot_definitions_but_own_their_windows() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 32);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.source('shared.footer', 'label', function() return ui.text({text = 'footer'}) end)
+        local function body() return ui.text({text = 'body'}) end
+        function show(name)
+            return ui.show({name = name, placement = 'screen.right', panels = {
+                {body, name = 'body'}, {ui.slot('shared.footer')},
+            }})
+        end
+        a, b = show('a'), show('b')
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        local x, y = a:leaves(), b:leaves()
+        assert(#x == 2 and #y == 2 and x[2] ~= y[2])
+        old, kept = x, y
+        a = show('a')
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        for i = 1, 2 do
+            assert(not old[i]:buf() and a:leaves()[i]:buf())
+            assert(b:leaves()[i] == kept[i])
+        end
+    "#,
+    )
+    .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn panel_wrappers_inherit_order_and_height_through_fallback() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 32);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        ui.source('screen.left', 'files', function()
+            files = ui.text({text = 'files'})
+            return files
+        end, {order = 5, height = 'fill'})
+        ui.source('screen.left', 'footer', function()
+            footer = ui.text({text = 'footer'})
+            return footer
+        end, {order = 10})
+        ui.source('screen.left', 'files', function(ctx) return ui.frame(ctx.next(), {padding = 1}) end)
+        local first = ui.sources('screen.left')[1]
+        assert(first.name == 'files' and first.order == 5)
+        ui.source('screen.left', 'files', function() return nil end, {height = 1, order = 20})
+        ui.source('screen.left', 'files', function(ctx) return ctx.next() end)
+    "#).unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(files:rect().height > 20 and files:rect().y < footer:rect().y)")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn dialog_composition_changes_chrome_without_replacing_behavior() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(60, 20);
     app.run_lua_result(r#"
         local ui = smelt.ui
-        local compose = assert(smelt.dialog.compose)
-        smelt.dialog.compose = function(body, opts)
-            return ui.frame(body, { border = "rounded", padding = 1, title = "custom " .. (opts.title or "") })
-        end
+        ui.source("dialog", "frame", function(ctx)
+            return ui.frame(ctx.parts.body, { border = "rounded", padding = 1, title = "custom " .. ctx.data.title })
+        end)
         smelt.spawn(function()
             local win = smelt.input.new({ placeholder = "reusable body", pad_left = 0, pad_right = 0 }):win()
             dialog_result = smelt.dialog.new({
@@ -218,24 +338,28 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
 }
 
 #[test]
-fn picker_constructor_override_keeps_navigation_and_original_items() {
+fn picker_presentation_keeps_navigation_and_original_items() {
     for placement in ["center", "prompt_docked"] {
         let mut app = TestApp::builder().with_vim(false).build();
         app.set_terminal_size(60, 20);
         app.run_lua_result(&format!(r#"
-            local new = smelt.picker.new
             smelt.theme.set("CustomPicker", {{ bg = {{ 20, 40, 60 }} }})
-            smelt.picker.new = function(spec)
-                local picker = new(spec)
-                styled_win = picker:win()
-                styled_win:configure({{ style = "CustomPicker", pad_left = 2, selection_highlight = false }})
-                return picker
-            end
+            local ui = smelt.ui
+            ui.configure("*", {{ window = {{ pad_left = 2, selection_highlight = true }} }})
+            ui.configure("checks", {{ window = {{ style = "CustomPicker", selection_highlight = false }} }})
+            local override = ui.configure("checks", {{ window = {{ pad_left = 4 }} }})
+            local opts = ui.presentation("checks").window
+            assert(opts.pad_left == 4 and opts.style == 'CustomPicker' and opts.selection_highlight == false)
+            opts.style = 'Normal'
+            override:remove()
+            assert(ui.presentation('checks').window.pad_left == 2)
             smelt.spawn(function()
-                picked = smelt.picker.new({{
-                    placement = "{placement}",
+                local picker = smelt.picker.new({{
+                    name = "checks", placement = "{placement}",
                     items = {{ {{ label = "alpha", id = 7 }}, {{ label = "beta", id = 9 }} }},
-                }}):wait()
+                }})
+                styled_win = picker:win()
+                picked = picker:wait()
             end)
         "#)).unwrap();
         drive_lua_tasks(&mut app);
@@ -251,7 +375,9 @@ fn picker_constructor_override_keeps_navigation_and_original_items() {
                 b: 60
             })
         );
-        app.press(KeyCode::Down);
+        app.run_lua_result(r#"smelt.keymap.set('', '<F6>', 'next', { scope = 'picker' })"#)
+            .unwrap();
+        app.press(KeyCode::F(6));
         app.press(KeyCode::Enter);
         drive_lua_tasks(&mut app);
         assert_eq!(app.eval_lua::<u32>("return picked.item.id").unwrap(), 9);
@@ -264,36 +390,39 @@ fn picker_constructor_override_keeps_navigation_and_original_items() {
 fn dialog_sources_wrap_replace_hide_and_restore_panels_per_open() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(72, 28);
-    app.run_lua_result(r#"
+    app.run_lua_result(
+        r#"
         local d = smelt.dialog
-        local function text(s) return d.text({ text = s }) end
+        local function text(s) return smelt.ui.text({ text = s }) end
         local function open()
             return d.new({name = 'sample', panels = {
                 {function() return text('original') end, name = 'first'},
                 {function() return text('hidden') end, name = 'second'},
             }})
         end
-        local stale = d.source('sample', 'first', function() error('stale') end)
-        local replacement = d.source('sample', 'first', function(ctx)
+        local stale = smelt.ui.source('sample', 'first', function() error('stale') end)
+        local replacement = smelt.ui.source('sample', 'first', function(ctx)
             assert(ctx.name == 'sample')
-            return smelt.ui.frame(smelt.ui.leaf(ctx.builtin()), {border = 'rounded', title = 'wrapped'})
+            return smelt.ui.frame(ctx.next(), {border = 'rounded', title = 'wrapped'})
         end)
         stale:remove()
-        local hide = d.remove('sample', 'second')
-        d.source('sample', 'before', function() return text('before') end, {order = 5})
-        d.source('sample', 'after', function() return text('after') end)
-        d.source('sample', 'broken', function()
+        local hide = smelt.ui.remove('sample', 'second')
+        smelt.ui.source('sample', 'before', function() return text('before') end, {order = 5})
+        smelt.ui.source('sample', 'after', function() return text('after') end)
+        smelt.ui.source('sample', 'broken', function()
             failed = text('unmounted')
             error('bad source')
         end)
-        d.source('sample', 'skip', function() skipped = text('skipped'); return nil end)
+        smelt.ui.source('sample', 'skip', function() skipped = text('skipped'); return nil end)
         local dialog = open()
         assert(#dialog:leaves() == 3)
         assert(not failed:buf() and not skipped:buf())
         replacement:remove()
         hide:remove()
         reopen = function() dialog:close(); open() end
-    "#).unwrap();
+    "#,
+    )
+    .unwrap();
     let frame = app.render_to_frame().text();
     assert!(
         frame.contains("wrapped") && !frame.contains("hidden"),
@@ -308,6 +437,447 @@ fn dialog_sources_wrap_replace_hide_and_restore_panels_per_open() {
         "{frame}"
     );
     app.press(KeyCode::Esc);
+    app.assert_invariants();
+}
+
+#[test]
+fn ui_inspector_lists_borrowed_parts_without_running_factories() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(100, 32);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.composer('aaa', {root = {'content'}})
+        ui.source('test.body', 'probe', function() ran = true end)
+        smelt.cmd.run('ui')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("aaa  layout") && frame.contains("content"),
+        "{frame}"
+    );
+    app.run_lua_result("assert(not ran)").unwrap();
+    app.press(KeyCode::Esc);
+    app.assert_invariants();
+}
+
+#[test]
+fn slot_discovery_includes_lazy_features_before_open() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        local known = {}
+        for _, slot in ipairs(ui.slots()) do known[slot.name] = slot end
+        local stages = {}
+        for _, stage in ipairs(ui.sources('screen')) do stages[stage.name] = stage end
+        assert(stages.root and stages.body and stages.center)
+        assert(known['screen.right'].destination and not known['files.preview'].destination)
+        assert(known.files.structural and table.concat(known.files.options, ',') == 'height,width')
+        assert(table.concat(known.model.options) == 'window')
+        local files = ui.sources('files')[1]
+        assert(files.name == 'root' and table.concat(files.parts, ','):find('preview'))
+        assert(not pcall(ui.configure, 'diff', {placement = 'screen.right'}))
+        assert(not pcall(ui.configure, 'stats', {placement = 'files.preview'}))
+        assert(not pcall(ui.configure, 'model', {width = 30}))
+        ui.declare('my.side', {destination = true})
+        local custom = ui.declare('my.tool', {host = {'width'}})
+        assert(custom == 'my.tool' and not pcall(ui.configure, custom, {height = 12}))
+        ui.configure('*', {placement = 'my.side', width = 70})
+        assert(ui.presentation('stats').placement == 'my.side')
+        assert(ui.presentation('diff').placement == nil and ui.presentation('diff').width == 70)
+        assert(ui.presentation('model').width == nil)
+        for _, name in ipairs({'screen.top', 'screen.bottom', 'screen.left', 'screen.right',
+                               'transcript.before', 'transcript.after', 'prompt.before', 'prompt.after',
+                               'usage', 'files.preview', 'diff.sidebar',
+                               'model', 'resume.preview', 'help.footer', 'skills.footer', 'mcp.footer'}) do
+            assert(known[name], name)
+        end
+        local panels = ui.sources('usage')
+        assert(panels[1].name == 'pricing' and panels[2].name == 'provider')
+        assert(panels[1].builtin and not panels[1].hidden)
+        local hide = ui.remove('usage', 'pricing')
+        assert(ui.sources('usage')[1].hidden)
+        hide:remove()
+        assert(not ui.sources('usage')[1].hidden)
+    "#).unwrap();
+}
+
+#[test]
+fn overlay_slots_chain_sources_and_release_only_mounted_views() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(90, 28);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        local builds, released = 0, 0
+        local function base(ctx)
+            builds = builds + 1
+            smelt.reg.new(function() released = released + 1 end)
+            return smelt.ui.text({text = ctx.data})
+        end
+        ui.declare('sample.header', {panels = {'title', 'subtitle'}})
+        local slot = ui.slot('sample.header', {panels = {{base, name = 'title'}}, data = 'from host'})
+        ui.source('sample.header', 'title', function(ctx)
+            assert(ctx.next() == ctx.next())
+            return ui.frame(ctx.next(), {title = 'wrapped title', border = 'rounded'})
+        end)
+        ui.source('sample.header', 'title', function(ctx) return ctx.next() end)
+        local info = ui.sources('sample.header')
+        assert(info[1].builtin and info[1].name == 'title' and info[1].order == 10)
+        assert(info[2] and info[2].name == 'subtitle')
+        assert(builds == 0)
+        local opts = {anchor = 'center', width = 48, height = 6, layout = ui.vbox({
+            {ui.slot('empty'), height = 6}, {slot, height = 'fit'},
+        })}
+        closes = 0
+        opts.on_close = function() closes = closes + 1 end
+        overlay = smelt.overlay.new(opts)
+        assert(builds == 1 and released == 0)
+        assert(not pcall(smelt.overlay.new, {layout = opts.layout, anchor = 'bad'}))
+        assert(builds == 2 and released == 1)
+        check = function(n) assert(released == n, tostring(released)) end
+        replace = function()
+            assert(overlay:set_layout(opts.layout)); check(1)
+            assert(builds == 2)
+        end
+    "#).unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("wrapped title") && frame.contains("from host"),
+        "{frame}"
+    );
+    app.run_lua_result("replace(); assert(closes == 0); overlay:close()")
+        .unwrap();
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("check(2); assert(closes == 1)").unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn independent_slot_mounts_release_nested_work_on_external_close() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        local windows, tasks = {}, {}
+        ui.source('outer', 'wrapper', function() return ui.slot('inner') end)
+        ui.source('inner', 'item', function()
+            local win = smelt.ui.text({text = 'nested'})
+            windows[#windows + 1] = win
+            tasks[#tasks + 1] = smelt.spawn(function() smelt.sleep(60000) end)
+            return win
+        end)
+        local opts = {layout = ui.slot('outer'), modal = false}
+        first, second = smelt.overlay.new(opts), smelt.overlay.new(opts)
+        assert(#windows == 2 and windows[1] ~= windows[2])
+        windows[1]:close()
+        check_nested = function()
+            assert(not windows[1]:buf() and not tasks[1]:remove())
+            assert(windows[2]:buf() and tasks[2]:remove())
+            second:close()
+        end
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("check_nested()").unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn screen_wrappers_chain_fall_back_and_leave_mounted_views_alive() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        local function frame(ctx)
+            local node = ctx.next()
+            assert(node == ctx.next())
+            return ui.frame(node, {padding = 1})
+        end
+        first = ui.source('screen', 'root', frame)
+        second = ui.source('screen', 'root', frame)
+        ui.source('screen', 'center', frame)
+        ui.source('screen', 'body', function(ctx)
+            width = ctx.data.term_w
+            return ctx.next()
+        end)
+        ui.source('screen.top', 'heading', function()
+            heading = ui.text({text = 'custom heading'})
+            return heading
+        end)
+        ui.source('transcript.after', 'tail', function() return ui.text({text = 'custom tail'}) end)
+        ui.source('screen.bottom', 'footer', function() return ui.text({text = 'custom footer'}) end)
+        smelt.statusline:add('extra', function() return {text = 'second row', row = 2} end)
+    "#).unwrap();
+    let frame = app.render_to_frame().text();
+    for label in [
+        "custom heading",
+        "custom tail",
+        "second row",
+        "custom footer",
+    ] {
+        assert!(frame.contains(label), "{frame}");
+    }
+    let prompt = |app: &TestApp| app.ui_probe().split_rect(crate::app::PROMPT_WIN).unwrap();
+    assert_eq!(prompt(&app).width, 94);
+    app.run_lua_result(
+        r#"
+        original = heading
+        first:remove()
+        local ui = smelt.ui
+        broken = ui.source('screen', 'root', function(ctx)
+            ctx.next()
+            leaked = ui.text({text = 'not retained'})
+            error('bad wrapper')
+        end)
+    "#,
+    )
+    .unwrap();
+    app.set_terminal_size(90, 30);
+    app.render_silent();
+    assert_eq!(prompt(&app).width, 86);
+    app.run_lua_result(
+        r#"
+        assert(width == 90 and heading == original and not leaked:buf())
+        broken:remove()
+        second:remove()
+        ui_bad = smelt.ui.source('screen', 'root', function()
+            invalid = smelt.ui.text({text = 'allocated during layout'})
+            return smelt.ui.leaf(invalid)
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    assert_eq!(prompt(&app).width, 88);
+    app.run_lua_result("assert(invalid and not invalid:buf()); ui_bad:remove()")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn screen_parts_reorder_bars_and_preserve_delegated_geometry() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        smelt.statusline:clear()
+        smelt.statusline:add('marker', function() return {text = 'status first'} end)
+        ui.source('screen', 'center', function(ctx)
+            local p = ctx.parts
+            if p.dialog then return p.dialog end
+            saw_prompt = p.prompt and p.transcript and true
+            return ctx.next()
+        end)
+        ui.source('screen', 'body', function(ctx)
+            inner_width = ctx.data.term_w
+            return ctx.parts.center
+        end)
+        ui.source('screen', 'root', function(ctx)
+            local p = ctx.parts
+            return ui.vbox({{p.statusline, height = ctx.rows.statusline}, {p.body, height = 'fill'}, {p.headerline, height = ctx.rows.headerline}})
+        end)
+        ui.source('screen', 'root', function(ctx)
+            return ui.frame(ctx.next(setmetatable({term_w = ctx.data.term_w - 2}, {__index = ctx.data})), {padding = 1})
+        end)
+    "#).unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.lines().nth(1).unwrap().contains("status first"),
+        "{frame}"
+    );
+    app.run_lua_result("assert(saw_prompt and inner_width == 98); smelt.cmd.run('stats')")
+        .unwrap();
+    drive_lua_tasks(&mut app);
+    assert!(app.render_to_frame().text().contains("stats"));
+    app.press(KeyCode::Esc);
+    app.assert_invariants();
+}
+
+#[test]
+fn structural_sources_cannot_leave_registrations_behind() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.ui.source('screen', 'body', function(ctx)
+            timer = smelt.timer.every(60000, function() end)
+            signal = smelt.signal.on('cwd', function() end)
+            return ctx.next()
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(not timer:remove() and not signal:remove())")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn nested_screen_slots_refresh_without_remounting_the_parent() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 26);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        outer = ui.source('screen.top', 'container', function()
+            assert(not parent)
+            parent = ui.text({ text = 'parent' })
+            return ui.vbox({ { ui.leaf(parent), height = 1 }, { ui.slot('details'), height = 'fit' } })
+        end)
+    "#).unwrap();
+    assert!(app.render_to_frame().text().contains("parent"));
+    app.run_lua_result(
+        r#"
+        inner = smelt.ui.source('details', 'child', function()
+            assert(not child)
+            child = smelt.ui.text({ text = 'nested child' })
+            return child
+        end)
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("nested child"));
+    app.set_terminal_size(95, 25);
+    assert!(app.render_to_frame().text().contains("nested child"));
+    app.run_lua_result("inner:remove()").unwrap();
+    assert!(!app.render_to_frame().text().contains("nested child"));
+    app.run_lua_result("assert(parent:buf() and not child:buf()); outer:remove()")
+        .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(not parent:buf())").unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn rejected_screen_layout_rolls_back_slot_resources() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        view = ui.show({name = 'status', placement = 'screen.top', panels = {
+            {function() return ui.text({text = 'stable'}) end},
+        }})
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        stable = view:leaves()[1]
+        local split = ui.split('horizontal')
+        ui.source('status', 'one', function()
+            failed = ui.text({text = 'failed'})
+            return failed
+        end)
+        root = ui.source('screen', 'root', function()
+            local child = split:layout(ui.slot('screen.top'), ui.leaf(smelt.transcript.win))
+            return split:layout(child, ui.leaf(smelt.prompt.win))
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_to_frame();
+    app.run_lua_result(
+        r#"
+        assert(failed and not failed:buf())
+        assert(#view:leaves() == 1 and view:leaves()[1] == stable and stable:buf())
+        root:remove()
+    "#,
+    )
+    .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn async_text_renders_errors_and_cancels_when_its_panel_is_removed() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(
+        r#"
+        smelt.ui.source('screen.top', 'error', function()
+            return smelt.ui.text({lines = function() error('report failed') end})
+        end)
+        pending = smelt.ui.source('screen.top', 'pending', function()
+            return smelt.ui.text({lines = function()
+                local guard <close> = setmetatable({}, {__close = function() released = true end})
+                smelt.sleep(60000)
+                return {'done'}
+            end})
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.drive_lua_tasks();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("report failed") && frame.contains("Loading…"),
+        "{frame}"
+    );
+    app.run_lua_result("assert(not released); pending:remove()")
+        .unwrap();
+    app.render_silent();
+    app.drive_lua_tasks();
+    assert!(app.eval_lua::<bool>("return released").unwrap());
+    app.assert_invariants();
+}
+
+#[test]
+fn screen_slots_retain_siblings_across_resize_and_release_on_removal() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 26);
+    app.run_lua_result(
+        r#"
+        builds = 0
+        local function counter(ctx)
+            builds = builds + 1
+            return smelt.ui.text({text = ctx.name})
+        end
+        right = smelt.ui.source('screen.right', 'one', counter)
+        smelt.ui.source('prompt.before', 'label', function()
+            label = smelt.ui.text({text = 'above prompt'})
+            return label
+        end)
+    "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("screen.right") && frame.contains("above prompt"),
+        "{frame}"
+    );
+    app.set_terminal_size(94, 25);
+    app.render_to_frame();
+    app.run_lua_result(
+        r#"
+        smelt.ui.source('screen.right', 'two', function()
+            second = smelt.ui.text({text = 'more'})
+            timer = smelt.timer.every(60000, function() end)
+            return second
+        end)
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("more"));
+    app.run_lua_result("assert(builds == 1); hide = smelt.ui.remove('screen.right', 'two')")
+        .unwrap();
+    assert!(!app.render_to_frame().text().contains("more"));
+    app.run_lua_result(
+        "assert(not second:buf() and not timer:remove() and label:buf()); hide:remove()",
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("more"));
+    app.run_lua_result(
+        "smelt.ui.source('screen', 'root', function() return smelt.ui.leaf(smelt.prompt.win) end)",
+    )
+    .unwrap();
+    app.render_to_frame();
+    app.run_lua_result("assert(not label:buf() and not second:buf())")
+        .unwrap();
     app.assert_invariants();
 }
 
@@ -329,8 +899,8 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
         smelt.model.capabilities = function()
             return {provider = 'local', provider_type = 'openai-compatible', model = 'sample-model'}
         end
-        smelt.dialog.remove('usage', 'pricing')
-        smelt.dialog.source('usage', 'provider', function(ctx)
+        smelt.ui.remove('usage', 'pricing')
+        smelt.ui.source('usage', 'provider', function(ctx)
             if ctx.provider ~= 'local' then return end
             local buf = smelt.buf.new({readonly = true})
             local function refresh()
@@ -343,12 +913,12 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
             end
             local menu = smelt.dialog.menu({'Refresh totals'}, {on_submit = refresh})
             return smelt.ui.vbox({
-                {smelt.ui.leaf(smelt.dialog.text({buf = buf})), height = 'fit'},
+                {smelt.ui.leaf(smelt.ui.text({buf = buf})), height = 'fit'},
                 {smelt.ui.leaf(menu:win()), height = 'fit'},
             })
         end)
-        smelt.dialog.source('usage', 'provider', function(ctx)
-            if ctx.provider == 'another' then return smelt.dialog.text({text = 'other'}) end
+        smelt.ui.source('usage', 'provider', function(ctx)
+            if ctx.provider == 'another' then return smelt.ui.text({text = 'other'}) end
         end)
     "#,
     )
@@ -378,10 +948,18 @@ fn picker_source_tracks_selection_filter_resize_and_close() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(64, 24);
     app.run_lua_result(r#"
-        smelt.dialog.source('sample', 'details', function(ctx)
+        smelt.ui.source('picker', 'root', function(ctx)
+            assert(ctx.data.name == 'sample')
+            return smelt.ui.hbox({
+                {ctx.parts.list, width = 'fill'},
+                {ctx.parts.header, width = '40%'},
+            })
+        end)
+        smelt.ui.source('sample', 'details', function(ctx)
+            controller = ctx.data
             local buf = smelt.buf.new({readonly = true})
             ctx.on_select(function(item) buf:set_source('selected: ' .. (item or 'none')) end)
-            local win = smelt.dialog.text({buf = buf})
+            local win = smelt.ui.text({buf = buf})
             win:on('close', function() details_closed = true end)
             return win
         end)
@@ -392,14 +970,15 @@ fn picker_source_tracks_selection_filter_resize_and_close() {
     drive_lua_tasks(&mut app);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected: alpha"), "{frame}");
-    app.press(KeyCode::Up);
+    app.run_lua_result("assert(controller:selected() == 'alpha' and controller:win():rect().width < 50); controller:move(1)")
+        .unwrap();
     app.set_terminal_size(48, 16);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected: beta"), "{frame}");
     app.type_text("alph");
     let frame = app.render_to_frame().text();
     assert!(frame.contains("selected: alpha"), "{frame}");
-    app.press(KeyCode::Enter);
+    app.run_lua_result("controller:submit()").unwrap();
     drive_lua_tasks(&mut app);
     assert!(app
         .eval_lua::<bool>("return details_closed and picked.item == 'alpha'")
@@ -414,11 +993,10 @@ fn invalid_dialog_composition_keeps_existing_modal_and_caller_windows() {
         r#"
         parent_input = smelt.input.new({ placeholder = "parent" }):win()
         parent = smelt.dialog.new({ panels = { { parent_input } } })
-        local compose = smelt.dialog.compose
-        smelt.dialog.compose = function() return smelt.ui.vbox({}) end
+        local bad = smelt.ui.source('dialog', 'frame', function() return smelt.ui.vbox({}) end)
         child_input = smelt.input.new({ placeholder = "child" }):win()
-        smelt.dialog.source('child', 'extra', function()
-            extra = smelt.dialog.text({text = 'extra'})
+        smelt.ui.source('child', 'extra', function()
+            extra = smelt.ui.text({text = 'extra'})
             return extra
         end)
         local ok, err = pcall(smelt.dialog.new, { name = 'child', panels = { { child_input } } })
@@ -427,7 +1005,7 @@ fn invalid_dialog_composition_keeps_existing_modal_and_caller_windows() {
         assert(smelt.dialog.current() == parent)
         assert(child_input:buf() ~= nil)
         child_input:close()
-        smelt.dialog.compose = compose
+        bad:remove()
     "#,
     )
     .unwrap();
@@ -465,13 +1043,16 @@ fn composed_dialog_owns_extra_windows_without_changing_focus_or_submit() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(
         r#"
-        smelt.dialog.compose = function(body)
-            extra = smelt.dialog.text({ text = "extra header", surface = "inert" })
+        smelt.ui.source('header', 'extra', function()
+            extra = smelt.ui.text({ text = "extra header", surface = "inert" })
+            return extra
+        end)
+        smelt.ui.source('dialog', 'frame', function(ctx)
             return smelt.ui.vbox({
-                { smelt.ui.leaf(extra), height = 1 },
-                { body, height = "fill" },
+                { smelt.ui.slot('header'), height = 1 },
+                { ctx.parts.body, height = "fill" },
             })
-        end
+        end)
         input = smelt.input.new({ placeholder = "body" }):win()
         smelt.dialog.new({
             panels = { { input } }, focus = input, height = 5,
@@ -506,9 +1087,9 @@ fn centered_modal_reuses_dialog_chrome_and_action_behavior() {
     app.set_terminal_size(64, 20);
     app.run_lua_result(
         r#"
-        smelt.dialog.compose = function(body, opts)
-            return smelt.ui.frame(body, { border = "rounded", title = "custom centered" })
-        end
+        smelt.ui.source('dialog', 'frame', function(ctx)
+            return smelt.ui.frame(ctx.parts.body, { border = "rounded", title = "custom centered" })
+        end)
         require("smelt.modal").open({
             lines = { "shared modal body" },
             actions = { { label = "accept", value = "yes" } },

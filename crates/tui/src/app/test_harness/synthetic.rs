@@ -120,7 +120,7 @@ impl TestApp {
             selected,
             placement,
             crate::picker::PickerOptions {
-                header: None,
+                layout: None,
                 focusable,
                 blocks_agent,
                 owned_by: crate::smelt_edit::Owner::Host,

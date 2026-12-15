@@ -1,5 +1,7 @@
 -- Built-in /messages command. Full-body log of Lua errors, warnings, and notices.
 
+local TARGET = smelt.ui.declare("messages", { host = "viewer", panels = { "entries" } })
+
 smelt.keymap.scope("messages", {
   desc = "/messages dialog",
   extends = "dialog.view",
@@ -29,14 +31,12 @@ end
 smelt.cmd.register("messages", function()
   smelt.spawn(function()
     local entries = smelt.messages.list()
-    local body_lines = format_lines(entries)
-
-    smelt.dialog.new({
-      name       = "messages",
+    smelt.ui.show({
+      name       = TARGET, data = entries,
       title      = string.format("messages (%d)", #entries),
       max_height = "50%",
-      panels     = { { function()
-        return smelt.dialog.text({ lines = body_lines, interactive = true })
+      panels     = { { function(ctx)
+        return smelt.ui.text({ lines = format_lines(ctx.data), interactive = true })
       end, name = "entries" } },
       scope      = "messages",
       actions    = {

@@ -77,6 +77,28 @@ fn fixed_cells_and_proportional_preferences_are_distinct_and_restorable() {
 }
 
 #[test]
+fn second_pane_ratios_round_and_resize_from_the_end() {
+    let split = Split::new(
+        Axis::Vertical,
+        SplitOptions {
+            pane: SplitPane::Second,
+            size: SplitSize::ratio(1, 3).unwrap(),
+            ..SplitOptions::default()
+        },
+    );
+    let layout = tree(&split);
+    let resolved = layout.resolve(Rect::new(0, 0, 50, 21), &NoopSizer);
+    assert_eq!(resolved.leaf_rect(SECOND).unwrap().height, 6);
+    assert!(resolved
+        .split(split.id())
+        .unwrap()
+        .resize(SplitPane::First, -2));
+    assert_eq!(split.preferred_size(), SplitSize::ratio(8, 20).unwrap());
+    let larger = layout.resolve(Rect::new(0, 0, 50, 41), &NoopSizer);
+    assert_eq!(larger.leaf_rect(SECOND).unwrap().height, 16);
+}
+
+#[test]
 fn retained_handles_share_immutable_configuration_and_all_user_sizes() {
     let split = Split::new(
         Axis::Horizontal,

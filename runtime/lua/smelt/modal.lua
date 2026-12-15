@@ -130,75 +130,37 @@ function M.open(opts)
     scrollbar = false,
   })
 
-  local closed = false
-  local handle = {}
-
-  local function close()
-    if closed then return end
-    closed = true
-    if handle.overlay then handle.overlay:close() end
-    if body then body:close() end
-    if spacer then spacer:close() end
-    if action_leaf then action_leaf:close() end
-    if type(opts.on_close) == "function" then pcall(opts.on_close) end
-  end
-
   local function select_action(index)
-    if index < 1 then index = #actions end
-    if index > #actions then index = 1 end
-    selected = index
+    selected = (index - 1) % #actions + 1
     render_actions(actions_buf, actions, selected, action_width)
   end
 
-  local function submit(index)
-    if closed then return end
-    index = index or selected
-    local action = actions[index]
+  local function submit(dialog)
+    local action = actions[selected]
     if not action or action.disabled then return end
-    close()
-    if type(opts.on_submit) == "function" then
-      local ok, err = pcall(opts.on_submit, action.value or action.id or index, action, index)
-      if not ok then smelt.notify.error("modal submit: " .. tostring(err)) end
-    end
+    local value = action.value or action.id or selected
+    dialog:resolve(value)
+    if opts.on_submit then opts.on_submit(value, action, selected) end
   end
 
-  action_leaf:scope("modal", {
-    submit = function() submit() end,
-    prev   = function() select_action(selected - 1) end,
-    next   = function() select_action(selected + 1) end,
-    close  = close,
-  })
-  action_leaf:on("dismiss", close)
-
   local panels = { { smelt.ui.leaf(body), height = "fit" } }
-  local views <close> = __smelt_internal.dialog.views()
-  local extra = views:layout(opts.name)
-  if extra then panels[#panels + 1] = { extra, height = "fit" } end
+  if opts.name then panels[#panels + 1] = { smelt.ui.slot(opts.name), height = "fit" } end
   panels[#panels + 1] = { smelt.ui.leaf(spacer), height = 1 }
   panels[#panels + 1] = { smelt.ui.leaf(action_leaf), height = 1 }
   local layout = smelt.ui.frame(smelt.ui.vbox(panels), { padding = 1 })
 
-  layout = smelt.dialog.compose(layout, {
-    title = opts.title,
+  return smelt.dialog.new({
+    placement = "center", title = opts.title,
     border = opts.border or { all = "Normal" },
-  })
-  handle.overlay = smelt.overlay.new({
-    anchor = "center",
-    modal = true,
     blocks_agent = opts.blocks_agent or false,
-    draggable = false,
-    resizable = false,
-    width = opts.width or 56,
-    height = opts.height or "fit",
-    layout = layout,
+    width = opts.width or 56, height = opts.height or "fit",
+    layout = layout, focus = action_leaf, on_close = opts.on_close,
+    scope = "modal", actions = {
+      submit = submit,
+      prev = function() select_action(selected - 1) end,
+      next = function() select_action(selected + 1) end,
+    },
   })
-  views:mount(action_leaf)
-  handle.close = close
-  handle.submit = submit
-  handle.body = body
-  handle.actions = action_leaf
-  action_leaf:focus()
-  return handle
 end
 
 return M

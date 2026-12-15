@@ -1,6 +1,6 @@
 ---
 title: "smelt.dialog: Lua API reference"
-description: "Root-docked modal dialogs. Lua API reference for smelt.dialog in smelt, the Lua-scriptable terminal coding agent."
+description: "Docked and centered dialogs. Lua API reference for smelt.dialog in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.dialog`
@@ -9,32 +9,18 @@ description: "Root-docked modal dialogs. Lua API reference for smelt.dialog in s
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Root-docked modal dialogs. A dialog replaces the complete composer block while preserving transcript context and the statusline. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes and returns a `smelt.dialog.Dialog`; `dialog:wait()` yields for its result. `smelt.dialog.text` and `smelt.dialog.menu` build the common panel windows. UiHost-only.
-
-## `smelt.dialog.compose`
-
-```lua
-fun(body: smelt.ui.Node, spec?: smelt.dialog.Spec): smelt.ui.Node
-```
-
-Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec)
-
-Compose a dialog's body with its chrome. Override this ordinary Lua function
-to restyle or recompose dialogs, including built-in dialogs, without
-replacing their focus, keymaps or lifecycle. The returned layout must
-retain every body window; additional windows participate in the modal lifecycle.
-Overrides affect future dialogs. Sizes apply to the complete returned view.
+Docked and centered dialogs. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes; `dialog:wait()` yields for its result. A docked dialog replaces the composer block. Optional viewers can also appear in screen slots. UiHost-only.
 
 ## `smelt.dialog.current`
 
 ```lua
-fun(): smelt.dialog.Dialog?
+fun(name?: string): smelt.dialog.Dialog?
 ```
 
 Types: [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-Return the topmost open dialog, or `nil` if none is open. Use it inside
-window-level `win:key(...)` callbacks, which do not receive the dialog.
+Return the topmost modal dialog, or nil. Pass a name to find that dialog
+or viewer even when embedded in a screen slot and not focused.
 
 ## `smelt.dialog.menu`
 
@@ -56,52 +42,6 @@ fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 
 Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec), [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-Open a dialog docked in place of the composer and return it at once. Read
-its result with `dialog:wait()` inside a task, or drive it from callbacks.
-
-## `smelt.dialog.remove`
-
-```lua
-fun(target: string, name: string): smelt.Reg
-```
-
-Types: [`smelt.Reg`](types.md#smeltreg)
-
-Hide earlier registrations and the built-in for this name on future opens.
-Remove the returned registration to reveal them again.
-
-## `smelt.dialog.source`
-
-```lua
-fun(target: string, name: string, fn: fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order: number? }): smelt.Reg
-```
-
-Types: [`smelt.dialog.SourceContext`](types.md#smeltdialogsourcecontext), [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.Reg`](types.md#smeltreg)
-
-Add or replace a named body panel on future opens. Panels sort by ascending
-order, then registration order. Built-ins have orders 10, 20, ...; replacements
-inherit their position and additions default to the end, before pinned controls.
-For each name, try registrations newest first. Returning nil or throwing lets
-the next one run, down to the built-in. The handle removes just this registration.
-
-## `smelt.dialog.text`
-
-```lua
-fun(opts: smelt.dialog.TextOpts?): smelt.win.Win
-```
-
-Types: [`smelt.dialog.TextOpts`](types.md#smeltdialogtextopts), [`smelt.win.Win`](types.md#smeltwinwin)
-
-Build a read-only text window for a dialog panel from plain text, markdown,
-styled lines or a live buffer.
-
-## `smelt.dialog.title`
-
-```lua
-fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
-```
-
-Return a title spec styled for dialog/window chrome. Use this for frames,
-raw overlays or layout leaves that should match dialog title treatment;
-`smelt.dialog.compose` applies it to the dialog title.
+Open a modal interaction. Read the result with `dialog:wait()` in a task.
+For optional, user-placeable views use `smelt.ui.show` instead.
 

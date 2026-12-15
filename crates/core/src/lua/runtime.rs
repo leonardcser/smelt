@@ -105,7 +105,12 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/model.lua"),
     BootstrapChunk::host("transcript/defaults.lua"),
     BootstrapChunk::host("transcript.lua"),
+    BootstrapChunk::host("ui/catalog.lua"),
     BootstrapChunk::ui("keymaps.lua"),
+    BootstrapChunk::ui("ui/sources.lua"),
+    BootstrapChunk::ui("ui/presentation.lua"),
+    BootstrapChunk::ui("ui/widgets.lua"),
+    BootstrapChunk::ui("ui/charts.lua"),
     BootstrapChunk::ui("dialog.lua"),
     BootstrapChunk::ui("list.lua"),
     BootstrapChunk::ui("widgets/picker.lua"),
@@ -122,8 +127,8 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("statusline.lua"),
     BootstrapChunk::ui("headerline.lua"),
     BootstrapChunk::ui("scroll_pills.lua"),
-    BootstrapChunk::ui("layout.lua"),
     BootstrapChunk::ui("splits.lua"),
+    BootstrapChunk::ui("ui/screen.lua"),
     BootstrapChunk::host("permissions.lua"),
     BootstrapChunk::host("modes.lua"),
 ];
@@ -4312,12 +4317,12 @@ mod tests {
     fn embedded_bytecode_keeps_chunk_name_for_tracebacks() {
         let lua = Lua::new();
         let loader = lua
-            .load(embedded_bytecode("progress.lua").unwrap())
+            .load(embedded_bytecode("ui/charts.lua").unwrap())
             .into_function()
             .unwrap();
         assert_eq!(
             loader.info().short_src.as_deref(),
-            Some("[string \"smelt/progress.lua\"]")
+            Some("[string \"smelt/ui/charts.lua\"]")
         );
         assert!(loader.info().line_defined.is_some());
     }

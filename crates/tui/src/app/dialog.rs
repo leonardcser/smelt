@@ -71,15 +71,8 @@ impl TuiApp {
             let released = self.ui.win_close(leaf);
             self.release_lua_callbacks(released);
         }
-        if !self.ui.focus_active_modal() {
-            match self.app_focus {
-                crate::app::AppFocus::Prompt => {
-                    self.ui.set_focus(crate::app::PROMPT_WIN);
-                }
-                crate::app::AppFocus::Content => {
-                    self.ui.set_focus(crate::app::TRANSCRIPT_WIN);
-                }
-            }
+        if self.ui.focus().is_none() && !self.ui.focus_active_modal() {
+            self.ui.set_focus(self.app_focus.win());
         }
         if self.ui.active_docked_surface().is_none() {
             self.resume_notification_after_dialog();

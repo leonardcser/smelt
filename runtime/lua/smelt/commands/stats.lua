@@ -1,5 +1,6 @@
 -- Built-in /stats command.
 
+local TARGET = smelt.ui.declare("stats", { host = "viewer", panels = { "overview" } })
 local DIM = { fg = "Comment" }
 local HEAD = { fg = "SmeltAccent", bold = true }
 local VALUE = { fg = "Normal" }
@@ -24,75 +25,45 @@ local function heat_styles()
   }
 end
 
-local function fmt(n)
-  n = tonumber(n) or 0
-  if n >= 1000000000 then return string.format("%.1fB", n / 1000000000) end
-  if n >= 1000000 then return string.format("%.1fM", n / 1000000) end
-  if n >= 1000 then return string.format("%.1fk", n / 1000) end
-  return tostring(math.floor(n))
-end
+local fmt, cost = smelt.text.format_tokens, smelt.text.format_cost
+local HOUR, DAY = 3600000, 86400000
 
-local function cost(usd)
-  usd = tonumber(usd) or 0
-  if usd < 0.01 then return string.format("$%.4f", usd) end
-  if usd < 1 then return string.format("$%.3f", usd) end
-  return string.format("$%.2f", usd)
-end
-
-local function day_key(ms) return math.floor((tonumber(ms) or 0) / 86400000) end
-local function hour_key(ms) return math.floor((tonumber(ms) or 0) / 3600000) end
-
-local function aggregate(entries)
-  local stats = {
-    calls = 0,
-    prompt = 0,
-    completion = 0,
-    cache_read = 0,
-    cache_write = 0,
-    reasoning = 0,
-    cost = 0,
-    by_model = {},
-    by_day = {},
-    by_hour = {},
-  }
-  local now_ms = smelt.time.now_ms()
-  local h24_ago = now_ms - 86400000
-
-  for _, e in ipairs(entries or {}) do
-    local prompt = tonumber(e.prompt_tokens) or 0
-    local completion = tonumber(e.completion_tokens) or 0
-    local cache_read = tonumber(e.cache_read_tokens) or 0
-    local cache_write = tonumber(e.cache_write_tokens) or 0
-    local reasoning = tonumber(e.reasoning_tokens) or 0
-    local total = prompt + completion
-    local c = tonumber(e.cost_usd) or 0
-    local model = e.model or "unknown"
-    local calls = tonumber(e.calls) or 1
-    stats.calls = stats.calls + calls
-    stats.prompt = stats.prompt + prompt
-    stats.completion = stats.completion + completion
-    stats.cache_read = stats.cache_read + cache_read
-    stats.cache_write = stats.cache_write + cache_write
-    stats.reasoning = stats.reasoning + reasoning
-    stats.cost = stats.cost + c
-
-    local m = stats.by_model[model] or { model = model, calls = 0, prompt = 0, completion = 0, cache_read = 0, cache_write = 0, reasoning = 0, cost = 0 }
-    m.calls = m.calls + calls
-    m.prompt = m.prompt + prompt
-    m.completion = m.completion + completion
-    m.cache_read = m.cache_read + cache_read
-    m.cache_write = m.cache_write + cache_write
-    m.reasoning = m.reasoning + reasoning
-    m.cost = m.cost + c
-    stats.by_model[model] = m
-
-    local day = day_key(e.timestamp_ms)
-    stats.by_day[day] = (stats.by_day[day] or 0) + total
-    if (tonumber(e.timestamp_ms) or 0) >= h24_ago then
-      local hour = hour_key(e.timestamp_ms)
-      stats.by_hour[hour] = (stats.by_hour[hour] or 0) + total
-    end
+local function activity(db, size, last, count)
+  local values = {}
+  for i = 1, count do values[i] = 0 end
+  local first = last - count + 1
+  for _, item in ipairs(db:query([[
+    SELECT timestamp_ms / ? AS bucket, SUM(prompt_tokens + completion_tokens) AS tokens
+    FROM usage WHERE timestamp_ms >= ? AND timestamp_ms < ? GROUP BY bucket
+  ]], { size, first * size, (last + 1) * size })) do
+    values[item.bucket - first + 1] = item.tokens
   end
+  return values
+end
+
+local function load_stats()
+  local db <close> = smelt.sqlite.smelt()
+  local models = db:query([[
+    SELECT model, SUM(calls) AS calls, SUM(prompt_tokens) AS prompt,
+           SUM(completion_tokens) AS completion, COALESCE(SUM(cost_usd), 0) AS cost,
+           COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+           COALESCE(SUM(cache_write_tokens), 0) AS cache_write,
+           COALESCE(SUM(reasoning_tokens), 0) AS reasoning
+    FROM usage GROUP BY model ORDER BY prompt + completion DESC, model
+  ]])
+  if #models == 0 then return end
+  local stats = { by_model = models }
+  for _, m in ipairs(models) do
+    for _, key in ipairs({ 'calls', 'prompt', 'completion', 'cache_read', 'cache_write', 'reasoning', 'cost' }) do
+      stats[key] = (stats[key] or 0) + m[key]
+    end
+    m.total = m.prompt + m.completion
+  end
+  local now = smelt.time.now_ms()
+  stats.hours = activity(db, HOUR, now // HOUR, 24)
+  -- UTC day zero was a Thursday. End the grid on this week's Sunday.
+  local today = now // DAY
+  stats.days = activity(db, DAY, today + (3 - today) % 7, 84)
   return stats
 end
 
@@ -106,18 +77,6 @@ local function kv_lines(items)
   return lines
 end
 
-local SPARK = { " ", "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
-local function sparkline(values)
-  local max = 1
-  for _, v in ipairs(values) do max = math.max(max, v) end
-  local out = {}
-  for _, v in ipairs(values) do
-    local idx = math.floor((v / max) * (#SPARK - 1) + 0.5) + 1
-    out[#out + 1] = SPARK[math.max(1, math.min(#SPARK, idx))]
-  end
-  return table.concat(out)
-end
-
 local function summary_lines(stats)
   local total = stats.prompt + stats.completion
   local cached = stats.cache_read + stats.cache_write
@@ -129,31 +88,20 @@ local function summary_lines(stats)
     items[#items + 1] = { "cached", string.format("%s (%s read + %s write)", fmt(cached), fmt(stats.cache_read), fmt(stats.cache_write)) }
   end
   if stats.reasoning > 0 then items[#items + 1] = { "reasoning", fmt(stats.reasoning) .. " output detail" } end
-  if stats.calls > 0 then items[#items + 1] = { "avg/call", fmt(total / stats.calls) .. " standard tokens" } end
+  if stats.calls > 0 then items[#items + 1] = { "avg/call", fmt(total // stats.calls) .. " standard tokens" } end
   return kv_lines(items)
 end
 
 local function model_lines(stats)
-  local models = {}
-  for _, m in pairs(stats.by_model) do
-    m.total = m.prompt + m.completion
-    models[#models + 1] = m
-  end
+  local models = stats.by_model
   if #models <= 1 then return {} end
-  table.sort(models, function(a, b) return a.total > b.total end)
-
-  local show_cost = false
-  local show_cache = false
-  local show_reasoning = false
-  for _, m in ipairs(models) do
-    if m.cost > 0 then show_cost = true end
-    if (m.cache_read + m.cache_write) > 0 then show_cache = true end
-    if m.reasoning > 0 then show_reasoning = true end
-  end
+  local show_cost = stats.cost > 0
+  local show_cache = stats.cache_read + stats.cache_write > 0
+  local show_reasoning = stats.reasoning > 0
 
   local model_width, calls_width, tokens_width, cost_width = 0, 0, 0, 0
   for _, m in ipairs(models) do
-    model_width = math.max(model_width, #m.model)
+    model_width = math.max(model_width, smelt.text.width(m.model))
     calls_width = math.max(calls_width, #tostring(m.calls))
     tokens_width = math.max(tokens_width, #fmt(m.total))
     cost_width = math.max(cost_width, #cost(m.cost))
@@ -162,41 +110,30 @@ local function model_lines(stats)
   local lines = { row(span("", DIM)), row(span("per model", HEAD)) }
   for _, m in ipairs(models) do
     local value = string.format(
-      "%" .. calls_width .. "d calls  %" .. tokens_width .. "s standard",
+      "%" .. calls_width .. "d %-5s  %" .. tokens_width .. "s standard",
       m.calls,
+      m.calls == 1 and "call" or "calls",
       fmt(m.total)
     )
     if show_cache then value = value .. "  cached=" .. fmt(m.cache_read + m.cache_write) end
     if show_reasoning then value = value .. "  reasoning=" .. fmt(m.reasoning) end
     if show_cost then value = value .. "  " .. string.format("%" .. cost_width .. "s", cost(m.cost)) end
-    lines[#lines + 1] = row(span("  " .. string.format("%-" .. model_width .. "s", m.model) .. "  ", DIM), span(value, VALUE))
+    lines[#lines + 1] = row(span("  " .. smelt.text.fit(m.model, model_width) .. "  ", DIM), span(value, VALUE))
   end
   return lines
 end
 
 local function hourly_lines(stats)
-  local now_hour = hour_key(smelt.time.now_ms())
-  local values = {}
-  for i = 0, 23 do
-    local h = now_hour - 23 + i
-    values[#values + 1] = stats.by_hour[h] or 0
-  end
   return {
     row(span("last 24 hours", HEAD)),
-    row(span(sparkline(values), ACCENT)),
+    row(span(smelt.ui.sparkline(stats.hours), ACCENT)),
     row(span("24h ago ─────────────── now", DIM)),
   }
 end
 
 local function daily_lines(stats)
-  local today = day_key(smelt.time.now_ms())
-  local values = {}
-  local max = 1
-  for i = 0, 83 do
-    local v = stats.by_day[today - 83 + i] or 0
-    values[i + 1] = v
-    max = math.max(max, v)
-  end
+  local values = stats.days
+  local max = math.max(1, table.unpack(values))
 
   local styles = heat_styles()
   local labels = { "Mo", "Tu", "We", "Th", "Fr", "Sa", "Su" }
@@ -218,13 +155,9 @@ local function daily_lines(stats)
   return lines
 end
 
-local function text_width(text)
-  return utf8.len(text or "") or #(text or "")
-end
-
 local function line_width(line)
   local width = 0
-  for _, part in ipairs(line or {}) do width = width + text_width(part.text or "") end
+  for _, part in ipairs(line) do width = width + smelt.text.width(part.text) end
   return width
 end
 
@@ -247,9 +180,8 @@ local function merge_rows(left, right, gap)
 end
 
 local function stats_lines()
-  local entries = smelt.metrics.entries()
-  if not entries or #entries == 0 then return { row(span("No metrics recorded yet.", HEAD)) } end
-  local stats = aggregate(entries)
+  local stats = load_stats()
+  if not stats then return { row(span("No metrics recorded yet.", HEAD)) } end
   local left = {}
   append(left, summary_lines(stats))
   append(left, model_lines(stats))
@@ -260,12 +192,12 @@ local function stats_lines()
 end
 
 smelt.cmd.register("stats", function()
-  smelt.dialog.new({
-    name = "stats",
+  smelt.ui.show({
+    name = TARGET,
     title = "stats",
     max_height = "50%",
     panels = { { function()
-      return smelt.dialog.text({ lines = stats_lines(), interactive = true, wrap = false })
+      return smelt.ui.text({ lines = stats_lines, interactive = true, wrap = false })
     end, name = "overview" } },
     scope = "dialog.viewer",
   })

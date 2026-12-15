@@ -1,5 +1,7 @@
 -- Built-in /export command. Copy conversation markdown to clipboard or write to a file.
 
+local TARGET = smelt.ui.declare("export")
+
 local function format_timestamp(ms)
   if ms == nil or ms <= 0 then ms = smelt.time.now_ms() end
   return smelt.time.format("%Y-%m-%dT%H:%M:%S", { at = ms })
@@ -119,7 +121,7 @@ smelt.cmd.register("export", function()
     local options = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
 
     local picked = smelt.dialog.new({
-      name   = "export",
+      name   = TARGET,
       title  = "export",
       height = "30%",
       panels = { { options:win() } },

@@ -1,4 +1,5 @@
 -- Context inspection is local: it never adds a message or makes a model request.
+local TARGET = smelt.ui.declare("context", { host = "viewer", panels = { "grid" } })
 local DIM = { fg = "Comment" }
 local function span(text, style) return { text = text, style = style } end
 local function fmt(bytes) return smelt.text.format_tokens(math.ceil(bytes / 4)) end
@@ -88,12 +89,12 @@ smelt.cmd.register("context", function()
   end
   if #line > 0 then lines[#lines + 1] = line end
 
-  smelt.dialog.new({
-    name = "context",
+  smelt.ui.show({
+    name = TARGET, data = data,
     title = "context",
     max_height = "85%",
     panels = { { function()
-      return smelt.dialog.text({ lines = lines, interactive = true })
+      return smelt.ui.text({ lines = lines, interactive = true })
     end, name = "grid" } },
     scope = "dialog.viewer",
   })

@@ -1,6 +1,9 @@
 -- Managed git worktree command. `/worktree <name> [--base <ref>]` creates or
 -- enters a smelt-managed worktree and switches the session into it.
 
+local declare = smelt.ui.declare
+local TARGET = declare("worktree", { panels = { "status" } })
+local PICKER = declare("worktree.picker", { host = "picker" })
 local label_value = smelt.label_value
 
 smelt.keymap.scope("worktree.status", {
@@ -81,11 +84,11 @@ local function show_status()
   plain[#plain + 1] = "/wt <name> [-b <ref>]"
 
   smelt.dialog.new({
-    name = "worktree",
+    name = TARGET,
     title = "worktree",
     max_height = "70%",
     panels = { { function()
-      return smelt.dialog.text({ lines = lines, interactive = true, wrap = false })
+      return smelt.ui.text({ lines = lines, interactive = true, wrap = false })
     end, name = "status" } },
     scope = "worktree.status",
     actions = {
@@ -187,7 +190,7 @@ end
 
 local function open_picker()
   local result = smelt.picker.new({
-    name = "worktree.picker",
+    name = PICKER,
     items = picker_items(),
     placement = "prompt_docked",
   }):wait()

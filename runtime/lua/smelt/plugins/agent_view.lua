@@ -1,5 +1,6 @@
 -- Read-only agent observation. Does not enable delegation or add model tools.
 local M = {}
+local compose = smelt.ui.composer("subagents", { root = { "list", "preview" } }, "overlay")
 
 smelt.keymap.scope("subagents", {
   desc = "/subagents viewer",
@@ -179,7 +180,8 @@ function M.open()
     end,
   })
   sidebar = list:win()
-  local function narrow() return (smelt.terminal.size().width or 80) < 90 end
+  local surface = require("smelt.surface").new("subagents", false, { width = "94%", height = "85%" })
+  local function narrow() return surface:width() < 85 end
   -- Problems the transcript cannot show. The transcript preview already ends
   -- with the agent's own error.
   local function problem_text()
@@ -187,7 +189,7 @@ function M.open()
     local run = list:selected()
     return run and run.persistence_error and ("Archive failed: " .. run.persistence_error) or nil
   end
-  local opts = { name = "smelt.subagents", anchor = "center", width = "94%", height = "85%", modal = true, blocks_agent = false, border = "none" }
+  local opts = { name = "smelt.subagents", blocks_agent = false }
   local function draw()
     if closed then return end
     local run = list:selected()
@@ -204,25 +206,31 @@ function M.open()
     problem_buf:set_lines({ issue_line })
     problem_buf:clear_ns(PROBLEM_NS)
     if issue then problem_buf:mark(PROBLEM_NS, 1, 0, { end_col = #issue_line, style = "ErrorMsg" }) end
-    local key = table.concat({ title, sidebar_title, tostring(issue ~= nil), tostring(compact), tostring(detail) }, "\0")
+    local key = table.concat({ title, sidebar_title, tostring(issue ~= nil), surface:width(), tostring(detail), run and run.session_id or "" }, "\0")
     if key == layout_key then return end
     layout_key = key
-    local left = ui.frame(ui.leaf(sidebar), { border = compact and { all = "Comment" } or { top = "Comment", bottom = "Comment", left = "Comment" }, title = smelt.dialog.title(sidebar_title) })
+    local left = ui.frame(ui.leaf(sidebar), { border = compact and { all = "Comment" } or { top = "Comment", bottom = "Comment", left = "Comment" }, title = smelt.ui.title(sidebar_title) })
     local transcript = ui.leaf(preview)
     if issue then
       transcript = ui.vbox({ { ui.leaf(problem), height = 1 }, { transcript, height = "fill" } })
     end
-    local right = ui.frame(transcript, { border = (compact or detail) and { all = "Comment" } or { top = "Comment", bottom = "Comment", right = "Comment" }, title = smelt.dialog.title(title) })
+    local right = ui.frame(transcript, { border = (compact or detail) and { all = "Comment" } or { top = "Comment", bottom = "Comment", right = "Comment" }, title = smelt.ui.title(title) })
     local tree = detail and right or compact and left or split:layout(left, right)
+    local focus = detail and "preview" or "list"
+    tree = compose("root", {
+      default = tree, parts = { list = left, preview = right },
+      required = (compact or detail) and { focus } or { "list", "preview" },
+      data = { selected = run, width = surface:width(), compact = compact, focus = focus },
+    })
     if not overlay then
       opts.layout = tree
-      overlay = smelt.overlay.new(opts)
+      overlay = surface:overlay(opts)
     elseif not overlay:set_layout(tree) then
       close()
     end
   end
   local function render_preview()
-    if closed or (narrow() and not detail) then return end
+    if closed then return end
     local run = list:selected()
     local rect = preview:rect()
     if not run or not rect or rect.height < 1 then return end

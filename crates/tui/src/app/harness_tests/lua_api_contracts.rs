@@ -252,7 +252,6 @@ fn lua_model_settings_metrics_and_render_contracts_are_available() {
             assert(#top.durations <= 1 and #top.values == 0)
             smelt.perf.set_enabled(false)
             assert(smelt.perf.snapshot().enabled == false)
-            assert(type(smelt.metrics.entries()) == "table")
         "##,
     ));
 }

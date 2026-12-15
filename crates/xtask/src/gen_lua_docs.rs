@@ -808,7 +808,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.json",
             "smelt.list",
             "smelt.log",
-            "smelt.metrics",
             "smelt.perf",
             "smelt.text",
             "smelt.time",

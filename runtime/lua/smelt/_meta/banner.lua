@@ -16,8 +16,8 @@ banner.refresh = nil
 --- built and returns nil, a string (one dim line), a `smelt.banner.Subtitle`, or
 --- a list of them. A `suffix` extends the version row instead of adding a line. Sources render by ascending `opts.order` (default 0), then
 --- in registration order. Errors in `fn` are reported as notifications. Adding a
---- name that already exists replaces that source. Returns a `Reg` that removes
---- this source, unless a later `source` with the same name has replaced it.
+--- name that already exists replaces that source. Removing the returned `Reg`
+--- restores the previous registration if it is still present.
 ---@see smelt.banner.Subtitle
 ---@type fun(name: string, fn: fun(): string|smelt.banner.Subtitle|smelt.banner.Subtitle[]|nil, opts: { order: number? }?): smelt.Reg
 banner.source = nil

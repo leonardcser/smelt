@@ -7,6 +7,26 @@
 ---@class smelt.ui
 local ui = {}
 
+--- Declare layout stages and their possible part names at module load. Give
+--- the host if it accepts presentation rules. `ui.source` wrappers can
+--- rearrange `ctx.parts`, delegate with `ctx.next()` or insert slots.
+---@type fun(target: string, stages: table<string, string[]>, host?: smelt.ui.Host|string[]): fun(name: string, opts: smelt.ui.Composition): smelt.ui.Node?
+ui.composer = nil
+
+--- Configure the next open of a named host. See `ui.slots()` for supported
+--- options. `"*"` defaults apply only to hosts supporting each option.
+--- `placement` accepts `docked`, `center` or a declared destination such as
+--- `screen.right`. Picker `window` options merge by property, not by style
+--- attribute. Removing the registration restores earlier preferences.
+---@type fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg
+ui.configure = nil
+
+--- Tier: Host - Available in every runtime, including headless mode.
+--- Advertise a lazy slot and its default panels. Returns the target name.
+--- Set `destination` only for slots that can host independently opened viewers.
+---@type fun(target: string, opts?: { panels?: string[], host?: smelt.ui.Host|string[], destination?: boolean }): string
+ui.declare = nil
+
 --- Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
 ---@type fun(node: smelt.ui.Node, opts: table?): smelt.ui.Node
 ui.frame = nil
@@ -33,22 +53,93 @@ ui.leaves = nil
 ---@type fun(node: smelt.ui.Node, width: integer, height: integer): integer, integer
 ui.measure = nil
 
---- Register the retained main layout composer. The callback receives a state table (`term_w`, `term_h`, `prompt_input_rows`, plus `dialog` while a root dialog is active) and returns a node built from `smelt.ui.vbox`, `hbox`, `frame` and `leaf`. `state.dialog` is an opaque transcript-dialog stage with host-owned sizing and expansion behavior. While a root dialog is active, the returned tree must include the current stage exactly once and no retained dialog stages from earlier calls; otherwise the host uses the safe transcript-dialog-statusline fallback. Passing `nil` clears the composer and reverts to the engine's hardcoded layout. The tree is retained until dimensions change or `smelt.ui.invalidate()` is called.
----@see smelt.ui.vbox
----@see smelt.ui.invalidate
----@type fun(composer: function?): nil
-ui.set_layout = nil
+--- Aligned progress rows for `buf:set_lines`. Each ratio is a fraction of 1.
+--- Width counts bar cells, excluding labels, values and optional notes.
+---@type fun(rows: { label: string, ratio: number, value: string, note?: string }[], width?: integer): smelt.Span[][]
+ui.meters = nil
+
+--- Resolve presentation for a host. Returns a new table with `defaults`,
+--- wildcard preferences, then the named view's preferences in that order.
+---@type fun(name?: string, defaults?: table): table
+ui.presentation = nil
+
+--- Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
+--- Width counts the inner cells (default 20); `boxed = false` omits the edges.
+---@type fun(ratio: number, opts?: { width?: integer, boxed?: boolean, filled_style?: smelt.Style|string, empty_style?: smelt.Style|string }): smelt.Span[]
+ui.progress = nil
+
+--- Hide earlier sources and the built-in until the returned registration is removed.
+---@type fun(target: string, name: string): smelt.Reg
+ui.remove = nil
+
+--- Show an optional named view using `ui.configure` preferences. Build its
+--- windows inside panel factories so it can mount in a screen slot without
+--- stealing focus. Use `dialog.new` when a decision is required.
+---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
+ui.show = nil
 
 --- Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer })`. The initial size is `(w, h)`, default `(0, 0)`. `sizer:set_size(w, h)` resizes every leaf using it on the next frame; `sizer:size()` returns the current size.
 ---@type fun(w: integer?, h: integer?): smelt.ui.Sizer
 ui.sizer = nil
 
+--- Declare a vertical stack of contributions in a screen, overlay or dialog.
+--- An empty slot takes no space in a box. Optional host panels use the same
+--- named factories as dialogs. Pass host-specific context with `data`.
+---@type fun(target: string, opts?: { panels?: smelt.ui.Panel[], data?: any, on_select?: fun(fn: fun(item: any)): smelt.Reg }): smelt.ui.Node
+ui.slot = nil
+
+--- List targets and supported presentation options, including lazy layouts.
+--- A destination accepts viewers via `placement`. Pending registrations may
+--- appear before the host declares its capabilities.
+---@type fun(): { name: string, structural: boolean, destination: boolean, options: string[] }[]
+ui.slots = nil
+
+--- Add or replace a named panel. Smaller orders come first, with ties in
+--- registration order. Built-ins have orders 10, 20, ...; wrappers inherit
+--- order and height from `ctx.next()` unless overridden. New names default
+--- to the end. For each name, nil or an error
+--- falls through to the previous factory. Screen slots update on the next layout;
+--- other hosts resolve slots when opened or given a new layout. `height` accepts
+--- the same constraints as vbox items.
+---
+--- On `screen`, wrap `root`, `body` or `center` with `ctx.next()` or return a
+--- replacement node. `ctx.data` has `term_w`, `term_h`, `prompt_input_rows`
+--- and the current `dialog` stage, which must appear exactly once when present.
+--- Compose existing nodes here. Put fresh views, timers and subscriptions in slots.
+---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
+ui.source = nil
+
+--- Inspect sources in declared order without invoking any factories. `depth`
+--- counts registered layers. Structural sources advertise all possible parts,
+--- even before first use. Some may be absent in a specific layout.
+---@type fun(target: string): { name: string, builtin: boolean, hidden: boolean, order?: number, depth: integer, structural: boolean, parts?: string[] }[]
+ui.sources = nil
+
+--- Render non-negative samples as a string, one cell per value, scaled to the peak.
+---@type fun(values: number[]): string
+ui.sparkline = nil
+
 --- Create a retained split handle independent of its children. `axis` is `"horizontal"` (side by side) or `"vertical"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize("width" | "height", delta)` targets the nearest enclosing split on that axis.
 ---@type fun(axis: string, opts: smelt.ui.SplitOpts?): smelt.ui.Split
 ui.split = nil
 
+--- Build a read-only window from plain text, markdown, styled lines or a live buffer.
+---@type fun(opts: smelt.ui.TextOpts?): smelt.win.Win
+ui.text = nil
+
+--- Style a frame title like the built-in windows. Set `pad` to add a space on each side.
+---@type fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
+ui.title = nil
+
 --- Vertical container. `items` is an array of `{ node, height = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
 ---@type fun(items: table, opts: table?): smelt.ui.Node
 ui.vbox = nil
+
+--- Snapshot mounted windows, including windows outside named slots. `target`
+--- and `source` identify the panel factory when present. Look up bindings for
+--- each scope with `smelt.keymap.list({ scope = name })`.
+---@see smelt.keymap.list
+---@type fun(): { win: smelt.win.Win, rect: table, focused: boolean, owner: string, scopes: string[], target?: string, source?: string }[]
+ui.windows = nil
 
 return ui

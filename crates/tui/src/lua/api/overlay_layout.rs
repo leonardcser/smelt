@@ -16,6 +16,43 @@ use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use std::sync::{Arc, Mutex};
 
+/// Never call Lua while the host or the callback registry is borrowed.
+pub(crate) fn release_layout(lua: &Lua, handle: crate::smelt_edit::LuaHandle) -> LuaResult<()> {
+    let shared = super::win::current_shared(lua)?;
+    let cleanup = shared
+        .callbacks
+        .lock()
+        .map_err(|_| LuaError::external("callback registry poisoned"))?
+        .remove(&handle.0);
+    if let Some(cleanup) = cleanup {
+        lua.registry_value::<mlua::Function>(&cleanup.key)?
+            .call::<()>(())?;
+    }
+    Ok(())
+}
+
+pub(super) fn mount_layout(
+    lua: &Lua,
+    owner: crate::smelt_edit::ScopeOwner,
+    cleanup: Option<mlua::Function>,
+) -> LuaResult<()> {
+    let handle = if let Some(cleanup) = cleanup {
+        let shared = super::win::current_shared(lua)?;
+        Some(crate::smelt_edit::LuaHandle(
+            crate::lua::register_callback_handle(&shared, lua, cleanup)?,
+        ))
+    } else {
+        None
+    };
+    let previous = crate::lua::with_ui_host(|host| {
+        host.with_ui(|ui| ui.replace_layout_cleanup(owner, handle))
+    });
+    if let Some(old) = previous {
+        release_layout(lua, old)?;
+    }
+    Ok(())
+}
+
 /// Mutable cell shared between Lua (`sizer:set_size(w, h)`) and the
 /// term layout resolver (`Natural::size`). Lock contention is negligible -
 /// the cell is only read during layout passes and written from Lua key
@@ -86,6 +123,8 @@ impl Natural for LuaSizerNatural {
 /// dialogs, overlays, and decorations.
 #[derive(Clone)]
 pub(crate) enum LayoutNode {
+    /// Expanded at mount, before borrowing the host to validate the tree.
+    Slot(String, Option<mlua::Table>),
     /// Opaque host-owned transcript-dialog stage placed by the main layout composer.
     DialogStage { id: crate::smelt_edit::ContainerId },
     /// A window/paint id leaf. Resolution to `WinId` vs `PaintId` happens at
@@ -125,10 +164,50 @@ impl LayoutNode {
                 Self::Container { items, .. } => {
                     stack.extend(items.iter().rev().map(|item| &item.node));
                 }
-                Self::DialogStage { .. } | Self::Leaf { .. } => {}
+                Self::DialogStage { .. } | Self::Leaf { .. } | Self::Slot(..) => {}
             }
             Some(node)
         })
+    }
+
+    /// Omit empty slots rather than leaving their constraints and gaps behind.
+    fn expand(&mut self, resolve: &mlua::Function) -> LuaResult<bool> {
+        match self {
+            Self::Slot(name, opts) => {
+                let Some(node) =
+                    resolve.call::<Option<LuaUiLayout>>((name.as_str(), opts.clone()))?
+                else {
+                    return Ok(false);
+                };
+                *self = node.0;
+            }
+            Self::Container { items, .. } => {
+                let mut keep = 0;
+                for i in 0..items.len() {
+                    if items[i].node.expand(resolve)? {
+                        items.swap(i, keep);
+                        keep += 1;
+                    }
+                }
+                if keep == 0 && !items.is_empty() {
+                    return Ok(false);
+                }
+                items.truncate(keep);
+            }
+            Self::Frame { child, .. } => return child.expand(resolve),
+            Self::Split { children, .. } => {
+                let first = children[0].expand(resolve)?;
+                let second = children[1].expand(resolve)?;
+                match (first, second) {
+                    (false, false) => return Ok(false),
+                    (true, false) => *self = children[0].clone(),
+                    (false, true) => *self = children[1].clone(),
+                    _ => {}
+                }
+            }
+            Self::Leaf { .. } | Self::DialogStage { .. } => {}
+        }
+        Ok(true)
     }
 
     pub(crate) fn dialog_stage_counts(
@@ -137,7 +216,7 @@ impl LayoutNode {
     ) -> (usize, usize) {
         match self {
             Self::DialogStage { id } => (usize::from(active == Some(*id)), 1),
-            Self::Leaf { .. } => (0, 0),
+            Self::Leaf { .. } | Self::Slot(..) => (0, 0),
             Self::Frame { child, .. } => child.dialog_stage_counts(active),
             Self::Split { children, .. } => {
                 let (a, b) = children[0].dialog_stage_counts(active);
@@ -289,7 +368,7 @@ impl mlua::UserData for LuaSplit {
             let changed = crate::lua::with_ui_host(|host| {
                 host.with_ui(|ui| {
                     ui.resolved_split(this.0.id())
-                        .is_some_and(|split| split.resize(SplitPane::First, delta))
+                        .is_some_and(|split| split.resize(this.0.options().pane, delta))
                 })
             });
             split_changed(lua, changed)
@@ -317,7 +396,7 @@ impl LuaType for LuaSplit {
                 LuaClassField { name: "size", ty: "fun(self: smelt.ui.Split): integer | string".into(), optional: false, doc: "Unclamped preferred size: integer cells or ratio:N/M. Can be persisted and passed to set_size or the constructor." },
                 LuaClassField { name: "set_size", ty: "fun(self: smelt.ui.Split, size: integer | string): boolean".into(), optional: false, doc: "Set or restore preferred sizing, without applying temporary screen bounds. Returns whether the preference changed." },
                 LuaClassField { name: "reset", ty: "fun(self: smelt.ui.Split): boolean".into(), optional: false, doc: "Restore the initial preference. Returns whether it changed." },
-                LuaClassField { name: "resize", ty: "fun(self: smelt.ui.Split, delta: integer): boolean".into(), optional: false, doc: "Grow the first pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds." },
+                LuaClassField { name: "resize", ty: "fun(self: smelt.ui.Split, delta: integer): boolean".into(), optional: false, doc: "Grow the configured pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds." },
                 LuaClassField { name: "equalize", ty: "fun(self: smelt.ui.Split): boolean".into(), optional: false, doc: "Balance mounted panes using the configured resize policy. Returns whether the preference changed; false when unmounted." },
             ],
         });
@@ -377,7 +456,18 @@ fn create_split(axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
             Ok(DividerStyles { normal, active })
         })
         .transpose()?;
+    let pane = match opts
+        .map(|opts| opts.get::<Option<String>>("pane"))
+        .transpose()?
+        .flatten()
+        .as_deref()
+    {
+        None | Some("first") => SplitPane::First,
+        Some("second") => SplitPane::Second,
+        _ => return Err(LuaError::external("split pane must be first or second")),
+    };
     let options = SplitOptions {
+        pane,
         size,
         minimum: [first, second],
         resize_mode,
@@ -408,9 +498,10 @@ impl LuaType for SplitOpts {
             visibility: smelt_core::lua::doc::visibility_for_type("smelt.ui.SplitOpts"),
             doc: "Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.",
             fields: vec![
-                LuaClassField { name: "size", ty: "integer | string".into(), optional: true, doc: "Initial first-pane size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. The resize option controls how user sizing is retained across terminal resizes." },
+                LuaClassField { name: "pane", ty: "'first' | 'second'".into(), optional: true, doc: "Pane that size, persisted preferences and split:resize apply to. Defaults to first. Use second for a right or bottom panel." },
+                LuaClassField { name: "size", ty: "integer | string".into(), optional: true, doc: "Initial size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%." },
                 LuaClassField { name: "key", ty: "string".into(), optional: true, doc: "Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved." },
-                LuaClassField { name: "resize", ty: "'cells' | 'proportional'".into(), optional: true, doc: "How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed first-pane width or height." },
+                LuaClassField { name: "resize", ty: "'cells' | 'proportional'".into(), optional: true, doc: "How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane." },
                 LuaClassField { name: "min_first", ty: "integer".into(), optional: true, doc: "Minimum first-pane size in cells; defaults to 1." },
                 LuaClassField { name: "min_second", ty: "integer".into(), optional: true, doc: "Minimum second-pane size in cells; defaults to 1." },
                 LuaClassField { name: "divider", ty: "{normal: table, active?: table}".into(), optional: true, doc: "Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme." },
@@ -622,6 +713,52 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         },
     )?;
 
+    m.private_fn("check_height", &["height"], |_, height: mlua::Value| {
+        crate::lua::parse::constraint(Some(height), "smelt.ui.source.height")
+            .map(|_| ())
+            .map_err(LuaError::external)
+    })?;
+    m.private_fn(
+        "slot_node",
+        &["target", "opts"],
+        |_, (target, opts): (String, Option<mlua::Table>)| {
+            Ok(LuaUiLayout(LayoutNode::Slot(target, opts)))
+        },
+    )?;
+    m.private_fn(
+        "expand",
+        &["node", "resolve"],
+        |lua, (node, resolve): (mlua::Value, mlua::Function)| {
+            let mut layout = {
+                let tree = node
+                    .as_userdata()
+                    .ok_or_else(|| LuaError::external("expected a UI node"))?
+                    .borrow::<LuaUiLayout>()?;
+                if !tree.0.nodes().any(|n| matches!(n, LayoutNode::Slot(..))) {
+                    return Ok(node.clone());
+                }
+                tree.clone()
+            };
+            if !layout.0.expand(&resolve)? {
+                return Ok(mlua::Value::Nil);
+            }
+            layout.into_lua(lua)
+        },
+    )?;
+    // A structural source borrows retained leaves. Roll back accidental
+    // allocations rather than leaking another view on each geometry change.
+    m.private_fn(
+        "compose_view",
+        &["factory", "ctx"],
+        |_, (factory, ctx): (mlua::Function, mlua::Table)| {
+            let scope = smelt_core::lua::reg::RegistrationScope::new();
+            let node = factory.call::<Option<LuaUiLayout>>(ctx)?;
+            if !scope.is_empty() {
+                return Err(LuaError::external("layout composers must reuse existing views; create views and registrations in a ui.slot source"));
+            }
+            Ok(node)
+        },
+    )?;
     m.private_fn(
         "build_view",
         &["factory", "ctx", "previous"],
@@ -650,10 +787,14 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
                     ));
                 }
             }
-            crate::lua::with_ui_host(|host| {
-                host.validate_view_layout(&node.0, previous.as_ref().map(|node| &node.0))
-            })
-            .map_err(LuaError::external)?;
+            // Slot expansion can collapse a split. Validate those trees at
+            // mount, when their children and actual split handles are known.
+            if !node.0.nodes().any(|n| matches!(n, LayoutNode::Slot(..))) {
+                crate::lua::with_ui_host(|host| {
+                    host.validate_view_layout(&node.0, previous.as_ref().map(|node| &node.0))
+                })
+                .map_err(LuaError::external)?;
+            }
             Ok((Some(node), Some(scope.finish())))
         },
     )?;

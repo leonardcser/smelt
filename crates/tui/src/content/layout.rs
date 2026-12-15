@@ -94,7 +94,7 @@ pub(crate) struct LayoutState {
 }
 
 /// Minimal splits tree used before the Lua composer runs. The Lua layer
-/// (`runtime/lua/smelt/layout.lua`) replaces it on the first composed frame and
+/// (`runtime/lua/smelt/ui/screen.lua`) replaces it on the first composed frame and
 /// retains that result until dimensions or semantic layout state change. Keeping
 /// a seed tree means anchored overlays resolve correctly during the brief window
 /// between `Ui::new` and the first Lua-driven render.

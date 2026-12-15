@@ -17,7 +17,7 @@ fn user_bindings_override_and_hide_inherited_dialog_keys() {
         r#"
         smelt.keymap.set("n", "x", "close", { scope = "dialog.view" })
         smelt.keymap.unset("n", "q", { scope = "dialog.view" })
-        smelt.dialog.new({ title = "viewer", panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })
+        smelt.dialog.new({ title = "viewer", panels = { { smelt.ui.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })
         "#
     ));
     assert_eq!(
@@ -110,7 +110,7 @@ fn normal_mode_scope_keys_stay_out_of_text_inputs() {
 #[test]
 fn keymap_run_invokes_the_focused_scope_action() {
     let mut app = TestApp::builder().build();
-    assert!(app.run_lua(r#"smelt.dialog.new({ title = "viewer", panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })"#));
+    assert!(app.run_lua(r#"smelt.dialog.new({ title = "viewer", panels = { { smelt.ui.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })"#));
     assert!(app
         .eval_lua::<bool>(r#"return smelt.keymap.run("close")"#)
         .unwrap());

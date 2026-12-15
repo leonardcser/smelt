@@ -66,7 +66,7 @@ local function header_for(label_w)
 end
 
 local function panel_title()
-	return smelt.dialog.title({
+	return smelt.ui.title({
 		{ text = " performance ", style = { bold = true } },
 		{ text = "(F12 to close) ", style = { fg = "grey" } },
 	})

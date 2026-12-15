@@ -1,6 +1,8 @@
 -- The `present_plan` tool and its approval UI. The plan mode itself is in
 -- `smelt.modes`, so headless sessions have it too.
 
+local TARGET = smelt.ui.declare("plan")
+
 local function read_text(path)
   local text = smelt.fs.read(path)
   return text
@@ -276,7 +278,7 @@ local function register_present_plan()
       })
 
       local action = smelt.dialog.new({
-        name = "plan",
+        name = TARGET,
         title = {
           { text = "plan", style = { fg = plan_mode_fg(), bold = true } },
         },
@@ -285,12 +287,10 @@ local function register_present_plan()
         focus        = choices:win(),
         min_height   = 0,
         max_height   = "fill",
-        panels = {
-          { smelt.dialog.text({ markdown = plan }), height = "fit" },
-        },
-        bottom_panels = {
+        layout = smelt.ui.vbox({
+          { smelt.ui.slot(TARGET, { panels = { { smelt.ui.text({ markdown = plan }) } } }), height = "fit" },
           { smelt.ui.frame(smelt.ui.leaf(choices:win()), { border = { style = "dashed", top = "Comment" } }), height = "fit" },
-        },
+        }, { justify = "space-between" }),
       }):wait()
 
       if action == nil then

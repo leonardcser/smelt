@@ -750,7 +750,17 @@ fn diff_sidebar_counts_follow_labels_when_resized() {
 #[test]
 fn diff_narrow_terminal_shows_one_pane_at_a_time() {
     let mut app = TestApp::builder().build();
-    app.set_terminal_size(60, 18);
+    app.set_terminal_size(110, 18);
+    app.run_lua_result(
+        r#"
+       smelt.ui.configure('diff', {width = 60})
+       smelt.ui.source('diff', 'root', function(ctx)
+           compact = ctx.data.compact and ctx.data.width == 60 and ctx.data.focus
+           return ctx.next()
+       end)
+    "#,
+    )
+    .unwrap();
     open_fixture(&mut app, 1);
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
@@ -763,6 +773,7 @@ fn diff_narrow_terminal_shows_one_pane_at_a_time() {
     let frame = app.render_to_frame().text();
     assert!(frame.contains("abcdefghijklmnopqrstuvwxyz"), "{frame}");
     assert!(!frame.contains("unstaged (2)"), "{frame}");
+    app.run_lua_result("assert(compact == 'preview')").unwrap();
 }
 
 #[test]

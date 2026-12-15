@@ -629,6 +629,24 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `esc` | all | `close` | Close the panel |
     | `q` | normal | `close` | Close the panel |
 
+??? note "`picker` - Pickers"
+
+    Extends `list.nav`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `ctrl+c` | all | `dismiss` | Close picker |
+    | `esc` | all | `dismiss` | Close picker |
+    | `enter` | all | `submit` | Accept selection |
+
+??? note "`picker.prompt` - Pickers filtering the prompt"
+
+    Extends `picker`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `tab` | all | `complete` | Complete the selection |
+
 ??? note "`prompt` - The prompt"
 
     Extends `editor`.

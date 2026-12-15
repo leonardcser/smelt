@@ -1,6 +1,7 @@
 -- Built-in tool-approval dialog. Override `smelt.confirm.open` in init.lua to
 -- swap the default UI. Tool `preview` callbacks live in each tool's Lua definition.
 
+local TARGET = smelt.ui.declare("confirm")
 local label_value = smelt.label_value or require("smelt.label_value")
 
 smelt.keymap.scope("confirm", {
@@ -152,17 +153,17 @@ function smelt.confirm.open(handle_id)
 
   local labels, decisions = build_options(req)
 
-  local header_leaf = smelt.dialog.text({ buf = header_buf })
+  local header_leaf = smelt.ui.text({ buf = header_buf })
   header_leaf:on("resized", function(ctx)
     render_header(header_buf, req, (ctx and ctx.content_width) or header_leaf:content_width())
   end)
-  local preview_leaf = smelt.dialog.text({
+  local preview_leaf = smelt.ui.text({
     buf       = preview_buf,
     wrap      = false,
     pad_left  = 0,
     pad_right = 0,
   })
-  local allow_leaf = smelt.dialog.text({
+  local allow_leaf = smelt.ui.text({
     lines = { { { text = question(req), style = { dim = true } } } },
     wrap  = false,
   })
@@ -202,7 +203,7 @@ function smelt.confirm.open(handle_id)
 
   -- Empty 1-row spacer panel that visually separates the options list from
   -- the reason input.
-  local spacer_leaf = smelt.dialog.text({ text = "", wrap = false })
+  local spacer_leaf = smelt.ui.text({ text = "", wrap = false })
 
   local preview = smelt.ui.leaf(preview_leaf)
   if has_preview then
@@ -211,23 +212,22 @@ function smelt.confirm.open(handle_id)
 
   local resolved_reg
   local handle = smelt.dialog.new({
-    name = "confirm",
+    name = TARGET,
     on_close = function()
       if resolved_reg then resolved_reg:remove() end
     end,
     blocks_agent = true,
     max_height   = "fill",
     min_height   = 0,
-    panels = {
-      { header_leaf, height = "fit" },
-      { preview,     height = "fit" },
-    },
-    bottom_panels = {
-      { allow_leaf,   height = "fit" },
-      { options_leaf, height = "fit" },
-      { spacer_leaf,  height = "fit" },
-      { reason_leaf,  height = "fit" },
-    },
+    layout = smelt.ui.vbox({
+      { smelt.ui.slot(TARGET, { panels = { { header_leaf }, { preview } } }), height = "fit" },
+      { smelt.ui.vbox({
+        { smelt.ui.leaf(allow_leaf), height = "fit" },
+        { smelt.ui.leaf(options_leaf), height = "fit" },
+        { smelt.ui.leaf(spacer_leaf), height = "fit" },
+        { smelt.ui.leaf(reason_leaf), height = "fit" },
+      }), height = "fit" },
+    }, { justify = "space-between" }),
     focus = options_leaf,
     scope = "confirm",
     actions = {

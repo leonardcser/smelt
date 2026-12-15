@@ -183,15 +183,15 @@ local function close_current()
   cancel_pending_open()
   if not current then return end
   for _, reg in ipairs(current.regs) do reg:remove() end
-  if current.picker then current.picker:close() end
+  current.controller:close()
   if current.lock_reg then current.lock_reg:remove() end
   current = nil
 end
 
 local function fire_on_select()
-  if current and current.spec.on_select and current.view[current.selected] and not current.view[current.selected]._synthetic then
-    pcall(current.spec.on_select, current.view[current.selected])
-  end
+  if not current then return end
+  local item = current.view[current.selected]
+  current.controller:_select(item and not item._synthetic and item or nil)
 end
 
 local function accept_item(spec, item, anchor, action)
@@ -214,28 +214,23 @@ local function picker_bindings(self)
     fire_on_select()
   end
 
-  local win = smelt.prompt.win
-  table.insert(self.regs, win:key("up",    function() move(1)  end))
-  table.insert(self.regs, win:key("down",  function() move(-1) end))
-  table.insert(self.regs, win:key("c-k",   function() move(1)  end))
-  table.insert(self.regs, win:key("c-j",   function() move(-1) end))
-  table.insert(self.regs, win:key("c-p",   function() move(1)  end))
-  table.insert(self.regs, win:key("c-n",   function() move(-1) end))
-  table.insert(self.regs, win:key("enter", function() accept_current(self, "enter") end))
-  table.insert(self.regs, win:key("tab",   function() accept_current(self, "tab") end))
-  table.insert(self.regs, win:key("esc",   function() close_current() end))
+  self.controller._sync = function()
+    if self.text ~= smelt.prompt.text() then refilter() end
+  end
+  self.controller:_bind(-1, move, function() accept_current(self, "enter") end,
+    function() accept_current(self, "tab") end)
 end
 
 local function activate_current(spec, anchor, view, items, result, query_key)
   cancel_pending_open()
-  local picker = __smelt_internal.picker.open({
-    items     = prepare_picker_items(view, spec),
-    placement = "prompt_docked",
-  })
+  local controller = __smelt_internal.picker.controller({ on_dismiss = close_current, on_select = spec.on_select })
+  local picker = controller:_open(prepare_picker_items(view, spec), "prompt_docked")
   local lock_reg = smelt.prompt.acquire()
 
   local self = {
     spec     = spec,
+    controller = controller,
+    text     = smelt.prompt.text(),
     picker   = picker,
     lock_reg = lock_reg,
     anchor   = anchor,
@@ -339,6 +334,7 @@ local function refilter_body()
     return
   end
   local text = smelt.prompt.text()
+  cur.text = text
   local old_key = provider.item_key(cur.view[cur.selected])
   if cur.spec.matches then
     local next_view, _, next_result, next_query_key = candidate_rows(cur.spec, cur.anchor, text, cpos, true)

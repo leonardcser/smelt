@@ -454,10 +454,15 @@ impl TuiApp {
             return GlobalLuaKeymapRoute::Dispatch;
         }
 
-        if self.focused_pane() == Some(crate::app::AppFocus::Prompt)
-            && self.prompt_escape_owned_by_vim()
-        {
-            return GlobalLuaKeymapRoute::ObservePrefix;
+        if self.focused_pane() == Some(crate::app::AppFocus::Prompt) {
+            // A docked picker owns the filter's keymap while the prompt
+            // remains focused. Dismiss it before leaving Vim insert mode.
+            if self.overlays.prompt_picker().is_some() {
+                return GlobalLuaKeymapRoute::Dispatch;
+            }
+            if self.prompt_escape_owned_by_vim() {
+                return GlobalLuaKeymapRoute::ObservePrefix;
+            }
         }
 
         if matches!(

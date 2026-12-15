@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 78 namespace(s), 388 function(s), 143 class(es), 18 alias(es).
+**Coverage:** 77 namespace(s), 397 function(s), 144 class(es), 19 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -62,7 +62,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.buf`](buf.md) (UI only): Buffer handle constructor.
 - [`smelt.clipboard`](clipboard.md): Read and write the system clipboard.
 - [`smelt.confirm`](confirm.md) (UI only): Confirm dialog primitives - preview dispatch and choice resolution.
-- [`smelt.dialog`](dialog.md) (UI only): Root-docked modal dialogs.
+- [`smelt.dialog`](dialog.md) (UI only): Docked and centered dialogs.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display.
 - [`smelt.notify`](notify.md): Notices for the user.
@@ -73,7 +73,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.style`](style.md) (UI only): Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - [`smelt.terminal`](terminal.md) (UI only): Terminal integration helpers.
 - [`smelt.theme`](theme.md) (some UI only): List bundled colorschemes, or apply, read, and override the active one.
-- [`smelt.ui`](ui.md) (UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
+- [`smelt.ui`](ui.md) (some UI only): Screen layout: leaf, frame, box and split nodes for overlays, dialogs, decorations and the main layout composer.
 - [`smelt.vim`](vim.md) (UI only): Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.
 - [`smelt.win`](win.md) (UI only): Window handle constructor.
 
@@ -108,7 +108,6 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.json`](json.md): Encode/decode JSON for Lua plugins.
 - [`smelt.list`](list.md) (UI only): Selectable list of arbitrary items.
 - [`smelt.log`](log.md): Structured JSONL log entries written to the engine log file.
-- [`smelt.metrics`](metrics.md) (UI only): Usage ledger access.
 - [`smelt.perf`](perf.md): Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
 - [`smelt.text`](text.md): Terminal-cell measurement and pure text formatting.
 - [`smelt.time`](time.md): Clock reads, parsing and formatting.

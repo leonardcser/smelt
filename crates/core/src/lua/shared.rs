@@ -219,11 +219,6 @@ pub struct LuaShared {
     /// Canonical single-token expansion for `<leader>` in keymap registrations.
     /// Matches nvim's default leader (`\\`) unless user config sets another token.
     pub keymap_leader: Mutex<String>,
-    /// Lua-registered composer for the retained main TUI layout. When `Some`,
-    /// the host invokes it after registration, dimension changes, or explicit
-    /// invalidation. Falls back to the hardcoded tree on error or `None`. The
-    /// callback signature is `fun(state) -> Layout`.
-    pub main_layout_composer: Mutex<Option<LuaHandle>>,
     /// Retained per-window render callbacks keyed by raw `WinId.0`. A callback
     /// runs after registration, explicit invalidation, or a resolved size change;
     /// its backing buffer remains authoritative between runs.
@@ -488,7 +483,6 @@ impl LuaShared {
             command_names: Arc::new(Mutex::new(HashSet::new())),
             keymaps: Mutex::default(),
             keymap_leader: Mutex::new("\\".to_string()),
-            main_layout_composer: Mutex::new(None),
             win_renderers: Mutex::new(HashMap::new()),
             frame_requested: AtomicBool::new(false),
             tools: Mutex::new(HashMap::new()),
@@ -1017,7 +1011,6 @@ impl LuaShared {
         lock(&self.commands).clear();
         lock(&self.command_names).clear();
         lock(&self.keymaps).clear();
-        *lock(&self.main_layout_composer) = None;
         lock(&self.win_renderers).clear();
         lock(&self.tools).clear();
         lock(&self.tool_preparations).clear();

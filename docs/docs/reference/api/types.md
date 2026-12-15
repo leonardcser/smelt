@@ -76,7 +76,7 @@ window and its renderer; `bar:node()` places it in a layout.
 | --- | --- | --- | --- |
 | `name` | `string` | yes | The name given to `smelt.bar.new`. |
 | `win` | [smelt.win.Win?](types.md#smeltwinwin) | yes | Source-rendering window. Overlay bars have none while unmounted or using a replacement view. |
-| `add` | `fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source\|(fun(ctx: smelt.bar.Context): (smelt.bar.Item\|smelt.bar.Item[]\|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg` | yes | Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. The Reg removes only this registration, not a later replacement. |
+| `add` | `fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source\|(fun(ctx: smelt.bar.Context): (smelt.bar.Item\|smelt.bar.Item[]\|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg` | yes | Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active. |
 | `add_builtin` | `fun(self: smelt.bar.Bar, name: string, source: smelt.bar.Source\|(fun(ctx: smelt.bar.Context): (smelt.bar.Item\|smelt.bar.Item[]\|nil))): smelt.Reg` | yes | Add a default source retrievable with builtin(name). Prefer constructor sources for a new bar. |
 | `remove` | `fun(self: smelt.bar.Bar, name: string)` | yes | Remove every source named `name`. |
 | `clear` | `fun(self: smelt.bar.Bar)` | yes | Remove every source, built-in ones included. |
@@ -354,33 +354,9 @@ Options accepted by `smelt.dialog.menu`.
 | `wrap_width` | `integer` |  | Optional pre-layout width hint. Mounted menus use their resolved content width. |
 | `on_submit` | `fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any` |  | Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`. |
 
-### `smelt.dialog.Panel`
-
-── Dialog ────────────────────────────────────────────────────────────
-One body panel inside a dialog: `{ win_or_node, height? }`. The first
-element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
-border or title.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `[1]` | `smelt.win.Win\|smelt.ui.Node\|(fun(ctx: smelt.dialog.SourceContext): smelt.win.Win\|smelt.ui.Node)` | yes | Panel content. Use a factory for replaceable panels so skipped windows are never allocated. |
-| `name` | `string` |  | Expose this factory as a replaceable source in a named dialog. Leave required controls unnamed. |
-| `height` | `any` |  | Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size. |
-
-### `smelt.dialog.SourceContext`
-
-Context for one opening of a dialog or picker.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `name` | `string` | yes | Dialog or picker name. |
-| `provider` | `string` |  | Configured provider name of the active model. |
-| `model` | `string` |  | Active model name. |
-| `builtin` | `fun(): smelt.win.Win\|smelt.ui.Node` |  | Wrap or reorder the original panel. Calls within one factory share the same panel. |
-| `on_select` | `fun(fn: fun(item: any))` |  | Pickers only. Subscribe to the initial selection and subsequent changes until close. |
-
 ### `smelt.dialog.Spec`
 
+── Dialog ────────────────────────────────────────────────────────────
 Options accepted by `smelt.dialog.new`.
 Dialogs fit their content by default while preserving transcript context.
 Sizes describe the complete composed view, including chrome, just like overlays.
@@ -390,38 +366,23 @@ Pick one of `height` or `max_height`; setting both raises.
 | --- | --- | --- | --- |
 | `name` | `string` |  | Stable source target, independent of the display title. Unnamed dialogs do not run sources. |
 | `title` | `string\|table` |  | Title rendered in the chrome row. |
-| `panels` | [smelt.dialog.Panel[]](types.md#smeltdialogpanel) |  | Ordered body panels. |
-| `bottom_panels` | [smelt.dialog.Panel[]](types.md#smeltdialogpanel) |  | Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`. |
-| `bottom_gap` | `integer` |  | Minimum blank rows between `panels` and `bottom_panels` (default 0). |
+| `panels` | [smelt.ui.Panel[]](types.md#smeltuipanel) |  | Ordered body panels. |
+| `layout` | `smelt.ui.Node` |  | Explicit body instead of `panels`. Place `ui.slot(name)` wherever contributions belong. |
 | `focus` | [smelt.win.Win](types.md#smeltwinwin) |  | Window that receives initial focus. Defaults to the first focusable window. |
 | `height` | `any` |  | Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`. |
 | `max_height` | `any` |  | Maximum root-layout height while fitting content. |
 | `min_height` | `any` |  | Minimum root-layout height while fitting content. |
 | `blocks_agent` | `boolean` |  | Block the agent loop while the dialog is open. Defaults to `false`. |
-| `border` | `table` |  | Top border style override passed to `smelt.dialog.compose`; defaults to `{ top = "SmeltAccent" }`. |
+| `border` | `table` |  | Border override for the default frame. |
+| `placement` | `string` |  | `docked` replaces the composer. `center` floats over it. Named optional viewers can also use a screen slot such as `screen.right`. |
+| `width` | `integer\|string` |  | Width of a centered dialog, default `"85%"`. |
+| `data` | `any` |  | Context passed to panel factories. |
 | `resizable` | `boolean` |  | Set `false` to disable the default top-edge resize handle. |
 | `scope` | `string` |  | Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, `"dialog.viewer"` to also close on `?`, or a scope declared with `smelt.keymap.scope` that extends one of them. |
 | `actions` | `table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any>` |  | Actions of the dialog's scope by name; returning `false` passes the key on. `close` and `expand` are built in. |
 | `on_submit` | `fun(dialog: smelt.dialog.Dialog, event: table?): any` |  | Called on Enter in any panel. Without it, Enter leaves the dialog open. |
 | `on_dismiss` | `fun(dialog: smelt.dialog.Dialog): any` |  | Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog. |
 | `on_close` | `fun(dialog: smelt.dialog.Dialog): any` |  | Called once when the dialog resolves or closes. |
-
-### `smelt.dialog.TextOpts`
-
-Options accepted by `smelt.dialog.text`. Give one content source: `text`,
-`markdown`, `lines` or `buf`.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `text` | `string` |  | Plain text; newlines split rows. |
-| `markdown` | `string` |  | Markdown source, rendered. |
-| `lines` | `(string\|smelt.Span[])[]` |  | Rows as strings or styled span lists, as `buf:set_lines` takes them. |
-| `buf` | [smelt.buf.Buf](types.md#smeltbufbuf) |  | Live buffer the caller keeps updating. |
-| `interactive` | `boolean` |  | Focusable with vim keys (when vim mode is on). Defaults to `false`. |
-| `wrap` | `boolean` |  | Soft-wrap long rows. Defaults to `true`; pass `false` for pre-styled content at its intrinsic width. |
-| `surface` | `string` |  | Window surface. Defaults to `"readonly_text"` when interactive, else `"selectable_text"`. |
-| `pad_left` | `integer` |  | Left padding in cells. Defaults to the 1-cell dialog gutter. |
-| `pad_right` | `integer` |  | Right padding in cells. Defaults to the 1-cell dialog gutter. |
 
 ### `smelt.diff.Diff`
 
@@ -910,6 +871,7 @@ Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.N
 | `min_width` | `integer \| string \| table` |  | Optional lower bound applied after width resolves. |
 | `min_height` | `integer \| string \| table` |  | Optional lower bound applied after height resolves. |
 | `modal` | `boolean` |  | Whether the overlay blocks input behind it. Defaults to true, or false when `transparent`. |
+| `on_close` | `fun()` |  | Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback. |
 | `blocks_agent` | `boolean` |  | Whether the overlay should block agent progress while open. |
 | `reserve` | `boolean` |  | Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false. |
 | `transparent` | `boolean` |  | Draw the overlay as a see-through layer: its rect is not cleared, so only the cells its leaves draw cover what is under it, and the mouse passes through. Not modal by default; cannot be modal, draggable or resizable. |
@@ -926,7 +888,7 @@ Overlay handle returned by `smelt.overlay.new(opts)`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `rect` | `fun(): table?` | yes | Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable. |
-| `set_layout` | `fun(layout: smelt.ui.Node): boolean` | yes | Show `layout` (a `smelt.ui.Node`) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it. |
+| `set_layout` | `fun(layout: smelt.ui.Node): boolean` | yes | Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed. |
 | `close` | `fun(): nil` | yes | Close the overlay. No-op if already closed. |
 | `scope` | `fun(name: string, actions: table?): nil` | yes | Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope. |
 
@@ -1144,6 +1106,9 @@ An open picker returned by `smelt.picker.new`.
 | --- | --- | --- | --- |
 | `wait` | `fun(self: smelt.picker.Picker): smelt.picker.Result?` | yes | Yield until the user accepts or dismisses and return the choice (`nil` when dismissed or closed). Returns at once if the picker already finished. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the picker. |
 | `close` | `fun(self: smelt.picker.Picker)` | yes | Close the picker; `wait()` returns `nil`. Does not call `on_dismiss`. |
+| `selected` | `fun(self: smelt.picker.Picker): any` | yes | Current original item, or nil while loading, empty or closed. |
+| `move` | `fun(self: smelt.picker.Picker, delta: integer)` | yes | Move in result order. Positive values move toward later matches. |
+| `submit` | `fun(self: smelt.picker.Picker)` | yes | Accept like Enter, including persistent `on_enter` handling. |
 | `win` | `fun(self: smelt.picker.Picker): smelt.win.Win?` | yes | Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the native picker materializes rows as its view scrolls. |
 
 ### `smelt.picker.Result`
@@ -1164,7 +1129,7 @@ providers, and persistent `on_enter` handling.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `name` | `string` |  | Stable target for `smelt.dialog.source` panels above the list. |
+| `name` | `string` |  | Stable target for `smelt.ui.source` panels above the list. |
 | `items` | `(string\|smelt.picker.Item)[] \| fun(): (string\|smelt.picker.Item)[]` |  | Eager list or lazy producer. |
 | `placement` | `"center"\|"bottom"\|"cursor"\|"prompt_docked"` |  | Picker placement. Ranking, providers, and persistent mode use `prompt_docked`. |
 | `provider` | `fun(query: string, limit: integer): table` |  | Async provider returning `{ items, searching?, scanning?, message?, status? }`. |
@@ -1352,6 +1317,7 @@ Options for `smelt.session.set_title`.
 ### `smelt.sqlite.Database`
 
 A SQLite connection. Operations except close yield and raise on error.
+Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
 Parameters are positional arrays of numbers, strings or booleans. Use
 SQL `NULL` literals for nulls. NULL result fields are absent.
 
@@ -1851,6 +1817,28 @@ Geometry and tail state from one committed transcript projection.
 | `at_top` | `boolean` | yes | Whether the committed viewport is at the transcript top. |
 | `at_bottom` | `boolean` | yes | Whether the committed viewport is at the current transcript bottom. |
 
+### `smelt.ui.Composition`
+
+Inputs for one layout stage. `required` names parts whose windows must
+stay connected, such as an input that owns keyboard navigation.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `default` | `smelt.ui.Node` |  | Fallback and last result of `ctx.next()`. |
+| `parts` | `table<string, smelt.ui.Node>\|fun(data: any): (table<string, smelt.ui.Node>, table<string, integer>?)` |  | Borrowed nodes, or a lazy builder returning nodes and optional row counts for the delegated data. |
+| `required` | `string[]` |  | Parts that a replacement must keep. |
+| `data` | `any` |  | Context passed to structural sources. |
+
+### `smelt.ui.Panel`
+
+A panel in a slot or dialog. Only named factories are replaceable.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `[1]` | `smelt.win.Win\|smelt.ui.Node\|(fun(ctx: smelt.ui.SourceContext): smelt.win.Win\|smelt.ui.Node)` | yes | Use a factory so skipped panels allocate no resources. |
+| `name` | `string` |  | Source name. Leave required controls unnamed. |
+| `height` | `any` |  | Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` except in fixed-height dialogs. |
+
 ### `smelt.ui.Sizer`
 
 Shareable natural-size handle returned by `smelt.ui.sizer`.
@@ -1859,6 +1847,27 @@ Shareable natural-size handle returned by `smelt.ui.sizer`.
 | --- | --- | --- | --- |
 | `size` | `fun(self: smelt.ui.Sizer): integer, integer` | yes | Return the current natural width and height. |
 | `set_size` | `fun(self: smelt.ui.Sizer, w: integer, h: integer)` | yes | Set the natural size. Leaves using this sizer resize on the next frame. |
+
+### `smelt.ui.SourceContext`
+
+A panel factory runs synchronously once per mount. Create fresh leaves and
+start asynchronous work with smelt.spawn. Registrations belong to the view
+and are removed on failure, fallback or teardown. Structural sources
+instead compose existing leaves and slots on each layout pass.
+Screen panels that read `ctx.provider` or `ctx.model` during construction
+remount on model changes. Other panels keep their state.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Target slot name. |
+| `source` | `string` |  | Name of the source or structural stage being built. |
+| `provider` | `string` |  | Configured provider name of the active model. |
+| `model` | `string` |  | Active model name. |
+| `data` | `any` |  | Host data supplied to the slot or composer. |
+| `parts` | `table<string, smelt.ui.Node>` |  | Borrowed nodes of a structural source, keyed by role. |
+| `rows` | `table<string, integer>` |  | Precomputed heights for parts measured by the host. |
+| `next` | `fun(data?: any): smelt.ui.Node?` | yes | Delegate to earlier sources and the default. The first call determines the data and result for this invocation. |
+| `on_select` | `fun(fn: fun(item: any)): smelt.Reg` |  | Subscribe to selection changes, including nil for no match. Pickers pass their item, files.preview and search.preview pass a path record, and resume.preview passes the session. |
 
 ### `smelt.ui.Split`
 
@@ -1870,7 +1879,7 @@ Retained split handle. Compose new children with layout() without resetting user
 | `size` | `fun(self: smelt.ui.Split): integer \| string` | yes | Unclamped preferred size: integer cells or ratio:N/M. Can be persisted and passed to set_size or the constructor. |
 | `set_size` | `fun(self: smelt.ui.Split, size: integer \| string): boolean` | yes | Set or restore preferred sizing, without applying temporary screen bounds. Returns whether the preference changed. |
 | `reset` | `fun(self: smelt.ui.Split): boolean` | yes | Restore the initial preference. Returns whether it changed. |
-| `resize` | `fun(self: smelt.ui.Split, delta: integer): boolean` | yes | Grow the first pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds. |
+| `resize` | `fun(self: smelt.ui.Split, delta: integer): boolean` | yes | Grow the configured pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds. |
 | `equalize` | `fun(self: smelt.ui.Split): boolean` | yes | Balance mounted panes using the configured resize policy. Returns whether the preference changed; false when unmounted. |
 
 ### `smelt.ui.SplitOpts`
@@ -1879,12 +1888,29 @@ Options for a two-pane resizable layout. Sizes include each child's frame. If th
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `size` | `integer \| string` |  | Initial first-pane size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. The resize option controls how user sizing is retained across terminal resizes. |
+| `pane` | `'first' \| 'second'` |  | Pane that size, persisted preferences and split:resize apply to. Defaults to first. Use second for a right or bottom panel. |
+| `size` | `integer \| string` |  | Initial size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. |
 | `key` | `string` |  | Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved. |
-| `resize` | `'cells' \| 'proportional'` |  | How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed first-pane width or height. |
+| `resize` | `'cells' \| 'proportional'` |  | How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane. |
 | `min_first` | `integer` |  | Minimum first-pane size in cells; defaults to 1. |
 | `min_second` | `integer` |  | Minimum second-pane size in cells; defaults to 1. |
 | `divider` | `{normal: table, active?: table}` |  | Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme. |
+
+### `smelt.ui.TextOpts`
+
+Give one content source: `text`, `markdown`, `lines` or `buf`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `text` | `string` |  | Plain text; newlines split rows. |
+| `markdown` | `string` |  | Markdown source, rendered. |
+| `lines` | `(string\|smelt.Span[])[] \| fun(): (string\|smelt.Span[])[]` |  | Rows for `buf:set_lines`, or a function run once in a scoped task. Shows a loading row until it returns, or an error row on failure. |
+| `buf` | [smelt.buf.Buf](types.md#smeltbufbuf) |  | Live buffer the caller keeps updating. |
+| `interactive` | `boolean` |  | Focusable with vim keys (when vim mode is on). Defaults to `false`. |
+| `wrap` | `boolean` |  | Soft-wrap long rows. Defaults to `true`; pass `false` for pre-styled content at its intrinsic width. |
+| `surface` | `string` |  | Window surface. Defaults to `"readonly_text"` when interactive, else `"selectable_text"`. |
+| `pad_left` | `integer` |  | Left padding in cells. Defaults to 1. |
+| `pad_right` | `integer` |  | Right padding in cells. Defaults to 1. |
 
 ### `smelt.win.Decoration`
 
@@ -2053,6 +2079,12 @@ Variants: `"top"`
 ### `smelt.transcript.Role`
 
 Variants: `"user"` \| `"mode"` \| `"delivery"` \| `"assistant"` \| `"thinking"` \| `"tool"` \| `"code"` \| `"exec"` \| `"compacted"` \| `"compaction_preview"`
+
+### `smelt.ui.Host`
+
+A standard host with built-in presentation options.
+
+Variants: `"viewer"` \| `"overlay"` \| `"picker"`
 
 ### `smelt.vim.Mode`
 

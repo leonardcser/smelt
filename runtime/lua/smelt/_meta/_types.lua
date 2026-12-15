@@ -44,7 +44,7 @@
 ---@class smelt.bar.Bar
 ---@field name string The name given to `smelt.bar.new`.
 ---@field win smelt.win.Win? Source-rendering window. Overlay bars have none while unmounted or using a replacement view.
----@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. The Reg removes only this registration, not a later replacement.
+---@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
 ---@field add_builtin fun(self: smelt.bar.Bar, name: string, source: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil))): smelt.Reg Add a default source retrievable with builtin(name). Prefer constructor sources for a new bar.
 ---@field remove fun(self: smelt.bar.Bar, name: string) Remove every source named `name`.
 ---@field clear fun(self: smelt.bar.Bar) Remove every source, built-in ones included.
@@ -251,22 +251,6 @@
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
 
 --- ── Dialog ────────────────────────────────────────────────────────────
---- One body panel inside a dialog: `{ win_or_node, height? }`. The first
---- element is a window or a `smelt.ui` node; wrap it in `smelt.ui.frame` for a
---- border or title.
----@class smelt.dialog.Panel
----@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.dialog.SourceContext): smelt.win.Win|smelt.ui.Node) Panel content. Use a factory for replaceable panels so skipped windows are never allocated.
----@field name? string Expose this factory as a replaceable source in a named dialog. Leave required controls unnamed.
----@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` unless `height` is set on the dialog. A lone panel without `height` is the whole body and follows the dialog's size.
-
---- Context for one opening of a dialog or picker.
----@class smelt.dialog.SourceContext
----@field name string Dialog or picker name.
----@field provider? string Configured provider name of the active model.
----@field model? string Active model name.
----@field builtin? fun(): smelt.win.Win|smelt.ui.Node Wrap or reorder the original panel. Calls within one factory share the same panel.
----@field on_select? fun(fn: fun(item: any)) Pickers only. Subscribe to the initial selection and subsequent changes until close.
-
 --- Options accepted by `smelt.dialog.new`.
 --- Dialogs fit their content by default while preserving transcript context.
 --- Sizes describe the complete composed view, including chrome, just like overlays.
@@ -274,34 +258,23 @@
 ---@class smelt.dialog.Spec
 ---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
 ---@field title? string|table Title rendered in the chrome row.
----@field panels? smelt.dialog.Panel[] Ordered body panels.
----@field bottom_panels? smelt.dialog.Panel[] Panels pinned to the bottom when the dialog has surplus height; extra height is placed between them and `panels`.
----@field bottom_gap? integer Minimum blank rows between `panels` and `bottom_panels` (default 0).
+---@field panels? smelt.ui.Panel[] Ordered body panels.
+---@field layout? smelt.ui.Node Explicit body instead of `panels`. Place `ui.slot(name)` wherever contributions belong.
 ---@field focus? smelt.win.Win Window that receives initial focus. Defaults to the first focusable window.
 ---@field height? any Fixed total view size, including chrome: integer cells, `"N%"`, `"fill"`, or `"fit"`.
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
 ---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field border? table Top border style override passed to `smelt.dialog.compose`; defaults to `{ top = "SmeltAccent" }`.
+---@field border? table Border override for the default frame.
+---@field placement? string `docked` replaces the composer. `center` floats over it. Named optional viewers can also use a screen slot such as `screen.right`.
+---@field width? integer|string Width of a centered dialog, default `"85%"`.
+---@field data? any Context passed to panel factories.
 ---@field resizable? boolean Set `false` to disable the default top-edge resize handle.
 ---@field scope? string Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, `"dialog.viewer"` to also close on `?`, or a scope declared with `smelt.keymap.scope` that extends one of them.
 ---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close` and `expand` are built in.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
 ---@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
-
---- Options accepted by `smelt.dialog.text`. Give one content source: `text`,
---- `markdown`, `lines` or `buf`.
----@class smelt.dialog.TextOpts
----@field text? string Plain text; newlines split rows.
----@field markdown? string Markdown source, rendered.
----@field lines? (string|smelt.Span[])[] Rows as strings or styled span lists, as `buf:set_lines` takes them.
----@field buf? smelt.buf.Buf Live buffer the caller keeps updating.
----@field interactive? boolean Focusable with vim keys (when vim mode is on). Defaults to `false`.
----@field wrap? boolean Soft-wrap long rows. Defaults to `true`; pass `false` for pre-styled content at its intrinsic width.
----@field surface? string Window surface. Defaults to `"readonly_text"` when interactive, else `"selectable_text"`.
----@field pad_left? integer Left padding in cells. Defaults to the 1-cell dialog gutter.
----@field pad_right? integer Right padding in cells. Defaults to the 1-cell dialog gutter.
 
 --- Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.
 ---@class smelt.diff.Diff
@@ -640,6 +613,7 @@
 ---@field min_width? integer | string | table Optional lower bound applied after width resolves.
 ---@field min_height? integer | string | table Optional lower bound applied after height resolves.
 ---@field modal? boolean Whether the overlay blocks input behind it. Defaults to true, or false when `transparent`.
+---@field on_close? fun() Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback.
 ---@field blocks_agent? boolean Whether the overlay should block agent progress while open.
 ---@field reserve? boolean Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false.
 ---@field transparent? boolean Draw the overlay as a see-through layer: its rect is not cleared, so only the cells its leaves draw cover what is under it, and the mouse passes through. Not modal by default; cannot be modal, draggable or resizable.
@@ -652,7 +626,7 @@
 --- Overlay handle returned by `smelt.overlay.new(opts)`.
 ---@class smelt.overlay.Overlay
 ---@field rect fun(): table? Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.
----@field set_layout fun(layout: smelt.ui.Node): boolean Show `layout` (a `smelt.ui.Node`) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.
+---@field set_layout fun(layout: smelt.ui.Node): boolean Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed.
 ---@field close fun(): nil Close the overlay. No-op if already closed.
 ---@field scope fun(name: string, actions: table?): nil Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.
 
@@ -796,6 +770,9 @@
 ---@class smelt.picker.Picker
 ---@field wait fun(self: smelt.picker.Picker): smelt.picker.Result? Yield until the user accepts or dismisses and return the choice (`nil` when dismissed or closed). Returns at once if the picker already finished. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the picker.
 ---@field close fun(self: smelt.picker.Picker) Close the picker; `wait()` returns `nil`. Does not call `on_dismiss`.
+---@field selected fun(self: smelt.picker.Picker): any Current original item, or nil while loading, empty or closed.
+---@field move fun(self: smelt.picker.Picker, delta: integer) Move in result order. Positive values move toward later matches.
+---@field submit fun(self: smelt.picker.Picker) Accept like Enter, including persistent `on_enter` handling.
 ---@field win fun(self: smelt.picker.Picker): smelt.win.Win? Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the native picker materializes rows as its view scrolls.
 
 --- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
@@ -808,7 +785,7 @@
 --- `items` and `placement`. Prompt-docked pickers also support ranking,
 --- providers, and persistent `on_enter` handling.
 ---@class smelt.picker.Spec
----@field name? string Stable target for `smelt.dialog.source` panels above the list.
+---@field name? string Stable target for `smelt.ui.source` panels above the list.
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
 ---@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.
@@ -946,6 +923,7 @@
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
 
 --- A SQLite connection. Operations except close yield and raise on error.
+--- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
 --- Parameters are positional arrays of numbers, strings or booleans. Use
 --- SQL `NULL` literals for nulls. NULL result fields are absent.
 ---@class smelt.sqlite.Database
@@ -1303,10 +1281,41 @@
 ---@field at_top boolean Whether the committed viewport is at the transcript top.
 ---@field at_bottom boolean Whether the committed viewport is at the current transcript bottom.
 
+--- Inputs for one layout stage. `required` names parts whose windows must
+--- stay connected, such as an input that owns keyboard navigation.
+---@class smelt.ui.Composition
+---@field default? smelt.ui.Node Fallback and last result of `ctx.next()`.
+---@field parts? table<string, smelt.ui.Node>|fun(data: any): (table<string, smelt.ui.Node>, table<string, integer>?) Borrowed nodes, or a lazy builder returning nodes and optional row counts for the delegated data.
+---@field required? string[] Parts that a replacement must keep.
+---@field data? any Context passed to structural sources.
+
+--- A panel in a slot or dialog. Only named factories are replaceable.
+---@class smelt.ui.Panel
+---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node) Use a factory so skipped panels allocate no resources.
+---@field name? string Source name. Leave required controls unnamed.
+---@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` except in fixed-height dialogs.
+
 --- Shareable natural-size handle returned by `smelt.ui.sizer`.
 ---@class smelt.ui.Sizer
 ---@field size fun(self: smelt.ui.Sizer): integer, integer Return the current natural width and height.
 ---@field set_size fun(self: smelt.ui.Sizer, w: integer, h: integer) Set the natural size. Leaves using this sizer resize on the next frame.
+
+--- A panel factory runs synchronously once per mount. Create fresh leaves and
+--- start asynchronous work with smelt.spawn. Registrations belong to the view
+--- and are removed on failure, fallback or teardown. Structural sources
+--- instead compose existing leaves and slots on each layout pass.
+--- Screen panels that read `ctx.provider` or `ctx.model` during construction
+--- remount on model changes. Other panels keep their state.
+---@class smelt.ui.SourceContext
+---@field name string Target slot name.
+---@field source? string Name of the source or structural stage being built.
+---@field provider? string Configured provider name of the active model.
+---@field model? string Active model name.
+---@field data? any Host data supplied to the slot or composer.
+---@field parts? table<string, smelt.ui.Node> Borrowed nodes of a structural source, keyed by role.
+---@field rows? table<string, integer> Precomputed heights for parts measured by the host.
+---@field next fun(data?: any): smelt.ui.Node? Delegate to earlier sources and the default. The first call determines the data and result for this invocation.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers pass their item, files.preview and search.preview pass a path record, and resume.preview passes the session.
 
 --- Retained split handle. Compose new children with layout() without resetting user sizing. Identity, axis, minima, resize policy, and divider styles are immutable. Mount a handle only once at a time; persist size(), not the handle.
 ---@class smelt.ui.Split
@@ -1314,17 +1323,30 @@
 ---@field size fun(self: smelt.ui.Split): integer | string Unclamped preferred size: integer cells or ratio:N/M. Can be persisted and passed to set_size or the constructor.
 ---@field set_size fun(self: smelt.ui.Split, size: integer | string): boolean Set or restore preferred sizing, without applying temporary screen bounds. Returns whether the preference changed.
 ---@field reset fun(self: smelt.ui.Split): boolean Restore the initial preference. Returns whether it changed.
----@field resize fun(self: smelt.ui.Split, delta: integer): boolean Grow the first pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds.
+---@field resize fun(self: smelt.ui.Split, delta: integer): boolean Grow the configured pane by signed cells using current mounted geometry and resize policy. Returns whether the preference changed; false when unmounted or at its bounds.
 ---@field equalize fun(self: smelt.ui.Split): boolean Balance mounted panes using the configured resize policy. Returns whether the preference changed; false when unmounted.
 
 --- Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.
 ---@class smelt.ui.SplitOpts
----@field size? integer | string Initial first-pane size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%. The resize option controls how user sizing is retained across terminal resizes.
+---@field pane? 'first' | 'second' Pane that size, persisted preferences and split:resize apply to. Defaults to first. Use second for a right or bottom panel.
+---@field size? integer | string Initial size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%.
 ---@field key? string Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved.
----@field resize? 'cells' | 'proportional' How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed first-pane width or height.
+---@field resize? 'cells' | 'proportional' How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane.
 ---@field min_first? integer Minimum first-pane size in cells; defaults to 1.
 ---@field min_second? integer Minimum second-pane size in cells; defaults to 1.
 ---@field divider? {normal: table, active?: table} Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme.
+
+--- Give one content source: `text`, `markdown`, `lines` or `buf`.
+---@class smelt.ui.TextOpts
+---@field text? string Plain text; newlines split rows.
+---@field markdown? string Markdown source, rendered.
+---@field lines? (string|smelt.Span[])[] | fun(): (string|smelt.Span[])[] Rows for `buf:set_lines`, or a function run once in a scoped task. Shows a loading row until it returns, or an error row on failure.
+---@field buf? smelt.buf.Buf Live buffer the caller keeps updating.
+---@field interactive? boolean Focusable with vim keys (when vim mode is on). Defaults to `false`.
+---@field wrap? boolean Soft-wrap long rows. Defaults to `true`; pass `false` for pre-styled content at its intrinsic width.
+---@field surface? string Window surface. Defaults to `"readonly_text"` when interactive, else `"selectable_text"`.
+---@field pad_left? integer Left padding in cells. Defaults to 1.
+---@field pad_right? integer Right padding in cells. Defaults to 1.
 
 --- Handle returned by `Win:decorate(opts)` for a window-owned decoration.
 ---@class smelt.win.Decoration
@@ -1430,6 +1452,9 @@
 ---@alias smelt.transcript.RevealAlign "top"
 
 ---@alias smelt.transcript.Role "user"|"mode"|"delivery"|"assistant"|"thinking"|"tool"|"code"|"exec"|"compacted"|"compaction_preview"
+
+--- A standard host with built-in presentation options.
+---@alias smelt.ui.Host "viewer"|"overlay"|"picker"
 
 --- Vim mode string literal.
 ---@alias smelt.vim.Mode "insert"|"normal"|"visual"|"visual_line"

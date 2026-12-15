@@ -143,8 +143,7 @@ end
 --   * { entry, entry, ... }              - multiple styled entries
 -- Returns a `Reg` whose `:remove()` drops the source.
 
-local banner_sources = {} -- name -> { fn, order, seq }
-local next_seq = 0
+local banner_sources = require("smelt.ui.registry").new()
 local subtitles_changed = function() end
 
 -- Set by the splash plugin to rebuild itself when subtitle lines change.
@@ -155,14 +154,7 @@ end
 --- Returns the subtitle lines and the text that follows the version on the
 --- first row, joined from every source's `suffix` in source order.
 function M.collect_subtitles()
-	local sources = {}
-	for _, source in pairs(banner_sources) do
-		sources[#sources + 1] = source
-	end
-	table.sort(sources, function(a, b)
-		if a.order ~= b.order then return a.order < b.order end
-		return a.seq < b.seq
-	end)
+	local sources = { table.unpack(banner_sources) }
 	local lines, suffixes = {}, {}
 	local function add(entry)
 		if entry.suffix and entry.suffix ~= "" then
@@ -206,8 +198,8 @@ smelt.banner = smelt.banner or {}
 --- built and returns nil, a string (one dim line), a `smelt.banner.Subtitle`, or
 --- a list of them. A `suffix` extends the version row instead of adding a line. Sources render by ascending `opts.order` (default 0), then
 --- in registration order. Errors in `fn` are reported as notifications. Adding a
---- name that already exists replaces that source. Returns a `Reg` that removes
---- this source, unless a later `source` with the same name has replaced it.
+--- name that already exists replaces that source. Removing the returned `Reg`
+--- restores the previous registration if it is still present.
 ---@tier ui_host
 ---@type fun(name: string, fn: fun(): string|smelt.banner.Subtitle|smelt.banner.Subtitle[]|nil, opts: { order: number? }?): smelt.Reg
 function smelt.banner.source(name, fn, opts)
@@ -217,14 +209,7 @@ function smelt.banner.source(name, fn, opts)
 	if type(fn) ~= "function" then
 		error("smelt.banner.source: fn must be a function", 2)
 	end
-	next_seq = next_seq + 1
-	local source = { fn = fn, order = tonumber(opts and opts.order) or 0, seq = next_seq }
-	banner_sources[name] = source
-	return smelt.reg.new(function()
-		if banner_sources[name] == source then
-			banner_sources[name] = nil
-		end
-	end)
+	return banner_sources:add({ name = name, fn = fn, order = tonumber(opts and opts.order) or 0 })
 end
 
 --- Rebuild the banner after a source's lines changed, for sources whose lines

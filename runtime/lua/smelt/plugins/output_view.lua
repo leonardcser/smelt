@@ -5,6 +5,7 @@
 -- Disable via `smelt.builtins.disable({ plugins = { "output_view" } })`.
 
 local M = {}
+local TARGET = smelt.ui.declare("output", { host = "viewer", panels = { "body" } })
 
 --- Open the complete output of the transcript block at display row `row`, or
 --- under the transcript cursor without one. Returns false when the block has
@@ -14,14 +15,14 @@ local M = {}
 function M.open(row)
   local output = smelt.transcript.output_at_row(row)
   if not output then return false end
-  local buf = smelt.buf.new({ readonly = true, mode = output.mode })
-  buf:set_source(output.text)
-  smelt.dialog.new({
-    name = "output",
+  smelt.ui.show({
+    name = TARGET, data = output,
     title = output.title,
     max_height = "80%",
-    panels = { { function()
-      return smelt.dialog.text({ buf = buf, interactive = true })
+    panels = { { function(ctx)
+      local buf = smelt.buf.new({ readonly = true, mode = ctx.data.mode })
+      buf:set_source(ctx.data.text)
+      return smelt.ui.text({ buf = buf, interactive = true })
     end, name = "body" } },
     scope = "dialog.viewer",
   })

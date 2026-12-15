@@ -4,6 +4,7 @@
 -- Rows requested per keystroke. Ranking runs over the whole history in Rust;
 -- only the best matches cross into Lua and the picker.
 local RESULT_LIMIT = 500
+local TARGET = smelt.ui.declare("history_search", { host = "picker" })
 
 local function entry_label(entry)
   for line in (entry or ""):gmatch("[^\r\n]+") do
@@ -43,7 +44,7 @@ local function open()
   smelt.spawn(function()
     local ok, r = pcall(function()
       return smelt.picker.new({
-        name = "history_search",
+        name = TARGET,
         items = history_items(count),
         placement = "prompt_docked",
         rank = rank_history,

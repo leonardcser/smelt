@@ -164,6 +164,11 @@ impl mlua::UserData for LuaPaintReg {
         methods.add_meta_method(mlua::MetaMethod::ToString, |_, this, ()| {
             Ok(format!("Paint#{}", this.id.0))
         });
+        methods.add_meta_method(mlua::MetaMethod::Eq, |_, this, other: mlua::AnyUserData| {
+            Ok(other
+                .borrow::<LuaPaintReg>()
+                .is_ok_and(|other| other.id == this.id))
+        });
 
         lifecycle_methods(methods, |this| this.id);
 

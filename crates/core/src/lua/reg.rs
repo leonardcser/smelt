@@ -64,6 +64,29 @@ impl RegistrationScope {
         SCOPES.with_borrow(|scopes| !scopes.is_empty())
     }
 
+    /// Rendering an already mounted widget is not construction. Its refresh
+    /// work must not be owned by whichever layout first measures it.
+    pub(crate) fn render<R>(f: impl FnOnce() -> R) -> R {
+        struct Restore(Vec<Scope>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SCOPES.set(std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(SCOPES.take());
+        f()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        SCOPES.with_borrow(|scopes| {
+            scopes
+                .last()
+                .expect("construction scope")
+                .undoers
+                .is_empty()
+        })
+    }
+
     pub fn owns(kind: &'static str, id: u64) -> bool {
         SCOPES.with_borrow(|scopes| {
             scopes

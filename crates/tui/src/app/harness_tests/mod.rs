@@ -160,7 +160,7 @@ fn stub_btw_ui(app: &mut TestApp) {
                 reset = function() end,
               }
             end
-            smelt.dialog.text = function() return {} end
+            smelt.ui.text = function() return {} end
             smelt.dialog.new = function() return { wait = function() end } end
             "#,
     )

@@ -41,6 +41,7 @@ impl LuaType for LuaOverlayNewOpts {
                 LuaClassField { name: "min_width", ty: "integer | string | table".into(), optional: true, doc: "Optional lower bound applied after width resolves." },
                 LuaClassField { name: "min_height", ty: "integer | string | table".into(), optional: true, doc: "Optional lower bound applied after height resolves." },
                 LuaClassField { name: "modal", ty: "boolean".into(), optional: true, doc: "Whether the overlay blocks input behind it. Defaults to true, or false when `transparent`." },
+                LuaClassField { name: "on_close", ty: "fun()".into(), optional: true, doc: "Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback." },
                 LuaClassField { name: "blocks_agent", ty: "boolean".into(), optional: true, doc: "Whether the overlay should block agent progress while open." },
                 LuaClassField { name: "reserve", ty: "boolean".into(), optional: true, doc: "Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false." },
                 LuaClassField { name: "transparent", ty: "boolean".into(), optional: true, doc: "Draw the overlay as a see-through layer: its rect is not cleared, so only the cells its leaves draw cover what is under it, and the mouse passes through. Not modal by default; cannot be modal, draggable or resizable." },
@@ -79,6 +80,32 @@ impl FromLua for LuaOverlay {
     }
 }
 
+/// Resolve plugin views before borrowing the UI. Commit their ownership only
+/// after the host accepts the new tree, including a named overlay reopening.
+fn mount_layout(
+    lua: &Lua,
+    node: mlua::AnyUserData,
+    previous: Option<LuaOverlay>,
+    on_close: Option<mlua::Function>,
+    mount: impl FnOnce(mlua::AnyUserData) -> LuaResult<Option<LuaOverlay>>,
+) -> LuaResult<Option<LuaOverlay>> {
+    let prepare =
+        smelt_core::lua::module::internal_api_function(lua, "smelt.ui", "prepare_layout")?;
+    let (resolved, finish): (mlua::AnyUserData, mlua::Function) =
+        prepare.call((node, previous.map(|overlay| overlay.id.0), on_close))?;
+    let result = mount(resolved);
+    if let Ok(Some(overlay)) = &result {
+        super::overlay_layout::mount_layout(
+            lua,
+            crate::smelt_edit::ScopeOwner::Overlay(overlay.id),
+            finish.call(overlay.id.0)?,
+        )?;
+    } else {
+        finish.call::<()>(())?;
+    }
+    result
+}
+
 impl mlua::UserData for LuaOverlay {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(mlua::MetaMethod::ToString, |_, this, ()| {
@@ -93,9 +120,19 @@ impl mlua::UserData for LuaOverlay {
 
         methods.add_method(
             "set_layout",
-            |_, this, layout: super::overlay_layout::LuaUiLayout| -> LuaResult<bool> {
-                crate::lua::with_ui_host(|host| host.set_overlay_layout(this.id, &layout.0))
-                    .map_err(|e| LuaError::RuntimeError(format!("overlay:set_layout: {e}")))
+            |lua, this, node: mlua::AnyUserData| -> LuaResult<bool> {
+                if !crate::lua::with_ui_host(|host| {
+                    host.with_ui(|ui| ui.overlay(this.id).is_some())
+                }) {
+                    return Ok(false);
+                }
+                mount_layout(lua, node, Some(*this), None, |resolved| {
+                    let layout = resolved.borrow::<super::overlay_layout::LuaUiLayout>()?;
+                    crate::lua::with_ui_host(|host| host.set_overlay_layout(this.id, &layout.0))
+                        .map(|open| open.then_some(*this))
+                        .map_err(|e| LuaError::RuntimeError(format!("overlay:set_layout: {e}")))
+                })
+                .map(|mounted| mounted.is_some())
             },
         );
 
@@ -192,7 +229,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         doc: "Overlay handle returned by `smelt.overlay.new(opts)`.",
         fields: smelt_core::class_methods! {
             "rect" => fn() -> Option<mlua::Table>, "Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.",
-            "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Show `layout` (a `smelt.ui.Node`) in the overlay, keeping its other options, including the border and title it opened with. Returns false and changes nothing once the overlay is closed; it never reopens it.",
+            "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed.",
             "close" => fn() -> (), "Close the overlay. No-op if already closed.",
             "scope" => fn(name: String, actions: Option<mlua::Table>) -> (), "Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.",
         },
@@ -212,9 +249,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             if scope.is_none() && actions.is_some() {
                 return Err(LuaError::RuntimeError("overlay: `actions` requires `scope`".into()));
             }
-            let id = crate::lua::with_ui_host(|host| host.open_overlay(opts))
-                .map_err(|e| LuaError::RuntimeError(format!("overlay: {e}")))?;
-            let overlay_id = crate::smelt_edit::OverlayId(id as u32);
+            let node = opts.get::<mlua::AnyUserData>("layout")
+                .map_err(|_| LuaError::external("overlay: missing `layout = <smelt.ui.Node>`"))?;
+            let overlay = mount_layout(lua, node, None, opts.get("on_close")?, |resolved| {
+                let layout = resolved.borrow::<super::overlay_layout::LuaUiLayout>()?;
+                let id = crate::lua::with_ui_host(|host| host.open_overlay(opts, &layout.0))
+                    .map_err(|e| LuaError::RuntimeError(format!("overlay: {e}")))?;
+                Ok(Some(LuaOverlay { id }))
+            })?.expect("opening an overlay always returns its handle");
+            let overlay_id = overlay.id;
 
             if let Some(scope) = scope {
                 super::keymap::install_scope(

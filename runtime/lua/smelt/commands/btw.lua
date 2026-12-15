@@ -4,6 +4,8 @@
 -- backend continues its own copy of it. It defaults to the active model,
 -- since a cheaper model may not fit the whole history.
 
+local TARGET = smelt.ui.declare("btw")
+
 local MAX_TOOL_CALL_RESTARTS = 2
 local TOOL_DENIED_MESSAGE = "Tool use is not allowed for /btw. Respond with text only."
 local WAITING_FRAMES = { ".  ", ".. ", "..." }
@@ -147,10 +149,10 @@ smelt.cmd.register("btw", function(args)
 
     send(nil, false)
 
-    local leaf = smelt.dialog.text({ buf = buf, interactive = true, wrap = false })
+    local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
 
     smelt.dialog.new({
-      name       = "btw",
+      name       = TARGET,
       title      = question,
       min_height = "50%",
       max_height = "70%",

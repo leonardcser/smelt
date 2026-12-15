@@ -95,10 +95,16 @@ or a `smelt.ui` node. Build the windows with these constructors:
 
 | Constructor | Window |
 | ----------- | ------ |
-| `smelt.dialog.text(opts)` | Read-only `text`, `markdown`, styled `lines` or a live `buf` |
+| `smelt.ui.text(opts)` | Read-only `text`, `markdown`, styled `lines` or a live `buf` |
 | `smelt.dialog.menu(items, opts)` | Numbered choices; `menu:win()` is the window |
 | `smelt.input.new(opts)` | Single-line text input; `input:win()` is the window |
 | `smelt.list.new(opts)` | Filterable list of any items; `list:win()` is the window |
+
+Pass `lines = function() ... end` to `ui.text` to load rows asynchronously.
+The window shows a loading row or error and cancels the task on panel teardown.
+
+For inline charts, `ui.progress(ratio)` returns styled spans, `ui.meters(rows)`
+returns aligned lines, and `ui.sparkline(values)` returns a string.
 
 ```lua
 smelt.spawn(function()
@@ -106,7 +112,7 @@ smelt.spawn(function()
   local picked = smelt.dialog.new({
     title = "unsaved notes",
     panels = {
-      { smelt.dialog.text({ markdown = "You have **unsaved** notes." }) },
+      { smelt.ui.text({ markdown = "You have **unsaved** notes." }) },
       { choices:win() },
     },
     focus = choices:win(),
@@ -131,7 +137,7 @@ scope:
 smelt.dialog.new({
   title = "notes",
   max_height = "50%",
-  panels = { { smelt.dialog.text({ text = "read only", interactive = true }) } },
+  panels = { { smelt.ui.text({ text = "read only", interactive = true }) } },
   scope = "dialog.viewer",
 })
 ```
@@ -141,52 +147,153 @@ to fit, capped). With neither, the dialog fits its content. Setting both is an
 error. All sizes, including integer cell counts, describe the complete view with
 its chrome, just like overlay sizes.
 
-### Add or replace dialog sections
+### Extend a layout
 
-Use [`smelt.dialog.source`](../reference/api/dialog.md#smeltdialogsource) with a
-new panel name to add a section, or a built-in name to replace one. The factory
-runs each time the dialog opens. Return a fresh window or layout, or `nil` to
-keep the previous panel.
+Use [`smelt.ui.source`](../reference/api/ui.md#smeltuisource) to add a panel or
+replace an existing one. `ui.slots()` lists targets by `name`, with their
+supported `options`, whether they are `structural` and whether they are a
+viewer `destination`. `ui.sources("usage")` lists the panels shared by
+`/usage` and `/cost`. Use `ui.declare` to list all possible default panels
+in `/ui`. Each `ui.slot` can mount a subset without changing that list:
 
 ```lua
-smelt.dialog.source("stats", "heading", function()
-  return smelt.dialog.text({ text = "My dashboard" })
+local ui = smelt.ui
+local target = ui.declare("my_view", {
+  host = "viewer", panels = { "summary", "details" },
+})
+```
+
+`ui.windows()` returns mounted windows with their handles, rectangles, focus,
+owner and scopes. Use `smelt.keymap.list({ scope = name })` to inspect the
+bindings for those scopes. None of these calls invoke panel factories.
+
+```lua
+local ui = smelt.ui
+ui.source("stats", "heading", function()
+  return smelt.ui.text({ text = "My dashboard" })
 end, { order = 5 })
 ```
 
-`/usage` and `/cost` share the `usage` target with `pricing` and `provider`
-panels. Other replaceable panels are `stats` / `overview`, `context` / `grid`,
-`session` / `info`, `messages` / `entries`, `worktree` / `status` and `output` / `body`.
-Use `ctx.builtin()` to wrap the original or
-[`smelt.dialog.remove`](../reference/api/dialog.md#smeltdialogremove) to hide it.
+Return fresh windows or layouts. Return `nil` to fall back, or wrap `ctx.next()`
+to keep earlier customizations and the original panel. A wrapper inherits the
+selected panel's `height` and `order` unless it explicitly overrides them.
+`ui.remove(target, name)` hides a panel until you remove the returned handle.
 
-Set `name` on your own dialog or picker to accept panels. Picker panels appear
-above the list. Use `ctx.on_select` to follow the selection as the user moves
-or filters the list.
+Set `name` on dialogs and pickers to accept panels. Picker sources can use
+`ctx.on_select` to follow the selection. In an overlay or main layout, add
+`{ ui.slot("myplugin.footer"), height = "fit" }` to a `vbox`. Empty slots
+collapse.
+
+### Rearrange a built-in
+
+Run `/ui` to inspect targets, their source layers and possible parts even
+before opening a feature. Check for optional parts such as a picker header
+before using them. A slot stacks panels. A layout instead gives you
+existing nodes to arrange. This moves the `/files` preview to the left, with
+input above the results. The command still manages filtering, selection and
+opening the selected file.
+
+```lua
+local ui = smelt.ui
+ui.source("files", "root", function(ctx)
+  local p = ctx.parts
+  return ui.vbox({
+    { p.input, height = 1 },
+    { ui.hbox({
+      { p.preview, width = "55%" },
+      { p.list, width = "fill" },
+    }), height = "fill" },
+    { p.footer, height = "fit" },
+  })
+end)
+```
+
+`search` has the same parts. `resume` also offers a header, input, list and
+preview. Both list and input must remain in the layout. `ctx.data.width` is
+the current host width in cells. To replace the preview in any of these, put `p.extra` in
+its place and register a panel under `files.preview`, `search.preview` or
+`resume.preview`. Use `ctx.on_select` there. Return `nil` from a layout
+source to keep the previous layout, for example on narrow screens.
+
+`diff` and `subagents` offer `list` and `preview` even when the default shows
+only one. Check `ctx.data.width`, `ctx.data.compact` and `ctx.data.focus` to
+choose a layout. Keep the active control when only one pane is showing.
+`usage.provider` provides `report` and `actions`. An `output` panel gets the original output
+as `ctx.data`; `messages`, `session` and `context` pass log entries, session
+info and the context breakdown respectively.
+
+Expose the same customization in a plugin. Declare the composer once at module
+load, then call it for each instance, supplying nodes from your controller:
+
+```lua
+local ui = smelt.ui
+local compose = ui.composer("notes", { root = { "list", "preview" } })
+local function layout(list, preview)
+  return compose("root", {
+    parts = { list = list, preview = preview }, required = { "list" },
+    default = ui.hbox({ { list, width = 24 }, { preview, width = "fill" } }),
+  })
+end
+```
+
+`overlay:set_layout(node)` retains unchanged slot factories. A window you
+created outside a factory stays alive when hidden. Close any such unmounted
+windows when the controller ends. The host cleans up windows still mounted
+at close and all resources owned by retired factories.
 
 ### Replace presentation, keep behavior
 
-`smelt.dialog.compose(body, opts)` frames the body layout. Override this function
-to change presentation while keeping focus, keyboard handling and lifecycle:
+A viewer is an optional dialog. Pick where it opens without replacing the
+command or creating a second copy of its data. A screen slot participates in
+the main layout, unlike an overlay anchored to an edge.
 
 ```lua
-local default = smelt.dialog.compose
-smelt.dialog.compose = function(body, opts)
-  opts = opts or {}
-  return smelt.ui.frame(body, {
-    border = "rounded",
-    title = opts.title,
-    padding = 1,
-  })
-end
--- smelt.dialog.compose = default restores the bundled presentation.
+local ui = smelt.ui
+local rule = ui.configure("stats", { placement = "screen.right" })
+ui.configure("messages", { placement = "center", width = "70%", height = "40%" })
+ui.configure("help", { placement = "docked" })
+-- rule:remove() restores the previous placement on the next open.
 ```
 
-This applies to future root dialogs and the bundled centered action modals.
-Keep every body window in the result so its behavior stays connected; added
-windows join a root dialog's modal lifecycle. Return `body` unchanged for a
-borderless dialog. Use `win:configure`, buffer styling and list row renderers to
-style the windows themselves. `smelt.dialog.text` and `smelt.dialog.menu` are
+For your own optional displays use `smelt.ui.show` with a name and panel
+factories. Required interactions use `smelt.dialog.new` and stay modal.
+`ui.configure` also sets `width` and `height` for `/files`, `/search`,
+`/resume`, `/diff` and `/subagents`. Standalone tools still fill the terminal.
+Resolve the same preferences in a custom host with
+`ui.presentation(name, { width = "85%", height = "75%" })`. Use `host` in
+`ui.declare` or the third argument to `ui.composer` to advertise a `viewer`
+(placement and size), `overlay` (size) or `picker` (window settings). For a
+custom host, pass the supported keys instead, for example `{ "width" }`.
+Named rules reject unsupported options on declared targets. Wildcard rules
+apply only to the options each host supports. For a custom destination, call
+`ui.declare("my.sidebar", { destination = true })` and place `ui.slot("my.sidebar")`
+in your screen layout. Ordinary slots such as `files.preview` are not destinations.
+A screen viewer does not take focus. Its panels update with screen sources:
+adding or replacing one panel keeps its siblings mounted. Two viewers can
+include the same slot, such as a shared footer, without sharing windows.
+Opening a viewer again replaces only that instance.
+Find it with `smelt.dialog.current("stats")` to focus a leaf or close the viewer.
+The no-argument form still returns the top modal dialog.
+
+Use the same source mechanism to rearrange existing nodes. Structural sources
+borrow nodes from the host. Use slots for additional windows or subscriptions.
+
+```lua
+local ui = smelt.ui
+ui.source("dialog", "frame", function(ctx)
+  if ctx.data.name ~= "help" then return end
+  return ui.frame(ctx.parts.body, {
+    border = "rounded", title = ctx.data.title, padding = 1,
+  })
+end)
+```
+
+Both docked and centered dialogs expose `ctx.parts.body` at two stages.
+The `body` stage receives the original layout. The `frame` stage receives
+what the `body` stage returned. Keep every body window in the result.
+For a borderless dialog, return `ctx.parts.body` from the `frame` stage.
+Use `win:configure`, buffer styling and list row renderers to
+style the windows themselves. `smelt.ui.text` and `smelt.dialog.menu` are
 ordinary Lua functions too: they can be wrapped to configure the windows they
 create without copying their behavior.
 
@@ -208,9 +315,9 @@ smelt.dialog.new({ panels = { { body } }, height = 20, focus = files })
 ```
 
 The same `body` works in `smelt.overlay.new({ layout = body })`. `size` is the
-first pane's initial extent in cells, a percentage, or `ratio:N/M` (default
-`"50%"`). By default a user-resized split keeps its ratio when the terminal
-changes; pass `resize = "cells"` to keep a fixed width instead.
+initial extent in cells, a percentage, or `ratio:N/M` (default `"50%"`). It
+sizes the first pane unless `pane = "second"`. Dragged sizes keep their ratio
+on resize; use `resize = "cells"` for a fixed width.
 
 If you rebuild the layout from a composer function, create the split once and
 call `split:layout(first, second)` inside the composer, so the user's chosen
@@ -220,7 +327,7 @@ size is kept. `split:size()` and
 Pass `key = "my_view"` to `smelt.ui.split` to remember the user's size across
 sessions. The split starts at the size the user last dragged it to, then at
 `smelt.settings.splits.my_view`, then at `size`. Built-in views use the keys
-`diff`, `agent_view`, `file_finder` and `resume`:
+`screen.left`, `screen.right`, `diff`, `agent_view`, `file_finder` and `resume`:
 
 ```lua
 smelt.settings.splits = { diff = 50, file_finder = "30%" }
@@ -259,19 +366,45 @@ body, so a composed layout fills the dialog.
 
 ### The main screen
 
-`smelt.ui.set_layout(fn)` replaces the composer for the whole screen. The
-default one is `require("smelt.layout").compose`, so a plugin can wrap it
-rather than rebuild it, for example to put a sidebar beside everything:
+`screen.left` and `screen.right` are draggable from 60 columns. Stack panels
+with `height` and `order`. Use `screen.top` or `screen.bottom` for full-width
+rows, or `.before` and `.after` on `transcript` and `prompt`.
 
 ```lua
 local ui = smelt.ui
-local default = require("smelt.layout").compose
-local side = smelt.win.new(smelt.buf.new(), { surface = "list_inert" })
-ui.set_layout(function(state)
-  return ui.hbox({
-    { default(state), width = "fill" },
-    { ui.frame(ui.leaf(side), { border = "rounded", title = " notes " }), width = 30 },
+ui.source("screen.right", "notes", function()
+  return ui.text({ text = "Project notes" })
+end, { height = "fill" })
+```
+
+For structure, wrap `screen`'s `root` (everything), `body` (between bars) or
+`center` (inside sidebars). These run on resize: reuse windows or place slots.
+Move the statusline above the body without rebuilding the sidebars or prompt:
+
+```lua
+local ui = smelt.ui
+ui.source("screen", "root", function(ctx)
+  local p = ctx.parts
+  return ui.vbox({
+    { p.top, height = "fit" },
+    { p.headerline, height = ctx.rows.headerline },
+    { p.statusline, height = ctx.rows.statusline },
+    { p.body, height = "min:6" },
+    { p.bottom, height = "fit" },
   })
+end)
+```
+
+`ctx.rows` carries the measured heights of `headerline` and `statusline`
+at the root, and `prompt` in the center. Reuse them to reserve those rows
+on short terminals. `body` offers `left`, `center` and `right`. `center` offers `transcript`,
+`prompt` and their before/after slots, or just `dialog` during a docked
+interaction. Keep the active dialog exactly once. Use `ctx.next()` to wrap
+the whole stage, optionally passing adjusted `ctx.data` for smaller dimensions:
+
+```lua
+smelt.ui.source("screen", "center", function(ctx)
+  return smelt.ui.frame(ctx.next(), { border = "rounded" })
 end)
 ```
 
@@ -365,18 +498,37 @@ Filtering, selection callbacks and acceptance still use the original items.
 `require("smelt.widgets.file_row").picker` is the shared file-row formatter.
 Wrap it to customize `@`, path completion and `/files` together.
 
-To restyle future pickers, wrap `smelt.picker.new` and configure the window
-returned by `picker:win()`:
+Set defaults for a named picker (or `"*"` for all pickers). The window is
+configured when it actually opens, even if a provider takes time to load.
+Window settings merge by property: this keeps the padding for `model` while
+overriding just its style. A style is replaced as a whole.
 
 ```lua
-local new = smelt.picker.new
-smelt.picker.new = function(spec)
-  local picker = new(spec)
-  local win = picker:win()
-  if win then win:configure({ style = { bg = "#112233" }, pad_left = 2 }) end
-  return picker
-end
+smelt.ui.configure("*", { window = { pad_left = 2 } })
+smelt.ui.configure("model", {
+  window = { style = { bg = "#112233" } },
+})
 ```
+
+Rearrange any picker without replacing its provider, filtering or submit action.
+For example, put the `model` contributions beside the list and bind another key:
+
+```lua
+local ui = smelt.ui
+ui.source("picker", "root", function(ctx)
+  if ctx.data.name ~= "model" then return ctx.next() end
+  return ui.hbox({
+    { ctx.parts.list, width = "fill" },
+    { ctx.parts.header, width = "35%" },
+  })
+end)
+smelt.keymap.set("", "<C-y>", "submit", { scope = "picker" })
+```
+
+The `picker` scope extends `list.nav`; `picker.prompt` adds `complete`.
+Use `picker:selected()`, `picker:move(delta)` and `picker:submit()` to drive
+an open picker. Movement is in result order, even when the best match is
+at the bottom. A panel in a named picker gets the controller as `ctx.data`.
 
 The existing controller still owns selection, filtering, async providers and
 accept/dismiss handling. Do not rewrite its backing buffer: the native picker

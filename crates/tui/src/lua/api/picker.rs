@@ -49,6 +49,21 @@ impl mlua::UserData for LuaPicker {
         });
 
         methods.add_method("win", |_, this, ()| Ok(super::win::LuaWin { id: this.win }));
+        methods.add_method(
+            "scope",
+            |lua, this, (scope, actions): (String, mlua::Table)| {
+                let id = crate::lua::with_ui_host(|host| {
+                    host.with_ui(|ui| ui.overlay_for_leaf(this.win))
+                })
+                .ok_or_else(|| LuaError::external("picker is closed"))?;
+                super::keymap::install_scope(
+                    lua,
+                    crate::smelt_edit::ScopeOwner::Overlay(id),
+                    scope,
+                    Some(actions),
+                )
+            },
+        );
 
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
             crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.win));
@@ -113,9 +128,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     m.private_fn(
         "open",
         &["opts"],
-        |_, (opts,): (LuaPickerOpts,)| -> LuaResult<LuaPicker> {
+        |lua, (opts,): (LuaPickerOpts,)| -> LuaResult<LuaPicker> {
+            let cleanup = opts.0.get::<Option<mlua::Function>>("cleanup")?;
             let win = crate::lua::with_ui_host(|host| host.open_picker(opts.0))
                 .map_err(|e| LuaError::RuntimeError(format!("picker: {e}")))?;
+            if cleanup.is_some() {
+                let id =
+                    crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.overlay_for_leaf(win)))
+                        .expect("new picker belongs to an overlay");
+                super::overlay_layout::mount_layout(
+                    lua,
+                    crate::smelt_edit::ScopeOwner::Overlay(id),
+                    cleanup,
+                )?;
+            }
             Ok(LuaPicker { win })
         },
     )?;

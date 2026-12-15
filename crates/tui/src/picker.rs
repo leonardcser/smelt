@@ -80,7 +80,7 @@ pub(crate) enum PickerPlacement {
 #[derive(Clone, Debug)]
 pub(crate) struct PickerState {
     pub(crate) overlay: OverlayId,
-    header: Option<LayoutTree>,
+    layout: PickerLayout,
     list_height: u16,
     pub(crate) placement: PickerPlacement,
     pub(crate) reversed: bool,
@@ -94,9 +94,17 @@ const INDENT: usize = 1;
 const DESC_GAP: usize = 2;
 const PICKER_OVERSCAN_ROWS: RowIndex = 32;
 
+/// Lua owns the composition. The native row renderer only needs the list's
+/// identity inside it to size the viewport and materialize the visible range.
+#[derive(Clone, Debug)]
+pub(crate) struct PickerLayout {
+    pub(crate) leaf: WinId,
+    pub(crate) tree: LayoutTree,
+}
+
 /// How an opened picker behaves, and who owns it.
 pub(crate) struct PickerOptions {
-    pub(crate) header: Option<LayoutTree>,
+    pub(crate) layout: Option<PickerLayout>,
     pub(crate) focusable: bool,
     pub(crate) blocks_agent: bool,
     pub(crate) owned_by: crate::smelt_edit::Owner,
@@ -112,7 +120,7 @@ pub(crate) fn open(
     options: PickerOptions,
 ) -> Option<WinId> {
     let PickerOptions {
-        header,
+        layout: template,
         focusable,
         blocks_agent,
         owned_by,
@@ -121,21 +129,29 @@ pub(crate) fn open(
     let total = items.len();
     let selected = clamp_selected(selected, total);
 
-    let buf = app.ui.buf_create(BufCreateOpts::default());
-
-    let mut config = WindowConfig {
-        gutters: Gutters {
-            scrollbar: false,
-            ..Gutters::default()
-        },
-        surface: crate::smelt_edit::WindowSurface::list(focusable),
-        ..Default::default()
+    let layout = if let Some(layout) = template {
+        layout
+    } else {
+        let buf = app.ui.buf_create(BufCreateOpts::default());
+        let mut config = WindowConfig {
+            gutters: Gutters {
+                scrollbar: false,
+                ..Gutters::default()
+            },
+            surface: crate::smelt_edit::WindowSurface::list(focusable),
+            ..Default::default()
+        };
+        config.set_list_selection_highlight(true);
+        let leaf = app.ui.win_open_split_owned(buf, config, owned_by)?;
+        PickerLayout {
+            leaf,
+            tree: LayoutTree::leaf(leaf),
+        }
     };
-    config.set_list_selection_highlight(true);
-    let leaf = app.ui.win_open_split_owned(buf, config, owned_by)?;
-    let (layout, anchor, list_height) =
-        layout_for(&app.ui, leaf, total, placement, header.as_ref());
-    let overlay = Overlay::new(layout, anchor)
+    let leaf = layout.leaf;
+    let (height, list_height) = layout.measure(&app.ui, total, placement);
+    let overlay = Overlay::new(layout.tree.clone(), anchor_for(&app.ui, placement, height))
+        .with_height(Constraint::Length(height))
         .with_width(overlay_width(placement))
         .with_anchor_width(matches!(placement, PickerPlacement::PromptDocked { .. }))
         .with_z(overlay_z(placement))
@@ -147,7 +163,7 @@ pub(crate) fn open(
         leaf,
         PickerState {
             overlay: overlay_id,
-            header,
+            layout,
             list_height,
             placement,
             reversed,
@@ -178,16 +194,13 @@ pub(crate) fn set_items(app: &mut TuiApp, leaf: WinId, items: Vec<PickerItem>, s
 }
 
 fn relayout(app: &mut TuiApp, leaf: WinId, mut state: PickerState) {
-    let (layout, anchor, list_height) = layout_for(
-        &app.ui,
-        leaf,
-        state.items.len(),
-        state.placement,
-        state.header.as_ref(),
-    );
+    let (height, list_height) = state
+        .layout
+        .measure(&app.ui, state.items.len(), state.placement);
     state.list_height = list_height;
+    let anchor = anchor_for(&app.ui, state.placement, height);
     if let Some(ov) = app.ui.overlay_mut(state.overlay) {
-        ov.layout = layout;
+        ov.height = Constraint::Length(height);
         ov.anchor = anchor;
     }
     let selected = state.selected;
@@ -253,16 +266,6 @@ pub(crate) fn sync_scrolled(app: &mut TuiApp) {
 pub(crate) fn sync_layouts(app: &mut TuiApp) {
     let leaves: Vec<WinId> = app.overlays.picker_leaves();
     for leaf in leaves {
-        let Some(state) = app.overlays.picker(leaf) else {
-            continue;
-        };
-        if !matches!(
-            state.placement,
-            PickerPlacement::PromptDocked { .. } | PickerPlacement::CmdlineDocked { .. }
-        ) && state.header.is_none()
-        {
-            continue;
-        }
         if let Some(state) = app.overlays.take_picker(leaf) {
             relayout(app, leaf, state);
         }
@@ -441,18 +444,14 @@ fn overlay_z(placement: PickerPlacement) -> u16 {
     }
 }
 
-fn layout_for(
-    ui: &crate::smelt_edit::Ui,
-    leaf: WinId,
-    total: usize,
-    placement: PickerPlacement,
-    header: Option<&LayoutTree>,
-) -> (LayoutTree, Anchor, u16) {
-    let mut rows = Vec::new();
-    let mut list_height = picker_height(total, placement, ui);
-    let mut header_height = 0;
-    if let Some(header) = header {
-        // Reserve at least one selectable row, even in a short terminal.
+impl PickerLayout {
+    fn measure(
+        &self,
+        ui: &crate::smelt_edit::Ui,
+        total: usize,
+        placement: PickerPlacement,
+    ) -> (u16, u16) {
+        let rows = picker_height(total, placement, ui);
         let (width, height) = ui.terminal_size();
         let available = match placement {
             PickerPlacement::PromptDocked { .. } => {
@@ -461,17 +460,10 @@ fn layout_for(
             _ => height,
         }
         .max(1);
-        let cap = (picker_width(placement, ui).unwrap_or(width), available - 1);
-        header_height = ui.measure_layout(header, cap).1.min(available - 1);
-        list_height = list_height.min(available - header_height);
-        rows.push((Constraint::Length(header_height), header.clone()));
+        let cap = (picker_width(placement, ui).unwrap_or(width), available);
+        let (height, rect) = ui.measure_list_layout(&self.tree, cap, self.leaf, rows);
+        (height.max(1), rect.height.max(1))
     }
-    rows.push((
-        Constraint::Length(list_height),
-        LayoutTree::hbox(vec![(Constraint::Percentage(100), LayoutTree::leaf(leaf))]),
-    ));
-    let anchor = anchor_for(ui, placement, list_height + header_height);
-    (LayoutTree::vbox(rows), anchor, list_height)
 }
 
 fn anchor_for(ui: &crate::smelt_edit::Ui, placement: PickerPlacement, height: u16) -> Anchor {

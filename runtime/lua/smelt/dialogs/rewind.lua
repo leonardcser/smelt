@@ -1,5 +1,6 @@
 -- Built-in /rewind command. Reads bounded pages from the transcript index.
 
+local TARGET = smelt.ui.declare("rewind")
 smelt.cmd.register("rewind", function(args)
   local restore_vim_insert = (args or ""):find("insert", 1, true) ~= nil or (smelt.vim.mode() == "insert")
   local quiet = (args or ""):find("quiet", 1, true) ~= nil
@@ -37,7 +38,7 @@ smelt.cmd.register("rewind", function(args)
         shortcuts = "select",
       })
       local picked = smelt.dialog.new({
-        name = "rewind",
+        name = TARGET,
         title = "rewind", max_height = "100%", min_height = 0,
         panels = { { menu:win() } },
       }):wait()

@@ -384,6 +384,13 @@ impl OverlayRuntime {
         self.pickers.contains_key(&leaf)
     }
 
+    pub(crate) fn prompt_picker(&self) -> Option<&PickerState> {
+        self.pickers
+            .values()
+            .filter(|p| p.reversed)
+            .max_by_key(|p| p.overlay.0)
+    }
+
     pub(crate) fn picker_leaves(&self) -> Vec<WinId> {
         self.pickers.keys().copied().collect()
     }

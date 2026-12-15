@@ -9,7 +9,6 @@ mod history;
 mod input;
 mod keymap;
 mod layout;
-mod metrics;
 mod model;
 mod overlay;
 pub(crate) mod overlay_layout;
@@ -183,7 +182,6 @@ impl LuaRuntime {
         paint::register(lua, &smelt, shared)?;
         history::register(lua, &smelt, shared)?;
         input::register(lua, &smelt, shared)?;
-        metrics::register(lua, &smelt)?;
         session::register(lua, &smelt, shared)?;
         worktree::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;

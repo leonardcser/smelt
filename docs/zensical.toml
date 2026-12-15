@@ -136,7 +136,6 @@ nav = [
       { "`smelt.json`" = "reference/api/json.md" },
       { "`smelt.list`" = "reference/api/list.md" },
       { "`smelt.log`" = "reference/api/log.md" },
-      { "`smelt.metrics`" = "reference/api/metrics.md" },
       { "`smelt.perf`" = "reference/api/perf.md" },
       { "`smelt.text`" = "reference/api/text.md" },
       { "`smelt.time`" = "reference/api/time.md" },

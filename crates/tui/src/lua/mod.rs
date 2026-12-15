@@ -4332,7 +4332,7 @@ mod tests {
                 set_lines = function() _G.status_updates = (_G.status_updates or 0) + 1 end,
               }
             end
-            smelt.dialog.text = function()
+            smelt.ui.text = function()
               return { on = function(_, event, fn) assert(event == "close"); _G.close_status = fn end }
             end
             smelt.dialog.new = function(spec) assert(spec.title == "upgrade status") end

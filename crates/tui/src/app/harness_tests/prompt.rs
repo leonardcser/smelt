@@ -56,14 +56,9 @@ fn slash_completion_stays_within_a_prompt_narrowed_by_a_sidebar() {
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
         side:set_lines(rows)
-        local ui = smelt.ui
-        local default = require("smelt.layout").compose
-        ui.set_layout(function(state)
-            return ui.hbox({
-                { default(state), width = "fill" },
-                { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 22 },
-            })
-        end)
+        smelt.ui.source('screen.right', 'sidebar', function()
+            return smelt.win.new(side, { surface = 'list_inert' })
+        end, { height = 'fill' })
         "#
     ));
     app.render();
@@ -134,14 +129,9 @@ fn notification_stays_within_a_prompt_narrowed_by_a_sidebar() {
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
         side:set_lines(rows)
-        local ui = smelt.ui
-        local default = require("smelt.layout").compose
-        ui.set_layout(function(state)
-            return ui.hbox({
-                { default(state), width = "fill" },
-                { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 22 },
-            })
-        end)
+        smelt.ui.source('screen.right', 'sidebar', function()
+            return smelt.win.new(side, { surface = 'list_inert' })
+        end, { height = 'fill' })
     "#;
     const NOTICE: &str =
         "a notice far too long to fit beside the sidebar, so it ends where the prompt does";
@@ -187,14 +177,10 @@ fn prompt_chrome_stays_right_of_a_left_sidebar() {
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
         side:set_lines(rows)
-        local ui = smelt.ui
-        local default = require("smelt.layout").compose
-        ui.set_layout(function(state)
-            return ui.hbox({
-                { ui.leaf(smelt.win.new(side, { surface = "list_inert" })), width = 18 },
-                { default(state), width = "fill" },
-            })
-        end)
+        smelt.settings.splits['screen.left'] = 17
+        smelt.ui.source('screen.left', 'sidebar', function()
+            return smelt.win.new(side, { surface = 'list_inert' })
+        end, { height = 'fill' })
         "#
     ));
     app.render();
@@ -2614,10 +2600,11 @@ fn rewind_to_slash_text_then_enter_closes_picker() {
     app.cancel();
     app.press(KeyCode::Esc);
     app.press(KeyCode::Esc);
-    drive_lua_tasks(&mut app);
+    app.wait_for_lua_dialog();
     app.press(KeyCode::Up);
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
+    app.wait_for_rewind();
     app.render();
     assert_eq!(app.state().prompt_text, "/rwcmd");
     assert!(
