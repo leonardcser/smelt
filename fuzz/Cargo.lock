@@ -2543,6 +2543,7 @@ dependencies = [
  "smelt-protocol",
  "smelt-sandbox",
  "smelt-text",
+ "tempfile",
  "tokio",
  "tokio-util",
  "url",
