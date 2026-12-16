@@ -1219,7 +1219,8 @@ impl TuiApp {
             self.finish_transcript_turn();
         }
 
-        if let Some(note) = self.conversation.runtime.pending.finish(end) {
+        let notes = self.conversation.runtime.pending.finish(end);
+        if let Some(note) = notes.follow_up {
             self.prompt.queue_front(
                 crate::app::QueueStage::Turn,
                 crate::app::QueuedInput::Delivery(note),
@@ -1257,9 +1258,7 @@ impl TuiApp {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:document_state");
             self.record_finished_turn_state(meta);
         }
-        if matches!(end, TurnEnd::Complete | TurnEnd::Errored { .. }) {
-            self.apply_pending_history_appends_for_request();
-        }
+        self.apply_history_appends(notes.history);
         self.sync_agent_mode_applied();
         self.sync_reasoning_effort_applied();
         smelt_harness::session_host::turn::finish(self, end);

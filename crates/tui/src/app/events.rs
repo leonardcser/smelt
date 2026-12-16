@@ -3280,6 +3280,41 @@ mod tests {
     }
 
     #[test]
+    fn interrupt_keeps_pending_delivery_before_queued_message() {
+        let mut app = TestApp::builder().build();
+        app.start_turn(1);
+        app.tui
+            .handle_job_completed(smelt_tools::process::JobCompletion {
+                id: "4242".into(),
+                exit_code: Some(0),
+                termination: protocol::JobTermination::Exited,
+                output: String::new(),
+            });
+        app.push_queued_message("interrupt now".to_string());
+        app.press(KeyCode::Enter);
+        app.press(KeyCode::Enter);
+        app.wait_for_turn_dispatch();
+
+        let history = app.session_history();
+        let delivery = history
+            .iter()
+            .position(|item| {
+                item.as_note()
+                    .is_some_and(|note| note.delivery_event().is_some())
+            })
+            .expect("the delivery joins the history");
+        let message = history
+            .iter()
+            .position(|item| {
+                matches!(item, protocol::HistoryItem::User { content, .. }
+                    if content.text_content() == "interrupt now")
+            })
+            .expect("the queued message starts the next turn");
+        assert!(delivery < message);
+        assert!(app.tui.conversation.pending_history_appends().is_empty());
+    }
+
+    #[test]
     fn interrupt_starts_request_queue_before_turn_queue() {
         let mut app = TestApp::builder().build();
         app.start_turn(1);

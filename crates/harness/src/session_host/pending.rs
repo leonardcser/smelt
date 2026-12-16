@@ -5,6 +5,16 @@ use protocol::{
 };
 use smelt_session::{RecordLog, SessionDocument};
 
+/// The notes a turn's end settles.
+#[derive(Debug, Default, PartialEq)]
+pub struct FinishedNotes {
+    /// Joins the history once the turn's end is recorded.
+    pub history: Vec<HistoryAppend>,
+    /// The last delivery a completed turn left unanswered, which starts the
+    /// next one.
+    pub follow_up: Option<HistoryNote>,
+}
+
 #[derive(Default)]
 pub struct PendingHistory {
     appends: Vec<HistoryAppend>,
@@ -116,22 +126,39 @@ impl PendingHistory {
         std::mem::take(&mut self.appends)
     }
 
-    /// Only an unconsumed delivery on a successful turn triggers another request.
-    pub fn finish(&mut self, end: super::turn::TurnEnd) -> Option<HistoryNote> {
+    /// Settles the notes that arrived during a turn. A cancelled turn drops
+    /// its context updates, but what happened still joins the history, and a
+    /// mode selection stays pending for the session.
+    pub fn finish(&mut self, end: super::turn::TurnEnd) -> FinishedNotes {
         use super::turn::TurnEnd;
         match end {
-            TurnEnd::Complete => return self.take_follow_up(),
-            TurnEnd::Errored { .. } | TurnEnd::NotStarted => return None,
-            TurnEnd::Cancelled => {}
+            TurnEnd::NotStarted => FinishedNotes::default(),
+            TurnEnd::Complete => {
+                let follow_up = self.take_follow_up();
+                FinishedNotes {
+                    history: self.take(),
+                    follow_up,
+                }
+            }
+            TurnEnd::Errored { .. } => FinishedNotes {
+                history: self.take(),
+                follow_up: None,
+            },
+            TurnEnd::Cancelled => {
+                let (modes, ended): (Vec<_>, Vec<_>) = self
+                    .take()
+                    .into_iter()
+                    .partition(|a| matches!(a.policy, Policy::ModeChange { .. }));
+                self.appends = modes;
+                FinishedNotes {
+                    history: ended
+                        .into_iter()
+                        .filter(HistoryAppend::is_delivery)
+                        .collect(),
+                    follow_up: None,
+                }
+            }
         }
-        // A mode selection belongs to the session, even if the turn is cancelled.
-        let before = self.appends.len();
-        self.appends
-            .retain(|a| matches!(a.policy, Policy::ModeChange { .. }));
-        if self.appends.len() != before {
-            self.changed();
-        }
-        None
     }
 
     /// Earlier deliveries stay in chronological order as context for the last one.
@@ -155,13 +182,15 @@ mod tests {
     }
 
     #[test]
-    fn only_the_latest_mode_survives_cancellation_until_reverted() {
+    fn cancellation_records_deliveries_and_keeps_latest_mode_until_reverted() {
         let doc = document();
         let mut pending = PendingHistory::default();
         let mode = |name: &str| {
             HistoryAppend::transition(protocol::AgentMode::read(), name, name.to_owned())
         };
+        let delivery = HistoryAppend::append(HistoryItem::note(HistoryNote::notice("done")));
         pending.queue(&doc, mode("plan")).unwrap();
+        pending.queue(&doc, delivery.clone()).unwrap();
         pending.queue(&doc, mode("auto")).unwrap();
         pending
             .queue(
@@ -171,7 +200,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             pending.finish(crate::session_host::turn::TurnEnd::Cancelled),
-            None
+            FinishedNotes {
+                history: vec![delivery],
+                follow_up: None,
+            }
         );
         assert_eq!(pending.appends(), &[mode("auto")]);
         pending.queue(&doc, mode("read")).unwrap();
@@ -189,9 +221,12 @@ mod tests {
         pending.acknowledge(&delivery("third").item);
         assert_eq!(
             pending.finish(crate::session_host::turn::TurnEnd::Complete),
-            Some(HistoryNote::notice("second"))
+            FinishedNotes {
+                history: vec![delivery("first")],
+                follow_up: Some(HistoryNote::notice("second")),
+            }
         );
-        assert_eq!(pending.take(), [delivery("first")]);
+        assert!(pending.appends().is_empty());
     }
 
     #[test]

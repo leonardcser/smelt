@@ -9923,9 +9923,12 @@ impl TuiApp {
         if self.block_read_only_mutation("update read-only session history") {
             return;
         }
-        for append in protocol::in_arrival_runs(self.conversation.runtime.pending.take(), |a| {
-            a.item.as_note()
-        }) {
+        let appends = self.conversation.runtime.pending.take();
+        self.apply_history_appends(appends);
+    }
+
+    pub(crate) fn apply_history_appends(&mut self, appends: Vec<protocol::HistoryAppend>) {
+        for append in protocol::in_arrival_runs(appends, |a| a.item.as_note()) {
             self.apply_history_note(&append);
         }
     }
