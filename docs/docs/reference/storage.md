@@ -20,7 +20,7 @@ On Linux and macOS they follow the XDG base directories:
 | `$XDG_STATE_HOME/smelt/recent.json` | Last-used model, mode and reasoning effort                           |
 | `$XDG_STATE_HOME/smelt/plugins/`    | State saved by Lua plugins                                           |
 | `$XDG_STATE_HOME/smelt/trust.json`  | Hashes of trusted project `.smelt/` directories                      |
-| `$XDG_STATE_HOME/smelt/logs/`       | Rotated log files                                                    |
+| `$XDG_STATE_HOME/smelt/logs/`       | JSONL logs, rotated after 14 days or 100 MB total, oldest first      |
 | `$XDG_DATA_HOME/smelt/builtins/`    | Read-only copy of the bundled Lua runtime and type stubs             |
 | `$XDG_DATA_HOME/smelt/runtime/`     | Optional overlay searched before the bundled Lua runtime             |
 | `$XDG_CACHE_HOME/smelt/models/`     | Model lists of Codex, Copilot, Kimi Code and Claude Code             |

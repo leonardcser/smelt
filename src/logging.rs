@@ -1,13 +1,15 @@
 //! The JSONL log files smelt writes under its state directory: one file per
-//! process, keeping the newest [`MAX_LOG_FILES`].
+//! process. Keep recent logs within an age and total size budget.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const MAX_LOG_FILES: usize = 20;
+const MAX_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+const MAX_BYTES: u64 = 100_000_000;
 
 /// Send `protocol::log` entries to this process's log file.
 pub fn install() {
@@ -42,6 +44,14 @@ fn write(record: &protocol::log::Record<'_>) {
         return;
     };
     let _ = writeln!(file, "{line}");
+
+    // Recheck during long sessions without scanning the directory per event.
+    static WRITTEN: AtomicUsize = AtomicUsize::new(0);
+    const INTERVAL: usize = 1_000_000;
+    let bytes = line.len() + 1;
+    if WRITTEN.fetch_add(bytes, Ordering::Relaxed) % INTERVAL + bytes >= INTERVAL {
+        rotate_logs(&logs_dir());
+    }
 }
 
 fn log_path() -> &'static PathBuf {
@@ -65,16 +75,49 @@ fn rotate_logs(dir: &Path) {
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
         .filter_map(|e| {
-            let name = e.file_name().to_str()?.to_string();
-            Some((name, e.path()))
+            let meta = e.metadata().ok()?;
+            Some((meta.modified().ok()?, meta.len(), e.path()))
         })
         .collect();
-    if logs.len() <= MAX_LOG_FILES {
-        return;
+    // A process may keep appending long after its filename timestamp.
+    logs.sort_unstable_by_key(|(modified, ..)| *modified);
+    let now = SystemTime::now();
+    let mut remaining = MAX_BYTES;
+    for (modified, size, path) in logs.into_iter().rev() {
+        let expired = now.duration_since(modified).is_ok_and(|age| age > MAX_AGE);
+        if expired || size > remaining {
+            let _ = fs::remove_file(path);
+        }
+        remaining = remaining.saturating_sub(size);
     }
-    logs.sort_by(|a, b| a.0.cmp(&b.0));
-    let to_remove = logs.len() - MAX_LOG_FILES;
-    for (_, path) in &logs[..to_remove] {
-        let _ = fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotation_keeps_recent_jsonl_files_within_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = SystemTime::now();
+        let log = |name: &str, size, age| {
+            let path = dir.path().join(name);
+            let file = fs::File::create(&path).unwrap();
+            file.set_len(size).unwrap();
+            file.set_modified(now - age).unwrap();
+            path
+        };
+        let stale = log("old.jsonl", 10, MAX_AGE + Duration::from_secs(60));
+        let other = log("stderr.log", 10, MAX_AGE + Duration::from_secs(60));
+        let active = log("1.jsonl", 10, Duration::ZERO);
+        rotate_logs(dir.path());
+        assert!(!stale.exists());
+        assert!(other.exists());
+        assert!(active.exists());
+
+        let large = log("2.jsonl", MAX_BYTES, Duration::from_secs(60));
+        rotate_logs(dir.path());
+        assert!(!large.exists());
+        assert!(active.exists());
     }
 }
