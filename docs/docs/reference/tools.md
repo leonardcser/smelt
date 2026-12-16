@@ -55,14 +55,14 @@ require("smelt.plugins.image_viewer")
 
 Move the transcript cursor to a `show_image` block and press **Enter**.
 
-| Control | Action |
-| --- | --- |
-| `Ctrl` + wheel | Zoom around the pointer if your terminal forwards the modifier |
-| `+` / `-` | Zoom around the center |
-| Double-click | Zoom to 2x at the pointer or return to fit |
-| Scroll, drag, or arrow keys | Pan |
-| `f` | Fit the image to the screen |
-| `Esc` or `q` | Return to the transcript |
+| Control                     | Action                                                         |
+| --------------------------- | -------------------------------------------------------------- |
+| `Ctrl` + wheel              | Zoom around the pointer if your terminal forwards the modifier |
+| `+` / `-`                   | Zoom around the center                                         |
+| Double-click                | Zoom to 2x at the pointer or return to fit                     |
+| Scroll, drag, or arrow keys | Pan                                                            |
+| `f`                         | Fit the image to the screen                                    |
+| `Esc` or `q`                | Return to the transcript                                       |
 
 ### `write_file`
 
