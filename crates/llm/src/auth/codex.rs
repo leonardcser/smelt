@@ -99,11 +99,12 @@ async fn refresh_tokens_with_env(
     Ok(result)
 }
 
+pub(crate) fn cached_model(model: &str) -> Option<CodexModel> {
+    load_cached_models().into_iter().find(|m| m.slug == model)
+}
+
 pub(crate) fn cached_context_window(model: &str) -> Option<u32> {
-    load_cached_models()
-        .into_iter()
-        .find(|m| m.slug == model)
-        .and_then(|m| m.context_window)
+    cached_model(model).and_then(|m| m.context_window)
 }
 
 pub(crate) fn load_cached_models() -> Vec<CodexModel> {
@@ -516,6 +517,7 @@ mod tests {
             context_window: Some(1234),
             supports_fast_mode: Some(true),
             supports_reasoning: Some(true),
+            multi_agent_reasoning_effort: None,
             catalog: protocol::ModelCatalogMetadata {
                 description: Some("desc".into()),
                 show_in_picker: false,

@@ -157,7 +157,7 @@ impl Provider {
         let config = self
             .resolve_model_config(model, copilot_model.as_ref())
             .await;
-        let effort = self.resolve_reasoning_effort(effort, &config, model).await;
+        let effort = self.resolve_reasoning_effort(effort, &config, model);
         let mut auth = self.prepare_chat_auth(messages).await?;
 
         loop {
@@ -380,7 +380,7 @@ impl Provider {
         config
     }
 
-    async fn resolve_reasoning_effort(
+    fn resolve_reasoning_effort(
         &self,
         requested: ReasoningEffort,
         config: &ModelConfig,
@@ -389,10 +389,31 @@ impl Provider {
         let supports_reasoning = config.supports_reasoning.or_else(|| {
             crate::catalog::supports_reasoning(self.backend.as_config_str(), &self.api_base, model)
         });
-        crate::effective_reasoning_effort(
+        let effort = crate::effective_reasoning_effort(
             requested,
             self.backend.as_config_str(),
             supports_reasoning,
+        );
+        if self.backend.http() != Some(ProviderKind::Codex) {
+            return effort;
+        }
+        let metadata = (effort == ReasoningEffort::Ultra)
+            .then(|| codex::cached_model(model))
+            .flatten();
+        let supported = config
+            .supported_reasoning_efforts
+            .as_deref()
+            .unwrap_or_else(|| {
+                metadata.as_ref().map_or(&[], |model| {
+                    model.catalog.supported_reasoning_efforts.as_slice()
+                })
+            });
+        crate::codex::resolve_reasoning_effort(
+            effort,
+            supported,
+            metadata
+                .as_ref()
+                .and_then(|model| model.multi_agent_reasoning_effort.as_ref()),
         )
     }
 
@@ -550,6 +571,74 @@ mod tests {
         assert_eq!(provider.api_key(), "target-key");
         assert_eq!(provider.model_config(), &target.config);
         assert!(!provider.tool_calling());
+    }
+
+    #[test]
+    fn reasoning_aliases_are_resolved_only_for_codex_requests() {
+        let config = ModelConfig {
+            supports_reasoning: Some(true),
+            supported_reasoning_efforts: Some(vec![
+                ReasoningEffort::High,
+                ReasoningEffort::Max,
+                ReasoningEffort::Ultra,
+            ]),
+            ..Default::default()
+        };
+        for (kind, requested, expected) in [
+            (ProviderKind::Codex, "persistent", "disabled"),
+            (ProviderKind::Codex, "ultra", "max"),
+            (ProviderKind::Codex, "high", "high"),
+            (ProviderKind::Codex, "future", "future"),
+            (ProviderKind::OpenAi, "persistent", "persistent"),
+            (ProviderKind::OpenAi, "ultra", "ultra"),
+        ] {
+            let provider = Provider::new(
+                "http://localhost/v1".into(),
+                String::new(),
+                kind.as_config_str(),
+                http_client(),
+            );
+            let effort = provider.resolve_reasoning_effort(
+                ReasoningEffort::parse(requested).unwrap(),
+                &config,
+                "test-codex-aliases",
+            );
+            let request = crate::ChatRequest {
+                provider: ChatProvider::none(kind),
+                api_base: provider.api_base(),
+                model: "test-codex-aliases",
+                messages: &[],
+                tools: &[],
+                effort,
+                config: &config,
+                cache: CacheConfig::default(),
+                response_format: None,
+                fast_mode: false,
+            }
+            .prepare(true)
+            .unwrap();
+            assert_eq!(
+                request.body["reasoning"],
+                json!({"effort": expected, "summary": "auto"})
+            );
+            assert_eq!(
+                request.body["include"],
+                json!(["reasoning.encrypted_content"])
+            );
+
+            let disabled = ModelConfig {
+                supports_reasoning: Some(false),
+                ..config.clone()
+            };
+            assert_eq!(
+                provider.resolve_reasoning_effort(
+                    ReasoningEffort::parse(requested).unwrap(),
+                    &disabled,
+                    "test-codex-aliases"
+                ),
+                ReasoningEffort::Off,
+            );
+        }
     }
 
     #[test]

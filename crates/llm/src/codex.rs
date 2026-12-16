@@ -1,3 +1,4 @@
+use protocol::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::time::Duration;
@@ -38,6 +39,8 @@ pub struct CodexModel {
     pub supports_fast_mode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_agent_reasoning_effort: Option<ReasoningEffort>,
     #[serde(flatten)]
     pub catalog: protocol::ModelCatalogMetadata,
 }
@@ -54,6 +57,40 @@ impl From<CodexModel> for protocol::ModelMetadata {
             catalog: model.catalog,
             input_modalities: None,
         }
+    }
+}
+
+/// Resolve Codex's local mode aliases to inference request effort values.
+pub(crate) fn resolve_reasoning_effort(
+    requested: ReasoningEffort,
+    supported: &[ReasoningEffort],
+    multi_agent: Option<&ReasoningEffort>,
+) -> ReasoningEffort {
+    let effort = if requested == ReasoningEffort::Ultra {
+        multi_agent
+            .filter(|effort| **effort != ReasoningEffort::Ultra && supported.contains(effort))
+            .or_else(|| {
+                supported
+                    .iter()
+                    .find(|effort| **effort == ReasoningEffort::Max)
+            })
+            .or_else(|| {
+                supported
+                    .iter()
+                    .rev()
+                    .find(|effort| **effort != ReasoningEffort::Ultra)
+            })
+            .cloned()
+            .unwrap_or(ReasoningEffort::Medium)
+    } else {
+        requested
+    };
+    // Codex keeps "persistent" in local settings; its API calls it "disabled".
+    match effort {
+        ReasoningEffort::Custom(label) if label == "persistent" => {
+            ReasoningEffort::Custom("disabled".into())
+        }
+        effort => effort,
     }
 }
 
@@ -501,6 +538,9 @@ pub fn parse_models_response(data: &serde_json::Value) -> Result<Vec<CodexModel>
                     context_window,
                     supports_fast_mode,
                     supports_reasoning,
+                    multi_agent_reasoning_effort: model["multi_agent_reasoning_effort"]
+                        .as_str()
+                        .and_then(ReasoningEffort::parse),
                     catalog: protocol::ModelCatalogMetadata {
                         description,
                         show_in_picker,
@@ -889,6 +929,7 @@ mod tests {
                     "visibility": "hide",
                     "priority": 1,
                     "context_window": 272000,
+                    "multi_agent_reasoning_effort": "high",
                     "default_reasoning_level": "low",
                     "supported_reasoning_levels": [
                         {"effort": "low"},
@@ -935,9 +976,50 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&models).unwrap()).unwrap();
         assert!(!cached[0].catalog.show_in_picker);
         assert_eq!(
+            astra.multi_agent_reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(
+            cached[0].multi_agent_reasoning_effort,
+            astra.multi_agent_reasoning_effort
+        );
+        assert_eq!(
             cached[0].catalog.supported_reasoning_efforts,
             astra.catalog.supported_reasoning_efforts
         );
+    }
+
+    #[test]
+    fn ultra_effort_uses_catalog_override_or_supported_fallback() {
+        let cases: &[(&[&str], Option<&str>, &str)] = &[
+            (&["high", "max", "ultra"], Some("high"), "high"),
+            (&["high", "max", "ultra"], Some("low"), "max"),
+            (&["max", "xhigh", "ultra"], Some("ultra"), "max"),
+            (&["max", "xhigh", "ultra"], None, "max"),
+            (&["low", "xhigh", "ultra"], None, "xhigh"),
+            (
+                &["high", "persistent", "ultra"],
+                Some("persistent"),
+                "disabled",
+            ),
+            (&["persistent", "ultra"], None, "disabled"),
+            (&["ultra"], None, "medium"),
+            (&[], None, "medium"),
+        ];
+        for (levels, override_label, expected) in cases {
+            let supported: Vec<_> = levels
+                .iter()
+                .map(|label| ReasoningEffort::parse(label).unwrap())
+                .collect();
+            let multi_agent = override_label.and_then(ReasoningEffort::parse);
+            let effort =
+                resolve_reasoning_effort(ReasoningEffort::Ultra, &supported, multi_agent.as_ref());
+            assert_eq!(
+                effort.label(),
+                *expected,
+                "levels={levels:?}, override={override_label:?}"
+            );
+        }
     }
 
     #[test]
@@ -970,6 +1052,7 @@ mod tests {
 
         assert_eq!(model.supports_fast_mode, None);
         assert_eq!(model.supports_reasoning, None);
+        assert_eq!(model.multi_agent_reasoning_effort, None);
         assert_eq!(
             model.catalog.description.as_deref(),
             Some("Latest frontier agentic coding model.")
