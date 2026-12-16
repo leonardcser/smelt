@@ -296,7 +296,11 @@ impl Compositor {
     }
 
     pub fn set_terminal_focus(&mut self, focused: bool) {
-        self.images.unfocused = !focused;
+        if self.images.set_focus(focused) && matches!(self.screen, Screen::Presented(_)) {
+            // An incremental present skips unchanged image rows. Recheck
+            // the whole grid without forcing uploads of other images.
+            self.screen = Screen::Unknown;
+        }
     }
 
     pub fn force_redraw(&mut self) {
@@ -528,6 +532,7 @@ mod tests {
                 .unwrap();
             out
         };
+        compositor.set_terminal_focus(true);
         render(&mut compositor, false);
         compositor.set_terminal_focus(false);
         let upload = render(&mut compositor, true);

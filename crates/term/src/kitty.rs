@@ -535,7 +535,9 @@ pub(crate) fn delete_image<W: Write>(w: &mut W, id: u32) -> std::io::Result<()> 
 pub(crate) struct ResidentImages {
     images: HashMap<u32, Resident>,
     frame: u64,
-    pub(crate) unfocused: bool,
+    /// A pane that starts hidden may get no focus-lost event. Until focus
+    /// is confirmed, tmux uploads need the same retry as hidden uploads.
+    focus_confirmed: bool,
 }
 
 #[derive(Clone)]
@@ -555,6 +557,16 @@ pub(crate) struct ImageChanges {
 }
 
 impl ResidentImages {
+    /// Returns whether any image on the last frame needs another upload.
+    pub fn set_focus(&mut self, focused: bool) -> bool {
+        self.focus_confirmed = focused;
+        focused
+            && self
+                .images
+                .values()
+                .any(|r| r.retry_on_focus && r.shown == self.frame)
+    }
+
     /// The changes that make the terminal hold every image in `visible`.
     /// `reset` means the terminal may have lost what it held, so visible images
     /// are sent again and offscreen ones released. Offscreen images keep at
@@ -570,7 +582,7 @@ impl ResidentImages {
             .filter(|(id, image)| {
                 reset
                     || self.images.get(id).is_none_or(|r| {
-                        (r.retry_on_focus && !self.unfocused)
+                        (r.retry_on_focus && self.focus_confirmed)
                             || !std::ptr::eq(r.image.as_ptr(), Arc::as_ptr(image))
                     })
             })
@@ -615,7 +627,7 @@ impl ResidentImages {
                 image.id,
                 Resident {
                     image: Arc::downgrade(image),
-                    retry_on_focus: self.unfocused && tmux_layers() > 0,
+                    retry_on_focus: !self.focus_confirmed && tmux_layers() > 0,
                     shown: self.frame,
                 },
             );

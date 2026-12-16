@@ -374,7 +374,7 @@ fn update_viewers(viewers: &mut Vec<String>, listing: &str) -> bool {
 
 /// tmux commands that print the pane's passthrough mode, then each client of
 /// its session: whether it is a control-mode client, when it was last
-/// active, and its terminal.
+/// active, its terminal, and whether it is an agent-mux portal.
 #[cfg(unix)]
 fn tmux_clients_query(pane: &str) -> [&str; 11] {
     [
@@ -389,7 +389,7 @@ fn tmux_clients_query(pane: &str) -> [&str; 11] {
         pane,
         "-F",
         // A portal keeps its inner client alive when a new outer terminal attaches.
-        "#{client_control_mode}\t#{client_activity}\t#{client_termname}\t#{client_termtype}\t#{client_pid}:#{client_created}:#{@agent-mux-viewer}",
+        "#{client_control_mode}\t#{client_activity}\t#{client_termname}\t#{client_termtype}\t#{==:#{client_pid},#{@agent-mux-portal-client}}\t#{client_pid}:#{client_created}:#{@agent-mux-viewer}",
     ]
 }
 
@@ -402,7 +402,7 @@ fn tmux_clients_query(pane: &str) -> [&str; 11] {
 #[cfg(unix)]
 async fn tmux_client_supports_kitty(pane: &str, listing: &str) -> Option<u8> {
     let client = tmux_viewing_client(listing)?;
-    let outer = if tmux_client_is_tmux(&client) {
+    let outer = if client.is_tmux() {
         tmux_output(&["show-environment", "-t", pane, "TERM_PROGRAM"]).await
     } else {
         None
@@ -410,24 +410,48 @@ async fn tmux_client_supports_kitty(pane: &str, listing: &str) -> Option<u8> {
     tmux_kitty_layers(&client, outer.as_deref())
 }
 
+/// The tmux client that most likely shows the pane.
+#[cfg(unix)]
+#[derive(Debug, PartialEq, Eq)]
+struct TmuxClient<'a> {
+    termname: &'a str,
+    termtype: &'a str,
+    /// The pane's `allow-passthrough`.
+    passthrough: &'a str,
+    /// agent-mux marks the client of its portal, which is another machine's
+    /// tmux. tmux learns `termtype` from a single query at attach and keeps
+    /// it empty when the answer comes late, as on a slow link.
+    portal: bool,
+}
+
+#[cfg(unix)]
+impl TmuxClient<'_> {
+    fn is_tmux(&self) -> bool {
+        self.portal || self.termtype.starts_with("tmux ")
+    }
+}
+
 /// Ignore control clients even when they advertise a terminal name. If several
 /// terminals share the session, recent activity is our best guess at the viewer.
 #[cfg(unix)]
-fn tmux_viewing_client(listing: &str) -> Option<String> {
+fn tmux_viewing_client(listing: &str) -> Option<TmuxClient<'_>> {
     let mut lines = listing.lines();
     let passthrough = lines.next()?;
-    let (termname, termtype) = lines
+    lines
         .filter_map(|line| {
             let mut fields = line.split('\t');
             let control = fields.next()?;
             let activity: u64 = fields.next()?.parse().ok()?;
-            let termname = fields.next().unwrap_or_default();
-            let termtype = fields.next().unwrap_or_default();
-            (control == "0").then_some((activity, termname, termtype))
+            let client = TmuxClient {
+                termname: fields.next().unwrap_or_default(),
+                termtype: fields.next().unwrap_or_default(),
+                passthrough,
+                portal: fields.next() == Some("1"),
+            };
+            (control == "0").then_some((activity, client))
         })
-        .max_by_key(|(activity, _, _)| *activity)
-        .map(|(_, termname, termtype)| (termname, termtype))?;
-    Some(format!("{termname}\t{termtype}\t{passthrough}"))
+        .max_by_key(|(activity, _)| *activity)
+        .map(|(_, client)| client)
 }
 
 #[cfg(unix)]
@@ -446,34 +470,22 @@ async fn tmux_output(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// `outer` is the session's `TERM_PROGRAM` as `show-environment` prints it.
+/// Matches terminals that implement kitty graphics with Unicode placeholders,
+/// which is how images survive tmux redraws.
 #[cfg(unix)]
-fn tmux_client_fields(client: &str) -> (&str, &str, &str) {
-    let mut fields = client.trim_end_matches(['\r', '\n']).split('\t');
-    let mut next = || fields.next().unwrap_or_default();
-    (next(), next(), next())
-}
-
-#[cfg(unix)]
-fn tmux_client_is_tmux(client: &str) -> bool {
-    let (_, termtype, _) = tmux_client_fields(client);
-    termtype.starts_with("tmux ")
-}
-
-/// `client` comes from [`tmux_viewing_client`], and `outer` is the session's
-/// `TERM_PROGRAM` as `show-environment` prints it. Matches terminals that
-/// implement kitty graphics with Unicode placeholders, which is how images
-/// survive tmux redraws.
-#[cfg(unix)]
-fn tmux_kitty_layers(client: &str, outer: Option<&str>) -> Option<u8> {
-    let (termname, termtype, passthrough) = tmux_client_fields(client);
-    if !matches!(passthrough, "on" | "all") {
+fn tmux_kitty_layers(client: &TmuxClient<'_>, outer: Option<&str>) -> Option<u8> {
+    if !matches!(client.passthrough, "on" | "all") {
         return None;
     }
-    if [termname, termtype].into_iter().any(names_kitty_terminal) {
+    if [client.termname, client.termtype]
+        .into_iter()
+        .any(names_kitty_terminal)
+    {
         return Some(1);
     }
     let outer = outer?.trim_end().strip_prefix("TERM_PROGRAM=")?;
-    (tmux_client_is_tmux(client) && names_kitty_terminal(outer)).then_some(2)
+    (client.is_tmux() && names_kitty_terminal(outer)).then_some(2)
 }
 
 #[cfg(unix)]
@@ -1754,22 +1766,29 @@ mod tests {
         assert_eq!(keys_text(&[recv_with_timeout(&mut input).unwrap()]), "z");
     }
 
+    /// The graphics layers for a session whose `allow-passthrough` is
+    /// `passthrough` and whose one client has `termname` and `termtype`.
+    #[cfg(unix)]
+    fn single_client_layers(passthrough: &str, termname: &str, termtype: &str) -> Option<u8> {
+        let listing = format!("{passthrough}\n0\t1\t{termname}\t{termtype}\t0\t1:1:");
+        tmux_kitty_layers(&tmux_viewing_client(&listing)?, None)
+    }
+
     #[cfg(unix)]
     #[test]
     fn tmux_client_info_detects_kitty_capable_terminals_with_passthrough() {
-        assert_eq!(tmux_kitty_layers("xterm-ghostty\t\tall\n", None), Some(1));
-        assert_eq!(tmux_kitty_layers("xterm-kitty\t\ton\n", None), Some(1));
+        assert_eq!(single_client_layers("all", "xterm-ghostty", ""), Some(1));
+        assert_eq!(single_client_layers("on", "xterm-kitty", ""), Some(1));
         assert_eq!(
-            tmux_kitty_layers("xterm-256color\tghostty 1.4.0\tall\n", None),
+            single_client_layers("all", "xterm-256color", "ghostty 1.4.0"),
             Some(1)
         );
-        assert_eq!(tmux_kitty_layers("xterm-ghostty\t\toff\n", None), None);
-        assert_eq!(tmux_kitty_layers("xterm-256color\t\tall\n", None), None);
+        assert_eq!(single_client_layers("off", "xterm-ghostty", ""), None);
+        assert_eq!(single_client_layers("all", "xterm-256color", ""), None);
         assert_eq!(
-            tmux_kitty_layers("xterm-256color\tWezTerm 20240203\tall\n", None),
+            single_client_layers("all", "xterm-256color", "WezTerm 20240203"),
             None
         );
-        assert_eq!(tmux_kitty_layers("", None), None);
     }
 
     #[cfg(unix)]
@@ -1807,39 +1826,47 @@ mod tests {
     fn tmux_graphics_follow_the_most_recent_terminal_not_control_clients() {
         let layers = |listing: &str| tmux_kitty_layers(&tmux_viewing_client(listing)?, None);
         let listing = "all\n\
-            0\t300\txterm-256color\tghostty 1.4.0\n\
-            0\t100\txterm-256color\t\n\
-            1\t400\tunknown\t\n";
+            0\t300\txterm-256color\tghostty 1.4.0\t0\t1:1:\n\
+            0\t100\txterm-256color\t\t0\t2:2:\n\
+            1\t400\tunknown\t\t0\t3:3:\n";
         assert_eq!(layers(listing), Some(1));
         assert_eq!(
-            layers("on\n0\t300\txterm-256color\t\n1\t400\txterm-kitty\t\n"),
+            layers("on\n0\t300\txterm-256color\t\t0\t1:1:\n1\t400\txterm-kitty\t\t0\t2:2:\n"),
             None
         );
-        assert_eq!(tmux_viewing_client("all\n1\t400\txterm-kitty\t\n"), None);
+        assert_eq!(
+            tmux_viewing_client("all\n1\t400\txterm-kitty\t\t0\t1:1:\n"),
+            None
+        );
         assert_eq!(tmux_viewing_client(""), None);
     }
 
     #[cfg(unix)]
     #[test]
     fn a_tmux_client_reaches_kitty_graphics_through_its_own_tmux() {
-        let nested = "tmux-256color\ttmux next-3.9\tall\n";
-        assert_eq!(
-            tmux_kitty_layers(nested, Some("TERM_PROGRAM=ghostty\n")),
-            Some(2)
-        );
-        assert_eq!(
-            tmux_kitty_layers(nested, Some("TERM_PROGRAM=WezTerm\n")),
-            None
-        );
-        assert_eq!(tmux_kitty_layers(nested, Some("-TERM_PROGRAM\n")), None);
-        assert_eq!(tmux_kitty_layers(nested, None), None);
-        assert_eq!(
+        let layers = |client: &str, outer| {
+            tmux_kitty_layers(&tmux_viewing_client(&format!("all\n{client}"))?, outer)
+        };
+        let nested = "0\t1\ttmux-256color\ttmux next-3.9\t0\t1:1:";
+        assert_eq!(layers(nested, Some("TERM_PROGRAM=ghostty\n")), Some(2));
+        assert_eq!(layers(nested, Some("TERM_PROGRAM=WezTerm\n")), None);
+        assert_eq!(layers(nested, Some("-TERM_PROGRAM\n")), None);
+        assert_eq!(layers(nested, None), None);
+        let wezterm = "0\t1\txterm-256color\tWezTerm 20240203\t0\t1:1:";
+        assert_eq!(layers(wezterm, Some("TERM_PROGRAM=ghostty\n")), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_mux_portal_reaches_kitty_graphics_without_its_terminal_type() {
+        let layers = |client: &str| {
             tmux_kitty_layers(
-                "xterm-256color\tWezTerm 20240203\tall\n",
-                Some("TERM_PROGRAM=ghostty\n")
-            ),
-            None
-        );
+                &tmux_viewing_client(&format!("all\n{client}"))?,
+                Some("TERM_PROGRAM=ghostty\n"),
+            )
+        };
+        assert_eq!(layers("0\t1\ttmux-256color\t\t1\t1:1:"), Some(2));
+        assert_eq!(layers("0\t1\ttmux-256color\t\t0\t1:1:"), None);
     }
 
     #[cfg(unix)]

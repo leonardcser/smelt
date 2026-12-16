@@ -2154,6 +2154,7 @@ fn regaining_focus_keeps_a_clipped_kitty_image_resident() {
         app.tui.ui.flush_frame(&mut out, grid).unwrap();
         out.windows(4).any(|bytes| bytes == b"a=T,")
     };
+    app.feed_one(SourceEvent::Term(Event::FocusGained));
     assert!(uploads(&mut app));
     app.feed_one(SourceEvent::Term(Event::FocusLost));
     assert!(!uploads(&mut app));
