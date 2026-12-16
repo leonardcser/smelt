@@ -24,6 +24,7 @@ pub(crate) struct PromptRuntime {
 }
 
 pub(super) struct PendingPromptRecovery {
+    pub(super) from_queue: bool,
     replay: crate::input::PromptReplay,
     skip_shell_escape: bool,
     removed: Option<RemovedPromptRange>,
@@ -39,6 +40,7 @@ struct RemovedPromptRange {
 impl PendingPromptRecovery {
     pub(super) fn for_queued_request(replay: crate::input::PromptReplay) -> Self {
         Self {
+            from_queue: true,
             replay,
             // Accepted model input must not become a shell command on retry.
             skip_shell_escape: true,
@@ -138,6 +140,7 @@ impl PromptRuntime {
             }),
         };
         PendingPromptRecovery {
+            from_queue: false,
             replay,
             skip_shell_escape: self.input.skip_shell_escape(),
             removed,

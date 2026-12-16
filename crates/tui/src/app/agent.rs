@@ -364,18 +364,27 @@ impl TuiApp {
         None
     }
 
-    /// Cancelling during preparation would roll back the accepted message.
+    /// Force can replace a direct prompt, but must not drop a dequeued message.
     pub(super) fn defer_queued_interrupt(&mut self) -> bool {
         let Some(pending) = self.conversation.submissions.accepted.as_mut() else {
             return false;
         };
-        if let PendingTurnSubmitState::Input {
+        let PendingTurnSubmitState::Input {
             interrupt_after_dispatch,
             ..
         } = &mut pending.submit_state
+        else {
+            return false;
+        };
+        if !pending
+            .dispatch
+            .restore_prompt
+            .as_ref()
+            .is_some_and(|input| input.from_queue)
         {
-            *interrupt_after_dispatch = self.prompt.front_request_id();
+            return false;
         }
+        *interrupt_after_dispatch = self.prompt.front_request_id();
         true
     }
 
