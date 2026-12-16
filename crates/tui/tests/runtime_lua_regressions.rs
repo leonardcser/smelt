@@ -1629,6 +1629,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
           model = {
             fast = function() return smelt.__fast or { supported = false, active = false } end,
           },
+          reasoning = {},
           buf = {
             new = function()
               next_buf_id = next_buf_id + 1
@@ -1702,6 +1703,24 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
     preload
         .set("smelt._detach", detach_loader)
         .expect("install detach preload");
+
+    for (name, source) in [
+        (
+            "smelt.fx",
+            include_str!("../../../runtime/lua/smelt/fx.lua"),
+        ),
+        (
+            "smelt.reasoning_source",
+            include_str!("../../../runtime/lua/smelt/reasoning_source.lua"),
+        ),
+    ] {
+        let loader = lua
+            .create_function(move |lua, ()| lua.load(source).eval::<mlua::Value>())
+            .expect("prompt dependency loader");
+        preload
+            .set(name, loader)
+            .expect("install prompt dependency");
+    }
 
     lua.load(PROMPT_CHROME_LUA)
         .exec()
