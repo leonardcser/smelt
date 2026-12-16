@@ -249,15 +249,7 @@ fn measure_table_stacked(
         Some(h) => h,
         None => return 0,
     };
-    let label_width = header
-        .iter()
-        .map(|h| inline_visual_width(h, options))
-        .max()
-        .unwrap_or(0);
-    let content_width = max_table.max(1);
-    let label_value_indent = 2 + label_width + 2;
-    let side_by_side = label_width > 0 && label_value_indent < content_width;
-    let value_width = content_width.saturating_sub(label_value_indent).max(1);
+    let layout = StackedLayout::new(rows, max_table, options);
     let mut total_rows = 0u16;
     for (ri, row) in rows.iter().skip(1).enumerate() {
         if ri > 0 {
@@ -265,17 +257,16 @@ fn measure_table_stacked(
         }
         for (c, cell) in row.iter().enumerate() {
             let label = header.get(c).map(|s| s.as_str()).unwrap_or("");
-            if side_by_side {
+            if layout.side_by_side {
                 total_rows = total_rows.saturating_add(measure_cell_rows(
                     cell,
-                    value_width,
+                    layout.value_width,
                     dim,
                     options,
                     prepare,
                 ));
             } else {
-                let inner_indent = content_width.min(2);
-                let text_width = content_width.saturating_sub(inner_indent).max(1);
+                let text_width = layout.text_width;
                 if !label.is_empty() {
                     total_rows = total_rows.saturating_add(measure_cell_rows(
                         label, text_width, dim, options, prepare,
@@ -479,6 +470,63 @@ fn render_table_row(
     height as u16
 }
 
+/// Placement of a table too wide for columns. Each value sits beside its
+/// header label, or on its own rows below the label when the space beside it
+/// cannot hold every grapheme the value contains.
+struct StackedLayout {
+    label_width: usize,
+    label_value_indent: usize,
+    side_by_side: bool,
+    value_width: usize,
+    /// Indent of labels and values placed below each other.
+    inner_indent: usize,
+    /// Wrap width of labels and values placed below each other.
+    text_width: usize,
+}
+
+impl StackedLayout {
+    fn new(rows: &[Vec<String>], max_table: usize, options: &InlineOptions) -> Self {
+        let header = rows.first().map(Vec::as_slice).unwrap_or_default();
+        let widest = |cells: &mut dyn Iterator<Item = &String>| {
+            cells
+                .map(|cell| widest_grapheme(cell, options))
+                .max()
+                .unwrap_or(0)
+        };
+        let widest_value = widest(&mut rows.iter().skip(1).flatten());
+        let widest_cell = widest_value.max(widest(&mut header.iter()));
+        let label_width = header
+            .iter()
+            .map(|h| inline_visual_width(h, options))
+            .max()
+            .unwrap_or(0);
+        let content_width = max_table.max(1);
+        let label_value_indent = 2 + label_width + 2;
+        let value_width = content_width.saturating_sub(label_value_indent);
+        let inner_indent = content_width.saturating_sub(widest_cell).min(2);
+        Self {
+            label_width,
+            label_value_indent,
+            side_by_side: label_width > 0 && value_width >= widest_value.max(1),
+            value_width: value_width.max(1),
+            inner_indent,
+            text_width: content_width.saturating_sub(inner_indent).max(1),
+        }
+    }
+}
+
+/// Cells taken by the widest grapheme of a cell after inline markdown lowering.
+fn widest_grapheme(text: &str, options: &InlineOptions) -> usize {
+    parse_inline_spans_with_options(text, false, options)
+        .iter()
+        .flat_map(|span| {
+            smelt_buffer::cell_width::graphemes(&span.text)
+                .map(smelt_buffer::cell_width::text_width)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Stacked fallback: each data row becomes "Header  value" lines, used when
 /// the table is too wide. The layout is still width-bounded; otherwise the
 /// fallback itself creates horizontal overflow in pre-formatted panes.
@@ -499,15 +547,14 @@ fn render_table_stacked(
     };
     out.mark_wrapped();
 
-    let label_width = header
-        .iter()
-        .map(|h| inline_visual_width(h, options))
-        .max()
-        .unwrap_or(0);
-    let content_width = max_table.max(1);
-    let label_value_indent = 2 + label_width + 2;
-    let side_by_side = label_width > 0 && label_value_indent < content_width;
-    let value_width = content_width.saturating_sub(label_value_indent).max(1);
+    let StackedLayout {
+        label_width,
+        label_value_indent,
+        side_by_side,
+        value_width,
+        inner_indent,
+        text_width,
+    } = StackedLayout::new(rows, max_table, options);
 
     let mut total_rows = 0u16;
     for (ri, row) in rows.iter().skip(1).enumerate() {
@@ -544,8 +591,6 @@ fn render_table_stacked(
                     total_rows += 1;
                 }
             } else {
-                let inner_indent = content_width.min(2);
-                let text_width = content_width.saturating_sub(inner_indent).max(1);
                 if !label.is_empty() {
                     let labels = wrap_cell_spans(out, label, text_width, dim, options, prepare);
                     for spans in &labels {

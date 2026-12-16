@@ -1,0 +1,7 @@
+{
+  "_about": "At width 3 a stacked table puts labels and values below each other with a 2-cell indent, leaving 1 cell, so each 2-cell 한 rendered 4 cells wide.",
+  "_fix": "Stacked tables shrink that indent to keep room for the widest grapheme.",
+  "parser": "Markdown",
+  "text": "한|\n-|\n한한한한한한",
+  "width": 3
+}

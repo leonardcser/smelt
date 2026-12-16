@@ -1,0 +1,7 @@
+{
+  "_about": "A one-column table too wide for borders at width 10 stacks each value beside its 5-cell label, leaving a 1-cell value column, so the 2-cell 한 rendered 11 cells wide.",
+  "_fix": "Stacked tables place values beside labels only when the value column holds the widest value grapheme.",
+  "parser": "Markdown",
+  "text": "😀#@#|\n-|\ne`한[x]",
+  "width": 10
+}
