@@ -26,7 +26,7 @@ def quantile(values, p):
 
 
 def segments(rows, model, end):
-    # started_at holds the response audit timestamp, not the dispatch time.
+    # In the study windows, started_at holds the response time, not the send time.
     # Never use output/context for a request until the response is recorded.
     times, counts = [], []
     for t, m, n in rows:

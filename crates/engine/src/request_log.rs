@@ -83,10 +83,12 @@ fn build_entry(
     pricing: &smelt_llm::ResolvedPricing,
     include_payloads: bool,
 ) -> RequestLogEntry {
-    let timestamp_ms = std::time::SystemTime::now()
+    // The entry is built once the attempt ends; it records when it was sent.
+    let timestamp_ms = (std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
-        .as_millis() as u64;
+        .as_millis() as u64)
+        .saturating_sub(info.elapsed_ms);
 
     let (response, usage, cost_usd, tokens_per_sec) = match info.result {
         Ok(resp) => {
@@ -460,6 +462,13 @@ mod tests {
             background: false,
         };
 
+        let now = || {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        let before = now();
         let (entry, mode) = entry_for(
             ctx,
             &info,
@@ -468,6 +477,8 @@ mod tests {
         )
         .unwrap();
 
+        // The entry records when the request was sent, not when it ended.
+        assert!((before - 42..=now() - 42).contains(&entry.timestamp_ms));
         assert_eq!(entry.body, serde_json::Value::Null);
         assert_eq!(entry.prompt_cache_key.as_deref(), Some("session"));
         assert!(entry.stream);
@@ -570,7 +581,7 @@ mod tests {
             body: &body,
             body_bytes: serde_json::to_vec(&body).unwrap().len(),
             attempt: 1,
-            elapsed_ms: 42,
+            elapsed_ms: 100,
             result: Ok(&resp),
             raw_response: Some(&body),
             http_status: Some(200),
@@ -601,7 +612,7 @@ mod tests {
             body: &body,
             body_bytes: serde_json::to_vec(&body).unwrap().len(),
             attempt: 2,
-            elapsed_ms: 100,
+            elapsed_ms: 42,
             result: Err(&err),
             raw_response: None,
             http_status: None,
