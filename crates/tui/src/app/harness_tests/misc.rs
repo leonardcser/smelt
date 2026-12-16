@@ -10021,15 +10021,35 @@ fn show_ansi_tool_turns_hand_written_escapes_into_color() {
 }
 
 #[test]
+fn show_ansi_tool_prefers_inline_text_over_path() {
+    for path in ["", "/dev/null"] {
+        let (mut app, content) = run_show_ansi(&[
+            ("path", serde_json::json!(path)),
+            ("text", serde_json::json!("\\e[31minline\\e[0m")),
+        ]);
+        assert_eq!(content, "shown to the user");
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("  inline"), "{frame}");
+        assert!(!frame.contains("/dev/null"), "{frame}");
+    }
+}
+
+#[test]
 fn show_ansi_tool_shows_a_file_as_is() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("out.ansi");
     std::fs::write(&path, "\x1b[1mbuild\x1b[0m ok\nC:\\escape\n").unwrap();
-    let (mut app, content) = run_show_ansi(&[("path", serde_json::json!(path.to_string_lossy()))]);
-    assert_eq!(content, "shown to the user");
-    let frame = app.render_to_frame().text();
-    assert!(frame.contains("  build ok"), "{frame}");
-    assert!(frame.contains("  C:\\escape"), "{frame}");
+    let args = [
+        ("path", serde_json::json!(path)),
+        ("text", serde_json::json!("")),
+    ];
+    for input in [&args[..1], &args[..]] {
+        let (mut app, content) = run_show_ansi(input);
+        assert_eq!(content, "shown to the user");
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("  build ok"), "{frame}");
+        assert!(frame.contains("  C:\\escape"), "{frame}");
+    }
 }
 
 #[test]
