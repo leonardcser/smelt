@@ -87,7 +87,7 @@ If compaction cannot fit the model's context, smelt offers to keep the session,
 retry, or archive the history and continue in a fresh session. The model stays
 the same, and the old session remains available.
 
-Press `Esc Esc` to cancel compaction. Tune the automatic behavior with the
+Press `Esc Esc` to cancel foreground compaction. Tune the automatic behavior with the
 `auto_compact`, `compact_threshold` and `compact_keep_recent_groups`
 [settings](../customize/settings.md).
 
@@ -97,6 +97,14 @@ This is off by default and may use more tokens.
 ```lua
 smelt.settings.compact_ahead = true
 ```
+
+At the threshold, smelt uses a ready summary and keeps every message added
+since it started. If the summary is still running, the agent can keep working
+until halfway between the threshold and the full window (90% by default).
+Without a head start, smelt waits at the threshold as usual.
+
+Background summaries survive turn cancellation and serve the next turn.
+A rewind, session change or reload discards them.
 
 ## Goals and auto-continue
 

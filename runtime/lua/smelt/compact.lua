@@ -19,13 +19,13 @@ function M.new(host)
 		compact_state.consecutive_failures = n
 	end
 
-	local function record_compaction(kind, phase, before_tokens, first_live_message_index)
+	local function record_compaction(kind, data)
 		host.prediction.reset()
 		compact_state.total = (compact_state.total or 0) + 1
 		compact_state[kind] = (compact_state[kind] or 0) + 1
-		compact_state.last_phase = phase
-		compact_state.last_tokens_before = before_tokens
-		compact_state.last_first_live_message_index = first_live_message_index
+		compact_state.last_phase = data.trigger
+		compact_state.last_tokens_before = data.trigger_tokens
+		compact_state.last_first_live_message_index = data.first_live_message_index
 		set_consecutive_failures(0)
 	end
 
@@ -51,6 +51,26 @@ function M.new(host)
 		return err and (err.kind == "quota" or err.kind == "rate_limited")
 	end
 
+	-- Counts a summary that ended without one. Returns the reply for a
+	-- request that was waiting on it, or nil to let the request proceed.
+	local function failed(err)
+		if err and err.kind == "cancelled" then
+			return nil
+		end
+		if is_terminal_provider_error(err) then
+			trip_circuit_breaker()
+			return { action = "abort", message = err.message }
+		end
+		if err and err.kind == "context_window" then
+			return context_failure()
+		end
+		record_failure()
+		if err then
+			host.notify.error("compaction failed: " .. err.message)
+		end
+		return nil
+	end
+
 	local function set_compaction_preview(summary)
 		if host.preview then
 			host.preview(summary)
@@ -74,15 +94,42 @@ function M.new(host)
 		return math.max(0, math.floor(host.settings.compact_keep_recent_groups or 1))
 	end
 
-	-- Sends the summary request for the older messages of `history` and
-	-- returns its job, or nil when nothing is old enough. The job settles once,
-	-- with `job.summary` or `job.err`, and runs its waiters. `guard` scopes it:
-	-- once dead, the job no longer streams into the preview.
-	local function start_job(history, instructions, guard)
-		if not history or #history == 0 then
-			return nil
+	local pending
+
+	-- Keep the launch identity even when a later turn uses or discards the job.
+	local function log_job(job, phase, reason)
+		local data = job.data
+		data.phase, data.reason = phase, reason
+		host.log("compaction", data)
+	end
+
+	local function discard(reason)
+		local job = pending
+		if not job then return end
+		pending = nil
+		if job.state == "running" then
+			host.cancel(job.data.ask_id)
+			job.data.duration_ms = host.now() - job.started
 		end
-		local job = { guard = guard, streamed = "", waiters = {} }
+		job.state = "discarded"
+		if job.finish then job.finish() end
+		log_job(job, "discarded", reason)
+	end
+
+	local function invalidate()
+		if pending and not pending.guard:alive() then discard("invalidated") end
+	end
+
+	local function dispatch(request)
+		request.messages = request.messages or host.messages()
+		return host.compact(request)
+	end
+
+	local function start_job(spec, history, instructions)
+		local background = spec.kind == "ahead"
+		local guard = host.compaction_guard(background)
+		local job = { guard = guard, streamed = "", state = "running", data = spec, started = host.now() }
+		spec.session_id, spec.started_at = host.session_id(), host.wall_ms()
 		local function stream(text)
 			job.streamed = text
 			if job.work and job.work:alive() and guard:alive() then
@@ -90,13 +137,13 @@ function M.new(host)
 			end
 		end
 		local model = host.preferred_model()
-		local started = host.now()
 		local learn = model and host.settings.compact_ahead and not instructions
-		local id, first_kept = host.compact({
+		local ok, id, first_kept = pcall(dispatch, {
 			messages = history,
 			keep_recent = keep_recent(),
 			instructions = instructions,
 			model = model,
+			ahead = background,
 			on_delta = function(delta)
 				stream(job.streamed .. delta)
 			end,
@@ -105,71 +152,34 @@ function M.new(host)
 			end,
 			on_response = function(response, err)
 				local summary = not err and response and content_text(response.content) or ""
-				job.settled = true
-				job.summary = summary ~= "" and summary or nil
-				job.err = err
-				job.duration_ms = host.now() - started
-				if learn and job.summary and guard:alive() then
-					host.prediction.duration(model, job.duration_ms)
+				if job.state == "discarded" then return end
+				spec.duration_ms = host.now() - job.started
+				if not guard:alive() then
+					if pending == job then pending = nil end
+					job.state = "discarded"
+					log_job(job, "discarded", "invalidated")
+				elseif summary:match("%S") then
+					job.state, job.summary = "ready", summary
+					log_job(job, "ready")
+					if learn then host.prediction.duration(model, spec.duration_ms) end
+				else
+					if pending == job then pending = nil end
+					job.state, job.action = "failed", failed(err)
 				end
-				local waiters = job.waiters
-				job.waiters = {}
-				for _, waiter in ipairs(waiters) do
-					waiter()
-				end
+				if job.finish then job.finish() end
+				if job.state == "failed" then log_job(job, "failed", err and err.kind or "empty") end
 			end,
 		})
-		if not id then
+		if not ok then
+			log_job(job, "failed", "dispatch")
+			record_failure()
+			if not background then error(id) end
 			return nil
 		end
-		job.first_live_message_index = first_kept
+		if not id then return nil end
+		spec.ask_id, spec.first_live_message_index = id, first_kept
+		log_job(job, "started")
 		return job
-	end
-
-	-- Waits for `job` with the compacting work and its preview showing, then
-	-- calls `done(summary, err, first_live_message_index)`. Cancelling the work
-	-- or the job's guard dying ends it as cancelled.
-	local function await_job(job, done)
-		local work = host.show_work()
-		job.work = work
-		set_compaction_preview(job.streamed)
-		local function finish()
-			job.work = nil
-			local current = work:alive() and job.guard:alive()
-			work:remove()
-			local summary = current and job.summary or nil
-			local err = current and job.err or nil
-			if not current then
-				err = { kind = "cancelled", message = "compaction superseded" }
-			elseif err then
-				if is_terminal_provider_error(err) then
-					set_consecutive_failures(MAX_CONSECUTIVE_FAILURES)
-				elseif err.kind ~= "cancelled" and err.kind ~= "context_window" then
-					host.notify.error("compaction failed: " .. err.message)
-				end
-			end
-			if not summary and current then
-				set_compaction_preview(nil)
-			end
-			done(summary, err, summary and job.first_live_message_index or nil)
-		end
-		if job.settled then
-			finish()
-		else
-			table.insert(job.waiters, finish)
-		end
-	end
-
-	-- Summarizes the older messages of `history` in the foreground, then calls
-	-- `done(summary, err, first_live_message_index)`. Returns false, without
-	-- calling `done`, when nothing is old enough.
-	local function summarize(history, instructions, done)
-		local job = start_job(history, instructions, host.compaction_guard({ outlive_turn = false }))
-		if not job then
-			return false
-		end
-		await_job(job, done)
-		return true
 	end
 
 	local function checkpointed_messages(history, summary, first_live_message_index)
@@ -182,79 +192,65 @@ function M.new(host)
 		return out
 	end
 
-	local function emit_event(phase, before_tokens, after_tokens, extra)
-		local data = { phase = phase }
-		if before_tokens then
-			data.before_tokens = before_tokens
+	-- There is only one active request hook. A new turn can take over the
+	-- wait without inheriting the cancelled turn's reply or work indicator.
+	local function install(job, kind, reply, detached)
+		if job.work then job.work:remove() end
+		local guard, work = host.guard(), host.show_work()
+		local triggered, data = host.now(), job.data
+		if kind == "auto" then
+			data.trigger = data.kind == "ahead" and "summarize-ahead" or "summarize-pre-request"
+		else
+			data.trigger = kind == "manual" and "summarize" or "summarize-recovery"
 		end
-		if after_tokens then
-			data.after_tokens = after_tokens
-		end
-		if before_tokens and after_tokens then
-			data.saved_tokens = math.max(0, before_tokens - after_tokens)
-		end
-		if extra then
-			for k, v in pairs(extra) do
-				data[k] = v
+		data.ready_at_trigger = job.state == "ready"
+		job.work = work
+		set_compaction_preview(job.streamed)
+		job.finish = function()
+			job.work, job.finish = nil, nil
+			local current = work:alive() and guard:alive() and job.guard:alive()
+			work:remove()
+			if not current or job.state == "discarded" then return reply(nil) end
+			data.wait_ms = host.now() - triggered
+			if not job.summary then
+				set_compaction_preview(nil)
+				return reply(job.action)
 			end
+
+			-- Only the boundary is frozen at launch. The checkpoint retains
+			-- the live suffix, including every message appended since then.
+			local boundary = data.first_live_message_index
+			local installed = not detached and host.checkpoint({
+				kind = "compaction",
+				summary = job.summary,
+				first_live_message_index = boundary,
+				tokens_before = data.trigger_tokens,
+				guard = guard,
+			})
+			if pending == job then
+				pending = nil
+			elseif installed then
+				discard("superseded")
+			end
+			if not installed and not detached then
+				log_job(job, "discarded", "checkpoint-rejected")
+				return reply(nil)
+			end
+			data.target = installed and "session" or "request"
+			log_job(job, "installed")
+			record_compaction(kind, data)
+			if detached then
+				set_compaction_preview(nil)
+				local messages = checkpointed_messages(detached, job.summary, boundary)
+				return reply({ action = "replace", messages = messages })
+			end
+			reply({ action = "replace", source = "model_history" })
 		end
-		host.log("compaction", data)
+		if job.state ~= "running" then job.finish() end
 	end
 
-	local function run_compact(opts)
-		local history = host.messages()
-		if not history or #history == 0 then
-			host.notify.error("nothing to compact")
-			return
-		end
-		-- A model switch invalidates provider usage, but must not prevent a
-		-- manual retry. Leave usage unknown rather than reuse another model's count.
-		local before_tokens = host.context_tokens()
-
-		local guard = host.guard()
-		local started = summarize(
-			history,
-			opts and opts.instructions,
-			function(summary, err, first_live_message_index)
-				if err and err.kind == "cancelled" then
-					return
-				end
-				if is_terminal_provider_error(err) then
-					trip_circuit_breaker()
-					host.notify.error(err.message)
-					return
-				end
-				if not summary then
-					if err and err.kind == "context_window" then
-						host.notify.error(context_failure().message)
-					else
-						record_failure()
-					end
-					return
-				end
-				local installed = host.checkpoint({
-					kind = "compaction",
-					summary = summary,
-					first_live_message_index = first_live_message_index,
-					tokens_before = before_tokens,
-					guard = guard,
-				})
-				if not installed then
-					return
-				end
-				record_compaction("manual", "summarize", before_tokens, first_live_message_index)
-				emit_event("summarize", before_tokens, nil, {
-					first_live_message_index = first_live_message_index,
-				})
-			end
-		)
-		if not started then
-			host.notify.info("nothing old enough to compact")
-		end
-	end
-
-	-- Context tokens at which auto-compaction fires, or nil while it cannot.
-	local function auto_compact_limit()
+	-- Only a summary already in flight can use half the remaining headroom.
+	local function auto_compact_limits()
 		if not host.settings.auto_compact then
 			return nil
 		end
@@ -269,138 +265,27 @@ function M.new(host)
 		if not (threshold > 0 and threshold <= 1) then
 			threshold = 0.80
 		end
-		return window * threshold
+		local limit = window * threshold
+		return limit, limit + (window - limit) / 2
 	end
 
 	local function is_unchanged_checkpoint_estimate(estimate)
 		return estimate and estimate.source == "checkpoint_estimate" and estimate.estimated_delta_tokens == 0
 	end
 
-	-- Installs the summary of `job`, or of a fresh foreground job when `job`
-	-- is nil, as the live session's checkpoint. Calls `done(replaced, err)`.
-	local function compact_live_session(job, before_tokens, phase, opts, done)
-		local triggered = host.now()
-		local function install(summary, err, first_live_message_index)
-			if opts and opts.guard and not opts.guard:alive() then
-				done(nil, nil)
-				return
-			end
-			if err and err.kind == "cancelled" then
-				done(nil, err)
-				return
-			end
-			if not summary then
-				if is_terminal_provider_error(err) then
-					trip_circuit_breaker()
-				elseif not (err and err.kind == "context_window") then
-					record_failure()
-				end
-				done(nil, err)
-				return
-			end
-			local installed = host.checkpoint({
-				kind = "compaction",
-				summary = summary,
-				first_live_message_index = first_live_message_index,
-				tokens_before = before_tokens,
-				guard = opts and opts.guard or nil,
-			})
-			if not installed then
-				done(nil)
-				return
-			end
-			record_compaction("auto", phase, before_tokens, first_live_message_index)
-			emit_event(phase, before_tokens, nil, {
-				first_live_message_index = first_live_message_index,
-				wait_ms = host.now() - triggered,
-				duration_ms = job and job.duration_ms,
-				lead = job and job.lead,
-				retained_tokens = job and before_tokens - job.tokens,
-			})
-			done(true)
-		end
-		if job then
-			await_job(job, install)
-		elseif not summarize(host.messages(), nil, install) then
-			done(nil)
-		end
-	end
-
 	-- ── /compact command ──────────────────────────────────────────────────
 
 	local function manual(arg)
 		set_consecutive_failures(0)
-		run_compact({ instructions = arg })
-	end
-
-	-- ── compaction ahead of the threshold ─────────────────────────────────
-	--
-	-- Freeze the lead at launch. A changing forecast must not invalidate an
-	-- otherwise usable summary while history grows in the background.
-	local ahead
-
-	local function ahead_lead(tokens, limit)
-		if not host.settings.compact_ahead then
-			return 0
-		end
-		return host.prediction.lead(host.growth_profile(), host.preferred_model() or "", tokens, limit)
-	end
-
-	local function discard(reason)
-		if ahead and (ahead.summary or not ahead.settled) then
-			emit_event("ahead-discarded", ahead.tokens, nil, {
-				reason = reason,
-				lead = ahead.lead,
-				duration_ms = ahead.duration_ms,
-				ready = ahead.summary ~= nil,
-			})
-		end
-		ahead = nil
-	end
-
-	local function live_ahead()
-		if ahead and not ahead.guard:alive() then
-			discard("invalidated")
-		end
-		return ahead
-	end
-
-	-- Starts the background job. One that cannot start or fails stays until
-	-- the next compaction, so later requests do not retry it.
-	local function start_ahead(tokens, lead)
-		local guard = host.compaction_guard({ outlive_turn = true })
-		local ok, job = pcall(start_job, host.messages(), nil, guard)
-		if not ok then
-			emit_event("ahead-failed", tokens, nil, { error = tostring(job) })
-		end
-		ahead = ok and job or { guard = guard, settled = true }
-		ahead.tokens = tokens
-		ahead.lead = lead
-		if ok and job then
-			emit_event("ahead-start", tokens, nil, { first_live_message_index = job.first_live_message_index, lead = lead })
-			table.insert(job.waiters, function()
-				if job.err then
-					emit_event("ahead-failed", tokens, nil, { error_kind = job.err.kind })
-				end
-			end)
-		end
-	end
-
-	-- The background job worth installing at `tokens`: one with a summary or
-	-- on its way to one, whose kept tail is within twice the lead and half the
-	-- threshold `limit`, so the compacted context stays well below it.
-	local function usable_ahead(tokens, limit)
-		local job = live_ahead()
-		if job and job.settled and not job.summary then
-			ahead = nil
-			return nil
-		end
-		if job and tokens - job.tokens > math.min(2 * job.lead, limit / 2) then
-			emit_event("ahead-discarded", tokens, nil, { started_tokens = job.tokens })
-			ahead = nil
-			return nil
-		end
-		return job
+		local history = host.messages()
+		if not history or #history == 0 then return host.notify.error("nothing to compact") end
+		local tokens = host.context_tokens()
+		local job = start_job({ kind = "manual", started_tokens = tokens }, history, arg)
+		if not job then return host.notify.info("nothing old enough to compact") end
+		job.data.trigger_tokens = tokens
+		install(job, "manual", function(action)
+			if action and action.action == "abort" then host.notify.error(action.message) end
+		end)
 	end
 
 	-- ── pre-request auto-compaction ───────────────────────────────────────
@@ -419,49 +304,36 @@ function M.new(host)
 			reply(nil)
 			return
 		end
-		local estimated_tokens = request and (request.estimated_context_tokens or request.estimated_tokens)
-		local limit = auto_compact_limit()
-		if not (limit and estimated_tokens) then
+		local tokens = request and (request.estimated_context_tokens or request.estimated_tokens)
+		local limit, ceiling = auto_compact_limits()
+		if not (limit and tokens) then
 			reply(nil)
 			return
 		end
-		if estimated_tokens < limit then
-			local lead = ahead_lead(estimated_tokens, limit)
-			if lead > 0 and estimated_tokens >= limit - lead and not live_ahead() then
-				start_ahead(estimated_tokens, lead)
+		invalidate()
+		if tokens < limit then
+			if host.settings.compact_ahead and not pending then
+				local lead = host.prediction.lead(host.growth_profile(), host.preferred_model() or "", tokens, limit)
+				if tokens >= limit - lead then
+					pending = start_job({
+						kind = "ahead", started_tokens = tokens, lead = lead, threshold = limit,
+					})
+				end
 			end
 			reply(nil)
 			return
 		end
-		local job = usable_ahead(estimated_tokens, limit)
-		emit_event("trigger-pre-request", estimated_tokens, nil, {
-			estimate_source = estimate and estimate.source or nil,
-			provider_context_tokens = estimate and estimate.provider_context_tokens or nil,
-			estimated_delta_tokens = estimate and estimate.estimated_delta_tokens or nil,
-			snapshot_history_len = estimate and estimate.latest_snapshot_history_len or nil,
-			current_history_len = estimate and estimate.current_history_len or nil,
+		if pending and pending.state == "running" and host.settings.compact_ahead and tokens < ceiling then
+			reply(nil)
+			return
+		end
+		local job = pending or start_job({
+			kind = "foreground", started_tokens = tokens, threshold = limit,
 		})
-		local guard = host.guard()
-		local phase = job and "summarize-ahead" or "summarize-pre-request"
-		compact_live_session(job, estimated_tokens, phase, { guard = guard }, function(replaced, err)
-			-- A turn that moves on while waiting leaves the job for the next one.
-			if job and ahead == job and (replaced or (job.settled and not job.summary)) then
-				ahead = nil
-			end
-			if err and err.kind == "context_window" then
-				reply(context_failure())
-				return
-			end
-			if is_terminal_provider_error(err) then
-				reply({ action = "abort", message = err.message })
-				return
-			end
-			if not replaced then
-				reply(nil)
-				return
-			end
-			reply({ action = "replace", source = "model_history" })
-		end)
+		if not job then return reply(nil) end
+		job.data.trigger_tokens = tokens
+		job.data.context_estimate = estimate
+		install(job, "auto", reply)
 	end
 
 	-- ── mid-turn recovery hook ────────────────────────────────────────────
@@ -479,55 +351,26 @@ function M.new(host)
 			return
 		end
 
-		local guard = host.guard()
-		local started = summarize(messages, nil, function(summary, err, first_live_message_index)
-			if not guard:alive() then
-				reply(nil)
-				return
-			end
-			if err and err.kind == "cancelled" then
-				reply(nil)
-				return
-			end
-			if is_terminal_provider_error(err) then
-				trip_circuit_breaker()
-				reply({ action = "abort", message = err.message })
-				return
-			end
-			if not summary then
-				if err and err.kind == "context_window" then
-					reply(context_failure())
-				else
-					record_failure()
-					reply(nil)
-				end
-				return
-			end
-			local installed = host.checkpoint({
-				kind = "compaction",
-				summary = summary,
-				first_live_message_index = first_live_message_index,
-				guard = guard,
-			})
-			set_compaction_preview(nil)
-			record_compaction("recovery", "summarize-recovery", 0, first_live_message_index)
-			emit_event("summarize-recovery", 0, 0, {
-				first_live_message_index = first_live_message_index,
-			})
-			if installed then
-				reply({ action = "replace", source = "model_history" })
-			else
-				-- Detached requests have no canonical session boundary to checkpoint.
-				local replacement = checkpointed_messages(messages, summary, first_live_message_index)
-				reply({ action = "replace", messages = replacement })
-			end
-		end)
-		if not started then
-			reply(context_failure())
-		end
+		invalidate()
+		local live = host.matches_history(messages)
+		local tokens = host.context_tokens()
+		local job = live and pending or start_job({ kind = "recovery", started_tokens = tokens }, messages)
+		if not job then return reply(context_failure()) end
+		-- A detached request must not overwrite an unrelated session checkpoint.
+		job.data.trigger_tokens = tokens
+		job.data.context_estimate = nil
+		install(job, "recovery", reply, not live and messages)
 	end
 
-	return { manual = manual, prepare_request = prepare_request, context_limit = context_limit, discard = discard }
+	local function reset_session()
+		discard("session")
+		set_consecutive_failures(0)
+	end
+
+	return {
+		manual = manual, prepare_request = prepare_request, context_limit = context_limit,
+		discard = discard, invalidate = invalidate, reset_session = reset_session,
+	}
 end
 
 return M

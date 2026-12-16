@@ -5,7 +5,6 @@
 use super::{emit_complete, emit_failure, Failure};
 use crate::{agent, EngineConfig, EngineEventSender, HostCallSender};
 use protocol::{EngineEvent, UiCommand};
-use smelt_llm::CancellationToken;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -16,7 +15,7 @@ pub(crate) struct Session<'a> {
     pub(crate) tx: &'a EngineEventSender,
     pub(crate) host: &'a HostCallSender,
     client: &'a reqwest::Client,
-    pub(crate) bg_cancel: &'a CancellationToken,
+    pub(crate) background: &'a agent::BackgroundTasks,
     /// A command for the engine to run once the session ends, such as a
     /// turn of another session.
     pub(crate) next_command: &'a mut Option<UiCommand>,
@@ -36,7 +35,7 @@ impl<'a> Session<'a> {
         tx: &'a EngineEventSender,
         host: &'a HostCallSender,
         client: &'a reqwest::Client,
-        bg_cancel: &'a CancellationToken,
+        background: &'a agent::BackgroundTasks,
         next_command: &'a mut Option<UiCommand>,
     ) -> Self {
         Self {
@@ -46,7 +45,7 @@ impl<'a> Session<'a> {
             tx,
             host,
             client,
-            bg_cancel,
+            background,
             next_command,
             id,
             reported: None,
@@ -125,7 +124,7 @@ impl<'a> Session<'a> {
             core_tools: self.core_tools,
             event_tx: self.tx,
             host_tx: self.host,
-            bg_cancel: self.bg_cancel.clone(),
+            background: self.background,
         }
     }
 

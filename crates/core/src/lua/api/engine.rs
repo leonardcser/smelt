@@ -252,6 +252,9 @@ pub struct LuaCompactSpec {
     pub model: Option<String>,
     /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
     pub guard: Option<mlua::Table>,
+    /// Run as the session's background summary, surviving turn cancellation
+    /// and replacing any previous background summary.
+    pub ahead: Option<bool>,
     /// Fires for each streamed summary text delta.
     pub on_delta: Option<LuaCallback<(String,), ()>>,
     /// Discard the streamed draft before a retry or terminal failure.
@@ -414,8 +417,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     reasoning_effort,
                     stream,
                     visible_retries: spec.visible_retries.unwrap_or(false),
-                    inherited: None,
-                    compaction: None,
+                    ..AskRequest::default()
                 };
                 let dispatch = with_session(|session| session.ask(system, request))
                     .and_then(|result| result.map_err(LuaError::external));
@@ -427,6 +429,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             },
         )?;
     }
+    m.private_live_only_fn("_cancel_summary", &["id"], |_, id: u64| {
+        crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelSummary { id }));
+        Ok(())
+    })?;
+    m.private_live_only_fn(
+        "_matches_history",
+        &["messages"],
+        |lua, messages: mlua::Table| {
+            let live =
+                with_session(|session| session.model_messages())?.map_err(LuaError::runtime)?;
+            Ok(live.len() == messages.raw_len() && live == lua_messages(lua, &messages))
+        },
+    )?;
     {
         let s = shared.clone();
         m.live_only_fn(
@@ -436,6 +451,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             move |lua, spec: LuaCompactSpec| -> LuaResult<(Option<u64>, Option<usize>)> {
                 let messages = lua_messages(lua, &spec.messages);
                 let compaction = protocol::Compaction {
+                    ahead: spec.ahead.unwrap_or(false),
                     keep_recent: spec
                         .keep_recent
                         .unwrap_or(protocol::Compaction::default().keep_recent),
@@ -461,7 +477,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     messages,
                     model: spec.model,
                     stream,
-                    visible_retries: true,
+                    visible_retries: !compaction.ahead,
                     compaction: Some(compaction),
                     ..AskRequest::default()
                 };

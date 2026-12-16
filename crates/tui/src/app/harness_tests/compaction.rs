@@ -885,13 +885,16 @@ fn prepare_request_at(
     rx
 }
 
-/// Compaction requests sent since the last call. They inherit the session's
-/// tools, unlike helper asks such as prompt prediction.
+/// Compaction requests sent since the last call.
 fn sent_compaction_ids(app: &mut TestApp) -> Vec<u64> {
     app.drain_engine_sends()
         .into_iter()
         .filter_map(|cmd| match cmd {
-            protocol::UiCommand::EngineAsk { id, tools, .. } if !tools.is_empty() => Some(id),
+            protocol::UiCommand::EngineAsk {
+                id,
+                compaction: Some(_),
+                ..
+            } => Some(id),
             _ => None,
         })
         .collect()
@@ -917,20 +920,254 @@ fn model_texts(app: &TestApp) -> Vec<String> {
         .collect()
 }
 
+fn decision(
+    rx: &mut tokio::sync::oneshot::Receiver<engine::RequestReply>,
+) -> Option<smelt_kernel::RequestDecision> {
+    rx.try_recv().ok().map(|reply| reply.decision)
+}
+
+fn proceeds(rx: &mut tokio::sync::oneshot::Receiver<engine::RequestReply>) -> bool {
+    matches!(decision(rx), Some(smelt_kernel::RequestDecision::Continue))
+}
+
+fn installs(rx: &mut tokio::sync::oneshot::Receiver<engine::RequestReply>) -> bool {
+    matches!(
+        decision(rx),
+        Some(smelt_kernel::RequestDecision::ReplaceHistory(_))
+    )
+}
+
 #[test]
-fn compact_ahead_starts_only_when_enabled_and_reuses_the_job() {
-    let mut app = compacting_app(false);
-    drop(prepare_request_at(&mut app, 70));
-    assert!(sent_compaction_ids(&mut app).is_empty());
-    assert!(app.run_lua("smelt.settings.compact_ahead = true"));
-    drop(prepare_request_at(&mut app, 71));
-    let [id] = sent_compaction_ids(&mut app)[..] else {
-        panic!("expected one speculative summary");
+fn threshold_without_a_head_start_waits_in_foreground() {
+    for enabled in [false, true] {
+        let mut app = compacting_app(enabled);
+        assert!(proceeds(&mut prepare_request_at(
+            &mut app,
+            if enabled { 69 } else { 79 }
+        )));
+        assert!(sent_compaction_ids(&mut app).is_empty());
+        let mut due = prepare_request_at(&mut app, 80);
+        assert!(matches!(
+            due.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let [id] = sent_compaction_ids(&mut app)[..] else {
+            panic!("one foreground ask")
+        };
+        answer_ask(&mut app, id, "summary");
+        assert!(installs(&mut due));
+    }
+}
+
+#[test]
+fn ready_background_summary_installs_and_keeps_later_messages() {
+    let mut app = compacting_app(true);
+    assert!(proceeds(&mut prepare_request_at(&mut app, 70)));
+    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one background summary starts before the threshold");
     };
-    answer_ask(&mut app, id, "adaptive summary");
-    drop(prepare_request_at(&mut app, 80));
+    answer_ask(&mut app, ask_id, "# Goal\nbackground summary");
+
+    app.push_assistant_text("a2");
+    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u3")));
+    assert!(installs(&mut prepare_request_at(&mut app, 99)));
     assert!(sent_compaction_ids(&mut app).is_empty());
-    assert!(model_texts(&app)[0].contains("adaptive summary"));
+    let texts = model_texts(&app);
+    assert!(texts[0].contains("background summary"), "{texts:?}");
+    assert_eq!(texts[1..], ["u2", "a2", "u3"]);
+}
+
+#[test]
+fn running_background_summary_is_awaited_at_the_ceiling() {
+    let mut app = compacting_app(true);
+    let _start = prepare_request_at(&mut app, 70);
+    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one background summary starts before the threshold");
+    };
+
+    assert!(proceeds(&mut prepare_request_at(&mut app, 89)));
+    let mut due = prepare_request_at(&mut app, 90);
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    assert!(
+        decision(&mut due).is_none(),
+        "request waits for the summary"
+    );
+
+    answer_ask(&mut app, ask_id, "# Goal\nbackground summary");
+    assert!(installs(&mut due));
+}
+
+#[test]
+fn background_summary_serves_the_next_turn() {
+    let mut app = compacting_app(true);
+    let _start = prepare_request_at(&mut app, 70);
+    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one background summary starts before the threshold");
+    };
+    app.push_assistant_text("a2");
+    assert!(app.finish_turn());
+    answer_ask(&mut app, ask_id, "# Goal\nbackground summary");
+
+    app.start_turn(43);
+    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u3")));
+    assert!(installs(&mut prepare_request_at(&mut app, 99)));
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    let texts = model_texts(&app);
+    assert!(texts[0].contains("background summary"), "{texts:?}");
+    assert_eq!(texts[1..], ["u2", "a2", "u3"]);
+}
+
+#[test]
+fn cancelled_wait_leaves_background_summary_for_the_next_turn() {
+    let mut app = compacting_app(true);
+    let _start = prepare_request_at(&mut app, 70);
+    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one background summary starts before the threshold");
+    };
+    let _waiting = prepare_request_at(&mut app, 90);
+    app.discard_turn(crate::app::TurnEnd::Cancelled);
+
+    app.start_turn(43);
+    let mut due = prepare_request_at(&mut app, 90);
+    assert!(
+        sent_compaction_ids(&mut app).is_empty(),
+        "the summary keeps running"
+    );
+    answer_ask(&mut app, ask_id, "# Goal\nbackground summary");
+    assert!(installs(&mut due));
+}
+
+#[test]
+fn unavailable_background_summary_can_start_when_history_grows() {
+    let mut app = compacting_app(true);
+    let mut settings = app.core_probe().config.settings.clone();
+    settings.compact_keep_recent_groups = 3.0;
+    app.set_settings_for_harness(settings);
+    app.set_context_window(Some(100));
+    assert!(proceeds(&mut prepare_request_at(&mut app, 70)));
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    app.push_assistant_text("a2");
+    assert!(proceeds(&mut prepare_request_at(&mut app, 71)));
+    assert_eq!(sent_compaction_ids(&mut app).len(), 1);
+}
+
+#[test]
+fn failed_background_summary_restarts_on_the_next_request() {
+    let mut app = compacting_app(true);
+    let _start = prepare_request_at(&mut app, 70);
+    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one background summary starts before the threshold");
+    };
+    app.dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
+        id: ask_id,
+        message: None,
+        error: Some(protocol::ModelError {
+            kind: protocol::ModelErrorKind::Network,
+            message: "connection reset".into(),
+        }),
+    });
+    app.drive_lua_tasks();
+
+    assert!(proceeds(&mut prepare_request_at(&mut app, 71)));
+    assert_eq!(sent_compaction_ids(&mut app).len(), 1);
+}
+
+#[test]
+fn compaction_logs_follow_one_job_without_message_contents() {
+    thread_local! {
+        static EVENTS: std::cell::RefCell<Vec<serde_json::Value>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    protocol::log::set_sink(|record| {
+        if record.event == "compaction" {
+            EVENTS.with_borrow_mut(|events| events.push(record.data.clone()));
+        }
+    });
+    let mut app = compacting_app(true);
+    let session = app.session_snapshot().id;
+    let _start = prepare_request_at(&mut app, 70);
+    let [id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one summary")
+    };
+    answer_ask(&mut app, id, "private summary");
+    assert!(installs(&mut prepare_request_at(&mut app, 80)));
+    let events = EVENTS.take();
+    for data in &events {
+        assert_eq!(data["ask_id"], id);
+        assert_eq!(data["session_id"], session);
+        assert_eq!(data["kind"], "ahead");
+        assert!(!data.to_string().contains("private summary"));
+    }
+    let phases: Vec<_> = events
+        .iter()
+        .map(|e| e["phase"].as_str().unwrap())
+        .collect();
+    assert_eq!(phases, ["started", "ready", "installed"]);
+    assert_eq!(events[0]["started_tokens"], 70);
+    assert_eq!(events[2]["trigger_tokens"], 80);
+    assert_eq!(events[2]["context_estimate"]["total_context_tokens"], 80);
+    assert_eq!(events[2]["ready_at_trigger"], true);
+    assert!(events[2]["wait_ms"].is_number());
+}
+
+#[test]
+fn context_recovery_reuses_a_matching_background_summary() {
+    for ready in [false, true] {
+        let mut app = compacting_app(true);
+        let _start = prepare_request_at(&mut app, 70);
+        let [id] = sent_compaction_ids(&mut app)[..] else {
+            panic!("one summary")
+        };
+        if ready {
+            answer_ask(&mut app, id, "summary");
+        }
+        app.push_assistant_text("later");
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        app.dispatch_host_call(engine::HostCall::RecoverFromContextLimit {
+            turn_id: app.current_turn_id().unwrap(),
+            messages: protocol::history_to_messages(&app.model_history()),
+            reply: tx,
+        });
+        app.drive_lua_tasks();
+        assert!(sent_compaction_ids(&mut app).is_empty());
+        if !ready {
+            answer_ask(&mut app, id, "summary");
+        }
+        assert!(installs(&mut rx));
+        assert_eq!(model_texts(&app)[1..], ["u2", "later"]);
+    }
+}
+
+#[test]
+fn context_recovery_keeps_unrelated_history_out_of_the_session() {
+    let mut app = compacting_app(true);
+    let _start = prepare_request_at(&mut app, 70);
+    let [id] = sent_compaction_ids(&mut app)[..] else {
+        panic!("one summary")
+    };
+    answer_ask(&mut app, id, "live summary");
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.dispatch_host_call(engine::HostCall::RecoverFromContextLimit {
+        turn_id: app.current_turn_id().unwrap(),
+        messages: vec![
+            user_message("other"),
+            assistant_message("reply"),
+            user_message("recent"),
+        ],
+        reply: tx,
+    });
+    let [fresh] = sent_compaction_ids(&mut app)[..] else {
+        panic!("fresh summary")
+    };
+    answer_ask(&mut app, fresh, "other summary");
+    let Some(smelt_kernel::RequestDecision::Replace(messages)) = decision(&mut rx) else {
+        panic!("detached replacement")
+    };
+    assert_eq!(messages[1], user_message("recent"));
+    assert_eq!(model_texts(&app), ["u1", "a1", "u2"]);
+
+    assert!(installs(&mut prepare_request_at(&mut app, 80)));
+    assert!(sent_compaction_ids(&mut app).is_empty());
+    assert!(model_texts(&app)[0].contains("live summary"));
 }
 
 #[test]
@@ -961,71 +1198,28 @@ fn compact_ahead_learns_per_profile_and_bounds_the_lead() {
 }
 
 #[test]
-fn compaction_ahead_installs_ready_summary_at_threshold_and_keeps_later_messages() {
+fn rewind_cancels_a_running_background_summary() {
     let mut app = compacting_app(true);
-
-    let mut early = prepare_request_at(&mut app, 70);
+    let _start = prepare_request_at(&mut app, 70);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
-        panic!("one background compaction starts within the lead");
+        panic!("one summary")
     };
-    assert!(matches!(
-        early
-            .try_recv()
-            .expect("request below threshold proceeds")
-            .decision,
-        smelt_kernel::RequestDecision::Continue
-    ));
-    answer_ask(&mut app, ask_id, "# Goal\nahead summary");
-
-    app.push_assistant_text("a2");
-    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u3")));
-    let mut due = prepare_request_at(&mut app, 85);
-
-    assert!(
-        sent_compaction_ids(&mut app).is_empty(),
-        "ready summary needs no request"
-    );
-    assert!(matches!(
-        due.try_recv().expect("threshold installs at once").decision,
-        smelt_kernel::RequestDecision::ReplaceHistory(_)
-    ));
-    let texts = model_texts(&app);
-    assert!(texts[0].contains("ahead summary"), "{texts:?}");
-    assert_eq!(texts[1..], ["u2", "a2", "u3"]);
+    assert!(app.finish_turn());
+    app.rewind_to_start();
+    app.drive_lua_tasks();
+    assert!(app.drain_engine_sends().iter().any(|cmd| matches!(cmd,
+        protocol::UiCommand::CancelSummary { id } if *id == ask_id
+    )));
 }
 
 #[test]
-fn compaction_ahead_still_running_at_threshold_is_awaited() {
+fn rewind_discards_background_summary() {
     let mut app = compacting_app(true);
-    let _early = prepare_request_at(&mut app, 70);
+    let _start = prepare_request_at(&mut app, 70);
     let [ask_id] = sent_compaction_ids(&mut app)[..] else {
-        panic!("one background compaction starts within the lead");
+        panic!("one background summary starts before the threshold");
     };
-
-    let mut due = prepare_request_at(&mut app, 85);
-    assert!(
-        sent_compaction_ids(&mut app).is_empty(),
-        "threshold reuses the running summary"
-    );
-    assert!(due.try_recv().is_err(), "request waits for the summary");
-
-    answer_ask(&mut app, ask_id, "# Goal\nahead summary");
-    assert!(matches!(
-        due.try_recv()
-            .expect("summary installs once ready")
-            .decision,
-        smelt_kernel::RequestDecision::ReplaceHistory(_)
-    ));
-}
-
-#[test]
-fn compaction_ahead_rewind_drops_background_summary() {
-    let mut app = compacting_app(true);
-    let _early = prepare_request_at(&mut app, 70);
-    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
-        panic!("one background compaction starts within the lead");
-    };
-    answer_ask(&mut app, ask_id, "# Goal\nahead summary");
+    answer_ask(&mut app, ask_id, "# Goal\nbackground summary");
 
     assert!(app.finish_turn());
     app.rewind_to_start();
@@ -1034,35 +1228,11 @@ fn compaction_ahead_rewind_drops_background_summary() {
     app.push_assistant_text("b1");
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("v2")));
     let mut due = prepare_request_at(&mut app, 85);
+    assert!(decision(&mut due).is_none());
     assert_eq!(
         sent_compaction_ids(&mut app).len(),
         1,
         "rewound history summarizes afresh"
-    );
-    assert!(
-        due.try_recv().is_err(),
-        "request waits for the fresh summary"
-    );
-}
-
-#[test]
-fn compaction_ahead_tail_past_twice_the_lead_compacts_again() {
-    let mut app = compacting_app(true);
-    let _early = prepare_request_at(&mut app, 72);
-    let [ask_id] = sent_compaction_ids(&mut app)[..] else {
-        panic!("one background compaction starts within the lead");
-    };
-    answer_ask(&mut app, ask_id, "# Goal\nahead summary");
-
-    let mut due = prepare_request_at(&mut app, 95);
-    assert_eq!(
-        sent_compaction_ids(&mut app).len(),
-        1,
-        "threshold summarizes afresh"
-    );
-    assert!(
-        due.try_recv().is_err(),
-        "request waits for the fresh summary"
     );
 }
 
@@ -2073,15 +2243,7 @@ fn cancelled_turn_without_usage_preserves_context_token_baseline() {
 
 #[test]
 fn late_compaction_callbacks_preserve_new_preview() {
-    fn prepare(app: &mut TestApp) -> u64 {
-        let messages = protocol::history_to_messages(&app.model_history());
-        let (tx, _rx) = tokio::sync::oneshot::channel();
-        app.dispatch_host_call(engine::HostCall::PrepareRequest {
-            turn_id: app.current_turn_id().expect("active request turn"),
-            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
-            estimated_tokens: 200,
-            reply: tx,
-        });
+    fn compaction_ask(app: &mut TestApp) -> u64 {
         app.drain_engine_sends()
             .into_iter()
             .filter_map(|command| match command {
@@ -2094,6 +2256,17 @@ fn late_compaction_callbacks_preserve_new_preview() {
             })
             .next_back()
             .expect("compaction asks for a summary")
+    }
+    fn prepare(app: &mut TestApp) -> u64 {
+        let messages = protocol::history_to_messages(&app.model_history());
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        app.dispatch_host_call(engine::HostCall::PrepareRequest {
+            turn_id: app.current_turn_id().expect("active request turn"),
+            messages: smelt_kernel::PreparedRequestMessages::model_only(messages),
+            estimated_tokens: 200,
+            reply: tx,
+        });
+        compaction_ask(app)
     }
 
     let mut failures = Vec::new();

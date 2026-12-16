@@ -402,6 +402,7 @@
 ---@field instructions? string What the summary should pay special attention to.
 ---@field model? string Model reference that writes the summary. When `nil`, falls back to the primary model.
 ---@field guard? table Guard from `smelt.guard(...)`. No callback fires once it is dead.
+---@field ahead? boolean Run as the session's background summary, surviving turn cancellation and replacing any previous background summary.
 ---@field on_delta? fun(value: string) Fires for each streamed summary text delta.
 ---@field on_draft_rejected? fun() Discard the streamed draft before a retry or terminal failure.
 ---@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `response` is an assistant message table whose content is the summary.

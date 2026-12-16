@@ -16,7 +16,7 @@ use smelt_kernel::{
     Control, Hooks, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision, Services,
     ToolCall, Tools, Turn, TurnSettings, Verdict,
 };
-use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};
+use smelt_llm::{FunctionSchema, ToolDefinition};
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Mutex;
@@ -36,7 +36,7 @@ pub(crate) async fn run(
     event_tx: &EngineEventSender,
     host_tx: &HostCallSender,
     client: &reqwest::Client,
-    bg_cancel: &CancellationToken,
+    background: &crate::agent::BackgroundTasks,
 ) {
     let StartTurnPayload {
         turn_id,
@@ -109,7 +109,7 @@ pub(crate) async fn run(
                 let control = match command {
                     None => {
                         commands_open = false;
-                        bg_cancel.cancel();
+                        background.turn.cancel();
                         Some(Control::Cancel)
                     }
                     Some(UiCommand::ToolEvaluationResponse {
@@ -158,7 +158,7 @@ pub(crate) async fn run(
                             parent_call_id,
                             tool_name,
                             args,
-                            smelt_kernel::TurnContext::new(session_id.as_str(), turn_id, bg_cancel.child_token()),
+                            smelt_kernel::TurnContext::new(session_id.as_str(), turn_id, background.turn.child_token()),
                         );
                         nested_calls.push(Box::pin(async move {
                             (request_id, crate::run_core_tool(core_tools, call).await)
@@ -166,7 +166,7 @@ pub(crate) async fn run(
                         None
                     }
                     Some(UiCommand::Cancel) => {
-                        bg_cancel.cancel();
+                        background.turn.cancel();
                         Some(Control::Cancel)
                     }
                     Some(UiCommand::Steer { id, input }) => Some(Control::Steer { id, input }),
@@ -204,7 +204,7 @@ pub(crate) async fn run(
                             core_tools,
                             event_tx,
                             host_tx,
-                            bg_cancel: bg_cancel.clone(),
+                            background,
                         };
                         let _ = dispatch_background_cmd(other, &ctx);
                         None

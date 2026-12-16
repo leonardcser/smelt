@@ -1492,3 +1492,125 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         error.message
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let release = Arc::new(Semaphore::new(0));
+    let (received_tx, mut received_rx) = tokio::sync::mpsc::unbounded_channel();
+    let server_release = release.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let release = server_release.clone();
+            let received = received_tx.clone();
+            tokio::spawn(async move {
+                let _ = read_json_request(&mut sock).await;
+                let _ = received.send(());
+                let _permit = release.acquire().await.unwrap();
+                // The cancelled ask's connection is gone by now.
+                let body = aux_text_sse();
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(format!("{header}{body}").as_bytes()).await;
+            });
+        }
+    });
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
+    while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
+    let ask = |id, ahead| UiCommand::EngineAsk {
+        id,
+        system: "summarize".into(),
+        messages: vec![
+            Message::user(Content::text("history")),
+            Message::user(Content::text("recent")),
+        ],
+        target: Box::new(ModelTarget {
+            model: "test-model".into(),
+            api_base: format!("http://{addr}"),
+            api_key: "test-key".into(),
+            provider_type: "anthropic-compatible".into(),
+            provider: "anthropic-compatible".into(),
+            config: ModelConfig::default(),
+            agent: None,
+        }),
+        request_config: RequestRuntimeConfig {
+            request_audit: protocol::RequestAuditMode::Off,
+            ..Default::default()
+        },
+        response_format: None,
+        reasoning_effort: ReasoningEffort::Off,
+        fast_mode: false,
+        tools: Vec::new(),
+        mode: protocol::AgentMode::default(),
+        session_id: "sess".into(),
+        stream: true,
+        visible_retries: false,
+        inherited: None,
+        compaction: Some(protocol::Compaction {
+            ahead,
+            ..Default::default()
+        }),
+    };
+    handle.send(ask(3, true));
+    tokio::time::timeout(TEST_DEADLINE, received_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    handle.send(UiCommand::CancelSummary { id: 3 });
+    tokio::time::timeout(TEST_DEADLINE, async {
+        while let Some(event) = handle.recv().await {
+            if let EngineEvent::EngineAskResponse { id: 3, error, .. } = event {
+                assert_eq!(error.unwrap().kind, protocol::ModelErrorKind::Cancelled);
+                return;
+            }
+        }
+        panic!("engine disconnected");
+    })
+    .await
+    .expect("history invalidation stops the summary");
+    handle.send(ask(1, true));
+    handle.send(UiCommand::CancelSummary { id: 3 });
+    handle.send(ask(2, false));
+    for _ in 0..2 {
+        tokio::time::timeout(TEST_DEADLINE, received_rx.recv())
+            .await
+            .expect("both asks reach the provider");
+    }
+    handle.send(UiCommand::Cancel);
+
+    let mut answers = HashMap::new();
+    tokio::time::timeout(TEST_DEADLINE, async {
+        while answers.len() < 2 {
+            if let Some(EngineEvent::EngineAskResponse { id, message, error }) = handle.recv().await
+            {
+                if id == 2 {
+                    release.add_permits(2);
+                }
+                answers.insert(id, (message, error));
+            }
+        }
+    })
+    .await
+    .expect("both asks answer");
+
+    let (message, error) = &answers[&2];
+    assert!(message.is_none());
+    assert_eq!(
+        error.as_ref().map(|error| error.kind),
+        Some(protocol::ModelErrorKind::Cancelled)
+    );
+    let (message, error) = &answers[&1];
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(
+        message
+            .as_ref()
+            .and_then(|m| m.content.as_ref())
+            .map(|c| c.as_text().to_string()),
+        Some("sub-answer".to_string())
+    );
+}

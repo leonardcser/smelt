@@ -15,7 +15,7 @@ use protocol::{
     ToolEvaluation, UiCommand,
 };
 use serde_json::Value;
-use smelt_llm::{AgentKind, BackendKind, CancellationToken};
+use smelt_llm::{AgentKind, BackendKind};
 use std::collections::HashMap;
 use std::future::Future;
 use std::time::Duration;
@@ -33,7 +33,7 @@ pub(crate) async fn run_session(
     tx: &EngineEventSender,
     host: &HostCallSender,
     client: &reqwest::Client,
-    bg_cancel: &CancellationToken,
+    background: &crate::agent::BackgroundTasks,
     next_command: &mut Option<UiCommand>,
 ) {
     let session = Session::new(
@@ -44,7 +44,7 @@ pub(crate) async fn run_session(
         tx,
         host,
         client,
-        bg_cancel,
+        background,
         next_command,
     );
     match agent {

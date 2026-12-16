@@ -43,6 +43,10 @@ pub enum Threshold {
 pub struct Compaction {
     pub threshold: Option<Threshold>,
     pub recover_on_context_limit: bool,
+    /// On EngineAsk, run as the session's speculative summary. CancelSummary
+    /// or a newer summary ends it, but cancelling just the turn does not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ahead: bool,
     /// Exchanges to retain verbatim, counting each assistant step and its
     /// tool results together.
     pub keep_recent: usize,
@@ -56,6 +60,7 @@ impl Default for Compaction {
         Self {
             threshold: None,
             recover_on_context_limit: true,
+            ahead: false,
             keep_recent: 1,
             prompt: CompactionPrompt::Default,
             prefix: crate::COMPACTION_SUMMARY_PREFIX.trim_end().into(),
@@ -1068,6 +1073,8 @@ pub enum UiCommand {
         agent_id: String,
         action: ActionId,
     },
+    /// Stop a speculative summary whose source history is no longer current.
+    CancelSummary { id: u64 },
     /// End the native session: stop its agent process and everything it runs.
     /// `Cancel` only cancels the turn.
     EndNativeSession,

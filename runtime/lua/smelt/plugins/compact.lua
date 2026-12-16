@@ -76,7 +76,7 @@ end, function(key, value)
 	if ok then
 		history = result
 	else
-		smelt.log.info("compaction", { phase = "sample-save-failed", error = tostring(result) })
+		smelt.log.info("compaction-prediction", { phase = "sample-save-failed", session_id = smelt.session.id() })
 	end
 	return ok
 end)
@@ -100,6 +100,10 @@ local compact = require("smelt.compact").new({
 	settings = smelt.settings,
 	notify = smelt.notify,
 	log = smelt.log.info,
+	session_id = smelt.session.id,
+	wall_ms = smelt.time.now_ms,
+	cancel = __smelt_internal.engine._cancel_summary,
+	matches_history = __smelt_internal.engine._matches_history,
 	context_failure = context_failure,
 	compact = smelt.engine.compact,
 	-- A summary carries the whole conversation forward, so it defaults to the
@@ -122,20 +126,18 @@ local compact = require("smelt.compact").new({
 	show_work = function()
 		return __smelt_internal.session._context_recalculation("compacting")
 	end,
-	-- A compaction ends with a rewind, a session change or a newer compaction,
-	-- and unless it runs ahead in the background, with its turn.
-	compaction_guard = function(opts)
-		local scopes = opts.outlive_turn and { "session", "history" } or { "turn", "session", "history" }
-		return smelt.guard(scopes):latest("compaction")
+	-- A foreground attempt only supersedes the background job if it changes live history.
+	compaction_guard = function(background)
+		if background then return smelt.guard({ "session", "history" }) end
+		return smelt.guard({ "turn", "session", "history" }):latest("compaction")
 	end,
 })
 
 smelt.events.on("unload", function(event)
 	compact.discard(event.kind)
 end)
-smelt.events.on("session_started", function()
-	compact.discard("session")
-end)
+smelt.signal.on({ "session_epoch", "history_epoch" }, compact.invalidate)
+smelt.events.on("session_started", compact.reset_session)
 smelt.cmd.register("compact", compact.manual, {
 	desc = "compact conversation history",
 	args = { "<instructions>" },

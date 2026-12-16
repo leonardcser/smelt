@@ -35,12 +35,12 @@ pub(crate) async fn engine_task(
 
     let _ = event_tx.send(EngineEvent::Ready);
 
-    let mut bg_cancel = CancellationToken::new();
+    let mut background = BackgroundTasks::default();
     let mut pending_command = None;
 
     loop {
-        if bg_cancel.is_cancelled() {
-            bg_cancel = CancellationToken::new();
+        if background.turn.is_cancelled() {
+            background.turn = CancellationToken::new();
         }
         let cmd = match pending_command.take() {
             Some(cmd) => cmd,
@@ -61,7 +61,7 @@ pub(crate) async fn engine_task(
                         &event_tx,
                         &host_tx,
                         &client,
-                        &bg_cancel,
+                        &background,
                         &mut pending_command,
                     )
                     .await;
@@ -75,7 +75,7 @@ pub(crate) async fn engine_task(
                     &event_tx,
                     &host_tx,
                     &client,
-                    &bg_cancel,
+                    &background,
                 )
                 .await;
             }
@@ -86,7 +86,7 @@ pub(crate) async fn engine_task(
             UiCommand::SetMode { .. } => {}
             UiCommand::SetFastMode { .. } => {}
             UiCommand::Cancel => {
-                bg_cancel.cancel();
+                background.turn.cancel();
             }
             other => {
                 let ctx = BackgroundCtx {
@@ -95,7 +95,7 @@ pub(crate) async fn engine_task(
                     core_tools: &*core_tools,
                     event_tx: &event_tx,
                     host_tx: &host_tx,
-                    bg_cancel: bg_cancel.clone(),
+                    background: &background,
                 };
                 let _ = dispatch_background_cmd(other, &ctx);
             }
@@ -138,6 +138,40 @@ pub(crate) struct AskTask {
     pub compaction: Option<protocol::Compaction>,
 }
 
+/// A turn can end while its speculative summary is still useful. The owner
+/// explicitly releases that summary on rewind, unload or session change.
+#[derive(Default)]
+pub(crate) struct BackgroundTasks {
+    pub turn: CancellationToken,
+    summary: std::sync::Mutex<Option<(u64, CancellationToken)>>,
+}
+
+impl BackgroundTasks {
+    fn start_summary(&self, id: u64) -> CancellationToken {
+        let token = CancellationToken::new();
+        if let Some((_, old)) = self.summary.lock().unwrap().replace((id, token.clone())) {
+            old.cancel();
+        }
+        token
+    }
+
+    fn cancel_summary(&self, id: u64) {
+        let mut slot = self.summary.lock().unwrap();
+        if let Some((_, token)) = slot.take_if(|(active, _)| *active == id) {
+            token.cancel();
+        }
+    }
+}
+
+impl Drop for BackgroundTasks {
+    fn drop(&mut self) {
+        self.turn.cancel();
+        if let Some((_, token)) = self.summary.get_mut().unwrap().take() {
+            token.cancel();
+        }
+    }
+}
+
 /// What out-of-band command dispatch needs. Every loop that reads commands
 /// (the engine's idle loop, a native turn, an agent session) routes
 /// background commands through [`dispatch_background_cmd`] with it.
@@ -147,7 +181,7 @@ pub(crate) struct BackgroundCtx<'a> {
     pub core_tools: &'a dyn Tools,
     pub event_tx: &'a crate::EngineEventSender,
     pub host_tx: &'a crate::HostCallSender,
-    pub bg_cancel: CancellationToken,
+    pub background: &'a BackgroundTasks,
 }
 
 impl AskTask {
@@ -194,13 +228,15 @@ impl AskTask {
 
 /// Dispatch a command that doesn't depend on turn state. Returns `None`
 /// when the command was consumed; `Some(cmd)` when the caller should
-/// handle it (turn-control, per-tool protocol, lifecycle, etc.). Today
-/// only `EngineAsk` is handled here; new "anywhere" commands extend the
-/// match and instantly become available at every call site.
+/// handle it (turn-control, per-tool protocol, lifecycle, etc.).
 pub(crate) fn dispatch_background_cmd(
     cmd: UiCommand,
     ctx: &BackgroundCtx<'_>,
 ) -> Option<UiCommand> {
+    if let UiCommand::CancelSummary { id } = cmd {
+        ctx.background.cancel_summary(id);
+        return None;
+    }
     match AskTask::from_command(cmd) {
         Ok(task) => {
             spawn_ask_task(task, ctx);
@@ -218,7 +254,11 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
 /// Answers `task` with `answerer` and reports the answer as `EngineAskResponse`.
 pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCtx<'_>) {
     let tx = ctx.event_tx.clone();
-    let cancel = ctx.bg_cancel.clone();
+    let cancel = if task.compaction.as_ref().is_some_and(|c| c.ahead) {
+        ctx.background.start_summary(task.id)
+    } else {
+        ctx.background.turn.clone()
+    };
     tokio::spawn(async move {
         let id = task.id;
         let (message, error) = match answerer.respond(task, &tx, &cancel).await {
