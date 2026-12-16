@@ -101,7 +101,7 @@ frames when it finishes, is cancelled or is not visible.
 
 The returned source carries its signal dependencies. Move it like any other
 source, or wrap its renderer and retain `signals` for a fully custom appearance.
-See [`reasoning.source`](../reference/api/reasoning.md#source).
+See [`reasoning.source`](../reference/api/reasoning.md#smeltreasoningsource).
 
 ## Change bar chrome
 

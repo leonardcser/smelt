@@ -182,10 +182,6 @@ impl PromptRuntime {
         self.input.clear(ctx);
     }
 
-    pub(crate) fn restore_stash(&mut self, ctx: &mut EditCtx<'_>) {
-        self.input.restore_stash(ctx);
-    }
-
     pub(crate) fn restore_from_rewind(
         &mut self,
         ctx: &mut EditCtx<'_>,
@@ -194,6 +190,14 @@ impl PromptRuntime {
         placement: Option<protocol::history::ImagePlacement>,
     ) {
         self.input.restore_from_rewind(ctx, text, images, placement);
+    }
+
+    pub(crate) fn stash(&mut self, ctx: &mut EditCtx<'_>) -> bool {
+        self.input.stash_scope(ctx)
+    }
+
+    pub(crate) fn unstash(&mut self, ctx: &mut EditCtx<'_>) -> bool {
+        self.input.restore_stash(ctx)
     }
 
     pub(crate) fn has_stash(&self) -> bool {

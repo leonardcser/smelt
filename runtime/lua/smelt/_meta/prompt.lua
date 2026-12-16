@@ -46,9 +46,18 @@ prompt.cursor = nil
 ---@type fun(): boolean
 prompt.dismiss_suggestion = nil
 
---- Return whether the prompt currently holds a stashed input snapshot (Ctrl+S). The top-bar renderer uses this to surface a `◌ Stashed (ctrl+s to unstash)` row.
+--- Return whether there is a stashed draft.
 ---@type fun(): boolean
 prompt.has_stash = nil
+
+--- True when neither a dialog nor a plugin holding `prompt.acquire()` owns the prompt.
+--- Check `prompt.is_empty()` separately if an existing draft should be left alone.
+---@type fun(): boolean
+prompt.is_available = nil
+
+--- True if the prompt has no text or attachments.
+---@type fun(): boolean
+prompt.is_empty = nil
 
 --- True while at least one `smelt.prompt.acquire()` lock is outstanding.
 --- Plugins read this to skip non-blocking work that would race the
@@ -111,6 +120,11 @@ prompt.set_resize_handle = nil
 ---@type fun(text: string): nil
 prompt.set_text = nil
 
+--- Stash the Vim selection or whole draft with attachments. Returns `false` if the prompt is empty or a stash exists.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): boolean
+prompt.stash = nil
+
 --- Steer the current response with the prompt as Ctrl+Enter does: the agent reads it at its next request instead of waiting for the turn to end. Starts a turn when the agent is idle; does nothing when the prompt is empty. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(text: string?): nil
@@ -139,6 +153,16 @@ prompt.text = nil
 --- `tokens` and `cost` on the right. Dragging it resizes the prompt.
 ---@type smelt.bar.Bar
 prompt.top = nil
+
+--- Move queued messages above the current draft. Steers return only if the engine hasn't used them. Returns `false` for an empty queue.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): boolean
+prompt.unqueue = nil
+
+--- Restore the stash above existing text. An empty prompt also recovers a whole draft's undo history. Returns `false` if no stash exists.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): boolean
+prompt.unstash = nil
 
 --- The prompt input window. Attach behaviour with `win:key(...)` and `win:on(...)`, and restyle it with `win:configure(...)`.
 ---@type smelt.win.Win

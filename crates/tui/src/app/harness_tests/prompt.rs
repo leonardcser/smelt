@@ -1830,6 +1830,96 @@ fn sent_message_restores_the_stash_and_clears_its_marker() {
 }
 
 #[test]
+fn manual_stash_survives_sends_and_follows_the_rebound_key() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        require("smelt.plugins.auto_unstash"):remove()
+        smelt.keymap.unset("", "<C-s>", { scope = "prompt" })
+        smelt.keymap.set("i", "<C-b>", "stash", { scope = "prompt" })
+        local prompt = smelt.prompt
+        assert(not prompt.stash() and not prompt.unstash())
+        prompt.set_text("draft")
+        assert(prompt.stash() and prompt.is_empty())
+        prompt.set_text("question")
+        assert(not prompt.stash() and prompt.text() == "question")
+        _G.kinds = {}
+        smelt.events.on("prompt_submit", function(ev)
+          if ev.empty and not ev.modal then table.insert(kinds, ev.kind) end
+        end)
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
+    assert_eq!(app.state().prompt_text, "");
+    app.run_lua_result(r#"smelt.prompt.submit("next")"#)
+        .unwrap();
+    app.run_lua_result(r#"smelt.prompt.steer("now")"#).unwrap();
+    assert_eq!(app.state().prompt_text, "");
+    assert_eq!(
+        app.eval_lua::<String>("return table.concat(kinds, ',')")
+            .unwrap(),
+        "send,turn,request"
+    );
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("ctrl+b to unstash"), "{frame}");
+    app.press_mod(KeyCode::Char('b'), KeyModifiers::CONTROL);
+    assert_eq!(app.state().prompt_text, "draft");
+}
+
+#[test]
+fn auto_unstash_respects_a_plugin_borrowing_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        local p = smelt.prompt
+        p.set_text("draft")
+        assert(p.stash())
+        _G.lock = p.acquire()
+        assert(not p.is_available())
+        p.submit("first")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(app.state().prompt_text, "");
+    app.run_lua_result(
+        r#"
+        lock:remove()
+        assert(smelt.prompt.is_available())
+        smelt.prompt.submit("second")
+    "#,
+    )
+    .unwrap();
+    assert_eq!(app.state().prompt_text, "draft");
+}
+
+#[test]
+fn stash_can_be_restored_on_an_empty_submit_instead_of_continuing() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.insert_image_attachment("shot.png".into(), "data:image/png;base64,SHOT".into());
+    app.run_lua_result(
+        r#"
+        local p = smelt.prompt
+        assert(not p.is_empty() and p.stash())
+        smelt.keymap.on_action("prompt", "submit", function()
+            if p.is_empty() and p.unstash() then return end
+            return false
+        end)
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::Enter);
+    assert!(!app.agent_running());
+    assert_eq!(app.prompt_attachment_count(), 1);
+    app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
+    assert_eq!(app.prompt_attachment_count(), 0);
+}
+
+#[test]
 fn commands_keep_the_stash() {
     for (name, running, submit) in [
         ("idle", false, "/fast on"),
@@ -2160,6 +2250,25 @@ fn regaining_focus_keeps_a_clipped_kitty_image_resident() {
     assert!(!uploads(&mut app));
     app.feed_one(SourceEvent::Term(Event::FocusGained));
     assert!(!uploads(&mut app));
+}
+
+#[test]
+fn prompt_tips_follow_rebindings_and_skip_unbound_actions() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local tips = require("smelt.tips")
+        local prompt = { scope = "prompt" }
+        assert(tips._prompt_tip().key == "ctrl+enter / ctrl+q")
+        smelt.keymap.unset("i", "<C-CR>", prompt)
+        smelt.keymap.set("i", "<C-q>", "submit", prompt)
+        smelt.keymap.set("i", "<F8>", "steer", prompt)
+        assert(tips._prompt_tip().key == "f8")
+        smelt.keymap.unset("i", "<F8>", prompt)
+        assert(tips._prompt_tip().id == "enter.queue")
+    "#,
+    )
+    .unwrap();
 }
 
 #[test]

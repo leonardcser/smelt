@@ -120,7 +120,7 @@ impl TuiApp {
         }
     }
 
-    fn prompt_is_empty(&self) -> bool {
+    pub(crate) fn prompt_is_empty(&self) -> bool {
         let pctx = crate::input::prompt_ctx_ref(&self.ui);
         pctx.buf.source().is_empty() && pctx.buf.attachments.is_empty()
     }

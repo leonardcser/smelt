@@ -1563,7 +1563,12 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             every = function() return { remove = function() end } end,
             after = function() return { remove = function() end } end,
           },
-          keymap = { list = function() return smelt.__keymaps or {} end },
+          keymap = {
+            list = function() return smelt.__keymaps or {} end,
+            mode = function() return "i" end,
+            key_for = function() return nil end,
+            label = function(key) return key end,
+          },
           signal = {
             get = function(name)
                 if name == "work_state" then return "working" end
@@ -1620,6 +1625,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             win = { on = function() end },
             queued = function() return {} end,
             has_stash = function() return false end,
+            is_empty = function() return smelt.prompt.text() == "" end,
             text = function() return "" end,
             is_modal = function() return false end,
           },
@@ -1684,7 +1690,6 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
                 __smelt_internal = {
                   signal = { on_shared = smelt.signal.on },
                   reg = { render = function(fn, ...) return fn(...) end },
-                  prompt = { __empty = function() return smelt.prompt.text() == "" end },
                 }
                 "#,
             )

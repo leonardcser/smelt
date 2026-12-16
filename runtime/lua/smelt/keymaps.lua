@@ -205,6 +205,10 @@ smelt.keymap.scope("prompt", {
   })),
 })
 
+smelt.keymap.on_action("prompt", "stash", function()
+  if not smelt.prompt.unstash() then smelt.prompt.stash() end
+end)
+
 -- Vim Visual mode keeps its own motions, so viewer keys are Normal-mode.
 smelt.keymap.scope("viewer", {
   desc = "Read-only text: previews, logs and other text windows",

@@ -218,16 +218,13 @@ smelt.keymap.set("n", "<C-y>", function()
 end)
 ```
 
-Lua keymaps run before the built-in prompt keys, so binding a built-in chord
-replaces it. To move queue and steer, bind keys to `smelt.prompt.submit()`
-(send, or queue for the next turn while the agent works) and
-`smelt.prompt.steer()` (steer the current response). Use mode `""` unless
-the user has vim enabled:
+Scoped bindings override that scope's defaults. Bind the named prompt actions
+so the keys follow custom action handlers too:
 
 ```lua
 -- In ~/.config/smelt/init.lua
-smelt.keymap.set("", "<C-q>", function() smelt.prompt.submit() end)
-smelt.keymap.set("", "<M-CR>", function() smelt.prompt.steer() end)
+smelt.keymap.set("i", "<C-q>", "submit", { scope = "prompt" })
+smelt.keymap.set("i", "<M-CR>", "steer", { scope = "prompt" })
 ```
 
 To remove a binding programmatically use `smelt.keymap.unset(mode, chord)`. For
@@ -235,6 +232,19 @@ permanent removal, just delete the registration line.
 
 `smelt.keymap.list()` returns every currently-bound chord. Useful when the user
 asks "what's bound to X?".
+
+### Change a workflow without rebinding keys
+
+`smelt.keymap.on_action(scope, action, handler)` intercepts every key for the
+named action in that scope, plus `smelt.keymap.run(action)`. Handlers receive
+`{ scope, action, mode }`, newest first. Return `false` to pass to the next
+handler or the default. Any other result consumes the action.
+
+For manual stash restore only, put `require("smelt.plugins.auto_unstash"):remove()`
+in `init.lua`. Ctrl+S still toggles the draft. `smelt.prompt.stash()`,
+`unstash()`, `unqueue()` and `is_empty()` work with attachments. Subscribe to
+`smelt.events.on("prompt_submit", handler)` for accepted messages, not commands.
+The payload has `kind` (`"send"`, `"turn"` or `"request"`), `empty` and `modal`.
 
 ### Change the accent color
 
@@ -558,6 +568,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | --- | --- |
 | `smelt.plugins.agent_view` | Read-only agent observation. |
 | `smelt.plugins.auto_continue` | Recover paused turns and apply the configured idle continuation policy. |
+| `smelt.plugins.auto_unstash` | Restore a stashed draft after sending or queueing a message. |
 | `smelt.plugins.banner` | Empty-state logo decoration + shutdown logo/resume-hint banner. |
 | `smelt.plugins.barrelroll` | Barrel roll: `/barrelroll` spins the whole screen one full turn, pulling back as it goes so it spins clear of the edges. |
 | `smelt.plugins.block_nav` | Transcript block navigation. |

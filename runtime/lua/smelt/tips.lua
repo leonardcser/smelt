@@ -1,6 +1,6 @@
 -- Curated discovery tips for obscure but useful Smelt interactions.
 --
--- Tips are intentionally small, static Lua data. Users can add their own with
+-- Users can add their own tips with
 -- `smelt.tips.register({ id = "mine", text = "..." })`; setting
 -- `smelt.settings.show_tips = false` disables both banner and prompt tips.
 
@@ -63,6 +63,9 @@ local function normalize_tip(tip)
     text = tip.text,
     detail = tip.detail,
     key = tip.key,
+    action = tip.action,
+    scope = tip.scope,
+    mode = tip.mode,
     when = tip.when,
   }
 end
@@ -79,7 +82,10 @@ end
 ---@field id string Stable identifier. Registering an existing `id` replaces that tip.
 ---@field text string Short tip text.
 ---@field detail? string Longer explanation.
----@field key? string Key or key sequence the tip is about, shown beside the text.
+---@field key? string Static key label. For rebindable shortcuts, use `action` instead.
+---@field action? string Show the active bindings of this action instead of a fixed label.
+---@field scope? string Keymap scope for `action` (default `prompt`).
+---@field mode? string Keymap mode for `action` (default `i`).
 ---@field when? "vim_enabled"|"vim_disabled"|fun(): boolean Show the tip only while the condition holds. Defaults to always.
 
 --- Register a prompt tip, or replace the tip with the same `id`. Returns a
@@ -104,21 +110,34 @@ function smelt.tips.register(tip)
   end)
 end
 
+-- Resolve only the tip being shown, after user keymaps have loaded.
+local function resolve_tip(tip)
+  if not tip.action then return tip end
+  local keys = smelt.keymap.keys_for(tip.scope or "prompt", tip.action, tip.mode or "i")
+  if #keys == 0 then return nil end
+  for i, key in ipairs(keys) do keys[i] = smelt.keymap.label(key) end
+  local result = normalize_tip(tip)
+  result.key = table.concat(keys, " / ")
+  return result
+end
+
 --- The registered prompt tips, in registration order.
 ---@tier ui_host
 ---@type fun(): smelt.tips.Tip[]
 function smelt.tips.list()
   local out = {}
   for i, tip in ipairs(prompt_tips) do
-    out[i] = {
-      id = tip.id,
-      text = tip.text,
-      detail = tip.detail,
-      key = tip.key,
-      when = tip.when,
-    }
+    out[i] = normalize_tip(tip)
   end
   return out
+end
+
+local function next_bound_tip(tips, index)
+  for _ = 1, #tips do
+    local tip = resolve_tip(tips[index])
+    if tip then return tip end
+    index = index % #tips + 1
+  end
 end
 
 -- Ignores show_tips: an explicit /tip should always answer.
@@ -128,7 +147,7 @@ function M._random_tip()
     if tip_visible(tip) then visible[#visible + 1] = tip end
   end
   if #visible == 0 then return nil end
-  return visible[math.random(#visible)]
+  return next_bound_tip(visible, math.random(#visible))
 end
 
 function M._prompt_tip()
@@ -164,8 +183,8 @@ function M._prompt_tip()
     last_tip_at = nil
   end
 
-  local tip = visible[current_idx]
-  current_tip_id = tip.id
+  local tip = next_bound_tip(visible, current_idx)
+  current_tip_id = tip and tip.id
   return tip
 end
 
@@ -187,17 +206,17 @@ end
 local interaction_tips = {
   {
     id = "steer.response",
-    key = "ctrl+enter / ctrl+q",
+    action = "steer",
     text = "steer the current response without waiting for it to finish",
   },
   {
     id = "enter.queue",
-    key = "enter",
+    action = "submit",
     text = "while the agent is running, queue your prompt for the next turn",
   },
   {
     id = "enter.empty",
-    key = "enter",
+    action = "submit",
     text = "on an empty prompt, continue the turn or advance queued messages",
   },
   {
@@ -249,23 +268,23 @@ local interaction_tips = {
 local editing_tips = {
   {
     id = "newline.insert",
-    key = "ctrl+j / shift+enter",
+    action = "newline",
     text = "insert a newline without sending the prompt",
   },
   {
     id = "editor.external",
-    key = "ctrl+x ctrl+e",
+    action = "edit_in_editor",
     text = "open the prompt in $EDITOR",
   },
   {
     id = "stash.input",
-    key = "ctrl+s",
+    action = "stash",
     text = "stash your draft while you inspect the transcript",
   },
   {
     id = "killring.yankpop",
-    key = "alt+y",
-    text = "after ctrl+y, cycle older killed text",
+    action = "yank_pop",
+    text = "after a yank, cycle older killed text",
   },
   {
     id = "path.complete",
@@ -284,7 +303,7 @@ local editing_tips = {
   },
   {
     id = "paste.image",
-    key = "cmd+v",
+    action = "paste_image",
     text = "paste an image from the clipboard into the prompt",
   },
   {

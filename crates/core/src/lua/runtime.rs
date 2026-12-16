@@ -1437,27 +1437,23 @@ impl LuaRuntime {
             };
             start = frame + 1;
             // Look the action up after releasing the keymap lock: the host reads UI state.
-            let func = match bound {
-                Some(Bound::Handler(func)) => Some(func),
-                Some(Bound::Action(name)) => match action(frame, &name) {
-                    Some(ScopeActionImpl::Lua(id)) => self.callback_function(id),
-                    Some(ScopeActionImpl::Native) => return KeymapResult::Consumed,
-                    None => None,
-                },
-                None => None,
-            };
-            let Some(func) = func else { continue };
-            let result = (|| {
-                let ctx = self.lua.create_table()?;
-                ctx.set("scope", frames[frame].scope)?;
-                for (k, v) in chord_ctx {
-                    ctx.set(*k, v.as_str())?;
+            let result = match bound {
+                Some(Bound::Action(name)) => super::keymaps::dispatch_action(
+                    &self.lua,
+                    &self.shared,
+                    frames[frame],
+                    &name,
+                    chord_ctx,
+                    || action(frame, &name),
+                ),
+                Some(Bound::Handler(func)) => {
+                    super::keymaps::call_handler(&self.lua, func, frames[frame], None, chord_ctx)
                 }
-                let _perf = smelt_perf::perf::begin("lua:keymap");
-                func.call::<mlua::Value>(ctx)
-            })();
+                None => continue,
+            };
             match result {
-                Ok(mlua::Value::Boolean(false)) => {
+                Ok(KeymapResult::NoBinding) => continue,
+                Ok(KeymapResult::PassThrough) => {
                     passed = true;
                     if let Some(user) = user {
                         skip.push(user);
@@ -1476,12 +1472,6 @@ impl LuaRuntime {
         } else {
             KeymapResult::NoBinding
         }
-    }
-
-    /// The Lua function registered as callback `id`.
-    pub fn callback_function(&self, id: u64) -> Option<mlua::Function> {
-        let callbacks = self.shared.callbacks.lock().ok()?;
-        self.lua.registry_value(&callbacks.get(&id)?.key).ok()
     }
 
     /// Whether `chord` has a binding in `frames`. Does not run it, so

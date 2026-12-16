@@ -27,6 +27,14 @@ fun(scope: string, action: string, mode: string?): string?
 
 Return the display chord that runs `action` of `scope` in `mode` (default Normal), preferring user bindings, then the shortest chord. Nil when no key runs it. Use it for hints, so they show the user's keys.
 
+## `smelt.keymap.keys_for`
+
+```lua
+fun(scope: string, action: string, mode: string?): string[]
+```
+
+List active keys for `action` in chord order, including inherited bindings. Defaults to Normal mode.
+
 ## `smelt.keymap.label`
 
 ```lua
@@ -58,6 +66,16 @@ fun(): string
 ```
 
 Return the mode keys look bindings up in now: `"n"`, `"i"` or `"v"`. It is the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
+
+## `smelt.keymap.on_action`
+
+```lua
+fun(scope: string, action: string, handler: fun(value: table): boolean?): smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.
 
 ## `smelt.keymap.prefixes`
 

@@ -359,23 +359,17 @@ impl PromptState {
         self.stash.is_some()
     }
 
-    /// Restore the stash if there is one, else stash the prompt's scope.
-    fn toggle_stash(&mut self, ctx: &mut EditCtx<'_>) {
-        if self.stash.is_some() {
-            self.restore_stash(ctx);
-        } else {
-            self.stash_scope(ctx);
-        }
-    }
-
     /// Move the visual selection, or else the whole prompt, into the stash.
     /// The stash keeps the attachments of the text it takes.
-    fn stash_scope(&mut self, ctx: &mut EditCtx<'_>) {
+    pub(crate) fn stash_scope(&mut self, ctx: &mut EditCtx<'_>) -> bool {
+        if self.has_stash() {
+            return false;
+        }
         let scope = self.scope(ctx.as_ref());
         let text =
             AttachedText::slice_of(ctx.buf.source(), &ctx.buf.attachments, scope.taken.clone());
         if text.is_empty() {
-            return;
+            return false;
         }
         let cpos = ctx
             .win
@@ -392,14 +386,15 @@ impl PromptState {
             from_paste,
             history,
         });
+        true
     }
 
     /// Put the stash back. Text already in the prompt stays, below the
     /// stashed text. Into an empty prompt, the stashed draft returns whole,
     /// with its undo history.
-    pub(crate) fn restore_stash(&mut self, ctx: &mut EditCtx<'_>) {
+    pub(crate) fn restore_stash(&mut self, ctx: &mut EditCtx<'_>) -> bool {
         let Some(stash) = self.stash.take() else {
-            return;
+            return false;
         };
         match stash.history {
             Some(history) if ctx.buf.source().is_empty() => {
@@ -409,6 +404,7 @@ impl PromptState {
             }
             _ => self.restore_attached(ctx, stash.text, stash.cpos),
         }
+        true
     }
 
     /// Restore rewound text, with visible attachment labels turned back into
@@ -598,10 +594,6 @@ impl PromptState {
     ) -> Action {
         text_edit::begin_action(ctx, action, clipboard);
         let outcome = match action {
-            TextAction::ToggleStash => {
-                self.toggle_stash(ctx);
-                return Action::Redraw;
-            }
             TextAction::Submit => return self.submit_action(ctx, QueueStage::Turn),
             TextAction::SubmitToRequestQueue => {
                 return self.submit_action(ctx, QueueStage::Request)
@@ -1199,7 +1191,7 @@ mod tests {
         );
         assert!(input.skip_shell_escape());
 
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.stash_scope(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1212,7 +1204,7 @@ mod tests {
             "Buffer should be empty after stashing"
         );
 
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.restore_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -1225,14 +1217,14 @@ mod tests {
         let mut input = Harness::new();
         input.buf.set_source("stashed".to_string());
         input.win.set_cpos(7);
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.stash_scope(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
         input.buf.set_source("current".to_string());
         input.win.set_cpos(3);
 
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.restore_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2009,13 +2001,13 @@ mod tests {
     }
 
     #[test]
-    fn toggle_stash_both_branches_clear_anchor() {
+    fn stash_and_restore_clear_selection_anchors() {
         let mut input = Harness::new();
         input.buf.set_source("hello".to_string());
         input.win.set_cpos(5);
         input.win.set_selection_anchor(Some(2));
         // Stash branch: source moves into stash.
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.stash_scope(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2026,7 +2018,7 @@ mod tests {
         );
         // Re-set an anchor against the (now empty) source and unstash.
         input.win.set_selection_anchor(Some(99));
-        input.state.toggle_stash(&mut EditCtx {
+        input.state.restore_stash(&mut EditCtx {
             buf: &mut input.buf,
             win: &mut input.win,
         });
@@ -2035,23 +2027,6 @@ mod tests {
             None,
             "unstashing must clear stale anchor"
         );
-        assert_eq!(input.buf.source(), "hello");
-    }
-
-    #[test]
-    fn restore_stash_clears_anchor() {
-        let mut input = Harness::new();
-        input.buf.set_source("hello".to_string());
-        input.state.toggle_stash(&mut EditCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        }); // moves "hello" into stash
-        input.win.set_selection_anchor(Some(99)); // stale against current empty source
-        input.state.restore_stash(&mut EditCtx {
-            buf: &mut input.buf,
-            win: &mut input.win,
-        });
-        assert_eq!(input.win.selection_anchor(), None);
         assert_eq!(input.buf.source(), "hello");
     }
 

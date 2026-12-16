@@ -237,7 +237,8 @@ impl TuiApp {
             } => {
                 let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
                 self.clear_prompt_prediction();
-                let accepted = match self.prompt_work_state() {
+                let state = self.prompt_work_state();
+                let accepted = match state {
                     PromptWorkState::TurnActive
                     | PromptWorkState::BackgroundBusy
                     | PromptWorkState::Paused => {
@@ -314,7 +315,10 @@ impl TuiApp {
                     }
                 };
                 if accepted {
-                    self.restore_stash_after_submit();
+                    self.emit_prompt_submit(match state {
+                        PromptWorkState::Idle => None,
+                        _ => Some(QueueStage::Turn),
+                    });
                 }
                 false
             }
@@ -359,15 +363,15 @@ impl TuiApp {
         let _ = self.queue_prompt_text_changed_if_dirty();
     }
 
-    /// Brings the stashed draft back once a sent message empties the prompt,
-    /// unless the submission opened a dialog that owns the prompt.
-    fn restore_stash_after_submit(&mut self) {
-        if self.ui.active_modal().is_some() {
-            return;
-        }
-        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-        if pctx.buf.source().is_empty() && pctx.buf.attachments.is_empty() {
-            self.prompt.restore_stash(&mut pctx);
+    /// Run post-submit edits before another key or deferred submit can change the draft.
+    fn emit_prompt_submit(&mut self, queued: Option<QueueStage>) {
+        let event = smelt_core::signals::PromptSubmit {
+            kind: queued.map_or("send", QueueStage::as_str),
+            empty: self.prompt_is_empty(),
+            modal: self.ui.active_modal().is_some(),
+        };
+        for error in self.emit_generation_event("prompt_submit", event) {
+            self.record_lua_error(error);
         }
     }
 
@@ -534,7 +538,7 @@ impl TuiApp {
         let mut native = None;
         let result = crate::lua::scope_app(self, || {
             lua.run_keymap(&frames, seq, &[], &mut |frame, name| {
-                resolve_action(chain, frame, name, &mut native)
+                chain.action(frame, name, |call| native = Some(call))
             })
         });
         (result, native)
@@ -880,7 +884,7 @@ impl TuiApp {
         if self.queue_explicit_submission(QueuedInput::from_prompt(submission, sent_at_ms), target)
         {
             self.commit_prompt_submission(cut);
-            self.restore_stash_after_submit();
+            self.emit_prompt_submit(Some(target));
         }
         EventOutcome::Noop
     }
@@ -2041,24 +2045,6 @@ struct LuaChordOracle<'a> {
     native: Option<crate::app::lua_bridge::NativeCall>,
 }
 
-/// Resolve action `name` of the scope at `frame`, keeping a native one in
-/// `native` for the app to run once dispatch returns.
-fn resolve_action(
-    chain: &KeymapChain,
-    frame: usize,
-    name: &str,
-    native: &mut Option<crate::app::lua_bridge::NativeCall>,
-) -> Option<smelt_core::lua::runtime::ScopeActionImpl> {
-    use smelt_core::lua::runtime::ScopeActionImpl;
-    match chain.action(frame, name)? {
-        crate::app::lua_bridge::ScopeAction::Lua(id) => Some(ScopeActionImpl::Lua(id)),
-        crate::app::lua_bridge::ScopeAction::Native(call) => {
-            *native = Some(call);
-            Some(ScopeActionImpl::Native)
-        }
-    }
-}
-
 impl smelt_core::keymap::ChordOracle for LuaChordOracle<'_> {
     fn has_longer(&self, seq: &str) -> bool {
         self.lua.chord_has_longer(&self.frames, seq)
@@ -2074,7 +2060,7 @@ impl smelt_core::keymap::ChordOracle for LuaChordOracle<'_> {
         let native = &mut self.native;
         self.lua
             .run_keymap(&self.frames, seq, &ctx, &mut |frame, name| {
-                resolve_action(chain, frame, name, native)
+                chain.action(frame, name, |call| *native = Some(call))
             })
     }
 }

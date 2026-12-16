@@ -25,12 +25,9 @@ commands that need no Lua, see [Custom commands](../customize/commands.md).
 
 ## Events and signals
 
-`smelt.events.on(name, handler)` subscribes to things that happen: turns, tool
-calls, session loads. `smelt.signal.on(name, handler)` subscribes to
-values that persist, such as the current mode. Event handlers receive
-`(payload, name)` and signal handlers `(value, previous, name)`, and `smelt.signal.get(name)` reads the current one. Both return
-a `Reg`; call `:remove()` to unsubscribe. A name is either an event or a signal,
-never both, and passing one to the other API raises an error.
+Use `smelt.events.on` for things that happen and `smelt.signal.on` for values
+that change. Read the current value with `smelt.signal.get(name)`. Both
+subscriptions return a handle. Call `:remove()` to unsubscribe.
 
 | Kind   | Name              | Payload                                                         | When                                                                                                |
 | ------ | ----------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
@@ -39,31 +36,31 @@ never both, and passing one to the other API raises an error.
 | event  | `turn_end`        | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
 | event  | `tool_start`      | `{ tool, args }`                                                | A tool call began                                                                                   |
 | event  | `tool_end`        | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
-| event  | `input_submit`    | submitted text                                                  | You submitted a message                                                                             |
+| event  | `input_submit`    | submitted text                                                  | A non-empty input starts running                                                                    |
+| event  | `prompt_submit`   | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
 | signal | `mode`            | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
 | signal | `agent_status`    | `"idle"`, `"working"`, `"blocked"`                              | The agent started or stopped working, or began waiting on you: a permission request or a question   |
 | signal | `cwd_root`        | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
 
-The complete lists are the `smelt.events.Name` and `smelt.signal.Name` aliases in
-[Types](../reference/api/types.md).
+`prompt_submit` fires once per message. `kind` is `"send"` (now), `"turn"`
+(next turn) or `"request"` (steer). See the [event reference](../reference/api/events.md)
+for timing and [Types](../reference/api/types.md) for all event and signal names.
 
 ```lua
-smelt.events.on("turn_end", function(payload)
+smelt.events.on("turn_end", function(payload, name)
   if payload.cancelled then return end
   -- ...
 end)
 
-smelt.signal.on("mode", function(mode)
+smelt.signal.on("mode", function(mode, previous, name)
   if mode == "plan" then activate() else deactivate() end
 end)
 ```
 
-Define your own with `smelt.signal.new("my_plugin:state", initial)` and
-`smelt.signal.set(...)` for durable values, or `smelt.events.emit("my_plugin:event",
-payload)` for one-off occurrences. `set` and `on` raise an error for a
-signal that was never declared, so a typo is not silently ignored. On reload, a
-signal your Lua declares starts again from its declared initial value. Keep a
-value that must carry over in [`smelt.state`](index.md#plugin-state).
+Emit custom events with `smelt.events.emit("my_plugin:event", payload)`.
+Declare signals with `smelt.signal.new("my_plugin:state", initial)` before
+calling `set` or `on`. Signals reset on reload. Use [`smelt.state`](index.md#plugin-state)
+to keep values across reloads.
 
 ## Keymaps
 

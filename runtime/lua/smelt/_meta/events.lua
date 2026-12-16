@@ -5,6 +5,8 @@
 
 --- Occurrence-oriented subscriptions for events such as `turn_start`, `tool_start`, and `turn_complete`. Events have no current value; handlers receive the payload and the event name. Use `smelt.signal` for state whose current value matters. Passing a state signal name to `smelt.events` raises an error.
 ---
+--- `prompt_submit` fires synchronously when the TUI accepts a message, not on commands, empty submits or queue delivery. `kind` is `"send"` (now), `"turn"` (next turn) or `"request"` (steer). At submission, `empty` means no text or attachments remain. `modal` means a dialog is open.
+---
 --- Two built-in events mark the life of a Lua generation. Every launch, `/reload` and cwd change loads a new generation from your config, and its module bodies subscribe again. Module bodies declare; handlers run effects. Both events run their handlers synchronously at that exact point, so handlers cannot yield, and smelt reports handler errors.
 ---
 --- `ready` fires after the generation commits, once its runtime state and layout are current. `payload.kind` is `"launch"` for the session's first generation, `"reload"` after `/reload` or an auto-reload, and `"cwd"` after a cwd change. If the config fails at launch, smelt runs only the bundled runtime, so the config's handlers never see the launch `ready` this session, even after a reload with the fix.

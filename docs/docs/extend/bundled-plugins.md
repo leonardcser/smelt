@@ -43,6 +43,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | --- | --- |
 | `smelt.plugins.agent_view` | Read-only agent observation. |
 | `smelt.plugins.auto_continue` | Recover paused turns and apply the configured idle continuation policy. |
+| `smelt.plugins.auto_unstash` | Restore a stashed draft after sending or queueing a message. |
 | `smelt.plugins.banner` | Empty-state logo decoration + shutdown logo/resume-hint banner. |
 | `smelt.plugins.barrelroll` | Barrel roll: `/barrelroll` spins the whole screen one full turn, pulling back as it goes so it spins clear of the edges. |
 | `smelt.plugins.block_nav` | Transcript block navigation. |

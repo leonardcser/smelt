@@ -304,6 +304,28 @@ impl ConversationLuaHost<'_> {
             .collect()
     }
 
+    pub(crate) fn prompt_is_empty(&self) -> bool {
+        self.app.prompt_is_empty()
+    }
+
+    pub(crate) fn edit_prompt(
+        &mut self,
+        edit: impl FnOnce(
+            &mut crate::app::prompt_runtime::PromptRuntime,
+            &mut crate::text_edit::EditCtx<'_>,
+        ) -> bool,
+    ) -> bool {
+        let mut ctx = crate::input::prompt_ctx_mut(&mut self.app.ui);
+        ctx.win.commit_pending_caret_click(ctx.buf);
+        if !edit(&mut self.app.prompt, &mut ctx) {
+            return false;
+        }
+        ctx.win.set_curswant(None);
+        self.app.core.clipboard.kill_ring.clear_yank();
+        let _ = self.app.queue_prompt_text_changed_if_dirty();
+        true
+    }
+
     pub(crate) fn prompt_has_stash(&self) -> bool {
         self.app.prompt.has_stash()
     }

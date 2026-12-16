@@ -259,9 +259,7 @@ pub(crate) fn apply_action(
 
     let has_selection = selection_range(ctx.as_ref()).is_some();
     match action {
-        A::ToggleStash | A::Submit | A::SubmitToRequestQueue | A::HistoryPrev | A::HistoryNext => {
-            Outcome::Ignored
-        }
+        A::Submit | A::SubmitToRequestQueue | A::HistoryPrev | A::HistoryNext => Outcome::Ignored,
         A::InsertNewline => {
             ops::insert_newline(ctx);
             Outcome::Changed

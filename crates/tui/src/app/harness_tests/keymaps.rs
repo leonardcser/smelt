@@ -111,13 +111,60 @@ fn normal_mode_scope_keys_stay_out_of_text_inputs() {
 fn keymap_run_invokes_the_focused_scope_action() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(r#"smelt.dialog.new({ title = "viewer", panels = { { smelt.ui.text({ text = "read only", interactive = true }) } }, scope = "dialog.viewer" })"#));
-    assert!(app
-        .eval_lua::<bool>(r#"return smelt.keymap.run("close")"#)
-        .unwrap());
+    app.run_lua_result(
+        r#"
+        assert(not smelt.prompt.is_available())
+        smelt.keymap.on_action("dialog.viewer", "close", function(ctx)
+          assert(ctx.action == "close" and ctx.scope == "dialog.viewer")
+          return false
+        end)
+        assert(smelt.keymap.run("close"))
+        assert(smelt.prompt.is_available())
+    "#,
+    )
+    .unwrap();
     assert!(app.state().active_modal.is_none());
     assert!(!app
         .eval_lua::<bool>(r#"return smelt.keymap.run("close")"#)
         .unwrap());
+}
+
+#[test]
+fn action_handlers_follow_remaps_and_pass_to_the_native_action() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.type_text("abc");
+    app.run_lua_result(
+        r#"
+        local map = smelt.keymap
+        map.set("i", "<F8>", "backspace", { scope = "prompt" })
+        _G.calls = ""
+        _G.block = map.on_action("prompt", "backspace", function(ctx)
+          calls = calls .. ctx.scope .. ":" .. ctx.mode .. ":" .. ctx.action
+        end)
+        local once
+        once = map.on_action("prompt", "backspace", function()
+          calls = calls .. "first:"
+          once:remove()
+          return false
+        end)
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::F(8));
+    assert_eq!(app.state().prompt_text, "abc");
+    app.run_lua_result(
+        r#"
+        assert(calls == "first:prompt:i:backspace", calls)
+        assert(smelt.keymap.run("backspace"))
+        assert(calls == "first:prompt:i:backspaceprompt:i:backspace", calls)
+        block:remove()
+        assert(smelt.keymap.run("backspace"))
+        assert(smelt.prompt.text() == "ab")
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::F(8));
+    assert_eq!(app.state().prompt_text, "a");
 }
 
 #[test]
@@ -127,6 +174,14 @@ fn hints_follow_user_bindings() {
     assert_eq!(app.eval_lua::<String>(hint).unwrap(), "ctrl+x");
     assert!(app.run_lua(r#"smelt.keymap.set("", "x", "delete", { scope = "resume" })"#));
     assert_eq!(app.eval_lua::<String>(hint).unwrap(), "x");
+    app.run_lua_result(
+        r#"
+        smelt.keymap.set("i", "<C-s>", "submit", { scope = "prompt" })
+        assert(not smelt.keymap.key_for("prompt", "stash", "i"))
+        assert(smelt.keymap.key_for("prompt", "stash", "n"))
+    "#,
+    )
+    .unwrap();
 }
 
 fn keybindings_doc() -> PathBuf {

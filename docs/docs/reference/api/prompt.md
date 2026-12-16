@@ -107,7 +107,28 @@ fun(): boolean
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return whether the prompt currently holds a stashed input snapshot (Ctrl+S). The top-bar renderer uses this to surface a `◌ Stashed (ctrl+s to unstash)` row.
+Return whether there is a stashed draft.
+
+## `smelt.prompt.is_available`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+True when neither a dialog nor a plugin holding `prompt.acquire()` owns the prompt.
+Check `prompt.is_empty()` separately if an existing draft should be left alone.
+
+## `smelt.prompt.is_empty`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+True if the prompt has no text or attachments.
 
 ## `smelt.prompt.is_modal`
 
@@ -249,6 +270,18 @@ fun(text: string): nil
 
 Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.
 
+## `smelt.prompt.stash`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Stash the Vim selection or whole draft with attachments. Returns `false` if the prompt is empty or a stash exists.
+
 ## `smelt.prompt.steer`
 
 ```lua
@@ -313,6 +346,30 @@ Types: [`smelt.bar.Bar`](types.md#smeltbarbar)
 The bar right above the prompt input, a rule by default. Built-in sources:
 `pause`, `indicator`, `elapsed` and `retry` on the left, `model`, `reasoning`,
 `tokens` and `cost` on the right. Dragging it resizes the prompt.
+
+## `smelt.prompt.unqueue`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Move queued messages above the current draft. Steers return only if the engine hasn't used them. Returns `false` for an empty queue.
+
+## `smelt.prompt.unstash`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Restore the stash above existing text. An empty prompt also recovers a whole draft's undo history. Returns `false` if no stash exists.
 
 ## `smelt.prompt.win`
 

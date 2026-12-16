@@ -108,26 +108,34 @@ this is off by default. To combine icons with vim keys, see
 
 ## Keymaps
 
-Bind keys with `smelt.keymap.set(mode, chord, handler)`. Modes are `"n"`, `"i"`,
-`"v"` or `""` (all modes).
+### Keep drafts stashed
+
+To keep a draft stashed after sending a message, add this to `init.lua`:
 
 ```lua
-smelt.keymap.set("n", "<C-s>", function()
-  smelt.cmd.run("fork")
-  smelt.notify.info("session forked")
+require("smelt.plugins.auto_unstash"):remove()
+```
+
+Press Ctrl+S to restore it.
+
+### Rebind a key
+
+Find the action and scope in [Keybindings](../reference/keybindings.md).
+Use `"i"` for Insert, `"n"` for Normal, `"v"` for Visual or `""` for all modes.
+
+```lua
+smelt.keymap.set("i", "<M-CR>", "steer", { scope = "prompt" })
+smelt.keymap.unset("i", "<C-q>", { scope = "prompt" })
+```
+
+### Change an action
+
+Use [on_action](../reference/api/keymap.md#smeltkeymapon_action) to change
+all keys for an action. Here, Enter restores a stash when the prompt is empty.
+Otherwise, `false` passes control to the next handler or the default action.
+
+```lua
+smelt.keymap.on_action("prompt", "submit", function()
+  return smelt.prompt.is_empty() and smelt.prompt.unstash()
 end)
 ```
-
-Returning `false` from a handler lets the key fall through to the next binding.
-
-Dialogs and overlays have their own keymap scopes, such as `resume`, `diff` or
-`dialog.view`. Pass `opts.scope` to rebind one of their actions, and
-`smelt.keymap.unset` to drop a default key:
-
-```lua
-smelt.keymap.set("n", "x", "close", { scope = "dialog.view" })
-smelt.keymap.unset("", "<M-d>", { scope = "resume" })
-```
-
-See [Keybindings](../reference/keybindings.md) for default keys by scope and
-[Plugins](../extend/index.md) for per-window bindings.

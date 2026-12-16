@@ -1245,6 +1245,7 @@ fn reload_clears_surviving_prompt_keymaps() {
     assert!(app.run_lua(
         r#"
             smelt.prompt.win:key("left", function() end)
+            smelt.keymap.on_action("prompt", "move_left", function() end)
             "#,
     ));
 

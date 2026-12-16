@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use super::runtime::{KeymapResult, ScopeActionImpl};
 use super::LuaHandle;
 
 /// What a bound chord does.
@@ -116,12 +117,89 @@ pub struct KeymapPrefix {
     pub description: Option<String>,
 }
 
+struct ActionHandler {
+    action: String,
+    serial: u64,
+    handle: LuaHandle,
+}
+
 #[derive(Default)]
 pub struct Keymaps {
     /// Keyed by `(scope, mode, chord)`, each with the serial `set` returned.
     user: HashMap<(String, String, String), (Binding, u64)>,
     scopes: BTreeMap<String, ScopeSpec>,
+    action_handlers: HashMap<String, Vec<ActionHandler>>,
     next_serial: u64,
+}
+
+pub(super) fn call_handler(
+    lua: &mlua::Lua,
+    handler: mlua::Function,
+    frame: Frame<'_>,
+    action: Option<&str>,
+    chord_ctx: &[(&str, String)],
+) -> mlua::Result<KeymapResult> {
+    let _perf = smelt_perf::perf::begin("lua:keymap");
+    let ctx = lua.create_table()?;
+    ctx.set("scope", frame.scope)?;
+    ctx.set("mode", frame.mode)?;
+    ctx.set("action", action)?;
+    for (key, value) in chord_ctx {
+        ctx.set(*key, value.as_str())?;
+    }
+    Ok(match handler.call::<mlua::Value>(ctx)? {
+        mlua::Value::Boolean(false) => KeymapResult::PassThrough,
+        _ => KeymapResult::Consumed,
+    })
+}
+
+/// Both chord dispatch and `keymap.run` consult the focused scope's handlers
+/// before its owner. Snapshot first: a handler may edit its own registration.
+pub fn dispatch_action(
+    lua: &mlua::Lua,
+    shared: &super::LuaShared,
+    frame: Frame<'_>,
+    action: &str,
+    chord_ctx: &[(&str, String)],
+    resolve: impl FnOnce() -> Option<ScopeActionImpl>,
+) -> mlua::Result<KeymapResult> {
+    let handlers = {
+        let map = shared
+            .keymaps
+            .lock()
+            .map_err(|_| mlua::Error::runtime("keymap lock poisoned"))?;
+        map.action_handlers
+            .get(frame.scope)
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter(|entry| entry.action == action)
+            .map(|entry| lua.registry_value::<mlua::Function>(&entry.handle.key))
+            .collect::<mlua::Result<Vec<_>>>()?
+    };
+    let call = |handler| call_handler(lua, handler, frame, Some(action), chord_ctx);
+    for handler in handlers {
+        if call(handler)? == KeymapResult::Consumed {
+            return Ok(KeymapResult::Consumed);
+        }
+    }
+    match resolve() {
+        Some(ScopeActionImpl::Native) => Ok(KeymapResult::Consumed),
+        Some(ScopeActionImpl::Lua(id)) => {
+            let handler = {
+                let callbacks = shared
+                    .callbacks
+                    .lock()
+                    .map_err(|_| mlua::Error::runtime("callback registry poisoned"))?;
+                let Some(handle) = callbacks.get(&id) else {
+                    return Ok(KeymapResult::NoBinding);
+                };
+                lua.registry_value(&handle.key)?
+            };
+            call(handler)
+        }
+        None => Ok(KeymapResult::NoBinding),
+    }
 }
 
 /// Canonical short form of a mode name, or `None` when unknown.
@@ -149,6 +227,34 @@ impl Keymaps {
     pub fn clear(&mut self) {
         self.user.clear();
         self.scopes.clear();
+        self.action_handlers.clear();
+    }
+
+    pub fn on_action(&mut self, scope: &str, action: &str, handler: LuaHandle) -> u64 {
+        self.next_serial += 1;
+        self.action_handlers
+            .entry(scope.into())
+            .or_default()
+            .push(ActionHandler {
+                action: action.into(),
+                serial: self.next_serial,
+                handle: handler,
+            });
+        self.next_serial
+    }
+
+    pub fn remove_action_handler(&mut self, scope: &str, serial: u64) -> bool {
+        let Some(handlers) = self.action_handlers.get_mut(scope) else {
+            return false;
+        };
+        let Some(index) = handlers.iter().position(|entry| entry.serial == serial) else {
+            return false;
+        };
+        handlers.remove(index);
+        if handlers.is_empty() {
+            self.action_handlers.remove(scope);
+        }
+        true
     }
 
     /// Bind a user key, replacing any earlier one. Returns a serial that
@@ -232,12 +338,23 @@ impl Keymaps {
     }
 
     pub fn handlers(&self) -> impl Iterator<Item = (String, &LuaHandle)> {
-        self.user.iter().filter_map(
-            |((scope, mode, chord), (binding, _))| match &binding.target {
-                Target::Handler(handle) => Some((format!("{scope}:{mode}:{chord}"), handle)),
-                _ => None,
-            },
-        )
+        let bindings = self
+            .user
+            .iter()
+            .filter_map(
+                |((scope, mode, chord), (binding, _))| match &binding.target {
+                    Target::Handler(handle) => Some((format!("{scope}:{mode}:{chord}"), handle)),
+                    _ => None,
+                },
+            );
+        bindings.chain(self.action_handlers.iter().flat_map(|(scope, handlers)| {
+            handlers.iter().map(move |entry| {
+                (
+                    format!("{scope}:{}:{}", entry.action, entry.serial),
+                    &entry.handle,
+                )
+            })
+        }))
     }
 
     /// Effective bindings of `scope` for every mode: inherited bindings, then
@@ -408,12 +525,21 @@ impl Keymaps {
         rows
     }
 
-    /// The chord that runs `action` in `scope` and `mode`, preferring user
-    /// bindings, then the shortest chord.
-    pub fn key_for(&self, scope: &str, action: &str, mode: &str) -> Option<&str> {
-        self.effective(scope)
+    /// Active keys for the action in chord order, excluding shadowed defaults.
+    pub fn keys_for<'a>(
+        &'a self,
+        scope: &str,
+        action: &'a str,
+        mode: &str,
+    ) -> impl Iterator<Item = Effective<'a>> {
+        self.active(Frame { scope, mode }, |_| true)
             .into_iter()
-            .filter(|row| row.action == Some(action) && mode_matches(row.mode, mode))
+            .filter(move |row| row.action == Some(action))
+    }
+
+    /// Prefer user bindings, then the shortest chord.
+    pub fn key_for<'a>(&'a self, scope: &str, action: &'a str, mode: &str) -> Option<&'a str> {
+        self.keys_for(scope, action, mode)
             .min_by_key(|row| (row.source == Source::Default, row.chord.len()))
             .map(|row| row.chord)
     }

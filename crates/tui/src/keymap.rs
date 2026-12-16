@@ -8,8 +8,6 @@ use crate::line_input::EditCommand;
 /// Text motion and editing actions of the prompt and of text viewers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextAction {
-    ToggleStash,
-
     // Submit
     Submit,
     SubmitToRequestQueue,
@@ -121,7 +119,6 @@ const EDIT_ACTIONS: &[(&str, TextAction)] = &[
 ];
 
 const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
-    ("stash", TextAction::ToggleStash),
     ("submit", TextAction::Submit),
     ("steer", TextAction::SubmitToRequestQueue),
     ("history_prev", TextAction::HistoryPrev),

@@ -35,7 +35,9 @@ local MORE_ROW, STASH_ROW = -2, -1
 
 local function stash_source()
   if not smelt.prompt.has_stash() then return nil end
-  return { text = "◌ Stashed (ctrl+s to unstash)", style = { fg = "Comment" }, row = STASH_ROW }
+  local key = smelt.keymap.label(smelt.keymap.key_for("prompt", "stash", smelt.keymap.mode()))
+  local hint = key and (" (" .. key .. " to unstash)") or ""
+  return { text = "◌ Stashed" .. hint, style = { fg = "Comment" }, row = STASH_ROW }
 end
 
 -- One row per queued message, newest last. When the layout gives the queue
@@ -81,7 +83,7 @@ smelt.prompt.queue = bar.new({
   min_rows = 0,
   -- The stash goes first so it keeps its row when the queue folds.
   sources = {
-    { "stash", { render = stash_source, signals = { "prompt_stashed" } } },
+    { "stash", { render = stash_source, signals = { "prompt_stashed", "vim_mode" } } },
     { "queued", { render = queued_source, signals = { "input_epoch", "prompt_queue_revision" } } },
   },
   win_opts = { pad_left = 2, pad_right = 2, focus_on_click = smelt.prompt.win },
@@ -93,7 +95,7 @@ smelt.prompt.queue = bar.new({
 -- idle, with no stash, queue or notification, and tips enabled.
 local function tip_source()
   if smelt.prompt.has_stash() or smelt.prompt.queue:rows() > 0 then return nil end
-  if not __smelt_internal.prompt.__empty() and not smelt.prompt.is_modal() then return nil end
+  if not smelt.prompt.is_empty() and not smelt.prompt.is_modal() then return nil end
   if smelt.signal.get("notification_visible") then return nil end
   local work_state = smelt.signal.get("work_state")
   if work_state and work_state ~= "idle" then return nil end

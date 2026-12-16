@@ -2,11 +2,11 @@
 //! actions, and the layered help index. Chords and modes are canonicalized at
 //! registration; unknown values raise immediately.
 
-use crate::app::lua_bridge::ScopeAction;
 use crate::lua::LuaHandle;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::keymaps::{ActionSpec, Binding, DefaultKey, Effective, ScopeSpec, Target};
+use smelt_core::lua::lua_type::LuaCallback;
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::LuaReg;
 use smelt_core::lua::LuaShared;
@@ -246,6 +246,27 @@ pub(super) fn register(
     {
         let s = shared.clone();
         m.fn_(
+            "on_action",
+            "Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.",
+            &["scope", "action", "handler"],
+            move |lua, (scope, action, handler): (String, String, LuaCallback<mlua::Table, Option<bool>>)| -> LuaResult<LuaReg> {
+                valid_scope("keymap.on_action", &scope)?;
+                if action.is_empty() {
+                    return Err(LuaError::runtime("keymap.on_action: action must not be empty"));
+                }
+                let handle = LuaHandle::from_func(lua, handler.into_inner())?;
+                let serial = keymaps_mut(&s, |map| map.on_action(&scope, &action, handle))
+                    .ok_or_else(|| LuaError::runtime("keymap lock poisoned"))?;
+                let shared = s.clone();
+                Ok(LuaReg::new(move || {
+                    keymaps_mut(&shared, |map| map.remove_action_handler(&scope, serial)).unwrap_or(false)
+                }))
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        m.fn_(
             "set",
             "Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `\"n\"|\"i\"|\"v\"|\"\"` (or the long form `normal`/`insert`/`visual`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.",
             &["mode", "chord", "target", "opts"],
@@ -419,6 +440,20 @@ pub(super) fn register(
     {
         let s = shared.clone();
         m.fn_(
+            "keys_for",
+            "List active keys for `action` in chord order, including inherited bindings. Defaults to Normal mode.",
+            &["scope", "action", "mode"],
+            move |_, (scope, action, mode): (String, String, Option<String>)| -> LuaResult<Vec<String>> {
+                let mode = canonical_mode("keymap.keys_for", mode.as_deref().unwrap_or("n"))?;
+                let map = s.keymaps.lock().map_err(|_| LuaError::runtime("keymap lock poisoned"))?;
+                Ok(map.keys_for(&scope, &action, &mode)
+                    .map(|row| crate::lua::display_chord_sequence(row.chord)).collect())
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        m.fn_(
             "label",
             "Return `chord` as a short hint label, the form footers and tips use: `<C-r>` is `ctrl+r`, `<M-d>` is `alt+d` and `<CR>` is `enter`. Nil input returns nil, so `smelt.keymap.label(smelt.keymap.key_for(...))` is safe for unbound actions.",
             &["chord"],
@@ -457,30 +492,16 @@ pub(super) fn register(
                 let Some(chain) = focus_chain() else {
                     return Ok(false);
                 };
-                let Some((frame, found)) = (0..chain.len())
-                    .find_map(|frame| chain.action(frame, &action).map(|found| (frame, found)))
-                else {
-                    return Ok(false);
-                };
-                let id = match found {
-                    ScopeAction::Lua(id) => id,
-                    ScopeAction::Native(call) => {
-                        crate::lua::with_ui_host(|host| host.run_native_action(call));
-                        return Ok(true);
-                    }
-                };
-                let func = {
-                    let callbacks = s.callbacks.lock().map_err(|_| {
-                        LuaError::RuntimeError("keymap.run: callback registry poisoned".into())
+                use smelt_core::lua::runtime::KeymapResult;
+                for (index, frame) in chain.frames().into_iter().enumerate() {
+                    let result = smelt_core::lua::keymaps::dispatch_action(lua, &s, frame, &action, &[], || {
+                        chain.action(index, &action, |call| crate::lua::with_ui_host(|host| host.run_native_action(call)))
                     })?;
-                    match callbacks.get(&id) {
-                        Some(handle) => lua.registry_value::<mlua::Function>(&handle.key)?,
-                        None => return Ok(false),
+                    if result != KeymapResult::NoBinding {
+                        return Ok(result == KeymapResult::Consumed);
                     }
-                };
-                let ctx = lua.create_table()?;
-                ctx.set("scope", chain.frames()[frame].scope)?;
-                Ok(!matches!(func.call::<mlua::Value>(ctx)?, mlua::Value::Boolean(false)))
+                }
+                Ok(false)
             },
         )?;
     }

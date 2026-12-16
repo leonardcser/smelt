@@ -47,11 +47,6 @@ pub(crate) struct NativeCall {
 }
 
 impl KeymapChain {
-    /// Number of frames, the global scope included.
-    pub(crate) fn len(&self) -> usize {
-        self.links.len()
-    }
-
     /// The mode keys look bindings up in.
     pub(crate) fn mode(&self) -> &'static str {
         self.mode
@@ -98,26 +93,28 @@ impl KeymapChain {
     }
 
     /// What runs action `name` of the scope at `frame`.
-    pub(crate) fn action(&self, frame: usize, name: &str) -> Option<ScopeAction> {
+    pub(crate) fn action(
+        &self,
+        frame: usize,
+        name: &str,
+        native: impl FnOnce(NativeCall),
+    ) -> Option<smelt_core::lua::runtime::ScopeActionImpl> {
+        use smelt_core::lua::runtime::ScopeActionImpl;
         let link = self.links.get(frame)?;
         match link.owner {
             LinkOwner::Lua(owner) => {
                 crate::lua::try_with_ui_host(|host| host.with_ui(|ui| ui.scope_action(owner, name)))
                     .flatten()
-                    .map(|handle| ScopeAction::Lua(handle.0))
+                    .map(|handle| ScopeActionImpl::Lua(handle.0))
             }
-            LinkOwner::Native(win) => native_action(&link.scope, name)
-                .map(|action| ScopeAction::Native(NativeCall { win, action })),
+            LinkOwner::Native(win) => {
+                let action = native_action(&link.scope, name)?;
+                native(NativeCall { win, action });
+                Some(ScopeActionImpl::Native)
+            }
             LinkOwner::Global => None,
         }
     }
-}
-
-/// What runs a scope action.
-pub(crate) enum ScopeAction {
-    /// The Lua callback with this id.
-    Lua(u64),
-    Native(NativeCall),
 }
 
 impl TuiApp {

@@ -960,7 +960,11 @@ impl TuiApp {
     /// Run the committed generation's handlers of the built-in event `name`
     /// now, in subscription order, each with a fresh payload table. Returns
     /// one message per failed handler.
-    fn emit_generation_event(&mut self, name: &str, payload: GenerationEvent) -> Vec<String> {
+    pub(super) fn emit_generation_event(
+        &mut self,
+        name: &str,
+        payload: impl std::any::Any,
+    ) -> Vec<String> {
         let Some(fire) = self
             .core
             .signals

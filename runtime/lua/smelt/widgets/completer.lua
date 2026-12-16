@@ -81,6 +81,13 @@ function smelt.prompt.is_modal()
   return lock_count > 0
 end
 
+--- True when neither a dialog nor a plugin holding `prompt.acquire()` owns the prompt.
+--- Check `prompt.is_empty()` separately if an existing draft should be left alone.
+---@type fun(): boolean
+function smelt.prompt.is_available()
+  return not smelt.prompt.is_modal() and not __smelt_internal.prompt.__dialog_open()
+end
+
 local function rank_items(all, query)
   if query == "" then
     local out = {}

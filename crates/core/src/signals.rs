@@ -496,6 +496,14 @@ pub struct ToolStart {
     pub args: std::collections::HashMap<String, serde_json::Value>,
 }
 
+/// A message accepted from the prompt, before any post-submit edits.
+#[derive(Debug, Clone, Copy)]
+pub struct PromptSubmit {
+    pub kind: &'static str,
+    pub empty: bool,
+    pub modal: bool,
+}
+
 /// Payload for the `split_resized` event. `size` is the preferred split size
 /// as `split:size()` returns it: integer cells or a `ratio:N/M` string.
 #[derive(Debug, Clone)]
@@ -630,6 +638,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("prompt_queue_revision"),
     state("prompt_resize_active"),
     state("prompt_stashed"),
+    event("prompt_submit"),
     event("ready"),
     state("reasoning"),
     state("running_agents"),
@@ -838,6 +847,15 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
             }
             let _ = t.set("args", args);
         }
+        mlua::Value::Table(t)
+    });
+    signals.register_lua_projector::<PromptSubmit, _>(|s, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let _ = t.set("kind", s.kind);
+        let _ = t.set("empty", s.empty);
+        let _ = t.set("modal", s.modal);
         mlua::Value::Table(t)
     });
     signals.register_lua_projector::<SplitResized, _>(|s, lua| {

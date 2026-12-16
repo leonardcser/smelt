@@ -1527,7 +1527,10 @@ A discovery tip shown in the prompt bar.
 | `id` | `string` | yes | Stable identifier. Registering an existing `id` replaces that tip. |
 | `text` | `string` | yes | Short tip text. |
 | `detail` | `string` |  | Longer explanation. |
-| `key` | `string` |  | Key or key sequence the tip is about, shown beside the text. |
+| `key` | `string` |  | Static key label. For rebindable shortcuts, use `action` instead. |
+| `action` | `string` |  | Show the active bindings of this action instead of a fixed label. |
+| `scope` | `string` |  | Keymap scope for `action` (default `prompt`). |
+| `mode` | `string` |  | Keymap mode for `action` (default `i`). |
 | `when` | `"vim_enabled"\|"vim_disabled"\|fun(): boolean` |  | Show the tip only while the condition holds. Defaults to always. |
 
 ### `smelt.tools.ClaudeCodePolicy`
@@ -2107,7 +2110,7 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
-Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
+Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_submit"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
 
 ### `smelt.history.MatchKind`
 

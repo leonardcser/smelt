@@ -567,9 +567,9 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    // Used by the bundled esc-chord plugin to rewind only before output starts.
-    m.private_live_only_fn(
-        "_rewind_active_turn_if_clean",
+    m.live_only_fn(
+        "rewind_active_turn_if_clean",
+        "Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted. `opts.restore_vim_insert = true` re-enters Vim Insert mode.",
         &["opts"],
         |_, opts: Option<mlua::Table>| -> LuaResult<bool> {
             let restore_vim_insert = opts

@@ -4,6 +4,7 @@
 //! keys / events via the chainable handle API. `text()` snapshots
 //! the current buffer; `set_text(s)` replaces it.
 
+use crate::app::prompt_runtime::PromptRuntime;
 use crate::lua::parse::LuaStyle;
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
@@ -105,6 +106,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
+    m.private_fn("__dialog_open", &[], |_, ()| {
+        Ok(crate::lua::with_ui_host(|host| {
+            host.with_ui(|ui| ui.active_modal().is_some())
+        }))
+    })?;
     m.private_fn("__token", &[], |lua, ()| {
         crate::lua::with_conversation_host(|host| host.prompt_token(lua))
     })?;
@@ -115,11 +121,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .transpose()
         })
     })?;
-    m.private_fn("__empty", &[], |_, ()| {
-        Ok(crate::lua::with_conversation_host(|host| {
-            host.prompt_first_char().is_none()
-        }))
-    })?;
+    m.fn_(
+        "is_empty",
+        "True if the prompt has no text or attachments.",
+        &[],
+        |_, ()| -> LuaResult<bool> {
+            Ok(crate::lua::with_conversation_host(|host| {
+                host.prompt_is_empty()
+            }))
+        },
+    )?;
     m.live_only_fn(
         "set_text",
         "Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.",
@@ -216,9 +227,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(())
         },
     )?;
-    m.private_fn("_unqueue", &[], |_, ()| -> LuaResult<bool> {
-        Ok(crate::lua::with_agent_host(|host| host.unqueue_prompt()))
-    })?;
+    m.live_only_fn(
+        "unqueue",
+        "Move queued messages above the current draft. Steers return only if the engine hasn't used them. Returns `false` for an empty queue.",
+        &[],
+        |_, ()| -> LuaResult<bool> {
+            Ok(crate::lua::with_agent_host(|host| host.unqueue_prompt()))
+        },
+    )?;
     m.fn_(
         "queued",
         "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
@@ -238,10 +254,29 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "has_stash",
-        "Return whether the prompt currently holds a stashed input snapshot (Ctrl+S). The top-bar renderer uses this to surface a `◌ Stashed (ctrl+s to unstash)` row.",
+        "Return whether there is a stashed draft.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::try_with_conversation_host(|host| host.prompt_has_stash()).unwrap_or(false))
+            Ok(
+                crate::lua::try_with_conversation_host(|host| host.prompt_has_stash())
+                    .unwrap_or(false),
+            )
+        },
+    )?;
+    m.live_only_fn(
+        "stash",
+        "Stash the Vim selection or whole draft with attachments. Returns `false` if the prompt is empty or a stash exists.",
+        &[],
+        |_, ()| -> LuaResult<bool> {
+            Ok(crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::stash)))
+        },
+    )?;
+    m.live_only_fn(
+        "unstash",
+        "Restore the stash above existing text. An empty prompt also recovers a whole draft's undo history. Returns `false` if no stash exists.",
+        &[],
+        |_, ()| -> LuaResult<bool> {
+            Ok(crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::unstash)))
         },
     )?;
     Ok(())

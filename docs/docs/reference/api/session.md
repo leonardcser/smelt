@@ -225,6 +225,18 @@ fun(): boolean
 
 Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.
 
+## `smelt.session.rewind_active_turn_if_clean`
+
+```lua
+fun(opts: table?): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted. `opts.restore_vim_insert = true` re-enters Vim Insert mode.
+
 ## `smelt.session.rewind_to`
 
 ```lua

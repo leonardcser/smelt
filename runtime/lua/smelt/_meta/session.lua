@@ -128,6 +128,12 @@ session.resume_argv = nil
 session.retry_persistence = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted. `opts.restore_vim_insert = true` re-enters Vim Insert mode.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(opts: table?): boolean
+session.rewind_active_turn_if_clean = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Rewind the session to the user turn at `history_idx`, a `turns()` coordinate, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(history_idx: integer, opts: table?): nil

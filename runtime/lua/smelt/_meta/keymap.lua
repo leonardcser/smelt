@@ -15,6 +15,10 @@ keymap.active = nil
 ---@type fun(scope: string, action: string, mode: string?): string?
 keymap.key_for = nil
 
+--- List active keys for `action` in chord order, including inherited bindings. Defaults to Normal mode.
+---@type fun(scope: string, action: string, mode: string?): string[]
+keymap.keys_for = nil
+
 --- Return `chord` as a short hint label, the form footers and tips use: `<C-r>` is `ctrl+r`, `<M-d>` is `alt+d` and `<CR>` is `enter`. Nil input returns nil, so `smelt.keymap.label(smelt.keymap.key_for(...))` is safe for unbound actions.
 ---@type fun(chord: string?): string?
 keymap.label = nil
@@ -30,6 +34,10 @@ keymap.list = nil
 --- Return the mode keys look bindings up in now: `"n"`, `"i"` or `"v"`. It is the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
 ---@type fun(): string
 keymap.mode = nil
+
+--- Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.
+---@type fun(scope: string, action: string, handler: fun(value: table): boolean?): smelt.Reg
+keymap.on_action = nil
 
 --- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
 ---@type fun(pending: string, mode: string?): table

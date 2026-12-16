@@ -23,7 +23,7 @@ end
 
 -- Suggest the prediction while the prompt is empty.
 local function sync()
-  if not prediction or smelt.prompt.text() ~= "" then return hide() end
+  if not prediction or not smelt.prompt.is_empty() then return hide() end
   if suggestion then return end
   suggestion = smelt.prompt.suggest({
     text = prediction,

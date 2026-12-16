@@ -1059,7 +1059,10 @@
 ---@field id string Stable identifier. Registering an existing `id` replaces that tip.
 ---@field text string Short tip text.
 ---@field detail? string Longer explanation.
----@field key? string Key or key sequence the tip is about, shown beside the text.
+---@field key? string Static key label. For rebindable shortcuts, use `action` instead.
+---@field action? string Show the active bindings of this action instead of a fixed label.
+---@field scope? string Keymap scope for `action` (default `prompt`).
+---@field mode? string Keymap mode for `action` (default `i`).
 ---@field when? "vim_enabled"|"vim_disabled"|fun(): boolean Show the tip only while the condition holds. Defaults to always.
 
 --- Claude Code visibility and native capability ownership for a registered tool.
@@ -1481,7 +1484,7 @@
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
----@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
 
 --- Strongest matching tier. An empty query returns `recent`.
 ---@alias smelt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"
