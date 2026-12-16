@@ -1150,7 +1150,7 @@ impl TestApp {
     }
 
     pub(crate) fn restart_argv(&self) -> Option<Vec<String>> {
-        self.tui.restart_argv()
+        self.tui.restart().map(|(argv, _)| argv)
     }
 
     pub(crate) fn set_session_title(

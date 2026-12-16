@@ -5,53 +5,78 @@
 //! process in place: the terminal, the process id and the job control stay the
 //! same. Elsewhere this process waits for it and exits with its status.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub struct Restart {
-    exe: PathBuf,
-    argv: Vec<String>,
-    /// Program Resume token this process read at startup and hid from its
-    /// environment. The new process reports the session again with it.
-    program_resume_token: Option<OsString>,
+    /// Only this part is safe to print on failure.
+    resume: Vec<String>,
+    flags: Vec<OsString>,
 }
 
 impl Restart {
-    /// `argv[0]` names the program; `exe` is what runs. `config_args`
-    /// select the config this process loaded.
     pub fn new(
-        exe: PathBuf,
-        mut argv: Vec<String>,
-        config_args: Vec<String>,
-        program_resume_token: Option<OsString>,
+        resume: Vec<String>,
+        config: Vec<String>,
+        explicit: Vec<(String, Option<OsString>)>,
+        runtime: &smelt_core::RuntimeState,
+        system_prompt_path: Option<PathBuf>,
     ) -> Self {
-        argv.extend(config_args);
-        Self {
-            exe,
-            argv,
-            program_resume_token,
+        let mut flags: Vec<OsString> = config.into_iter().map(Into::into).collect();
+        for (name, value) in explicit {
+            // Selection flags override session metadata. Only replace them if
+            // explicitly supplied, and use the user's latest selection.
+            let value = match name.as_str() {
+                crate::cli::RESUME_FLAG
+                | "prompt-file"
+                | "worktree"
+                | "ephemeral"
+                | "headless"
+                | "acp" => continue,
+                "mode" => Some(runtime.mode.as_str().into()),
+                "reasoning-effort" => Some(runtime.reasoning_effort.label().into()),
+                "model" => {
+                    let selection = &runtime.model_selection;
+                    // A direct model's internal key is not a CLI model name.
+                    let model = match selection.requested_by {
+                        smelt_core::ModelSelectionSource::Direct => {
+                            selection.active.as_ref().map(|m| &m.model_name)
+                        }
+                        _ => selection.requested_key.as_ref(),
+                    };
+                    model.map(OsString::from).or(value)
+                }
+                "system-prompt" => system_prompt_path.as_ref().map(OsString::from).or(value),
+                _ => value,
+            };
+            // Attached values cannot be mistaken for flags, even by the bootstrap scan.
+            let mut arg = OsString::from(format!("--{name}"));
+            if let Some(value) = value {
+                arg.push("=");
+                arg.push(value);
+            }
+            flags.push(arg);
         }
+        Self { resume, flags }
     }
 
-    fn command(&self) -> Command {
-        let mut command = Command::new(&self.exe);
-        if let Some(args) = self.argv.get(1..) {
-            command.args(args);
-        }
+    fn command(&self, exe: &Path, program_resume_token: Option<&OsStr>) -> Command {
+        let mut command = Command::new(exe);
+        command.args(self.resume.iter().skip(1)).args(&self.flags);
         #[cfg(unix)]
-        if let Some(program) = self.argv.first() {
+        if let Some(program) = self.resume.first() {
             use std::os::unix::process::CommandExt;
             command.arg0(program);
         }
-        if let Some(token) = &self.program_resume_token {
+        if let Some(token) = program_resume_token {
             command.env(tui::program_resume::TOKEN_ENV, token);
         }
         command
     }
 
     /// Run the new process. Returns only if it could not start.
-    pub fn run(self) -> std::io::Error {
+    pub fn run(&self, exe: &Path, program_resume_token: Option<&OsStr>) -> std::io::Error {
         use std::io::Write;
         let _ = std::io::stdout().flush();
         let _ = std::io::stderr().flush();
@@ -59,7 +84,7 @@ impl Restart {
         // command, and the new process prints one too. Step back onto it.
         print!("\x1b[1F");
         let _ = std::io::stdout().flush();
-        let mut command = self.command();
+        let mut command = self.command(exe, program_resume_token);
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -74,7 +99,7 @@ impl Restart {
 
     /// The command a user can run instead when the restart fails.
     pub fn hint(&self) -> Option<String> {
-        smelt_tools::process::shell_join(&self.argv)
+        smelt_tools::process::shell_join(&self.resume)
     }
 }
 
@@ -84,17 +109,18 @@ mod tests {
 
     #[test]
     fn command_runs_the_executable_under_the_resume_program_name() {
-        let restart = Restart::new(
-            PathBuf::from("/opt/smelt/bin/smelt"),
-            vec!["smelt".into(), "--resume".into(), "abc".into()],
-            vec!["--config".into(), "/home/u/init.lua".into()],
-            Some("token-0123456789abcdefghij".into()),
+        let restart = Restart {
+            resume: vec!["smelt".into(), "--resume".into(), "abc".into()],
+            flags: vec!["--lua".into(), "private()".into()],
+        };
+        let command = restart.command(
+            Path::new("/opt/smelt/bin/smelt"),
+            Some(OsStr::new("token-0123456789abcdefghij")),
         );
-        let command = restart.command();
         assert_eq!(command.get_program(), "/opt/smelt/bin/smelt");
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            ["--resume", "abc", "--config", "/home/u/init.lua"]
+            ["--resume", "abc", "--lua", "private()"]
         );
         assert_eq!(
             command.get_envs().collect::<Vec<_>>(),
@@ -103,9 +129,6 @@ mod tests {
                 Some(std::ffi::OsStr::new("token-0123456789abcdefghij"))
             )]
         );
-        assert_eq!(
-            restart.hint().as_deref(),
-            Some("smelt --resume abc --config /home/u/init.lua")
-        );
+        assert_eq!(restart.hint().as_deref(), Some("smelt --resume abc"));
     }
 }

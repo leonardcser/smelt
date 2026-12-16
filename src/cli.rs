@@ -27,6 +27,8 @@ pub struct Args {
     pub system_prompt: Option<String>,
     pub no_system_prompt: bool,
     pub log_level: String,
+    /// Flags the user supplied, including Lua flags, before defaults.
+    pub explicit_flags: Vec<(String, Option<OsString>)>,
     pub headless: bool,
     pub acp: bool,
     pub ephemeral: bool,
@@ -42,7 +44,7 @@ impl Args {
         self.headless || self.acp
     }
 
-    fn read(matches: &Matches) -> Self {
+    fn read(matches: Matches, cli: &Command) -> Self {
         let text = |id: &str| matches.value(id).map(str::to_string);
         let list = |id: &str| {
             let values = matches.values(id);
@@ -86,6 +88,7 @@ impl Args {
             },
             verbose: matches.flag("verbose"),
             set: matches.values("set"),
+            explicit_flags: matches.into_explicit_flags(cli),
         }
     }
 }
@@ -469,8 +472,11 @@ pub fn parse(
         .iter()
         .map(|spec| (spec.name.clone(), spec.value(&matches)))
         .collect();
-    Ok((Args::read(&matches), values, command))
+    Ok((Args::read(matches, &cli), values, command))
 }
+
+/// The Lua flag that opens a saved session at launch.
+pub const RESUME_FLAG: &str = "resume";
 
 #[cfg(test)]
 mod tests {

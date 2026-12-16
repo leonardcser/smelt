@@ -98,7 +98,7 @@ fun(): nil
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. Raises an error in a session that is not saved (`--no-persist`) or in a Lua subcommand.
+Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 
 ## `smelt.sleep`
 

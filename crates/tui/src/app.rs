@@ -3272,13 +3272,13 @@ impl TuiApp {
         self.quit_exit.as_ref()
     }
 
-    /// The command that continues this session after the app quits, when
-    /// `smelt.restart()` asked for one and no signal ended the app first.
-    /// `argv[0]` names the program.
-    pub fn restart_argv(&self) -> Option<Vec<String>> {
-        (self.exit_kind == ExitKind::Restart)
-            .then(|| self.conversation.restart_argv())
-            .flatten()
+    /// The resume command and current selections if `smelt.restart()`
+    /// requested a restart and no signal ended the app first.
+    pub fn restart(&self) -> Option<(Vec<String>, &smelt_core::RuntimeState)> {
+        if self.exit_kind != ExitKind::Restart {
+            return None;
+        }
+        Some((self.conversation.restart_argv()?, &self.core.config))
     }
 
     fn terminate(&mut self) {

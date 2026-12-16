@@ -282,27 +282,24 @@ fn main() {
     let restart = runtime.block_on(async_main(program_resume));
     // Background work ends with the runtime, as it does on exit.
     drop(runtime);
-    if let Some((argv, config)) = restart {
+    if let Some(restart) = restart {
         let Some(exe) = exe else {
             eprintln!("smelt: restart failed: cannot locate the smelt executable");
             std::process::exit(1);
         };
-        let restart = restart::Restart::new(exe, argv, config, program_resume_token);
-        let hint = restart.hint();
-        let error = restart.run();
+        let error = restart.run(&exe, program_resume_token.as_deref());
         eprintln!("smelt: restart failed: {error}");
-        if let Some(hint) = hint {
+        if let Some(hint) = restart.hint() {
             eprintln!("\nresume with:\n{hint}\n");
         }
         std::process::exit(1);
     }
 }
 
-/// Returns the command that continues the session when it asked to restart,
-/// and the arguments that select the config it loaded.
+/// Returns the command that continues the session when it asked to restart.
 async fn async_main(
     program_resume: Option<tui::program_resume::ProgramResume>,
-) -> Option<(Vec<String>, Vec<String>)> {
+) -> Option<restart::Restart> {
     // Argv's launch flags apply before anything reads the environment: `-C`
     // moves the process, and `--config` or `--clean` picks the user config.
     let lua_early_startup = smelt_perf::perf::begin("startup:lua_early");
@@ -381,7 +378,7 @@ async fn async_main(
     let argv = startup::cli_args(std::env::args_os().skip(1));
     let (mut args, lua_flag_values, lua_command) =
         cli::parse(argv, &lua_flag_specs, &lua_command_specs).unwrap_or_else(|error| error.exit());
-    let resume_flag = match lua_flag_values.get("resume") {
+    let resume_flag = match lua_flag_values.get(cli::RESUME_FLAG) {
         Some(tui::FlagValue::String(id)) => Some(id.clone()),
         _ => None,
     };
@@ -611,8 +608,7 @@ async fn async_main(
     } else {
         smelt_core::instructions::load(env.config_dir(), &cwd)
     };
-    // Track the source path when `--system-prompt` points at a file so
-    // `/reload` can re-read it. Inline strings keep `system_prompt_path = None`.
+    // Both reload and restart must find the same file after a cwd change.
     let mut system_prompt_path: Option<std::path::PathBuf> = None;
     let system_prompt_override = if args.no_system_prompt {
         Some(String::new())
@@ -620,7 +616,7 @@ async fn async_main(
         args.system_prompt.take().map(|s| {
             let path = std::path::Path::new(&s);
             if path.is_file() {
-                let pb = path.to_path_buf();
+                let pb = cwd.join(path);
                 let content = std::fs::read_to_string(&pb).unwrap_or_else(|e| {
                     eprintln!(
                         "error: failed to read system prompt file {}: {e}",
@@ -642,7 +638,7 @@ async fn async_main(
     let (prompt_inputs, skill_loader) = smelt_core::prompt_inputs::PromptInputs::load(
         &env,
         skill_extra_paths,
-        system_prompt_path,
+        system_prompt_path.clone(),
         instructions,
         system_prompt_override,
     );
@@ -800,8 +796,14 @@ async fn async_main(
                 std::process::exit(exit.code);
             }
         }
-        if let Some(argv) = app.restart_argv() {
-            return Some((argv, restart_config));
+        if let Some((argv, runtime)) = app.restart() {
+            return Some(restart::Restart::new(
+                argv,
+                restart_config,
+                args.explicit_flags,
+                runtime,
+                system_prompt_path,
+            ));
         }
     }
     smelt_perf::perf::print_summary();

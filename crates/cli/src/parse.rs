@@ -14,6 +14,7 @@ use std::str::FromStr;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Matches {
     values: BTreeMap<String, Vec<OsString>>,
+    seen: Vec<String>,
     command: Option<(String, Box<Matches>)>,
 }
 
@@ -50,6 +51,21 @@ impl Matches {
         let value = self.value(id)?;
         let parsed = value.parse().ok();
         Some(parsed.unwrap_or_else(|| panic!("`{id}` value `{value}` was not checked")))
+    }
+
+    /// Explicit flags of this command, by long name, without operands or
+    /// defaults. Repeated values stay in order. Switches have no value.
+    pub fn into_explicit_flags(mut self, command: &Command) -> Vec<(String, Option<OsString>)> {
+        let mut flags = Vec::new();
+        for id in self.seen {
+            let Some(flag) = command.flags.iter().find(|flag| flag.id == id) else {
+                continue;
+            };
+            for value in self.values.remove(&id).unwrap_or_default() {
+                flags.push((flag.long.clone(), flag.value.is_some().then_some(value)));
+            }
+        }
+        flags
     }
 
     /// The subcommand given and its matches.
@@ -403,6 +419,7 @@ impl<'a> Parser<'a> {
                 name,
                 Box::new(Matches {
                     values,
+                    seen: level.seen,
                     command: matches,
                 }),
             ));

@@ -2157,6 +2157,80 @@ end)
 }
 
 #[test]
+fn interactive_restart_keeps_explicit_flags_and_current_selections() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("profile");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("early.lua"),
+        r#"
+smelt.cli.register_flag({ name = "theme", long = "ui-theme", kind = "string", default = "new" })
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        r#"
+smelt.settings.autoupgrade = "off"
+smelt.settings.vim = true
+smelt.events.on("ready", function()
+  if not smelt.fs.read("started") then
+    assert(smelt.fs.write("started", "yes"))
+    smelt.mode.set("write")
+    smelt.restart()
+    return
+  end
+  assert(smelt.fs.write("restarted", table.concat({
+    smelt.signal.get("mode"), smelt.signal.get("model"),
+    tostring(smelt.signal.get("settings_vim")), smelt.cli.get("theme"), tostring(_G.snippet),
+  }, ":")))
+  smelt.quit()
+end)
+"#,
+    )
+    .unwrap();
+    let mut command = isolated_smelt_command(root.path());
+    command.env("TERM", "xterm-256color").args([
+        "--config",
+        "profile",
+        "--lua",
+        "_G.snippet = 42",
+        "--ui-theme=old",
+        "--api-base=http://127.0.0.1:9/v1",
+        "-m",
+        "local",
+        "--mode=read",
+        "--set=vim=true",
+        "--set",
+        "vim=false",
+    ]);
+    let (mut master, mut process) = spawn_in_pty(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut captured = Vec::new();
+    loop {
+        drain_pty(&mut master, &mut captured);
+        if let Some(status) = process.child.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "smelt exited with {status}: {}",
+                String::from_utf8_lossy(&captured)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "restart timed out: {}",
+            String::from_utf8_lossy(&captured)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        std::fs::read_to_string(root.path().join("restarted")).unwrap(),
+        "write:@direct/local:false:old:42"
+    );
+}
+
+#[test]
 fn resumed_session_loads_project_lua_in_generation_zero() {
     let root = tempfile::tempdir().expect("temporary runtime root");
     let home = root.path().join("home");

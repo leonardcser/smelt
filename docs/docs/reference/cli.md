@@ -201,6 +201,11 @@ the background. Running sessions then restart into it once they are idle:
 nothing runs, the prompt is empty, and you have left the terminal. Each one
 resumes where it was. `/restart` does it right away.
 
+A restart keeps the flags the session started with, except those that only
+start it: the message, `--prompt-file`, `-C`, `--worktree` and `--resume`.
+`--model`, `--mode` and `--reasoning-effort` keep their current values, so a
+change made since launch survives.
+
 Set `smelt.settings.autoupgrade = "install"` to keep running sessions on their
 version until you restart them, `"notify"` to install only with `/upgrade`, or
 `"off"` to stop checking.

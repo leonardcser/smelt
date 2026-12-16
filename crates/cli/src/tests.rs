@@ -79,6 +79,24 @@ fn values_read_in_every_spelling() {
 }
 
 #[test]
+fn explicit_flags_distinguish_switches_empty_values_and_defaults() {
+    assert!(parse(&["--", "--git"])
+        .into_explicit_flags(&tool())
+        .is_empty());
+    let flags = parse(&["-g", "-w", "--format=text", "--set=a=1", "--set=a=2"]);
+    assert_eq!(
+        flags.into_explicit_flags(&tool()),
+        [
+            ("git".into(), None),
+            ("worktree".into(), Some("".into())),
+            ("format".into(), Some("text".into())),
+            ("set".into(), Some("a=1".into())),
+            ("set".into(), Some("a=2".into())),
+        ]
+    );
+}
+
+#[test]
 fn optional_values_take_the_next_word_unless_it_is_a_flag() {
     assert_eq!(parse(&["-w"]).value("worktree"), Some(""));
     assert_eq!(parse(&["-w", "--git"]).value("worktree"), Some(""));
