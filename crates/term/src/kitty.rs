@@ -7,6 +7,9 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+/// Maximum base64 payload per registered PNG, in bytes.
+pub const MAX_PNG_BASE64: usize = 2 * 1024 * 1024;
+
 #[derive(Default)]
 struct ImageRegistry {
     images: HashMap<u32, Weak<RasterImage>>,
@@ -25,7 +28,7 @@ impl ImageRegistry {
             || id > 0x00ff_ffff
             || cols == 0
             || rows == 0
-            || png_base64.len() > 2 * 1024 * 1024
+            || png_base64.len() > MAX_PNG_BASE64
         {
             return None;
         }

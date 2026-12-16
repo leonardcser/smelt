@@ -13,9 +13,8 @@ use image::{
 };
 use smelt_buffer::buffer::{AtomicObject, AtomicSpan, Buffer, SpanMeta};
 use smelt_core::style::{Color, Style};
-use smelt_term::{kitty, RasterImage};
+use smelt_term::kitty;
 
-const MAX_PNG_BASE64: usize = 2 * 1024 * 1024;
 const CACHE_CAPACITY: usize = 32;
 const RETAINED_PNG_BYTES: usize = 16 * 1024 * 1024;
 /// Half-block pixels below this alpha show the terminal background.
@@ -204,8 +203,7 @@ fn viewport(
     }
     let (cw, ch) = crate::display_layout::kitty_cell_pixels().unwrap_or(NOMINAL_CELL);
     let (w, h) = pixels.dimensions();
-    let fit = (f64::from(cols) * f64::from(cw) / f64::from(w))
-        .min(f64::from(rows) * f64::from(ch) / f64::from(h));
+    let fit = fit_scale((w, h), (u32::from(cols) * cw, u32::from(rows) * ch));
     let scale = fit * f64::from(zoom.clamp(100, 1600)) / 100.0;
     let axis = |size: u32, cell: u32, limit: u16, position: f64| {
         let cells = f64::from(size) * scale / f64::from(cell);
@@ -226,11 +224,9 @@ fn viewport(
             crop = imageops::crop_imm(pixels, left, top, width, height).to_image();
             &crop
         };
-        // Kitty scales the upload to its cell placement. Never expand a crop
-        // into a screen-sized raster on the UI thread.
         Some(
             key.graphics_cell
-                .and_then(|_| upload(visible, cols, rows, true))
+                .and_then(|_| upload(visible, cols, rows))
                 .unwrap_or_else(|| half_blocks(visible, (cols, rows))),
         )
     })?;
@@ -275,12 +271,11 @@ fn build(pixels: &RgbaImage, key: &Key) -> Picture {
         .unwrap_or_else(|| half_blocks(pixels, grid))
 }
 
-/// Largest size within `max_w` x `max_h` that keeps the aspect ratio and never
-/// enlarges the image.
-fn fit_within(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
-    let scale = (f64::from(max_w) / f64::from(w))
-        .min(f64::from(max_h) / f64::from(h))
-        .min(1.0);
+fn fit_scale((w, h): (u32, u32), (max_w, max_h): (u32, u32)) -> f64 {
+    (f64::from(max_w) / f64::from(w)).min(f64::from(max_h) / f64::from(h))
+}
+
+fn scaled((w, h): (u32, u32), scale: f64) -> (u32, u32) {
     (
         ((f64::from(w) * scale).round() as u32).max(1),
         ((f64::from(h) * scale).round() as u32).max(1),
@@ -291,12 +286,8 @@ fn fit_within(w: u32, h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 /// within `max_cols` x `max_rows`.
 fn cell_grid(w: u32, h: u32, max_cols: u16, max_rows: u16) -> (u16, u16) {
     let (cell_w, cell_h) = NOMINAL_CELL;
-    let (fit_w, fit_h) = fit_within(
-        w,
-        h,
-        u32::from(max_cols) * cell_w,
-        u32::from(max_rows) * cell_h,
-    );
+    let bounds = (u32::from(max_cols) * cell_w, u32::from(max_rows) * cell_h);
+    let (fit_w, fit_h) = scaled((w, h), fit_scale((w, h), bounds).min(1.0));
     (fit_w.div_ceil(cell_w) as u16, fit_h.div_ceil(cell_h) as u16)
 }
 
@@ -306,46 +297,65 @@ fn graphics(
     (cell_w, cell_h): (u32, u32),
     align: Align,
 ) -> Option<Picture> {
-    let (canvas_w, canvas_h) = (u32::from(cols) * cell_w, u32::from(rows) * cell_h);
-    let scale = (f64::from(canvas_w) / f64::from(pixels.width()))
-        .min(f64::from(canvas_h) / f64::from(pixels.height()));
-    let target_w = ((f64::from(pixels.width()) * scale).round() as u32).clamp(1, canvas_w);
-    let target_h = ((f64::from(pixels.height()) * scale).round() as u32).clamp(1, canvas_h);
-    let resized = resized(pixels, target_w, target_h);
-    // The terminal stretches the upload over cols x rows cells, so pad to the
-    // exact cell grid instead of letting it distort the aspect ratio.
-    let mut canvas = RgbaImage::new(canvas_w, canvas_h);
+    let placement = (u32::from(cols) * cell_w, u32::from(rows) * cell_h);
+    let scale = fit_scale(pixels.dimensions(), placement);
+    // Kitty stretches the upload to the placement. Shrink large images here,
+    // but for small images shrink the padding canvas instead of enlarging pixels.
+    let thumbnail;
+    let (pixels, (w, h)) = if scale < 1.0 {
+        let (w, h) = scaled(pixels.dimensions(), scale);
+        thumbnail = imageops::thumbnail(pixels, w, h);
+        (&thumbnail, placement)
+    } else {
+        (pixels, scaled(placement, scale.recip()))
+    };
+    if pixels.dimensions() == (w, h) {
+        return upload(pixels, cols, rows);
+    }
+    let mut canvas = RgbaImage::new(w, h);
     let y = match align {
         Align::Top => 0,
-        Align::Bottom => canvas_h - target_h,
+        Align::Bottom => h - pixels.height(),
     };
-    imageops::overlay(&mut canvas, &resized, 0, i64::from(y));
-    upload(&canvas, cols, rows, false)
+    imageops::replace(&mut canvas, pixels, 0, i64::from(y));
+    upload(&canvas, cols, rows)
 }
 
-fn upload(pixels: &RgbaImage, cols: u16, rows: u16, allow_downsample: bool) -> Option<Picture> {
+// Each group of three PNG bytes occupies four base64 bytes.
+const MAX_PNG_BYTES: usize = kitty::MAX_PNG_BASE64 / 4 * 3;
+
+pub(crate) fn png_payload(png: &[u8]) -> Option<Arc<str>> {
+    (png.len() <= MAX_PNG_BYTES)
+        .then(|| base64::engine::general_purpose::STANDARD.encode(png).into())
+}
+
+fn encode_upload(source: &RgbaImage) -> Option<Arc<str>> {
     let mut png = Vec::new();
-    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive)
-        .write_image(
-            pixels.as_raw(),
-            pixels.width(),
-            pixels.height(),
-            image::ExtendedColorType::Rgba8,
-        )
-        .ok()?;
-    if png.len() > MAX_PNG_BASE64 / 4 * 3 {
-        if !allow_downsample {
-            return None;
+    let mut smaller = None;
+    loop {
+        let pixels = smaller.as_ref().unwrap_or(source);
+        png.clear();
+        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive)
+            .write_image(
+                pixels.as_raw(),
+                pixels.width(),
+                pixels.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .ok()?;
+        if let Some(payload) = png_payload(&png) {
+            return Some(payload);
         }
-        let smaller = imageops::thumbnail(
-            pixels,
-            pixels.width().div_ceil(2),
-            pixels.height().div_ceil(2),
-        );
-        return upload(&smaller, cols, rows, true);
+        // Estimate bytes from pixel area, leaving headroom for changes in compression.
+        let scale = (0.9 * MAX_PNG_BYTES as f64 / png.len() as f64).sqrt();
+        let (w, h) = scaled(pixels.dimensions(), scale);
+        smaller = Some(imageops::thumbnail(source, w, h));
     }
-    let png: Arc<str> = base64::engine::general_purpose::STANDARD.encode(png).into();
-    let image: Arc<RasterImage> = kitty::register_image(kitty::next_image_id(), png, cols, rows)?;
+}
+
+fn upload(pixels: &RgbaImage, cols: u16, rows: u16) -> Option<Picture> {
+    let payload = encode_upload(pixels)?;
+    let image = kitty::register_image(kitty::next_image_id(), payload, cols, rows)?;
     Some(Picture {
         rows: (0..rows)
             .map(|row| {
@@ -422,29 +432,43 @@ mod tests {
     }
 
     #[test]
-    fn fit_within_keeps_aspect_and_never_enlarges() {
-        assert_eq!(fit_within(100, 50, 40, 40), (40, 20));
-        assert_eq!(fit_within(100, 200, 40, 40), (20, 40));
-        assert_eq!(fit_within(10, 10, 40, 40), (10, 10));
-        assert_eq!(fit_within(1000, 1, 10, 10), (10, 1));
+    fn cell_grid_keeps_aspect_and_never_enlarges() {
+        assert_eq!(cell_grid(128, 64, 8, 4), (8, 2));
+        assert_eq!(cell_grid(128, 256, 8, 4), (4, 4));
+        assert_eq!(cell_grid(16, 16, 8, 4), (2, 1));
+        assert_eq!(cell_grid(1000, 1, 8, 4), (8, 1));
     }
 
     #[test]
-    fn oversized_viewer_upload_keeps_kitty_placement() {
+    fn oversized_pictures_keep_placement_and_detail_inline_and_in_the_viewer() {
+        use crate::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+
+        // Incompressible RGBA just over the upload limit.
         let mut seed = 12345u32;
-        let noise = RgbaImage::from_fn(800, 800, |_, _| {
+        let noise = RgbaImage::from_fn(640, 640, |_, _| {
             seed ^= seed << 13;
             seed ^= seed >> 17;
             seed ^= seed << 5;
             image::Rgba(seed.to_le_bytes())
         });
-        let picture = upload(&noise, 100, 50, true).unwrap();
-        let image = &picture.object.as_ref().unwrap().image;
-        assert_eq!((image.cols, image.rows), (100, 50));
-        let png = base64::engine::general_purpose::STANDARD
-            .decode(image.png_base64.as_bytes())
-            .unwrap();
-        assert_eq!(image::load_from_memory(&png).unwrap().width(), 400);
+        set_kitty_detected(true);
+        set_kitty_cell_pixels(Some((16, 34)));
+        let (viewer, _, _) = viewport(42, &noise, 85, 40, 100, 0.0, 0.0).unwrap();
+        let inline = fitted(42, 183, 24, Align::Top, || Some(noise)).unwrap();
+        set_kitty_cell_pixels(None);
+        set_kitty_detected(false);
+
+        for (picture, grid) in [(inline, (48, 24)), (viewer, (85, 40))] {
+            let image = &picture.object.as_ref().unwrap().image;
+            assert_eq!((image.cols, image.rows), grid);
+            assert!(image.png_base64.len() <= kitty::MAX_PNG_BASE64);
+            let raster = smelt_transcript::image::decode_base64_image(&image.png_base64).unwrap();
+            assert!(
+                (576..640).contains(&raster.width()),
+                "{:?}",
+                raster.dimensions()
+            );
+        }
     }
 
     #[test]
@@ -534,22 +558,21 @@ mod tests {
     }
 
     #[test]
-    fn graphics_rest_on_the_edge_they_align_to() {
-        // 100x50 px fills 130x65 of a 13x4 grid of 10x20 px cells: 15 px spare.
+    fn graphics_pad_the_aligned_source_without_upscaling() {
+        // Kitty stretches the 100x62 upload to the 130x80 placement.
         let pixels = solid(100, 50, [9, 9, 9, 255]);
         let opaque_rows = |align| {
             let picture = graphics(&pixels, (13, 4), (10, 20), align).unwrap();
-            let png = base64::engine::general_purpose::STANDARD
-                .decode(picture.object.unwrap().image.png_base64.as_bytes())
-                .unwrap();
-            let canvas = image::load_from_memory(&png).unwrap().into_rgba8();
+            let image = &picture.object.as_ref().unwrap().image;
+            let canvas = smelt_transcript::image::decode_base64_image(&image.png_base64).unwrap();
+            assert_eq!(canvas.dimensions(), (100, 62));
             let opaque: Vec<u32> = (0..canvas.height())
                 .filter(|&y| canvas.get_pixel(0, y)[3] > 0)
                 .collect();
             (opaque[0], opaque[opaque.len() - 1])
         };
-        assert_eq!(opaque_rows(Align::Top), (0, 64));
-        assert_eq!(opaque_rows(Align::Bottom), (15, 79));
+        assert_eq!(opaque_rows(Align::Top), (0, 49));
+        assert_eq!(opaque_rows(Align::Bottom), (12, 61));
     }
 
     #[test]

@@ -1,4 +1,3 @@
-use base64::Engine;
 use std::{
     borrow::Cow,
     cell::{OnceCell, RefCell},
@@ -99,10 +98,7 @@ impl MathImageCache {
                 key.fit_cols.map_or(1.0, |_| MIN_DISPLAY_MATH_SCALE),
             )
             .and_then(|(png, cols, rows)| {
-                let png: Arc<str> = base64::engine::general_purpose::STANDARD.encode(png).into();
-                if png.len() > 2 * 1024 * 1024 {
-                    return None;
-                }
+                let png = crate::picture::png_payload(&png)?;
                 let id = kitty::next_image_id();
                 Some(MathRaster {
                     rows: (0..rows)
