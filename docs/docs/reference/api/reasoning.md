@@ -65,3 +65,18 @@ fun(effort: string): nil
 
 Set the active reasoning effort. The change is applied immediately to the UI and persisted according to the active remember policy.
 
+## `smelt.reasoning.source`
+
+```lua
+fun(opts?: smelt.reasoning.SourceOpts): smelt.bar.Source
+```
+
+Types: [`smelt.reasoning.SourceOpts`](types.md#smeltreasoningsourceopts), [`smelt.bar.Source`](types.md#smeltbarsource)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Create a portable reasoning bar source, including pending-change markers.
+The highlight sweeps once on selection, never on startup or reload, and
+stops when typing or work begins. Colors repaint without laying out text.
+Replace the default with `smelt.prompt.top:add("reasoning", smelt.reasoning.source(opts))`.
+

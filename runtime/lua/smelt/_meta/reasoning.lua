@@ -33,4 +33,12 @@ reasoning.options = nil
 ---@type fun(effort: string): nil
 reasoning.set = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Create a portable reasoning bar source, including pending-change markers.
+--- The highlight sweeps once on selection, never on startup or reload, and
+--- stops when typing or work begins. Colors repaint without laying out text.
+--- Replace the default with `smelt.prompt.top:add("reasoning", smelt.reasoning.source(opts))`.
+---@type fun(opts?: smelt.reasoning.SourceOpts): smelt.bar.Source
+reasoning.source = nil
+
 return reasoning

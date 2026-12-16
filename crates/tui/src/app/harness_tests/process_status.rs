@@ -353,6 +353,141 @@ fn spinner_redraw_restores_the_terminal_cursor_before_displaying_the_frame() {
 }
 
 #[test]
+fn persistent_selection_sweeps_once_without_moving_text() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(90, 12);
+    assert!(app.run_lua("smelt.reasoning.set('persistent')"));
+    app.fire_launch_ready();
+    let resting = app.render_to_frame();
+    let x = app.screen_position("persistent").unwrap().0 as usize;
+    let colors = |app: &TestApp, frame: &crate::smelt_edit::SnapshotFrame| {
+        (0..10)
+            .map(|i| app.bar_cell_style(frame, x + i).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let base = colors(&app, &resting);
+    assert!(base.iter().all(|style| style == &base[0]));
+    assert!(app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint == nil)"));
+
+    assert!(app.run_lua("smelt.reasoning.set('high')"));
+    app.type_text("/reasoning persistent");
+    app.press(KeyCode::Enter);
+    app.render_to_frame();
+    let first = app.advance_animation(150);
+    let early = colors(&app, &first);
+    assert_ne!(early[0], base[0], "highlight reaches the first letter");
+    assert_eq!(early[9], base[9]);
+    let later = app.advance_animation(500);
+    let late = colors(&app, &later);
+    assert_eq!(late[0], base[0]);
+    assert_ne!(late[7], base[7], "highlight travels right");
+    assert_eq!(first.rows, later.rows, "only color changes");
+
+    let finished = app.advance_animation(300);
+    assert_eq!(colors(&app, &finished), base);
+    assert!(app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint == nil)"));
+    assert!(app.run_lua("smelt.reasoning.set('persistent')"));
+    let same_selection = app.advance_animation(150);
+    assert_eq!(
+        colors(&app, &same_selection),
+        base,
+        "same selection does not replay"
+    );
+    assert!(app.run_lua("smelt.reasoning.set('high')"));
+    assert!(app.run_lua("smelt.reasoning.set('persistent')"));
+    let replay = app.advance_animation(150);
+    assert_ne!(colors(&app, &replay)[0], base[0]);
+    app.reload_lua();
+    assert!(app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint == nil)"));
+    assert!(!app.lua_messages_contain("error"));
+}
+
+#[test]
+fn reasoning_selection_stops_on_typing_or_work_without_restarting() {
+    for typing in [true, false] {
+        let mut app = TestApp::builder().with_vim(false).build();
+        app.fire_launch_ready();
+        assert!(app.run_lua("smelt.reasoning.set('persistent')"));
+        app.advance_animation(150);
+        assert!(
+            app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint ~= nil)")
+        );
+        if typing {
+            app.type_text("hello");
+        } else {
+            app.start_turn(1);
+        }
+        assert!(
+            app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint == nil)")
+        );
+        if !typing {
+            assert!(app.run_lua("smelt.reasoning.set('high')"));
+            assert!(app.run_lua("smelt.reasoning.set('persistent')"));
+            assert!(app.finish_turn());
+        }
+        app.advance_animation(150);
+        assert!(
+            app.run_lua("assert(smelt.prompt.top:builtin('reasoning').render({}).paint == nil)")
+        );
+    }
+}
+
+#[test]
+fn reasoning_bar_source_customizes_motion_and_styles_from_lua() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.fire_launch_ready();
+    assert!(app.run_lua(
+        r##"
+        custom_reasoning = smelt.reasoning.source({
+          animate = { "high" }, duration_ms = 300, width = 5,
+          highlight = "#ffffff", styles = { high = { fg = "#123456", bold = true } },
+        })
+        smelt.prompt.top:add("reasoning", custom_reasoning)
+        smelt.reasoning.set("high")
+    "##
+    ));
+    app.advance_animation(100);
+    assert!(app.run_lua(
+        r#"
+        local item = custom_reasoning.render({})
+        assert(item.text == "high" and item.style.bold and item.paint)
+        assert(smelt.reasoning.source({ animate = false }).render({}).paint == nil)
+        assert(not pcall(smelt.reasoning.source, { duration_ms = 0 }))
+        assert(not pcall(smelt.reasoning.source, { width = -1 }))
+    "#
+    ));
+    app.advance_animation(250);
+    assert!(app.run_lua("assert(custom_reasoning.render({}).paint == nil)"));
+    assert!(!app.lua_messages_contain("error"));
+}
+
+#[test]
+fn moved_reasoning_source_clears_pending_marker_when_usage_applies_effort() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local top = smelt.prompt.top
+        smelt.statusline:clear()
+        smelt.statusline:add("reasoning", top:builtin("reasoning"))
+        top:remove("reasoning")
+        "#,
+    ));
+    app.start_turn(1);
+    app.render_to_frame();
+    assert!(app.run_lua("smelt.reasoning.set('high')"));
+    let pending = app.render_to_frame();
+    assert_eq!(pending.rows.last().unwrap().trim(), "high*");
+
+    app.record_visible_token_usage(protocol::TokenUsage {
+        context_tokens: Some(100),
+        ..Default::default()
+    });
+    assert!(!app.tui.reasoning_effort_pending());
+    let applied = app.render_to_frame();
+    assert_eq!(applied.rows.last().unwrap().trim(), "high");
+}
+
+#[test]
 fn working_indicator_follows_the_turn_lifecycle() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(64, 10);

@@ -921,6 +921,13 @@
 ---@field supports_fast_mode? boolean Whether this model supports accelerated inference.
 ---@field input_modalities? string[] Input modalities supported by this model, for example { "text", "image", "pdf" }.
 
+---@class smelt.reasoning.SourceOpts
+---@field styles? table<string, smelt.Style|string> Per-effort style overrides. Unknown efforts use Comment.
+---@field animate? string[]|false Efforts that sweep once on selection. Defaults to { "persistent" }; false disables motion.
+---@field duration_ms? number Sweep duration in milliseconds, greater than zero. Defaults to 900.
+---@field width? number Highlight width in terminal cells, greater than zero. Defaults to 3.
+---@field highlight? smelt.Color Highlight color. Defaults to SmeltReasonHighlight.
+
 --- A JSON-RPC connection to a server started by `smelt.rpc.start`. It is
 --- also a `Reg`.
 ---@class smelt.rpc.Client

@@ -362,10 +362,13 @@ For state without a signal, call `bar:invalidate()` after changing it. The canon
 `$XDG_DATA_HOME/smelt/builtins/lua/smelt/statusline.lua`. Each built-in segment
 is its own source (statusline: `slug`, `vim_mode`, `mode`, `tps`,
 `permission`, `keymap`, `procs`, `worktree`, `vim_pending`, `cursor`; prompt
-top: `pause`, `indicator`, `elapsed`, `retry`, `model`, `tokens`, `cost`):
+top: `pause`, `indicator`, `elapsed`, `retry`, `model`, `reasoning`, `tokens`, `cost`):
 `bar:remove(name)` drops one, `bar:builtin(name)` returns it for wrapping, and
 `bar:clear()` drops them all. `smelt.bar.new({ name = ... })` makes a new bar;
-place it in a layout with `bar:node()`.
+place it in a layout with `bar:node()`. The reasoning label has its own source:
+`smelt.prompt.top:add("reasoning", smelt.reasoning.source({ animate = false }))`
+disables its one-shot selection sweep. `duration_ms`, `width`, `highlight` and
+per-effort `styles` customize the effect without replacing model rendering.
 
 ### Restyle the bars and the prompt
 

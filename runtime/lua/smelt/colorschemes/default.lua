@@ -74,6 +74,8 @@ local groups = {
   SmeltReasonHigh     = fg(203),
   SmeltReasonMax      = fg(196),
   SmeltReasonUltra    = fg(dl(201, 127)),
+  SmeltReasonPersistent = fg({ dark = { 158, 130, 219 }, light = { 112, 65, 170 } }),
+  SmeltReasonHighlight = fg({ dark = { 230, 220, 255 }, light = { 45, 15, 85 } }),
 
   -- Statusline pills: each carries a full {fg, bg} pair so plugins
   -- reference them by `style_group` alone.

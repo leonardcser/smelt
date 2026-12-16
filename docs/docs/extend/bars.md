@@ -14,7 +14,7 @@ prompt bars all use the same `smelt.bar.Bar` API, available in the terminal UI.
 | `smelt.headerline`    | Above the transcript                                       | `goal`                                                                                                |
 | `smelt.prompt.aux`    | Between transcript and prompt; notifications float over it | `tip`                                                                                                 |
 | `smelt.prompt.queue`  | Above the prompt, one row per queued message               | `stash`, `queued`                                                                                     |
-| `smelt.prompt.top`    | Rule above the input                                       | `pause`, `indicator`, `elapsed`, `retry`, `model`, `tokens`, `cost`                                   |
+| `smelt.prompt.top`    | Rule above the input                                       | `pause`, `indicator`, `elapsed`, `retry`, `model`, `reasoning`, `tokens`, `cost`                      |
 | `smelt.prompt.bottom` | Rule below the input                                       | None                                                                                                  |
 
 ## Add, wrap or move a source
@@ -72,6 +72,36 @@ See [`Item`](../reference/api/types.md#smeltbaritem) for item fields and
 [`Bar`](../reference/api/types.md#smeltbarbar) for methods. Use `runs` for styled
 spans, `row` for multiple rows, and `align_right` for right-aligned content.
 `add(name, source, opts)` can override placement without changing the source.
+
+## Reasoning selection highlight
+
+The `reasoning` source is independent of `model`, so you can move or replace
+it without rebuilding the model label. Selecting `persistent` runs one soft
+highlight sweep across its letters, then leaves a steady violet label. It does
+not animate on startup, reload or session restoration. Typing or starting work
+cancels the sweep; finishing work does not replay it.
+
+Customize it in `init.lua`:
+
+```lua
+smelt.prompt.top:add("reasoning", smelt.reasoning.source({
+  animate = { "persistent" },
+  duration_ms = 900,
+  width = 3, -- highlight width in terminal cells
+  highlight = "SmeltReasonHighlight",
+  styles = { persistent = "SmeltReasonPersistent" },
+}))
+```
+
+Use `animate = false` for no motion, or list other effort labels to animate.
+`styles` overrides only the supplied labels. Theme groups follow the active
+colorscheme and can also be changed with `smelt.theme.set`. The sweep recolors
+existing cells without changing text, width or bar layout. It stops requesting
+frames when it finishes, is cancelled or is not visible.
+
+The returned source carries its signal dependencies. Move it like any other
+source, or wrap its renderer and retain `signals` for a fully custom appearance.
+See [`reasoning.source`](../reference/api/reasoning.md#source).
 
 ## Change bar chrome
 

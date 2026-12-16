@@ -1313,6 +1313,16 @@ One model entry in a provider's `models` list. Plugin authors can pass either a 
 | `supports_fast_mode` | `boolean` |  | Whether this model supports accelerated inference. |
 | `input_modalities` | `string[]` |  | Input modalities supported by this model, for example { "text", "image", "pdf" }. |
 
+### `smelt.reasoning.SourceOpts`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `styles` | `table<string, smelt.Style\|string>` |  | Per-effort style overrides. Unknown efforts use Comment. |
+| `animate` | `string[]\|false` |  | Efforts that sweep once on selection. Defaults to { "persistent" }; false disables motion. |
+| `duration_ms` | `number` |  | Sweep duration in milliseconds, greater than zero. Defaults to 900. |
+| `width` | `number` |  | Highlight width in terminal cells, greater than zero. Defaults to 3. |
+| `highlight` | `smelt.Color` |  | Highlight color. Defaults to SmeltReasonHighlight. |
+
 ### `smelt.rpc.Client`
 
 A JSON-RPC connection to a server started by `smelt.rpc.start`. It is

@@ -118,6 +118,8 @@ local function build(p)
     SmeltReasonHigh     = fg(color(p.accent)),
     SmeltReasonMax      = fg(color(p.error), { bold = true }),
     SmeltReasonUltra    = fg(ultra),
+    SmeltReasonPersistent = fg(p.light and rgb(112, 65, 170) or rgb(158, 130, 219)),
+    SmeltReasonHighlight = fg(p.light and rgb(45, 15, 85) or rgb(230, 220, 255)),
 
     SmeltVimNormal      = { fg = color(p.link), bg = surface },
     SmeltVimInsert      = { fg = color(p.success), bg = surface },

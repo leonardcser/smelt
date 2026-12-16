@@ -44,6 +44,8 @@ return {
   { name = "SmeltReasonHigh", role = "foreground", owner = "prompt", description = "High reasoning effort." },
   { name = "SmeltReasonMax", role = "foreground", owner = "prompt", description = "Maximum reasoning effort." },
   { name = "SmeltReasonUltra", role = "foreground", owner = "prompt", description = "Ultra reasoning effort." },
+  { name = "SmeltReasonPersistent", role = "foreground", owner = "prompt", description = "Persistent reasoning effort." },
+  { name = "SmeltReasonHighlight", role = "foreground", owner = "prompt", description = "One-shot reasoning selection highlight." },
 
   { name = "SmeltVimNormal", role = "style", owner = "statusline", description = "Vim normal mode pill." },
   { name = "SmeltVimInsert", role = "style", owner = "statusline", description = "Vim insert mode pill." },

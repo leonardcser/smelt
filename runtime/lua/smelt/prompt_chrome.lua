@@ -6,7 +6,7 @@
 --   * `smelt.prompt.queue`: a strip bar with one row per queued message
 --     (`queued`) and the stash marker (`stash`).
 --   * `smelt.prompt.top`: a rule bar with the working indicator (`pause`,
---     `indicator`, `elapsed`, `retry`) on the left and `model`, `tokens` and
+--     `indicator`, `elapsed`, `retry`) on the left and `model`, `reasoning`, `tokens` and
 --     `cost` on the right. Dragging it resizes the prompt.
 --   * `smelt.prompt.win`: the input itself.
 --   * `smelt.prompt.bottom`: a rule bar with no sources.
@@ -17,6 +17,7 @@
 
 local bar = require("smelt._bar")
 local tips = require("smelt.tips")
+local reasoning_source = require("smelt.reasoning_source")
 
 local TOKEN_PRIORITY = 0
 local INDICATOR_PRIORITY = 1
@@ -451,16 +452,6 @@ end)
 
 -- ── built-in sources: model, tokens and cost (right) ─────────────────
 
-local function reasoning_color_group(effort)
-  if effort == "low" then return "SmeltReasonLow"
-  elseif effort == "medium" then return "SmeltReasonMedium"
-  elseif effort == "high" then return "SmeltReasonHigh"
-  elseif effort == "xhigh" or effort == "max" then return "SmeltReasonMax"
-  elseif effort == "ultra" then return "SmeltReasonUltra"
-  else return "Comment"
-  end
-end
-
 local function session_status()
   return smelt.session.status and smelt.session.status() or {}
 end
@@ -477,7 +468,7 @@ local function model_label(key, resolved)
   return provider .. "/" .. resolved
 end
 
-define("model", { "model", "reasoning", "fast_mode", "session_epoch", "work_state", "tokens_used" }, function()
+define("model", { "model", "fast_mode", "session_epoch", "work_state", "tokens_used" }, function()
   local status = session_status()
   local model = status.model or smelt.signal.get("model")
   if not model or model == "" then return nil end
@@ -498,18 +489,10 @@ define("model", { "model", "reasoning", "fast_mode", "session_epoch", "work_stat
     align_right = true,
     separated = true,
   }
-  local reasoning = status.reasoning or {}
-  local effort = reasoning.effort or smelt.signal.get("reasoning")
-  if effort and effort ~= "off" then
-    items[#items + 1] = {
-      text = effort .. (reasoning.marker or ""),
-      style = { fg = reasoning_color_group(effort) },
-      priority = SECONDARY_PRIORITY,
-      align_right = true,
-    }
-  end
   return items
 end)
+
+top_sources[#top_sources + 1] = { "reasoning", reasoning_source() }
 
 define("tokens", { "tokens_used", "session_epoch", "model", "work_state" }, function()
   if not smelt.settings.show_tokens then return nil end
@@ -550,8 +533,8 @@ end)
 -- ── top and bottom bars ─────────────────────────────────────────────
 
 --- The bar right above the prompt input, a rule by default. Built-in sources:
---- `pause`, `indicator`, `elapsed` and `retry` on the left, `model`, `tokens`
---- and `cost` on the right. Dragging it resizes the prompt.
+--- `pause`, `indicator`, `elapsed` and `retry` on the left, `model`, `reasoning`,
+--- `tokens` and `cost` on the right. Dragging it resizes the prompt.
 ---@tier ui_host
 ---@type smelt.bar.Bar
 smelt.prompt.top = bar.new({
