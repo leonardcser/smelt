@@ -111,6 +111,7 @@ enum PendingTurnSubmitState {
         request_id: u64,
         block_id: Option<smelt_transcript::transcript_model::BlockId>,
         history: super::history::HistoryStamp,
+        interrupt_after_dispatch: Option<protocol::SteerId>,
     },
 }
 
@@ -323,7 +324,9 @@ impl TuiApp {
             input.expand_files(self.core.workspace.clone(), self.workspace.cwd().to_owned());
         }
         if !input.needs_io() {
-            return self.finish_request_input(dispatch, block_id, input.prepare(|| false));
+            let turn = self.finish_request_input(dispatch, block_id, input.prepare(|| false))?;
+            self.steer_queued_requests();
+            return Some(turn);
         }
         let events = self.platform.app_event_sender();
         let request = self
@@ -349,6 +352,7 @@ impl TuiApp {
                         request_id,
                         block_id,
                         history: self.history_stamp(),
+                        interrupt_after_dispatch: None,
                     },
                 });
             }
@@ -360,6 +364,21 @@ impl TuiApp {
         None
     }
 
+    /// Cancelling during preparation would roll back the accepted message.
+    pub(super) fn defer_queued_interrupt(&mut self) -> bool {
+        let Some(pending) = self.conversation.submissions.accepted.as_mut() else {
+            return false;
+        };
+        if let PendingTurnSubmitState::Input {
+            interrupt_after_dispatch,
+            ..
+        } = &mut pending.submit_state
+        {
+            *interrupt_after_dispatch = self.prompt.front_request_id();
+        }
+        true
+    }
+
     pub(super) fn handle_turn_input_prepared(&mut self, result: TurnInputPrepared) {
         let Some(pending) = self.conversation.submissions.accepted.as_ref() else {
             return;
@@ -368,6 +387,7 @@ impl TuiApp {
             request_id,
             history,
             block_id,
+            interrupt_after_dispatch,
         } = pending.submit_state
         else {
             return;
@@ -393,6 +413,14 @@ impl TuiApp {
             .expect("matching accepted input");
         let turn = self.finish_request_input(pending.dispatch, block_id, result.outcome);
         self.conversation.set_active(turn);
+        if self.conversation.is_active() {
+            if interrupt_after_dispatch.is_some_and(|id| self.prompt.front_request_id() == Some(id))
+            {
+                self.interrupt_with_next_queued();
+            } else {
+                self.steer_queued_requests();
+            }
+        }
         self.request_urgent_render();
     }
 
@@ -682,7 +710,6 @@ impl TuiApp {
             );
             return None;
         }
-        self.steer_queued_requests();
         smelt_perf::perf::record_value("agent:dispatch:start_turn:turn_id", turn_id);
         smelt_perf::perf::record_value(
             "agent:dispatch:start_turn:at_us",

@@ -354,6 +354,10 @@ impl PromptRuntime {
         self.queues.has_request()
     }
 
+    pub(super) fn front_request_id(&self) -> Option<protocol::SteerId> {
+        self.queues.request_ids().next()
+    }
+
     pub(crate) fn front_turn_can_be_request(&self) -> bool {
         self.queues.front_turn_is_request()
     }

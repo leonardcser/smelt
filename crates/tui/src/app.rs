@@ -1281,6 +1281,10 @@ impl TuiApp {
 
     /// Hands the active turn every queued request it does not have yet.
     pub(crate) fn steer_queued_requests(&mut self) {
+        // Dispatch sends these after StartTurn. Until then there is no recipient.
+        if self.turn_submission_is_pending() {
+            return;
+        }
         for (id, input) in self.prompt.steer_requests() {
             smelt_harness::session::TurnControl::Steer { id, input }.apply(self);
         }

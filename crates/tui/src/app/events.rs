@@ -933,7 +933,7 @@ impl TuiApp {
     }
 
     pub(super) fn interrupt_with_next_queued(&mut self) {
-        if self.defer_queued_compaction_handoff() {
+        if self.defer_queued_interrupt() || self.defer_queued_compaction_handoff() {
             return;
         }
         // The cancel ends every steer of the turn, which the next turns take up.
@@ -2728,6 +2728,82 @@ mod tests {
             action,
             Action::EngineSend(cmd) if matches!(cmd.as_ref(), protocol::UiCommand::StartTurn(payload) if payload.input.provider_content().text_content() == "run now")
         )));
+    }
+
+    fn pending_queued_interrupt() -> (TestApp, std::sync::mpsc::Sender<()>) {
+        let mut app = TestApp::builder().build();
+        app.start_submitted_turn("initial");
+        app.flush_persist();
+        for message in ["first", "second"] {
+            app.type_text(message);
+            app.press(KeyCode::Enter);
+        }
+        let (started, release) = app.tui.conversation.submissions.pause_input();
+        app.press(KeyCode::Enter);
+        app.press(KeyCode::Enter);
+        started
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        app.drain_engine_sends();
+        for _ in 0..4 {
+            app.press(KeyCode::Enter);
+        }
+        assert!(!app.drain_engine_sends().iter().any(|command| matches!(
+            command,
+            protocol::UiCommand::Steer { .. } | protocol::UiCommand::Cancel
+        )));
+        (app, release)
+    }
+
+    #[test]
+    fn replacing_a_queued_request_during_preparation_steers_the_replacement() {
+        let (mut app, release) = pending_queued_interrupt();
+        assert!(app.tui.drain_queued_inputs_into_prompt());
+        assert_eq!(app.state().prompt_text, "second");
+        app.type_text(" edited");
+        app.press(KeyCode::Enter);
+        app.press(KeyCode::Enter);
+        release.send(()).unwrap();
+        app.wait_for_turn_dispatch();
+        let sends = app.drain_engine_sends();
+        assert!(!sends
+            .iter()
+            .any(|cmd| matches!(cmd, protocol::UiCommand::Cancel)));
+        assert!(sends
+            .iter()
+            .any(|cmd| matches!(cmd, protocol::UiCommand::Steer { input, .. }
+            if input.provider_content().text_content() == "second edited")));
+    }
+
+    #[test]
+    fn rapid_queued_interrupts_keep_both_messages_in_model_context() {
+        let (mut app, release) = pending_queued_interrupt();
+        release.send(()).unwrap();
+        app.wait_for_turn_dispatch();
+
+        let sends = app.drain_engine_sends();
+        assert!(!sends
+            .iter()
+            .any(|cmd| matches!(cmd, protocol::UiCommand::Steer { .. })));
+        let last = sends
+            .iter()
+            .rev()
+            .find_map(|command| match command {
+                protocol::UiCommand::StartTurn(payload) => Some(payload),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last.input.provider_content().text_content(), "second");
+        let history = &last.history.items().unwrap().items;
+        let users: Vec<_> = history
+            .iter()
+            .filter_map(|item| match item {
+                protocol::HistoryItem::User { content, .. } => Some(content.text_content()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(users, ["initial", "first"]);
+        assert!(app.state().queued_inputs.is_empty());
     }
 
     #[test]
