@@ -8,36 +8,20 @@ cargo build --bin smelt                          # default local build (incremen
 cargo build --profile release-fast --bin smelt   # performance checks only; every edit rebuilds whole crates
 cargo build --profile dist --bin smelt           # distribution build
 
-# test (needs cargo-nextest; the harness feature enables storybook/test helpers)
-cargo nextest run --workspace --features smelt-tui/harness -E 'package(<crate>)'   # while iterating
-cargo nextest run --workspace --features smelt-tui/harness -E 'test(/<pattern>/)'
-cargo nextest run --workspace --features smelt-tui/harness                         # once, before commit
-
-# format and lint (CI runs both, fmt first)
+# format Rust and handwritten Markdown (run from the repo root)
 cargo fmt
-cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnings
-
-# coverage gate (needs cargo-llvm-cov; CI requires 80% lines)
-CARGO_INCREMENTAL=0 cargo llvm-cov nextest --workspace --features smelt-tui/harness --fail-under-lines 80
-
-# Markdown (handwritten docs only, run from the repo root)
 cargo install rumdl --locked --version 0.4.0  # once
-rumdl fmt          # align tables and normalize whitespace
-rumdl fmt --check  # CI
+rumdl fmt
 
 # regenerate Lua API stubs and reference docs (commit the result)
 cargo xtask gen-lua-docs
-
-# storybook snapshots (run when changing transcript_scene, tool renderers, or permission/transcript UI)
-cargo test -p smelt-tui --test storybook_main --features harness app_dialog_permission
 
 # docs terminal replays and the README demo GIF (see docs/shots/README.md)
 cd docs/shots && bun install && bun run all
 ```
 
-While iterating, run only the crate or tests you touched. Other agents often
-share this machine, and a full workspace run slows them all. Choosing a test
-layer and the full pre-commit checks: see `TESTING.md`. Releases: see `RELEASE.md`.
+Which tests to run, and the checks before you land: see `TESTING.md`.
+Releases: see `RELEASE.md`.
 
 ## Conventions
 

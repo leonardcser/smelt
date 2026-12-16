@@ -6,27 +6,35 @@ practical; keep the smallest regression. Do not duplicate contracts across layer
 
 ## Checks
 
-While iterating, run only the crate or tests you touched. Several agents often
-share one machine, and a full run keeps every core busy for over a minute,
-which slows every other run on the machine. Select tests with a filter on the
-workspace build: `-p <crate>` without `--features smelt-tui/harness` resolves
-other features and rebuilds the workspace crates a second time.
+Tests need `cargo-nextest`. Pipe Cargo output through `tail -120` with
+`set -o pipefail`.
+
+While iterating, test only one target you touched. Several agents often share
+one machine, and a full run slows every other run on it.
 
 ```bash
-set -o pipefail
-cargo nextest run --workspace --features smelt-tui/harness -E 'package(<crate>)' 2>&1 | tail -120
-cargo nextest run --workspace --features smelt-tui/harness -E 'test(/<pattern>/)' 2>&1 | tail -120
-cargo nextest run --workspace --features smelt-tui/harness -E 'binary(storybook_main) & test(<story>)' 2>&1 | tail -120
+cargo nextest run -p smelt-core --lib -E 'test(/<pattern>/)'
 ```
 
-Run the full checks once, before you commit:
+Test `smelt-tui` and `smelt-agent` together with these features, so they reuse
+the workspace build. Swap `--lib` for `--test startup`, `--test storybook_main`
+or `--bin smelt`. Run the storybook when changing `transcript_scene`, tool
+renderers, or the permission or transcript UI.
 
 ```bash
-set -o pipefail
-cargo fmt --all --check
-cargo nextest run --workspace --features smelt-tui/harness 2>&1 | tail -120
-cargo clippy --workspace --all-targets --features smelt-tui/harness -- -D warnings 2>&1 | tail -120
+cargo nextest run -p smelt-tui -p smelt-agent \
+  --features smelt-tui/harness,smelt-tui/transcript-fixture,smelt-llm/test-support,tokio/test-util \
+  --lib -E 'test(/<pattern>/)'
 ```
+
+Before you land, run every command this prints. It selects the checks CI runs
+for your changes since `main`, including uncommitted files.
+
+```bash
+python3 scripts/ci.py --local
+```
+
+Nightly CI also requires 80% line coverage.
 
 Each run writes per-test durations to `target/nextest/default/junit.xml`.
 `.config/nextest.toml` starts the slowest tests first; update its list when a

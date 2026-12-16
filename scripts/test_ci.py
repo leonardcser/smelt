@@ -83,6 +83,16 @@ class Selection(unittest.TestCase):
         self.assertFalse(self.select("crates/kernel/src/turn.rs")["lua_docs"])
         self.assertFalse(self.select("crates/xtask/src/fuzz/mod.rs")["lua_docs"])
 
+    def test_local_commands(self):
+        self.assertEqual(
+            ci.commands(self.select("docs/docs/guide/design.md")),
+            ["rumdl fmt --check"],
+        )
+        self.assertIn(
+            "cargo nextest run --locked -p smelt-sdk",
+            ci.commands(self.select("crates/sdk/src/lib.rs")),
+        )
+
     def test_uncertain_inputs_run_everything(self):
         full = ci.plan(self.packages, self.public, None)
         self.assertEqual(full["args"], "--workspace --features smelt-tui/harness")

@@ -1,8 +1,12 @@
-"""Select CI jobs from a PR merge diff. No base means full validation."""
+"""Select CI jobs from a PR merge diff. No base means full validation.
+
+With --local, print the commands CI would run for the working tree's changes.
+"""
 
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -53,6 +57,17 @@ def changed_paths(base):
         print("::warning::Missing PR base; running full CI")
         return None
     return [os.fsdecode(path) for path in diff.stdout.split(b"\0") if path]
+
+
+def local_paths():
+    """Working tree changes, including untracked files, since branching from main."""
+    base = subprocess.check_output(["git", "merge-base", "main", "HEAD"], text=True)
+    paths = subprocess.check_output(
+        ["git", "diff", "--no-renames", "--name-only", "-z", base.strip()]
+    ) + subprocess.check_output(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"]
+    )
+    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
 
 
 LUA_DOCS = (
@@ -160,7 +175,45 @@ def plan(packages, public, paths):
     }
 
 
+def commands(plan):
+    """Return the CI steps a plan selects that run on any machine."""
+    args = plan["args"]
+    run = ["rumdl fmt --check"]
+    if plan["full"]:
+        run.append("python3 scripts/test_ci.py")
+    if args:
+        run += [
+            "cargo fmt --all --check",
+            f"cargo clippy --locked {args} --all-targets -- -D warnings",
+            f"cargo nextest run --locked {args}",
+        ]
+    if plan["doctests"]:
+        run.append(f"cargo test --locked --doc {args}")
+    if plan["benchmark"]:
+        run.append(
+            'cargo clippy --locked -p smelt-tui --tests --features "harness transcript-bench" -- -D warnings'
+        )
+    if plan["lua_docs"]:
+        run.append("cargo xtask gen-lua-docs")
+    if plan["sdk"]:
+        run += [
+            "cargo nextest run --locked -p smelt-sdk --no-default-features",
+            "cargo test --locked -p smelt-sdk --doc --no-default-features",
+            "cargo clippy --locked -p smelt-sdk --all-targets --all-features -- -D warnings",
+        ]
+    if plan["fuzz"]:
+        run += [
+            "cargo fmt --manifest-path fuzz/Cargo.toml --check",
+            "cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings",
+            "cargo test --locked --release --manifest-path fuzz/Cargo.toml --lib",
+        ]
+    return run
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--local"]:
+        print("\n".join(commands(plan(*workspace(), local_paths()))))
+        sys.exit()
     result = plan(*workspace(), changed_paths(os.environ.get("PR_BASE")))
     print(json.dumps(result, indent=2))
     if output := os.environ.get("GITHUB_OUTPUT"):
