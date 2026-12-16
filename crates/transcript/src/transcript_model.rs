@@ -1483,7 +1483,7 @@ fn append_tool_indexed_text(
     }
 }
 
-fn tool_summary_text(block: &Block) -> Option<String> {
+pub(crate) fn tool_summary_text(block: &Block) -> Option<String> {
     match block {
         Block::ToolDraft(draft) => Some(draft.summary.as_plain_text()),
         Block::ToolCall { summary, .. } => Some(summary.as_plain_text()),
@@ -1520,28 +1520,27 @@ fn tool_arg_indexed_text(block: &Block) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+pub(crate) const REFERENCE_ARGUMENTS: &[&str] = &["file_path", "path", "notebook_path", "url"];
+
 fn searchable_tool_arg_key(key: &str) -> bool {
-    matches!(
-        key,
-        "base"
-            | "cell_number"
-            | "cell_type"
-            | "command"
-            | "description"
-            | "edit_mode"
-            | "file_path"
-            | "format"
-            | "glob"
-            | "name"
-            | "notebook_path"
-            | "output_mode"
-            | "path"
-            | "pattern"
-            | "prompt"
-            | "query"
-            | "type"
-            | "url"
-    )
+    REFERENCE_ARGUMENTS.contains(&key)
+        || matches!(
+            key,
+            "base"
+                | "cell_number"
+                | "cell_type"
+                | "command"
+                | "description"
+                | "edit_mode"
+                | "format"
+                | "glob"
+                | "name"
+                | "output_mode"
+                | "pattern"
+                | "prompt"
+                | "query"
+                | "type"
+        )
 }
 
 fn bulky_tool_arg_key(key: &str) -> bool {

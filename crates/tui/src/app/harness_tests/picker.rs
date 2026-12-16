@@ -535,6 +535,51 @@ fn color_default_command_clears_only_the_session_tint() {
 }
 
 #[test]
+fn prompt_picker_polls_until_ready_and_stops_on_close() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local timer, reads
+        local every = smelt.timer.every
+        smelt.timer.every = function(_, tick)
+            assert(not timer)
+            timer = tick
+            return smelt.reg.new(function() timer = nil end)
+        end
+        local function open()
+            reads = 0
+            return smelt.picker.new({
+                loading_delay_ms = 100, loading_poll_ms = 50,
+                provider = function()
+                    reads = reads + 1
+                    if reads == 4 then return { items = {'a', 'b'}, searching = true } end
+                    if reads == 6 then return { items = {'b', 'a'} } end
+                    return { items = {}, searching = true }
+                end,
+            })
+        end
+        local p = open()
+        timer()
+        assert(not p:win())
+        timer()
+        assert(p:win() and not p:selected())
+        timer()
+        p:move(1)
+        assert(p:selected() == 'b')
+        timer()
+        assert(p:selected() == 'b')
+        timer()
+        assert(not timer and p:selected() == 'b')
+        p:close()
+        open():close()
+        assert(not timer)
+        smelt.timer.every = every
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn prompt_picker_custom_rank_uses_returned_indices() {
     for key in [KeyCode::Enter, KeyCode::Tab] {
         let mut app = TestApp::builder().build();

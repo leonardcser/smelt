@@ -161,6 +161,7 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 /// so the `gen-lua-docs` xtask can emit an opt-in vs autoload table in the
 /// `customize` skill.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
+    "smelt.plugins.autocomplete",
     "smelt.plugins.donut",
     "smelt.plugins.glob",
     "smelt.plugins.goal",

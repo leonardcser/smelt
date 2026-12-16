@@ -391,6 +391,24 @@ impl ConversationLuaHost<'_> {
         );
     }
 
+    pub(crate) fn transcript_reference_window(
+        &self,
+        query: smelt_transcript::content::references::recent::Query,
+        cache: smelt_transcript::content::references::recent::Cache,
+    ) -> (
+        smelt_transcript::content::references::recent::Window,
+        Option<smelt_session::SessionStoreAddress>,
+    ) {
+        let doc = self.app.conversation.transcript();
+        let window = smelt_transcript::content::references::recent::Window::capture(
+            doc.history(),
+            &self.app.conversation.session().id,
+            query,
+            cache,
+        );
+        (window, doc.store_address().cloned())
+    }
+
     pub(crate) fn transcript_is_empty(&self) -> bool {
         self.app.conversation.transcript().is_empty()
     }

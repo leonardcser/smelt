@@ -366,6 +366,43 @@ impl SessionReader {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Visit a tail newest first. Consult the record identity and size before
+    /// decoding bodies, so callers can skip cached or oversized records.
+    pub fn visit_transcript_tail(
+        &self,
+        range: Range<usize>,
+        mut visit: impl FnMut(
+            TranscriptRecordHeader,
+            &dyn Fn() -> Result<StoredTranscriptBlock>,
+        ) -> Result<()>,
+    ) -> Result<()> {
+        let mut stmt = self.conn.prepare_cached(&format!(
+            "SELECT idx, {TRANSCRIPT_COLUMNS} FROM transcript WHERE sid = ?1 AND idx >= ?2 AND idx < ?3 ORDER BY idx DESC"
+        ))?;
+        let mut rows = stmt.query(params![
+            self.sid,
+            signed(range.start as u64),
+            signed(range.end as u64)
+        ])?;
+        while let Some(row) = rows.next()? {
+            let read = || Ok(transcript_from_row_at(&self.conn, row, 1)?);
+            let header = TranscriptRecordHeader {
+                index: unsigned(row.get("idx")?) as usize,
+                version: TranscriptVersion {
+                    block_idx: unsigned(row.get("block_idx")?),
+                    content_hash: row
+                        .get::<_, String>("content_hash")?
+                        .parse()
+                        .unwrap_or_default(),
+                    tool_revision: unsigned(row.get("tool_render_revision")?),
+                },
+                text_bytes: unsigned(row.get("text_bytes")?),
+            };
+            visit(header, &read)?;
+        }
+        Ok(())
+    }
+
     pub fn transcript_record_slice_with_total(
         &self,
         range: TranscriptRecordRange,

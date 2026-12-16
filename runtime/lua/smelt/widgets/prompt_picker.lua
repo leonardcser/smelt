@@ -51,12 +51,7 @@ local function filter_items(items, query, rank, keys)
   return rows, indices
 end
 
-local picker_rows = require("smelt.widgets.picker_rows")
 local provider_rows = require("smelt.widgets.provider_rows")
-
-local function synthetic(item)
-  return type(item) == "table" and item._synthetic
-end
 
 local function resolve_items(items)
   return type(items) == "function" and items() or items
@@ -83,169 +78,59 @@ function __smelt_internal.picker.open_prompt(picker, spec)
   local prompt = smelt.prompt.win
   local query = smelt.prompt.text() or ""
   local limit = spec.limit or 200
-  local provider_state = nil
 
   local function read_provider(show_message)
-    local normalized = provider_rows.normalize(provider_fn(query, limit), {
+    return provider_rows.normalize(provider_fn(query, limit), {
       show_message = show_message,
       loading_message = spec.loading_message or "searching…",
     })
-    return normalized.rows, normalized
   end
 
   local function show(original, initial_provider_state)
-    provider_state = initial_provider_state
     local keys = not provider_fn and not rank and search_keys(original) or nil
-    local current, indices = original, nil
-    if not provider_fn then current, indices = filter_items(original, query, rank, keys) end
-    local selected = math.max(1, math.min(#current, math.floor(tonumber(spec.selected) or 1)))
-
-    local function original_index()
-      return indices and indices[selected] or selected
+    local rows, indices = original, nil
+    if not provider_fn then rows, indices = filter_items(original, query, rank, keys) end
+    local selected = math.max(1, math.min(#rows, math.floor(tonumber(spec.selected) or 1)))
+    local view
+    local function update(refresh)
+      local text = smelt.prompt.text() or ""
+      if not refresh and text == query then return end
+      query = text
+      local next_rows, result
+      if provider_fn then
+        next_rows, result = read_provider(refresh)
+      else
+        if refresh then
+          original = resolve_items(spec.items) or {}
+          keys = not rank and search_keys(original) or nil
+        end
+        next_rows, indices = filter_items(original, query, rank, keys)
+      end
+      view:update(next_rows, result, query, view.selected)
     end
-    local handle = picker:_open(picker_rows(current, spec), "prompt_docked")
-    handle:set_selected(selected)
+    local function refresh() update(true) end
+    view = provider_rows.open(picker, spec, rows, initial_provider_state, refresh, selected)
 
     -- Claim modal ownership of the prompt so auto-completers (slash / @file /
     -- arg) stay quiet while this picker uses the prompt as its filter input.
     picker:_add(smelt.prompt.acquire and smelt.prompt.acquire() or nil)
 
-    local function fire_on_select()
-      local item = current[selected]
-      picker:_select(not synthetic(item) and item or nil)
-    end
-    fire_on_select()
-
-    local function move(delta)
-      local n = #current
-      if n == 0 then return end
-      selected = ((selected - 1 + delta) % n) + 1
-      handle:set_selected(selected)
-      fire_on_select()
-    end
-
-    local provider_poll_reg = nil
-    local ensure_provider_poll
-
-    local function stop_provider_poll()
-      picker:_remove(provider_poll_reg)
-      provider_poll_reg = nil
-    end
-
-    local function apply_provider_result(rows, normalized, reset_to_top)
-      if provider_rows.should_keep_stale_rows(normalized, rows, current) then
-        provider_state = normalized
-        ensure_provider_poll()
+    view:bind(query, function(action, item, index)
+      if indices then index = indices[index] end
+      if persistent and action == "enter" then
+        if not item then return end
+        if not picker:_call("on_enter", on_enter, item, index) then return picker:_finish(nil) end
+        if not picker._finished then refresh() end
         return
       end
-
-      local old_key = (not reset_to_top) and provider_rows.item_key(current[selected]) or nil
-      original = rows or {}
-      current, indices = original, nil
-      provider_state = normalized
-
-      if #current == 0 then
-        selected = 1
-      else
-        local fallback = reset_to_top and 1 or math.min(selected, #current)
-        selected = provider_rows.select_row(current, old_key, not reset_to_top, fallback)
+      if item then
+        local label = type(item) == "string" and item or item.label
+        smelt.prompt.set_text(action == "enter" and "" or label)
       end
-
-      handle:set_items(picker_rows(current, spec), selected)
-      fire_on_select()
-
-      if normalized.loading then
-        ensure_provider_poll()
-      else
-        stop_provider_poll()
-      end
-    end
-
-    ensure_provider_poll = function()
-      if not (provider_fn and smelt.timer and provider_state and provider_state.loading) then return end
-      if provider_poll_reg then return end
-      provider_poll_reg = smelt.timer.every(spec.poll_ms or 150, function()
-        if not (provider_state and provider_state.loading) then
-          stop_provider_poll()
-          return
-        end
-        query = smelt.prompt.text() or ""
-        local rows, normalized = read_provider(true)
-        apply_provider_result(rows, normalized, false)
-      end)
-      picker:_add(provider_poll_reg)
-    end
-
-    local function apply_provider_rows(show_message, reset_to_top)
-      local rows, normalized = read_provider(show_message)
-      apply_provider_result(rows, normalized, reset_to_top)
-    end
-
-    ensure_provider_poll()
-
-    -- Persistent mode only: refresh items in place after an on_enter callback.
-    -- Anchors the cursor to the original item the user was on so reorders
-    -- (filter ranking, list shuffles) don't strand the cursor on a different
-    -- row. If the item dropped out of the filtered view, falls back to the
-    -- nearest still-present position.
-    local function refresh()
-      if provider_fn then
-        apply_provider_rows(true, false)
-        return
-      end
-
-      local old_key = provider_rows.item_key(current[selected])
-      original = resolve_items(spec.items) or {}
-      keys = not rank and search_keys(original) or nil
-      query = smelt.prompt.text() or ""
-      current, indices = filter_items(original, query, rank, keys)
-      selected = provider_rows.select_row(current, old_key, true, math.max(1, math.min(selected, #current)))
-      handle:set_items(picker_rows(current, spec), selected)
-      fire_on_select()
-    end
-
-    local function accept(action, item, index)
       picker:_finish(item and { action = action, index = index, item = item } or nil)
-    end
-
-    picker:_bind(-1, move, function()
-      if persistent then
-        local picked = current[selected]
-        if not picked or synthetic(picked) then return end
-        if not picker:_call("on_enter", on_enter, picked, original_index()) then
-          picker:_finish(nil)
-          return
-        end
-        refresh()
-      else
-        local item, index = current[selected], original_index()
-        if synthetic(item) then return end
-        if item then smelt.prompt.set_text("") end
-        accept("enter", item, index)
-      end
-    end, function()
-      local item, index = current[selected], original_index()
-      if synthetic(item) then return end
-      if item then smelt.prompt.set_text(type(item) == "string" and item or item.label) end
-      accept("tab", item, index)
     end)
 
-    picker._sync = function()
-      local text = smelt.prompt.text() or ""
-      if text == query then return end
-      query = text
-      if provider_fn then
-        apply_provider_rows(false, true)
-        return
-      end
-
-      current, indices = filter_items(original, query, rank, keys)
-      -- Reset selection to the top match on each keystroke; the user is
-      -- searching, so "best match" beats "stay where you were".
-      selected = 1
-      handle:set_items(picker_rows(current, spec), 1)
-      fire_on_select()
-    end
+    picker._sync = function() update(false) end
     picker:_add(prompt:on("text_changed", picker._sync))
   end
 
@@ -256,29 +141,23 @@ function __smelt_internal.picker.open_prompt(picker, spec)
     return
   end
 
-  local rows, normalized = read_provider(false)
-  if #rows > 0 or not normalized.loading then
+  local rows, result = read_provider(false)
+  if #rows > 0 or not provider_rows.is_loading(result) then
     if #rows == 0 then error(empty_error, 3) end
-    show(rows, normalized)
+    show(rows, result)
     return
   end
 
-  -- Wait quietly for the provider's first rows, then show a loading row
-  -- after `loading_delay_ms`. Closing the picker meanwhile ends the wait.
-  smelt.spawn(function()
-    local tick_ms = spec.loading_poll_ms or 50
-    local delay_ms = spec.loading_delay_ms or 150
-    local elapsed = 0
-    repeat
-      smelt.sleep(tick_ms)
-      if picker._finished then return end
-      elapsed = elapsed + tick_ms
-      rows, normalized = read_provider(elapsed >= delay_ms)
-    until #rows > 0 or not normalized.loading
+  local pending
+  pending = picker:_add(provider_rows.wait(spec, function(show_message)
+    query = smelt.prompt.text() or ""
+    rows, result = read_provider(show_message)
+    if #rows == 0 and provider_rows.is_loading(result) then return end
+    picker:_remove(pending)
     if #rows == 0 then
       picker:_finish(nil)
       error(empty_error, 0)
     end
-    show(rows, normalized)
-  end)
+    show(rows, result)
+  end))
 end

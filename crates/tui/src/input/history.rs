@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use smelt_buffer::attached::AttachedText;
 use smelt_core::fuzzy::history::HistoryIndex;
+use smelt_core::word_model::{Prediction, WordModel};
 
 /// What a history step brings back into the prompt.
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub struct History {
     search_index: OnceCell<HistoryIndex>,
     /// Only lookup workers acquire this lock, never the input thread.
     prefixes: Arc<Mutex<PrefixIndex>>,
+    /// Only prediction workers acquire this lock, never the input thread.
+    words: Arc<Mutex<WordIndex>>,
 }
 
 impl History {
@@ -62,6 +65,7 @@ impl History {
             draft: AttachedText::default(),
             search_index: OnceCell::new(),
             prefixes: Arc::default(),
+            words: Arc::default(),
         }
     }
 
@@ -145,6 +149,42 @@ impl History {
             index.lookup(&entries, &key, limit, max_bytes)
         }
     }
+
+    /// Train lazily, off the UI thread. Drop obsolete requests when a newer
+    /// worker has already learned submissions outside this snapshot.
+    pub(crate) fn complete(&self, text: String) -> impl FnOnce() -> Option<Prediction> + use<> {
+        let entries = self.entries.clone();
+        let words = Arc::clone(&self.words);
+        move || {
+            let _perf = smelt_perf::perf::begin("history:complete");
+            if !predictable_prompt(&text) {
+                return None;
+            }
+            let mut index = words.lock().unwrap();
+            if index.indexed > entries.len() {
+                return None;
+            }
+            for i in index.indexed..entries.len() {
+                let prompt = entries.get(i);
+                if predictable_prompt(prompt) {
+                    index.model.observe(prompt);
+                }
+            }
+            index.indexed = entries.len();
+            index.model.complete_draft(&text)
+        }
+    }
+}
+
+// Don't learn from or complete commands, shell escapes or large pastes.
+fn predictable_prompt(text: &str) -> bool {
+    text.len() <= 4000 && !text.trim_start().starts_with(['/', '!', ':'])
+}
+
+#[derive(Default)]
+struct WordIndex {
+    indexed: usize,
+    model: WordModel,
 }
 
 fn normalized(text: &str) -> String {
@@ -315,6 +355,36 @@ mod tests {
         );
         assert!(h.continuations("check".into(), 0, 11)().is_empty());
         assert!(h.continuations(" ".into(), 5, 11)().is_empty());
+    }
+
+    #[test]
+    fn completion_skips_commands_and_large_pastes_but_uses_the_current_draft() {
+        let (_dir, mut h) = history();
+        for prompt in [" /model graphite", "!echo graphite", ":set graphite"] {
+            h.push(prompt.into());
+        }
+        h.push("graphite ".repeat(500));
+        assert_eq!(h.complete("gra".into())(), None);
+        assert_eq!(
+            h.complete("use graphite then gra".into())().unwrap().suffix,
+            "phite"
+        );
+        assert_eq!(h.complete("/ask graphite then gra".into())(), None);
+        assert_eq!(
+            h.complete(format!("{} gra", "graphite ".repeat(500)))(),
+            None
+        );
+    }
+
+    #[test]
+    fn completion_workers_never_learn_from_future_prompts() {
+        let (_dir, mut h) = history();
+        h.push("deploy staging".into());
+        let pending = h.complete("dep".into());
+        assert_eq!(h.complete("dep".into())(), None);
+        h.push("deploy prod".into());
+        assert_eq!(h.complete("dep".into())().unwrap().suffix, "loy");
+        assert_eq!(pending(), None);
     }
 
     #[test]

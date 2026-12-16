@@ -583,6 +583,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 
 | Plugin | Summary |
 | --- | --- |
+| `smelt.plugins.autocomplete` | Local completion from prompt history, the current draft and recent replies. |
 | `smelt.plugins.donut` | /donut - Andy Sloane's donut.c, spinning over everything on screen. |
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |

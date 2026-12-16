@@ -11,6 +11,19 @@ description: "Prompt history entries and search. Lua API reference for smelt.his
 
 Prompt history entries and search. UiHost-only.
 
+## `smelt.history.complete`
+
+```lua
+fun(text: string): smelt.text.Prediction?
+```
+
+Types: [`smelt.text.Prediction`](types.md#smelttextprediction)
+
+Predict a suffix from local prompt history and the current draft.
+Skips commands and prompts over 4000 bytes for training and prediction.
+Returns nil for no match. Confidence ranges from 0 to 1.
+Runs off the UI thread. Call from a yieldable task.
+
 ## `smelt.history.continuations`
 
 ```lua

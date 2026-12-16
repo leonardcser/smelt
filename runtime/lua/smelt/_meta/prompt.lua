@@ -83,9 +83,8 @@ prompt.queue = nil
 prompt.queued = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
---- Register a completer spec. Returns a `Reg` whose `:remove()` unregisters the
---- completer and closes the picker if it was active.
----@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec): smelt.Reg
+--- Register a picker, inline provider or extension. Removing the returned registration detaches it.
+---@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec|smelt.prompt.InlineCompleterSpec|smelt.prompt.CompleterExtension): smelt.Reg
 prompt.register_completer = nil
 
 --- UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`, as one step that can be undone. Endpoints are snapped to char boundaries and clamped to source length. Attachments inside the range stay in order before the replacement text. The cursor lands at `start + #text`. Returns the new cursor offset.

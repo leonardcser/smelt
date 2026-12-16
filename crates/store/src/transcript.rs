@@ -130,6 +130,20 @@ pub struct TranscriptNavigationRecord {
     pub profile: TranscriptRecordProfile,
 }
 
+/// The identity of one version of a block within a session.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct TranscriptVersion {
+    pub block_idx: u64,
+    pub content_hash: u64,
+    pub tool_revision: u64,
+}
+
+pub struct TranscriptRecordHeader {
+    pub index: usize,
+    pub version: TranscriptVersion,
+    pub text_bytes: u64,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct StoredTranscriptBlock {
     pub block_idx: u64,

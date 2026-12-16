@@ -35,6 +35,18 @@ text.frontmatter = nil
 ---@type fun(s: string): integer
 text.line_count = nil
 
+--- Return the prose words recognized by `word_model`, in source order with spelling and duplicates preserved. Strips surrounding punctuation and skips paths, numbers and mixed-case identifiers.
+---@type fun(text: string): string[]
+text.prose_words = nil
+
+--- Recognize paths, filenames, domains, HTTP(S) links and email addresses
+--- without opening files. `format = 'markdown'` also recognizes link
+--- destinations and inline identifiers. URLs with credentials are skipped.
+--- Filter `has_query` and `has_fragment` before displaying links in pickers.
+--- Defaults to plain text and at most 256 matches.
+---@type fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
+text.references = nil
+
 --- Return `s` as valid UTF-8, replacing malformed byte sequences with the Unicode replacement character. Useful when a Lua string came from raw bytes; prefer `smelt.text.truncate` when shortening text.
 ---@see smelt.text.truncate
 ---@type fun(s: string): string
@@ -52,6 +64,10 @@ text.truncate = nil
 --- Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.
 ---@type fun(s: string): integer
 text.width = nil
+
+--- Create an empty, in-memory word model independent of prompt history. Both methods are synchronous. Feed it short samples of prose, not a dictionary or a whole document.
+---@type fun(): smelt.text.WordModel
+text.word_model = nil
 
 --- Wrap `text` into rows with `opts.prefix` on the first row and `opts.cont_prefix` on continuation rows. Prefer word boundaries, omitting the separating space at a wrap; oversized words split only between graphemes. Explicit newlines start continuation rows. Uses terminal-cell width and returns an array of strings. `width = 0` disables width-based breaks, but still splits explicit newlines and preserves empty lines.
 ---@type fun(text: string, width: integer, opts: table?): string[]

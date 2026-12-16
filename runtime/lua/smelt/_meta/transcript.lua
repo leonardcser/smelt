@@ -75,6 +75,17 @@ transcript.output_at_row = nil
 ---@type { top: smelt.bar.Bar, bottom: smelt.bar.Bar }
 transcript.pills = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Return references from completed transcript blocks, newest blocks first.
+--- `sources` defaults to `{ 'assistant' }`; also accepts `user`, `tool_summary`,
+--- `tool_argument` (path and URL fields only), `tool_output`, `exec` and `delivery`.
+--- `per_source` limits recent messages or blocks per source. Filter by `kinds`.
+--- Scans the last 32 records, up to 12,000 bytes and 128 matches per field,
+--- with a 1 MiB budget for unloaded records. `limit` defaults to 256 (max 1024).
+--- Runs off the UI thread. Call from a yieldable task. Returns nil, err on read failure.
+---@type fun(opts?: smelt.transcript.ReferenceOpts): smelt.text.Reference[]?, string?
+transcript.references = nil
+
 --- Register or replace presentation policy for a tool. The supported fields are
 --- copied, so later table mutation has no effect; re-register to change behavior.
 --- The returned registration removes only this exact replacement.

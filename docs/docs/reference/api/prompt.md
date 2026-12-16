@@ -178,15 +178,14 @@ Return the queued prompts, oldest first, as `{ text, kind }` rows, including whi
 ## `smelt.prompt.register_completer`
 
 ```lua
-fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec): smelt.Reg
+fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec|smelt.prompt.InlineCompleterSpec|smelt.prompt.CompleterExtension): smelt.Reg
 ```
 
-Types: [`smelt.prompt.CompleterSpec`](types.md#smeltpromptcompleterspec), [`smelt.prompt.MatchesCompleterSpec`](types.md#smeltpromptmatchescompleterspec), [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.prompt.CompleterSpec`](types.md#smeltpromptcompleterspec), [`smelt.prompt.MatchesCompleterSpec`](types.md#smeltpromptmatchescompleterspec), [`smelt.prompt.InlineCompleterSpec`](types.md#smeltpromptinlinecompleterspec), [`smelt.prompt.CompleterExtension`](types.md#smeltpromptcompleterextension), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
-Register a completer spec. Returns a `Reg` whose `:remove()` unregisters the
-completer and closes the picker if it was active.
+Register a picker, inline provider or extension. Removing the returned registration detaches it.
 
 ## `smelt.prompt.replace_range`
 

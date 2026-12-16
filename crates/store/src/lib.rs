@@ -32,9 +32,10 @@ pub use history::is_user_turn;
 pub use reader::{SessionReader, StorageStats};
 pub use transcript::{
     transcript_role, transcript_text_extent_profile, StoredTranscriptBlock, TranscriptBlockLookup,
-    TranscriptExtentProfile, TranscriptNavigationRecord, TranscriptRecordOffset,
-    TranscriptRecordProfile, TranscriptRecordRange, TranscriptRecordSlice,
-    TranscriptSearchCandidate, TranscriptSearchDirection, TRANSCRIPT_EXTENT_PROFILE_WIDTHS,
+    TranscriptExtentProfile, TranscriptNavigationRecord, TranscriptRecordHeader,
+    TranscriptRecordOffset, TranscriptRecordProfile, TranscriptRecordRange, TranscriptRecordSlice,
+    TranscriptSearchCandidate, TranscriptSearchDirection, TranscriptVersion,
+    TRANSCRIPT_EXTENT_PROFILE_WIDTHS,
 };
 pub use types::{
     HistoryLen, HistorySuffix, SessionCommit, SessionIdentity, SessionMetadata, SessionState,

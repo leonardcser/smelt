@@ -50,6 +50,7 @@ pub mod state;
 pub mod timers;
 pub mod trust;
 pub mod utils;
+pub mod word_model;
 pub mod workspace_files;
 
 #[cfg(test)]

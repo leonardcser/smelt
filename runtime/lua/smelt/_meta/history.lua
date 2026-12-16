@@ -7,6 +7,13 @@
 ---@class smelt.history
 local history = {}
 
+--- Predict a suffix from local prompt history and the current draft.
+--- Skips commands and prompts over 4000 bytes for training and prediction.
+--- Returns nil for no match. Confidence ranges from 0 to 1.
+--- Runs off the UI thread. Call from a yieldable task.
+---@type fun(text: string): smelt.text.Prediction?
+history.complete = nil
+
 --- Return distinct single-line prompts that extend `prefix`, most frequent
 --- first, then newest. Match ignoring ASCII case and runs of whitespace.
 --- A trailing space requires a word boundary. Blank prefixes return no

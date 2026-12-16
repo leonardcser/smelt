@@ -71,6 +71,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 
 | Plugin | Summary |
 | --- | --- |
+| `smelt.plugins.autocomplete` | Local completion from prompt history, the current draft and recent replies. |
 | `smelt.plugins.donut` | /donut - Andy Sloane's donut.c, spinning over everything on screen. |
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
@@ -122,6 +123,50 @@ The heatmap picks its layout from the data and the pane width:
 - Missing values (`"NA"`) are blank.
 
 To change the colors, set `SmeltPlotZero`, `SmeltPlotPos1` to `SmeltPlotPos5`, and `SmeltPlotNeg1` to `SmeltPlotNeg5` in your colorscheme.
+
+## Autocomplete
+
+Complete prompts locally from your history, current draft and recent replies
+or tool output. No model download or network request is needed.
+
+Try it for one session:
+
+```bash
+smelt --lua 'require("smelt.plugins.autocomplete")'
+```
+
+To keep it on, add `require("smelt.plugins.autocomplete")` to `init.lua`.
+
+- `Tab` accepts the suggestion. `Ctrl+Right` accepts one word. `Esc` dismisses it.
+- Type `src/` or `config.` and press `Tab` to choose between matches.
+- `@file` lists recently mentioned workspace files first.
+
+To add your own words or phrases, use this in `init.lua` instead. `sources`
+replaces the default list. The first matching source wins.
+
+```lua
+local ac = require("smelt.plugins.autocomplete")
+ac.setup({
+  sources = {
+    ac.words({ "PostgreSQL", "TypeScript" }),
+    ac.phrases({ "please run the tests" }),
+    ac.references(),
+    ac.history(),
+  },
+})
+```
+
+`words` matches the last word. `phrases` matches the whole prompt. Both
+suggest only unambiguous matches.
+
+The defaults are `ac.references()` then `ac.history()`. For fewer history
+suggestions, raise the confidence threshold from `0.68` with
+`ac.history({ min_confidence = 0.8 })`. For history and draft only, use
+`ac.setup({ sources = { ac.history() } })`.
+
+For custom sources, pass a [private word model](../reference/api/text.md#smelttextword_model)
+to `ac.model`, or give `ac.predict` a function that returns `{ suffix, confidence }`
+or `nil`. You can also [register a source without the plugin](ui.md#prompt-suggestions).
 
 ## File finder
 

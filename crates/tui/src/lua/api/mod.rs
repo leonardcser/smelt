@@ -15,6 +15,7 @@ pub(crate) mod overlay_layout;
 mod paint;
 mod picker;
 mod prompt;
+mod references;
 mod session;
 mod settings;
 pub(crate) mod terminal;
@@ -99,6 +100,7 @@ pub(super) fn register_host_extensions(
     model::register(lua, smelt)?;
     settings::register(lua, smelt, shared)?;
     text::register(lua, smelt)?;
+    references::register_text(lua, smelt)?;
     theme::register(lua, smelt)?;
     smelt.set("keymap", keymap.clone())?;
     let host_root = LuaMod::extend(lua, smelt.clone(), "smelt", Tier::Host);
@@ -188,6 +190,7 @@ impl LuaRuntime {
         worktree::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;
         transcript::register(lua, &smelt)?;
+        references::register_transcript(lua, &smelt, shared)?;
         vim::register(lua, &smelt)?;
 
         // Cross-cutting UiHost-tier additions to host modules.

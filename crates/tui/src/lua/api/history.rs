@@ -114,6 +114,20 @@ pub(super) fn register(
             Ok(())
         },
     )?;
+    let sink = shared.core.resume_sink();
+    m.private_live_only_fn(
+        "__start_complete",
+        &["task_id", "text"],
+        move |_, (task_id, text): (u64, String)| {
+            let predict =
+                crate::lua::with_conversation_host(|host| host.prompt_history().complete(text));
+            sink.clone().spawn_blocking_with(task_id, move || {
+                let hit = predict();
+                move |lua: &Lua| super::text::prediction(lua, hit)
+            });
+            Ok(())
+        },
+    )?;
     m.fn_(
         "search",
         "Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then fuzzy first-line matches. Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.",

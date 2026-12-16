@@ -4,7 +4,7 @@
 
 if not (smelt.prompt and smelt.prompt.register_completer and smelt.files) then return end
 
-local path_format = require("smelt.completers.path_format")
+local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
 
 local function query_at(anchor, text, cpos)
@@ -14,6 +14,7 @@ end
 
 smelt.prompt.register_completer({
   _input = __smelt_internal.prompt.__token,
+  name = "file",
   limit = 200,
   render = function(item) return file_row.picker(item) end,
   detect = function(token)
@@ -22,10 +23,7 @@ smelt.prompt.register_completer({
     if token:sub(1, 1) == "@" and not token:find("@", 2, true) then return 0 end
   end,
   matches = function(anchor, text, cpos, limit)
-    return smelt.files.search(query_at(anchor, text, cpos), {
-      limit = limit,
-      include_dirs = true,
-    })
+    return smelt.files.search(query_at(anchor, text, cpos), { limit = limit, include_dirs = true })
   end,
   query = function(text, anchor, cpos)
     return query_at(anchor, text, cpos)
@@ -35,6 +33,6 @@ smelt.prompt.register_completer({
     -- Replace from `@` through the cursor with the quoted token + trailing space.
     local cpos = smelt.prompt.cursor()
     smelt.files.accept(item)
-    smelt.prompt.replace_range(anchor, cpos, path_format.quote_at(path_format.item_path(item)) .. " ")
+    smelt.prompt.replace_range(anchor, cpos, paths.quote_at(paths.item_path(item)) .. " ")
   end,
 })

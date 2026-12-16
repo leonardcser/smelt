@@ -495,6 +495,31 @@ impl TranscriptContent {
         self.len() == 0
     }
 
+    /// Copy a bounded suffix without building display indexes for collapsed output.
+    pub fn source_tail(&self, bytes: usize) -> (usize, String) {
+        let entry = self.raw_read();
+        let mut start = entry.len();
+        let mut pieces = Vec::new();
+        for chunk in entry.chunks.iter().chain(&entry.pending).rev() {
+            let remaining = bytes.saturating_sub(entry.len() - start);
+            if remaining == 0 {
+                break;
+            }
+            if chunk.len() > remaining {
+                let from =
+                    smelt_buffer::text::next_char_boundary(chunk, chunk.len() - remaining - 1);
+                let part = smelt_buffer::text::slice(chunk, from..chunk.len());
+                start -= part.len();
+                pieces.push(part);
+                break;
+            }
+            start -= chunk.len();
+            pieces.push(chunk.as_str());
+        }
+        pieces.reverse();
+        (start, pieces.concat())
+    }
+
     pub fn revision(&self) -> u64 {
         self.raw_read().revision
     }

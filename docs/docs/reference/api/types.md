@@ -1190,6 +1190,16 @@ A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced w
 | `end` | `integer` | yes | Exclusive end of the range; `start` for an insertion. |
 | `text` | `string` | yes | The text that replaces the range. |
 
+### `smelt.prompt.CompleterExtension`
+
+Extend a named matches provider. Contributions run before rankers, in registration order.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `extend` | `string` | yes | Provider name, e.g. `path` for manual Tab or `file` for workspace attachments. |
+| `candidates` | `fun(before: string): {prefix: string, items: table[]}?` |  | Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor. |
+| `rank` | `fun(items: table[], query: string)` |  | Reorder the merged list in place. Do not mutate the candidates. |
+
 ### `smelt.prompt.CompleterSpec`
 
 Completer specification handed to `smelt.prompt.register_completer` for full candidate
@@ -1206,6 +1216,15 @@ sets ranked in Lua.
 | `accept_single` | `boolean` |  | Set false to keep a manual Tab picker open when there is exactly one match. |
 | `on_select` | `fun(item: table): nil` |  | Live selection callback. |
 | `render` | `fun(item: table): string\|smelt.picker.Item` |  | Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows. |
+
+### `smelt.prompt.InlineCompleterSpec`
+
+On edits outside a picker, smelt tries providers in registration order.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `inline` | `fun(text: string, cpos: integer): smelt.prompt.Suggestion?` | yes | Receives the prompt and zero-based byte cursor. May yield. Return nil to try the next provider. |
+| `attach` | `fun(invalidate: fun()): smelt.Reg?` |  | Called once per UI registration. Call invalidate after changing candidates. The returned registration is removed with the provider. |
 
 ### `smelt.prompt.MarkOpts`
 
@@ -1224,6 +1243,8 @@ already-ranked providers.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `name` | `string` |  | Allow extensions to target this provider by name. |
+| `item_key` | `fun(item: table): string` |  | Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity. |
 | `detect` | `fun(text: string, cpos: integer): integer?` | yes | Detect the active trigger and return its 0-based anchor byte offset. |
 | `matches` | `fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]\|table` | yes | Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states. |
 | `query` | `fun(text: string, anchor: integer, cpos: integer): string` |  | Query identity used to distinguish user edits from provider refreshes. |
@@ -1354,6 +1375,38 @@ A stretch of text both texts share, or that the new one deletes or inserts.
 | --- | --- | --- | --- |
 | `op` | `"keep"\|"delete"\|"insert"` | yes | Whether the text is kept, deleted from the old text or inserted. |
 | `text` | `string` | yes | The text of the run. |
+
+### `smelt.text.Prediction`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `suffix` | `string` | yes | Text to append to the draft. |
+| `confidence` | `number` | yes | Estimated probability from 0 to 1. |
+
+### `smelt.text.Reference`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `kind` | [smelt.text.ReferenceKind](types.md#smelttextreferencekind) | yes | Bare filenames and domains share `name`. |
+| `text` | `string` | yes | Recognized spelling, including any file location. |
+| `start_byte` | `integer` | yes | Zero-based byte offset in the source field. |
+| `end_byte` | `integer` | yes | Exclusive byte end. For a reference-style link the range covers its use site. |
+| `inline_code` | `boolean` | yes | Whether the reference occurred inside inline Markdown code. |
+| `path` | `string` |  | File path without a location suffix. May not exist. |
+| `line` | `integer` |  | First line of a file location. |
+| `column` | `integer` |  | File location column. |
+| `host` | `string` |  | Host of an HTTP(S) link. |
+| `has_query` | `boolean` |  | HTTP(S) URL includes a query string. |
+| `has_fragment` | `boolean` |  | HTTP(S) URL includes a fragment. |
+| `source` | [smelt.transcript.ReferenceSource](types.md#smelttranscriptreferencesource) |  | Transcript field, absent for standalone text. |
+| `tool` | `string` |  | Tool name for a tool field. |
+
+### `smelt.text.WordModel`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `observe` | `fun(self: smelt.text.WordModel, text: string)` | yes | Learn prose from one sample, without prompt history filters. |
+| `complete` | `fun(self: smelt.text.WordModel, text: string): smelt.text.Prediction?` | yes | Predict from observed words using the supplied text as context. Does not train the model. |
 
 ### `smelt.theme.ColorBranch`
 
@@ -1708,6 +1761,15 @@ Filters accepted by semantic previous/next block navigation.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `role` | [smelt.transcript.Role](types.md#smelttranscriptrole) |  | Match only blocks with this semantic role. Defaults to `user`. |
+
+### `smelt.transcript.ReferenceOpts`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sources` | [smelt.transcript.ReferenceSource[]](types.md#smelttranscriptreferencesource) |  | Fields to read. Defaults to assistant text only. |
+| `kinds` | [smelt.text.ReferenceKind[]](types.md#smelttextreferencekind) |  | Only return these reference kinds. Defaults to all. |
+| `limit` | `integer` |  | Maximum number of results, default 256, at most 1024. |
+| `per_source` | `integer` |  | Maximum recent messages or blocks per source. |
 
 ### `smelt.transcript.RendererOptions`
 
@@ -2085,11 +2147,19 @@ Name of a state signal. Open alias - plugin-defined signals declared via `smelt.
 
 Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"notification_visible"` \| `"permission_pending"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_ahead"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_shell"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"tokens_used"` \| `"tps"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
 
+### `smelt.text.ReferenceKind`
+
+Variants: `"path"` \| `"name"` \| `"url"` \| `"email"` \| `"code"`
+
 ### `smelt.theme.Layer`
 
 Which side of a cell a color paints, for `smelt.theme.rgb`.
 
 Variants: `"fg"` \| `"bg"`
+
+### `smelt.transcript.ReferenceSource`
+
+Variants: `"assistant"` \| `"user"` \| `"exec"` \| `"delivery"` \| `"tool_summary"` \| `"tool_argument"` \| `"tool_output"`
 
 ### `smelt.transcript.RendererPart`
 

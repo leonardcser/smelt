@@ -1110,6 +1110,50 @@ fn reasoning_summary_event_merges_into_the_saved_tail() {
 }
 
 #[test]
+fn transcript_references_read_past_the_resumed_window_without_moving_it() {
+    let guard = test_home_guard();
+    let id = {
+        let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+        app.push_transcript_block(Block::Text {
+            content: "See `earlier/example.rs`".into(),
+        });
+        for _ in 0..24 {
+            app.push_transcript_block(Block::Text {
+                content: "filler\n".repeat(100).into(),
+            });
+        }
+        app.save_session_and_flush();
+        app.session_snapshot().id.clone()
+    };
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    assert!(app.load_session_by_id(&id));
+    let start = app
+        .conversation_probe()
+        .transcript()
+        .history()
+        .window_start();
+    assert!(start > 0);
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+          _G.refs = assert(smelt.transcript.references({ limit = 1 }))
+        end)
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(refs[1].path == 'earlier/example.rs')")
+        .unwrap();
+    assert_eq!(
+        app.conversation_probe()
+            .transcript()
+            .history()
+            .window_start(),
+        start
+    );
+}
+
+#[test]
 fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
     const RECORD_COUNT: usize = 600;
 

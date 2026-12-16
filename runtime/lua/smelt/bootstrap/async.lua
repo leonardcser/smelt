@@ -11,6 +11,60 @@ local function external_or_err(start)
   return result, nil
 end
 
+---@class smelt.text.Prediction
+---@field suffix string Text to append to the draft.
+---@field confidence number Estimated probability from 0 to 1.
+
+---@class smelt.text.WordModel
+---@field observe fun(self: smelt.text.WordModel, text: string) Learn prose from one sample, without prompt history filters.
+---@field complete fun(self: smelt.text.WordModel, text: string): smelt.text.Prediction? Predict from observed words using the supplied text as context. Does not train the model.
+
+---@class smelt.text.Reference
+---@field kind smelt.text.ReferenceKind Bare filenames and domains share `name`.
+---@field text string Recognized spelling, including any file location.
+---@field start_byte integer Zero-based byte offset in the source field.
+---@field end_byte integer Exclusive byte end. For a reference-style link the range covers its use site.
+---@field inline_code boolean Whether the reference occurred inside inline Markdown code.
+---@field path? string File path without a location suffix. May not exist.
+---@field line? integer First line of a file location.
+---@field column? integer File location column.
+---@field host? string Host of an HTTP(S) link.
+---@field has_query? boolean HTTP(S) URL includes a query string.
+---@field has_fragment? boolean HTTP(S) URL includes a fragment.
+---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
+---@field tool? string Tool name for a tool field.
+
+if smelt.text then
+  --- Recognize paths, filenames, domains, HTTP(S) links and email addresses
+  --- without opening files. `format = 'markdown'` also recognizes link
+  --- destinations and inline identifiers. URLs with credentials are skipped.
+  --- Filter `has_query` and `has_fragment` before displaying links in pickers.
+  --- Defaults to plain text and at most 256 matches.
+  ---@tier host
+  ---@type fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
+  function smelt.text.references(text, opts)
+    return internal.text.__references(text, opts and opts.format, opts and opts.limit)
+  end
+end
+
+if smelt.transcript then
+  --- Return references from completed transcript blocks, newest blocks first.
+  --- `sources` defaults to `{ 'assistant' }`; also accepts `user`, `tool_summary`,
+  --- `tool_argument` (path and URL fields only), `tool_output`, `exec` and `delivery`.
+  --- `per_source` limits recent messages or blocks per source. Filter by `kinds`.
+  --- Scans the last 32 records, up to 12,000 bytes and 128 matches per field,
+  --- with a 1 MiB budget for unloaded records. `limit` defaults to 256 (max 1024).
+  --- Runs off the UI thread. Call from a yieldable task. Returns nil, err on read failure.
+  ---@tier ui_host
+  ---@type fun(opts?: smelt.transcript.ReferenceOpts): smelt.text.Reference[]?, string?
+  function smelt.transcript.references(opts)
+    require_yieldable("smelt.transcript.references")
+    local rows = smelt.task.external(function(id) internal.transcript.__start_references(id, opts) end)
+    if type(rows) == "string" then return nil, rows end
+    return rows, nil
+  end
+end
+
 if smelt.history then
   --- Return distinct single-line prompts that extend `prefix`, most frequent
   --- first, then newest. Match ignoring ASCII case and runs of whitespace.
@@ -24,6 +78,19 @@ if smelt.history then
     require_yieldable("smelt.history.continuations")
     return smelt.task.external(function(id)
       internal.history.__start_continuations(id, prefix, opts and opts.limit, opts and opts.max_bytes)
+    end)
+  end
+
+  --- Predict a suffix from local prompt history and the current draft.
+  --- Skips commands and prompts over 4000 bytes for training and prediction.
+  --- Returns nil for no match. Confidence ranges from 0 to 1.
+  --- Runs off the UI thread. Call from a yieldable task.
+  ---@tier ui_host
+  ---@type fun(text: string): smelt.text.Prediction?
+  function smelt.history.complete(text)
+    require_yieldable("smelt.history.complete")
+    return smelt.task.external(function(id)
+      internal.history.__start_complete(id, text)
     end)
   end
 end

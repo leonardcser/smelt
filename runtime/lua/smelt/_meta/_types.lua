@@ -830,6 +830,12 @@
 ---@field end integer Exclusive end of the range; `start` for an insertion.
 ---@field text string The text that replaces the range.
 
+--- Extend a named matches provider. Contributions run before rankers, in registration order.
+---@class smelt.prompt.CompleterExtension
+---@field extend string Provider name, e.g. `path` for manual Tab or `file` for workspace attachments.
+---@field candidates? fun(before: string): {prefix: string, items: table[]}? Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor.
+---@field rank? fun(items: table[], query: string) Reorder the merged list in place. Do not mutate the candidates.
+
 --- Completer specification handed to `smelt.prompt.register_completer` for full candidate
 --- sets ranked in Lua.
 ---@class smelt.prompt.CompleterSpec
@@ -843,6 +849,11 @@
 ---@field on_select? fun(item: table): nil Live selection callback.
 ---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
 
+--- On edits outside a picker, smelt tries providers in registration order.
+---@class smelt.prompt.InlineCompleterSpec
+---@field inline fun(text: string, cpos: integer): smelt.prompt.Suggestion? Receives the prompt and zero-based byte cursor. May yield. Return nil to try the next provider.
+---@field attach? fun(invalidate: fun()): smelt.Reg? Called once per UI registration. Call invalidate after changing candidates. The returned registration is removed with the provider.
+
 --- Options of `smelt.prompt.mark(ns, start, opts)`: give `virt_text` or `end`.
 ---@class smelt.prompt.MarkOpts
 ---@field virt_text? string Text shown at `start` that is not part of the prompt. Newlines in it start rows of their own.
@@ -852,6 +863,8 @@
 --- Completer specification handed to `smelt.prompt.register_completer` for bounded,
 --- already-ranked providers.
 ---@class smelt.prompt.MatchesCompleterSpec
+---@field name? string Allow extensions to target this provider by name.
+---@field item_key? fun(item: table): string Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity.
 ---@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
 ---@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
 ---@field query? fun(text: string, anchor: integer, cpos: integer): string Query identity used to distinguish user edits from provider refreshes.
@@ -946,6 +959,29 @@
 ---@class smelt.text.DiffRun
 ---@field op "keep"|"delete"|"insert" Whether the text is kept, deleted from the old text or inserted.
 ---@field text string The text of the run.
+
+---@class smelt.text.Prediction
+---@field suffix string Text to append to the draft.
+---@field confidence number Estimated probability from 0 to 1.
+
+---@class smelt.text.Reference
+---@field kind smelt.text.ReferenceKind Bare filenames and domains share `name`.
+---@field text string Recognized spelling, including any file location.
+---@field start_byte integer Zero-based byte offset in the source field.
+---@field end_byte integer Exclusive byte end. For a reference-style link the range covers its use site.
+---@field inline_code boolean Whether the reference occurred inside inline Markdown code.
+---@field path? string File path without a location suffix. May not exist.
+---@field line? integer First line of a file location.
+---@field column? integer File location column.
+---@field host? string Host of an HTTP(S) link.
+---@field has_query? boolean HTTP(S) URL includes a query string.
+---@field has_fragment? boolean HTTP(S) URL includes a fragment.
+---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
+---@field tool? string Tool name for a tool field.
+
+---@class smelt.text.WordModel
+---@field observe fun(self: smelt.text.WordModel, text: string) Learn prose from one sample, without prompt history filters.
+---@field complete fun(self: smelt.text.WordModel, text: string): smelt.text.Prediction? Predict from observed words using the supplied text as context. Does not train the model.
 
 --- Color that depends on the terminal background.
 ---@class smelt.theme.ColorBranch
@@ -1209,6 +1245,12 @@
 ---@class smelt.transcript.NavigationOpts
 ---@field role? smelt.transcript.Role Match only blocks with this semantic role. Defaults to `user`.
 
+---@class smelt.transcript.ReferenceOpts
+---@field sources? smelt.transcript.ReferenceSource[] Fields to read. Defaults to assistant text only.
+---@field kinds? smelt.text.ReferenceKind[] Only return these reference kinds. Defaults to all.
+---@field limit? integer Maximum number of results, default 256, at most 1024.
+---@field per_source? integer Maximum recent messages or blocks per source.
+
 --- Options shared by renderer replacements and middleware.
 ---@class smelt.transcript.RendererOptions
 ---@field part? smelt.transcript.RendererPart Named renderer part; defaults to `root`.
@@ -1458,8 +1500,12 @@
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 ---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"permission_pending"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
+---@alias smelt.text.ReferenceKind "path"|"name"|"url"|"email"|"code"
+
 --- Which side of a cell a color paints, for `smelt.theme.rgb`.
 ---@alias smelt.theme.Layer "fg"|"bg"
+
+---@alias smelt.transcript.ReferenceSource "assistant"|"user"|"exec"|"delivery"|"tool_summary"|"tool_argument"|"tool_output"
 
 --- Semantic stages in the bundled transcript composition pipeline.
 ---@alias smelt.transcript.RendererPart "root"|"group"|"group_header"|"group_preview"|"tool_preview"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"

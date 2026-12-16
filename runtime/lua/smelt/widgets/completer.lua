@@ -1,7 +1,8 @@
 -- Prompt-docked auto-completer engine.
 --
 -- One singleton orchestrator owns the prompt's `text_changed` subscription.
--- Each registered completer declares:
+-- Inline providers return a suggestion from `inline(text, cpos)`. Picker
+-- providers declare:
 --   detect(text, cpos)             -> anchor_byte | nil
 --   items(anchor, text, cpos)?      -> { { label, description?, prefix_style?, prefix?, search_terms? }, ... }
 --   matches(anchor, text, cpos, limit)? -> already-filtered/ranked rows or `{ items, status?, message?, searching?, scanning? }`
@@ -25,8 +26,11 @@ if not smelt.prompt then return {} end
 
 local M = {}
 
-local registry = {}            -- registered completer specs in declaration order
-local current = nil            -- { spec, picker, lock_reg, anchor, items, view, selected, query_key, regs }
+local registry = {}            -- registered picker specs in declaration order
+local inline_groups = {}       -- each registration reserves one position
+local inline = {}              -- immutable provider order for in-flight searches
+local extensions = {}          -- named matches providers, in registration order
+local current = nil            -- active picker and its completion query
 local pending_open = nil       -- delayed initial open while an async provider is searching
 local lock_count = 0
 local manual_tab_reg = nil     -- Tab binding while a manual completer is available and closed
@@ -57,6 +61,7 @@ end
 function smelt.prompt.acquire()
   clear_manual_tab_binding()
   lock_count = lock_count + 1
+  __smelt_internal.prompt.clear_inline()
   local released = false
   local reg = smelt.reg.new(function()
     if released then return false end
@@ -75,8 +80,6 @@ end
 function smelt.prompt.is_modal()
   return lock_count > 0
 end
-
-local prepare_picker_items = require("smelt.widgets.picker_rows")
 
 local function rank_items(all, query)
   if query == "" then
@@ -100,11 +103,6 @@ end
 
 local provider = require("smelt.widgets.provider_rows")
 
-local function result_rows(result, show_message)
-  local normalized = provider.normalize(result, { show_message = show_message })
-  return normalized.rows, normalized.result
-end
-
 -- Selection tracks a stable item only across refreshes for the same active
 -- query. Any prompt/query edit snaps back to row 1, which is the best match
 -- and renders closest to the prompt in prompt-docked pickers.
@@ -113,31 +111,41 @@ local function filter_key(spec, anchor, text, cpos)
   return tostring(anchor) .. "\0" .. tostring(cpos) .. "\0" .. text
 end
 
-local function ensure_poll(self)
-  if not (smelt.timer and self and provider.is_loading(self.result)) then return end
-  if self.poll_reg then return end
-
-  local reg
-  reg = smelt.timer.every(self.spec.poll_ms or 150, function()
-    if current ~= self then
-      if reg then reg:remove() end
-      return
+local function extend_result(spec, result, extras, query)
+  local rows = result.items or result
+  local copy = table.move(rows, 1, #rows, 1, {})
+  if extras then
+    local key = spec.item_key or provider.item_key
+    local seen = {}
+    for _, item in ipairs(rows) do seen[key(item) or item] = true end
+    for _, items in ipairs(extras) do
+      for _, item in ipairs(items) do
+        if #copy >= (spec.limit or 200) then break end
+        local id = key(item) or item
+        if not seen[id] then copy[#copy + 1], seen[id] = item, true end
+      end
     end
-    if not provider.is_loading(self.result) then
-      if reg then reg:remove() end
-      self.poll_reg = nil
-      return
-    end
-    if refilter then refilter() end
-  end)
-  self.poll_reg = reg
-  table.insert(self.regs, reg)
+  end
+  for _, ext in ipairs(extensions[spec.name]) do
+    if ext.rank then ext.rank(copy, query) end
+  end
+  if not result.items then return copy end
+  local out = { items = copy }
+  for k, v in pairs(result) do if k ~= "items" then out[k] = v end end
+  return out
 end
 
-local function candidate_rows(spec, anchor, text, cpos, show_message)
+local function candidate_rows(match, text, show_message)
+  local spec, anchor, cpos = match.spec, match.anchor, match.cpos
   if spec.matches then
-    local rows, result = result_rows(spec.matches(anchor, text, cpos, spec.limit or 200), show_message)
-    return rows, nil, result, filter_key(spec, anchor, text, cpos)
+    local result = spec.matches(anchor, text, cpos, spec.limit or 200) or {}
+    local key = filter_key(spec, anchor, text, cpos)
+    if extensions[spec.name] then
+      local query = spec.query and key or text:sub(anchor + 1, cpos)
+      result = extend_result(spec, result, match.extras, query)
+    end
+    local rows, normalized = provider.normalize(result, { show_message = show_message })
+    return rows, nil, normalized, key
   end
   local items = spec.items(anchor, text, cpos) or {}
   precompute_hay(items)
@@ -145,32 +153,43 @@ local function candidate_rows(spec, anchor, text, cpos, show_message)
   return rank_items(items, query), items, nil, tostring(query)
 end
 
-local function spec_auto(spec)
-  return spec.auto ~= false
-end
-
-local function spec_manual(spec)
-  return spec.manual == true
-end
-
--- Bundled detectors can request just a token. Plugin detectors and all
--- candidate providers still see the full prompt and absolute byte offsets.
+-- Bundled detectors may request only the token. A match always carries
+-- absolute offsets and the rows that triggered it, including on refresh.
 local function detect(spec, cpos)
   local input, start = (spec._input or smelt.prompt.text)()
-  if not input then return nil end
+  if not input then return end
   start = start or 0
-  local anchor = spec.detect(input, cpos - start)
-  if anchor then return start + anchor end
+  local anchor, extras
+  if spec.manual and extensions[spec.name] then
+    local before = input:sub(1, cpos - start)
+    for _, ext in ipairs(extensions[spec.name]) do
+      local extra = ext.candidates and ext.candidates(before)
+      if extra and extra.items[1] and #extra.prefix > 0 and before:sub(-#extra.prefix) == extra.prefix then
+        -- Only merge rows replacing the same bytes as the first contribution.
+        local at = cpos - #extra.prefix
+        anchor = anchor or at
+        if at == anchor then
+          extras = extras or {}
+          extras[#extras + 1] = extra.items
+        end
+      end
+    end
+  end
+  if not anchor then
+    local at = spec.detect(input, cpos - start)
+    if not at then return end
+    anchor = start + at
+  end
+  return { spec = spec, anchor = anchor, cpos = cpos, extras = extras }
 end
 
 local function detect_any(cpos, mode)
   for _, spec in ipairs(registry) do
-    if (mode == "manual" and spec_manual(spec)) or (mode ~= "manual" and spec_auto(spec)) then
-      local anchor = detect(spec, cpos)
-      if anchor then return spec, anchor end
+    if (mode == "manual" and spec.manual) or (mode == "auto" and spec.auto ~= false) then
+      local match = detect(spec, cpos)
+      if match then return match end
     end
   end
-  return nil, nil
 end
 
 local function cancel_pending_open()
@@ -182,16 +201,9 @@ end
 local function close_current()
   cancel_pending_open()
   if not current then return end
-  for _, reg in ipairs(current.regs) do reg:remove() end
   current.controller:close()
   if current.lock_reg then current.lock_reg:remove() end
   current = nil
-end
-
-local function fire_on_select()
-  if not current then return end
-  local item = current.view[current.selected]
-  current.controller:_select(item and not item._synthetic and item or nil)
 end
 
 local function accept_item(spec, item, anchor, action)
@@ -201,50 +213,19 @@ local function accept_item(spec, item, anchor, action)
   if not ok then smelt.notify.error("completer accept: " .. tostring(err)) end
 end
 
-local function accept_current(self, action)
-  accept_item(self.spec, self.view[self.selected], self.anchor, action)
-end
-
-local function picker_bindings(self)
-  local function move(delta)
-    local n = #self.view
-    if n == 0 then return end
-    self.selected = ((self.selected - 1 + delta) % n) + 1
-    self.picker:set_selected(self.selected)
-    fire_on_select()
-  end
-
-  self.controller._sync = function()
-    if self.text ~= smelt.prompt.text() then refilter() end
-  end
-  self.controller:_bind(-1, move, function() accept_current(self, "enter") end,
-    function() accept_current(self, "tab") end)
-end
-
-local function activate_current(spec, anchor, view, items, result, query_key)
+local function activate_current(spec, anchor, rows, items, result, query_key)
   cancel_pending_open()
   local controller = __smelt_internal.picker.controller({ on_dismiss = close_current, on_select = spec.on_select })
-  local picker = controller:_open(prepare_picker_items(view, spec), "prompt_docked")
-  local lock_reg = smelt.prompt.acquire()
-
+  local view = provider.open(controller, spec, rows, result, refilter)
   local self = {
-    spec     = spec,
-    controller = controller,
-    text     = smelt.prompt.text(),
-    picker   = picker,
-    lock_reg = lock_reg,
-    anchor   = anchor,
-    items    = items,
-    result   = result,
-    view      = view,
-    selected  = 1,
-    query_key = query_key,
-    regs      = {},
+    spec = spec, controller = controller, view = view, lock_reg = smelt.prompt.acquire(),
+    text = smelt.prompt.text(), anchor = anchor, items = items,
   }
   current = self
-  ensure_poll(self)
-  picker_bindings(self)
-  fire_on_select()
+  controller._sync = function()
+    if self.text ~= smelt.prompt.text() then refilter() end
+  end
+  view:bind(query_key, function(action, item) accept_item(spec, item, anchor, action) end)
 end
 
 local function schedule_pending_open(spec, anchor)
@@ -252,103 +233,57 @@ local function schedule_pending_open(spec, anchor)
   if pending_open and pending_open.spec == spec and pending_open.anchor == anchor then return end
   cancel_pending_open()
 
-  local tick_ms = spec.loading_poll_ms or 50
-  local delay_ms = spec.loading_delay_ms or 150
-  local elapsed = 0
-  local reg
-  reg = smelt.timer.every(tick_ms, function()
-    if current then
-      if reg then reg:remove() end
-      if pending_open and pending_open.reg == reg then pending_open = nil end
-      return
-    end
+  local reg = provider.wait(spec, function(show_message)
+    if current then return cancel_pending_open() end
     if lock_count > 0 then return end
 
     local cpos = smelt.prompt.cursor()
-    if detect(spec, cpos) ~= anchor then
-      if reg then reg:remove() end
-      if pending_open and pending_open.reg == reg then pending_open = nil end
-      return
-    end
-
-    elapsed = elapsed + tick_ms
-    local show_message = elapsed >= delay_ms
-    local view, items, result, query_key = candidate_rows(spec, anchor, smelt.prompt.text(), cpos, show_message)
-    if #view > 0 then
-      if reg then reg:remove() end
-      if pending_open and pending_open.reg == reg then pending_open = nil end
-      activate_current(spec, anchor, view, items, result, query_key)
+    local match = detect(spec, cpos)
+    if not match or match.anchor ~= anchor then return cancel_pending_open() end
+    local rows, items, result, query_key = candidate_rows(match, smelt.prompt.text(), show_message)
+    if #rows > 0 then
+      activate_current(spec, anchor, rows, items, result, query_key)
     elseif not provider.is_loading(result) then
-      if reg then reg:remove() end
-      if pending_open and pending_open.reg == reg then pending_open = nil end
+      cancel_pending_open()
     end
   end)
   pending_open = { spec = spec, anchor = anchor, reg = reg }
+  __smelt_internal.prompt.clear_inline()
 end
 
-local function open_for(spec, anchor)
-  local text = smelt.prompt.text()
-  local cpos = smelt.prompt.cursor()
-  local view, items, result, query_key = candidate_rows(spec, anchor, text, cpos, false)
-  if #view == 0 then
-    if provider.is_loading(result) then
-      schedule_pending_open(spec, anchor)
-      return true
-    end
-    return false
+local function open_for(match, manual)
+  local spec, anchor = match.spec, match.anchor
+  local view, items, result, query_key = candidate_rows(match, smelt.prompt.text(), false)
+  if manual and #view == 1 and spec.accept_single ~= false and not view[1]._synthetic then
+    accept_item(spec, view[1], anchor, "tab")
+  elseif #view > 0 then
+    activate_current(spec, anchor, view, items, result, query_key)
+  elseif provider.is_loading(result) then
+    schedule_pending_open(spec, anchor)
   end
-  activate_current(spec, anchor, view, items, result, query_key)
-  return true
-end
-
-local function apply_provider_result(cur, view, result, next_query_key, old_key)
-  if provider.should_keep_stale_rows(result, view, cur.view) then
-    cur.result = result
-    ensure_poll(cur)
-    return
-  end
-
-  local preserve = next_query_key == cur.query_key
-  cur.view = view
-  cur.result = result
-  cur.query_key = next_query_key
-  if cur.poll_reg and not provider.is_loading(cur.result) then
-    cur.poll_reg:remove()
-    cur.poll_reg = nil
-  end
-  ensure_poll(cur)
-
-  cur.selected = provider.select_row(cur.view, old_key, preserve)
-  cur.picker:set_items(prepare_picker_items(cur.view, cur.spec), cur.selected)
-  fire_on_select()
 end
 
 local function refilter_body()
   local cur = current
   if not cur then return end
   local cpos = smelt.prompt.cursor()
-  local anchor = detect(cur.spec, cpos)
-  if not anchor or anchor ~= cur.anchor then
+  local match = detect(cur.spec, cpos)
+  if not match or match.anchor ~= cur.anchor then
     close_current()
     M._recompute()
     return
   end
   local text = smelt.prompt.text()
   cur.text = text
-  local old_key = provider.item_key(cur.view[cur.selected])
+  local rows, result, key
   if cur.spec.matches then
-    local next_view, _, next_result, next_query_key = candidate_rows(cur.spec, cur.anchor, text, cpos, true)
-    apply_provider_result(cur, next_view, next_result, next_query_key, old_key)
+    local _
+    rows, _, result, key = candidate_rows(match, text, true)
   else
     local query = cur.spec.query(text, cur.anchor, cpos)
-    local next_query_key = tostring(query)
-    local preserve = next_query_key == cur.query_key
-    cur.view = rank_items(cur.items, query)
-    cur.query_key = next_query_key
-    cur.selected = provider.select_row(cur.view, old_key, preserve)
-    cur.picker:set_items(prepare_picker_items(cur.view, cur.spec), cur.selected)
-    fire_on_select()
+    rows, key = rank_items(cur.items, query), tostring(query)
   end
+  cur.view:update(rows, result, key)
 end
 
 function refilter()
@@ -370,15 +305,14 @@ local function recompute_body()
     return
   end
   local cpos = smelt.prompt.cursor()
-  local spec, anchor = detect_any(cpos, "auto")
-  if spec then
+  local match = detect_any(cpos, "auto")
+  if match then
     clear_manual_tab_binding()
-    open_for(spec, anchor)
+    open_for(match, false)
     return
   end
   -- A shown suggestion takes Tab before a manual completion.
-  local manual_spec = not smelt.signal.get("prompt_suggestion") and detect_any(cpos, "manual")
-  if manual_spec then
+  if not smelt.signal.get("prompt_suggestion") and detect_any(cpos, "manual") then
     bind_manual_tab()
   else
     clear_manual_tab_binding()
@@ -391,24 +325,12 @@ end
 
 local function manual_tab_body()
   if current then
-    accept_current(current, "tab")
+    accept_item(current.spec, current.controller:selected(), current.anchor, "tab")
     return
   end
   if lock_count > 0 then return end
-  local cpos = smelt.prompt.cursor()
-  local spec, anchor = detect_any(cpos, "manual")
-  if not spec then
-    clear_manual_tab_binding()
-    return
-  end
-  local view, items, result, query_key = candidate_rows(spec, anchor, smelt.prompt.text(), cpos, false)
-  if #view == 1 and spec.accept_single ~= false and not view[1]._synthetic then
-    accept_item(spec, view[1], anchor, "tab")
-  elseif #view > 0 then
-    activate_current(spec, anchor, view, items, result, query_key)
-  elseif provider.is_loading(result) then
-    schedule_pending_open(spec, anchor)
-  end
+  local match = detect_any(smelt.prompt.cursor(), "manual")
+  if match then open_for(match, true) else clear_manual_tab_binding() end
 end
 
 function M._tab()
@@ -419,7 +341,12 @@ end
 -- declare `smelt.prompt.register_completer(...)`. Attach the listener only when this chunk
 -- is running inside an active terminal UI scope.
 if __smelt_internal.__ui_host_available() then
-  smelt.prompt.win:on("text_changed", function() M._recompute() end)
+  smelt.prompt.win:on("text_changed", function()
+    M._recompute()
+    if inline[1] and lock_count == 0 and not pending_open then
+      __smelt_internal.prompt.search_inline(inline)
+    end
+  end)
   smelt.signal.on("prompt_suggestion", function() M._recompute() end)
 end
 
@@ -439,6 +366,8 @@ end
 --- Completer specification handed to `smelt.prompt.register_completer` for bounded,
 --- already-ranked providers.
 ---@class smelt.prompt.MatchesCompleterSpec
+---@field name? string Allow extensions to target this provider by name.
+---@field item_key? fun(item: table): string Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity.
 ---@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
 ---@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
 ---@field query? fun(text: string, anchor: integer, cpos: integer): string Query identity used to distinguish user edits from provider refreshes.
@@ -453,23 +382,121 @@ end
 ---@field on_select? fun(item: table): nil Live selection callback.
 ---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
 
--- Register a completer spec. Returns a `Reg` whose `:remove()` unregisters the
--- completer and closes the picker if it was active.
+--- On edits outside a picker, smelt tries providers in registration order.
+---@class smelt.prompt.InlineCompleterSpec
+---@field inline fun(text: string, cpos: integer): smelt.prompt.Suggestion? Receives the prompt and zero-based byte cursor. May yield. Return nil to try the next provider.
+---@field attach? fun(invalidate: fun()): smelt.Reg? Called once per UI registration. Call invalidate after changing candidates. The returned registration is removed with the provider.
+
+local function detach(providers)
+  for _, provider in ipairs(providers) do
+    provider.inline = nil -- Skip this registration in any in-flight snapshot.
+    if provider.reg then provider.reg:remove() end
+    if __smelt_internal.__ui_host_available() then __smelt_internal.prompt.clear_inline(provider) end
+  end
+end
+
+local function attach(spec)
+  if type(spec) == "function" then spec = { inline = spec } end
+  assert(type(spec) == "table" and type(spec.inline) == "function", "expected an inline completer")
+  assert(not (spec.items or spec.matches or spec.extend), "inline completers cannot supply picker rows")
+  local provider = { inline = spec.inline }
+  if spec.attach and __smelt_internal.__ui_host_available() then
+    provider.reg = spec.attach(function()
+      if not provider.inline then return end
+      __smelt_internal.prompt.clear_inline(provider, "dismiss")
+      M._recompute()
+    end)
+  end
+  return provider
+end
+
+-- Snapshot on registration changes rather than on each keystroke.
+local function rebuild_inline()
+  local ordered = {}
+  for _, slot in ipairs(inline_groups) do
+    table.move(slot.providers, 1, #slot.providers, #ordered + 1, ordered)
+  end
+  inline = ordered
+end
+
+local function register_inline(providers)
+  local slot = { providers = providers }
+  inline_groups[#inline_groups + 1] = slot
+  rebuild_inline()
+  local reg = smelt.reg.new(function()
+    for i, entry in ipairs(inline_groups) do
+      if entry == slot then table.remove(inline_groups, i); break end
+    end
+    rebuild_inline()
+    detach(slot.providers)
+    slot.providers = nil
+  end)
+  return reg, slot
+end
+
+-- Replace a plugin's providers without changing its priority relative to other registrations.
+function __smelt_internal.prompt.inline_group()
+  local _, slot = register_inline({})
+  return function(specs)
+    assert(slot.providers, "inline group was removed")
+    assert(type(specs) == "table", "expected a list of inline completers")
+    local next_providers = {}
+    for i, spec in ipairs(specs) do
+      local ok, provider = pcall(attach, spec)
+      if not ok then
+        detach(next_providers)
+        error(provider, 2)
+      end
+      next_providers[i] = provider
+    end
+    local previous = slot.providers
+    slot.providers = next_providers
+    rebuild_inline()
+    detach(previous)
+  end
+end
+
+--- Extend a named matches provider. Contributions run before rankers, in registration order.
+---@class smelt.prompt.CompleterExtension
+---@field extend string Provider name, e.g. `path` for manual Tab or `file` for workspace attachments.
+---@field candidates? fun(before: string): {prefix: string, items: table[]}? Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor.
+---@field rank? fun(items: table[], query: string) Reorder the merged list in place. Do not mutate the candidates.
+
+--- Register a picker, inline provider or extension. Removing the returned registration detaches it.
 ---@tier host
----@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec): smelt.Reg
+---@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec|smelt.prompt.InlineCompleterSpec|smelt.prompt.CompleterExtension): smelt.Reg
 function smelt.prompt.register_completer(spec)
   assert(type(spec) == "table", "smelt.prompt.register_completer: expected table")
-  assert(type(spec.detect) == "function", "spec.detect required")
-  assert(type(spec.items) == "function" or type(spec.matches) == "function", "spec.items or spec.matches required")
-  if spec.items then assert(type(spec.query) == "function", "spec.query required with spec.items") end
-  if spec.query then assert(type(spec.query) == "function", "spec.query must be a function") end
-  if spec.render ~= nil then assert(type(spec.render) == "function", "spec.render must be a function") end
-  assert(type(spec.accept) == "function", "spec.accept required")
-  table.insert(registry, spec)
+  local providers = registry
+  if spec.extend ~= nil then
+    assert(type(spec.extend) == "string" and spec.extend ~= "", "spec.extend must name a provider")
+    assert(not (spec.inline or spec.detect or spec.items or spec.matches), "extension cannot define a provider")
+    assert(spec.candidates or spec.rank, "extension requires candidates or rank")
+    if spec.candidates then assert(type(spec.candidates) == "function", "candidates must be a function") end
+    if spec.rank then assert(type(spec.rank) == "function", "rank must be a function") end
+    providers = extensions[spec.extend] or {}
+    extensions[spec.extend] = providers
+  elseif spec.inline ~= nil then
+    local reg = register_inline({ attach(spec) })
+    return reg
+  else
+    assert(type(spec.detect) == "function", "spec.detect required")
+    assert(type(spec.items) == "function" or type(spec.matches) == "function", "spec.items or spec.matches required")
+    if spec.items then assert(type(spec.query) == "function", "spec.query required with spec.items") end
+    if spec.item_key ~= nil then assert(type(spec.item_key) == "function", "spec.item_key must be a function") end
+    if spec.query then assert(type(spec.query) == "function", "spec.query must be a function") end
+    if spec.render ~= nil then assert(type(spec.render) == "function", "spec.render must be a function") end
+    assert(type(spec.accept) == "function", "spec.accept required")
+  end
+  table.insert(providers, spec)
   return smelt.reg.new(function()
-    for i, s in ipairs(registry) do
+    for i, s in ipairs(providers) do
       if s == spec then
-        table.remove(registry, i)
+        table.remove(providers, i)
+        if spec.extend then
+          if #providers == 0 then extensions[spec.extend] = nil end
+          if current and current.spec.name == spec.extend then refilter() end
+        end
         if pending_open and pending_open.spec == spec then cancel_pending_open() end
         if current and current.spec == spec then close_current() end
         return true

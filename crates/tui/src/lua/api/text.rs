@@ -7,6 +7,7 @@ use smelt_buffer::{cell_width, text};
 use smelt_core::lua::doc::{record_class, Tier};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
+use smelt_core::word_model::{prose_words, Prediction, WordModel};
 use smelt_transcript::content::width::{pad_left_to_cells, pad_right_to_cells, truncate_to_cells};
 
 fn lossy_utf8(bytes: &[u8]) -> String {
@@ -149,6 +150,36 @@ impl IntoLua for LuaDiffRun {
     }
 }
 
+pub(super) fn prediction(lua: &Lua, hit: Option<Prediction>) -> LuaResult<LuaValue> {
+    let Some(hit) = hit else {
+        return Ok(LuaValue::Nil);
+    };
+    let row = lua.create_table_with_capacity(0, 2)?;
+    row.raw_set("suffix", hit.suffix)?;
+    row.raw_set("confidence", hit.confidence)?;
+    Ok(LuaValue::Table(row))
+}
+
+struct LuaWordModel(WordModel);
+
+impl LuaType for LuaWordModel {
+    fn lua_type() -> String {
+        "smelt.text.WordModel".into()
+    }
+}
+
+impl LuaUserData for LuaWordModel {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("observe", |_, model, text: LuaString| {
+            model.0.observe(&text.to_str()?);
+            Ok(())
+        });
+        methods.add_method("complete", |lua, model, text: LuaString| {
+            prediction(lua, model.0.complete(&text.to_str()?))
+        });
+    }
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -156,6 +187,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "text",
         "Terminal-cell measurement and pure text formatting.",
         Tier::Host,
+    )?;
+    m.fn_(
+        "prose_words",
+        "Return the prose words recognized by `word_model`, in source order with spelling and duplicates preserved. Strips surrounding punctuation and skips paths, numbers and mixed-case identifiers.",
+        &["text"],
+        |lua, text: LuaString| -> LuaResult<Vec<LuaString>> {
+            let text = text.to_str()?;
+            prose_words(&text).map(|word| lua.create_string(word)).collect()
+        },
+    )?;
+    m.fn_(
+        "word_model",
+        "Create an empty, in-memory word model independent of prompt history. Both methods are synchronous. Feed it short samples of prose, not a dictionary or a whole document.",
+        &[],
+        |_, ()| Ok(LuaWordModel(WordModel::default())),
     )?;
     m.fn_(
         "frontmatter",

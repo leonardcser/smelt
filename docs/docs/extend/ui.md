@@ -585,14 +585,76 @@ Event names and `mark` options are type-checked in your editor. Window options
 are validated before any change is applied; unknown keys, invalid types and
 unknown enum values raise at the call site.
 
+## Text and transcript references
+
+`smelt.text.references` finds references without checking the filesystem.
+`start_byte` and `end_byte` are zero-based offsets, with the end excluded.
+
+```lua
+local refs = smelt.text.references("See `src/main.rs:42`", { format = "markdown" })
+assert(refs[1].path == "src/main.rs" and refs[1].line == 42)
+```
+
+[`smelt.transcript.references`](../reference/api/transcript.md#smelttranscriptreferences)
+searches completed blocks, including folded ones. It defaults to assistant
+text. To include tool calls and return only paths:
+
+```lua
+smelt.spawn(function()
+  local refs, err = smelt.transcript.references({
+    sources = { "assistant", "tool_summary", "tool_argument" },
+    kinds = { "path" },
+    limit = 10,
+  })
+  if not refs then error(err) end
+  for _, ref in ipairs(refs) do print(ref.source, ref.path) end
+end)
+```
+
+## Extending a completion picker
+
+To add candidates to the `path` picker on `Tab`, return the exact prefix to
+replace and the matching rows:
+
+```lua
+local reg = smelt.prompt.register_completer({
+  extend = "path",
+  candidates = function(before)
+    if before == "doc." then
+      return { prefix = before, items = { { label = "doc.md" } } }
+    end
+  end,
+})
+-- Later: reg:remove()
+```
+
+To reorder `@file` results, use `extend = "file"` with `rank(items, query)`.
+Reorder the list in place without changing individual items.
+
+Give your own `matches` provider a `name` to allow extensions. smelt merges
+rows for the same prefix, removes duplicates, applies the provider's limit,
+then runs rankers in registration order. `item_key` identifies duplicates
+and keeps the same row selected across refreshes.
+
 ## Prompt suggestions
 
-A plugin that proposes an edit of the prompt, such as a completion or a fix,
-hands it to `smelt.prompt.suggest`. smelt draws it as an inline diff over the
-prompt: added text as dim ghost text, or for a change, struck deleted text
-beside the new text. `Tab` accepts it, `Ctrl+→` accepts its `partial` edit, and
-`Esc` or leaving Vim Insert mode dismisses it. One suggestion shows at a time: a new one replaces the
-one shown. A shown suggestion takes `Tab` before path completion.
+Register a source without enabling the [autocomplete plugin](bundled-plugins.md#autocomplete):
+
+```lua
+local sources = require("smelt.completers.sources")
+local reg = smelt.prompt.register_completer(sources.references({ kinds = { "path" } }))
+-- reg:remove() also stops refreshes and removes picker extensions.
+```
+
+For a custom source, register `{ inline = function(text, cursor) ... end }`.
+Return the entire proposed prompt as `{ text = ... }` or `nil` to try the
+next source. The function may yield. Automatic pickers take priority.
+
+If candidates change independently of typing, use `attach(invalidate)` to
+subscribe to updates. Call `invalidate()` when results change and return a
+`smelt.Reg` for cleanup.
+
+To preview a single edit, call `smelt.prompt.suggest` directly:
 
 ```lua
 local suggestion = smelt.prompt.suggest({
@@ -605,16 +667,13 @@ local suggestion = smelt.prompt.suggest({
 suggestion:remove()
 ```
 
-Give the entire resulting prompt for each target. Its optional `cursor` is a
-byte offset in that text and defaults to the end. Attachments in unchanged
-text stay in place; those inside a replacement stay in order before its new
-text. Without `partial`, `Ctrl+→` keeps its usual binding.
+`Tab` accepts the full edit, `Ctrl+Right` accepts `partial` if provided, and
+`Esc` dismisses. Each target contains the entire resulting prompt. Its optional
+`cursor` is a byte offset and defaults to the end.
 
-Typing into ghost text immediately shortens it. Other text edits hide the
-preview. Once the prompt or cursor changes, the suggestion no longer accepts,
-so suggest again or remove it. Rebind its keys with `smelt.keymap.set` in the `prompt`
-scope, calling `smelt.prompt.accept_suggestion` or
-`smelt.prompt.dismiss_suggestion`.
+A new suggestion replaces the previous one. If the prompt or cursor changes,
+issue a fresh direct suggestion before accepting it. Typing into ghost text
+shortens the preview immediately.
 
 For other decorations of the prompt text, `smelt.prompt.mark(ns, start, opts)`
 shows text at a byte or styles a range. Marks follow edits and wrap with the

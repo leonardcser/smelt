@@ -3146,6 +3146,804 @@ fn lua_history_continuations_rank_distinct_prefixes_off_thread() {
 }
 
 #[test]
+fn autocomplete_plugin_suggests_words_learned_from_history() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(60, 24);
+    for entry in ["please run the tests", "run the tests again", "now ship it"] {
+        app.push_history_entry(entry.into());
+    }
+    assert!(app.run_lua(r#"require("smelt.plugins.autocomplete")"#));
+
+    app.type_text("please run the te");
+    app.drive_lua_tasks();
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("please run the tests"), "{frame}");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "please run the tests");
+
+    for entry in ["ok now ship it", "now ship it today"] {
+        app.push_history_entry(entry.into());
+    }
+    assert!(app.run_lua(r#"smelt.prompt.set_text("")"#));
+    app.type_text("now ship ");
+    app.drive_lua_tasks();
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("now ship it"), "{frame}");
+    assert_eq!(app.prompt_source(), "now ship ");
+
+    assert!(app.run_lua(r#"smelt.prompt.set_text("")"#));
+    app.type_text("/ple");
+    app.drive_lua_tasks();
+    assert_eq!(
+        app.eval_lua::<bool>("return smelt.signal.get('prompt_suggestion')"),
+        Ok(false)
+    );
+}
+
+#[test]
+fn autocomplete_sources_use_first_match_without_loading_history_or_transcript() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local ac = require('smelt.plugins.autocomplete')
+        _G.reads = 0
+        smelt.history.complete = function() reads = reads + 1 end
+        smelt.transcript.references = function() reads = reads + 1; return {} end
+        ac.setup({ sources = {
+          function(text, cursor)
+            if text == 'lgt' and cursor == #text then return { text = 'looks good to me' } end
+          end,
+          ac.words({ 'Kubernetes', 'Kubernetes', 'PostgreSQL', 'Postman', 'café', 'lgtest' }),
+          ac.phrases({ 'please run the tests' }),
+        } })
+    "#,
+    )
+    .unwrap();
+    app.fire_launch_ready();
+    for (prefix, expected) in [
+        ("lgt", "looks good to me"),
+        ("deploy kube", "deploy Kubernetes"),
+        ("try Postg", "try PostgreSQL"),
+        ("visit caf", "visit café"),
+        ("please ru", "please run the tests"),
+    ] {
+        app.run_lua_result("smelt.prompt.set_text('')").unwrap();
+        app.type_text(prefix);
+        app.drive_lua_tasks();
+        app.press(KeyCode::Tab);
+        assert_eq!(app.prompt_source(), expected);
+    }
+    app.run_lua_result("smelt.prompt.set_text('try Post')")
+        .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(reads == 0 and not smelt.signal.get('prompt_suggestion'))")
+        .unwrap();
+}
+
+#[test]
+fn standalone_reference_sources_keep_independent_indexes() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "See `src/first.rs` and `src/second.rs`.".into(),
+    });
+    app.run_lua_result(
+        r#"
+        local sources = require('smelt.completers.sources')
+        _G.first = sources.references({include = function(r) return r.path == 'src/first.rs' end})
+        _G.second = sources.references({include = function(r) return r.path == 'src/second.rs' end})
+        _G.first_reg = smelt.prompt.register_completer(first)
+        _G.second_reg = smelt.prompt.register_completer(second)
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result(
+        r#"
+        assert(first.inline('src/', 4).text == 'src/first.rs')
+        assert(second.inline('src/', 4).text == 'src/second.rs')
+        first_reg:remove()
+        smelt.prompt.set_text('src/')
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "src/second.rs");
+}
+
+#[test]
+fn standalone_reference_removal_stops_reads_and_detaches_picker() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local sources = require('smelt.completers.sources')
+        _G.reads = 0
+        smelt.transcript.references = function()
+          reads = reads + 1
+          return { { kind = 'name', text = 'docs.md', source = 'assistant' },
+                   { kind = 'name', text = 'docs.txt', source = 'assistant' } }
+        end
+        _G.refs = smelt.prompt.register_completer(sources.references())
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.type_text("open docs.");
+    app.press(KeyCode::Tab);
+    app.run_lua_result(
+        "assert(smelt.prompt.is_modal()); refs:remove(); assert(not smelt.prompt.is_modal())",
+    )
+    .unwrap();
+    app.publish_turn_end_for_probe();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(reads == 1)").unwrap();
+}
+
+#[test]
+fn autocomplete_rolls_back_failed_setup_and_detaches_once() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local ac = require('smelt.plugins.autocomplete')
+        local removed = 0
+        local spec = {
+          inline = function(text) return { text = text .. ' kept' } end,
+          attach = function() return smelt.reg.new(function() removed = removed + 1 end) end,
+        }
+        ac.setup({ sources = {spec} })
+        assert(not pcall(ac.setup, { sources = {spec, {}} }))
+        assert(removed == 1)
+        _G.cleanup = function()
+          ac.setup({ sources = {} })
+          ac.setup({ sources = {} })
+          assert(removed == 2)
+        end
+    "#,
+    )
+    .unwrap();
+    app.type_text("original");
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "original kept");
+    app.run_lua_result("cleanup()").unwrap();
+}
+
+#[test]
+fn autocomplete_predict_adapts_prose_tokens_to_partial_suggestions() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local ac = require('smelt.plugins.autocomplete')
+        local words = smelt.text.prose_words("“Café,” don't src/lib.rs showSidebar 42 Café!")
+        assert(table.concat(words, ' ') == "Café don't Café")
+        local function predict(text)
+          local tokens = smelt.text.prose_words(text)
+          if tokens[1] == 'review' then return {suffix = 'the changes', confidence = 0.8} end
+        end
+        local strict = ac.predict(predict, { min_confidence = 0.9 })
+        assert(not strict.inline('review ', 7))
+        ac.setup({ sources = { ac.predict(predict, { min_confidence = 0.8 }) } })
+        smelt.prompt.set_text('review ')
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.press_mod(KeyCode::Right, KeyModifiers::CONTROL);
+    assert_eq!(app.prompt_source(), "review the");
+}
+
+#[test]
+fn local_word_models_learn_independently_and_work_as_inline_sources() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local sources = require('smelt.completers.sources')
+        local model = smelt.text.word_model()
+        model:observe('deploy staging')
+        assert(not model:complete('deploy st'))
+        model:observe('deploy staging')
+        local hit = assert(model:complete('deploy st'))
+        assert(hit.suffix == 'aging' and hit.confidence > 0 and hit.confidence <= 1)
+        assert(not smelt.text.word_model():complete('deploy st'))
+        smelt.prompt.register_completer(sources.model(model))
+        smelt.prompt.set_text('deploy st')
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "deploy staging");
+}
+
+#[test]
+fn autocomplete_setup_preserves_provider_priority_and_unrelated_previews() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    for entry in ["run the tests", "run the tests again"] {
+        app.push_history_entry(entry.into());
+    }
+    app.run_lua_result(r#"
+        local ac = require('smelt.plugins.autocomplete')
+        smelt.prompt.register_completer({ inline = function(text) return { text = text .. 'fallback' } end })
+        smelt.prompt.suggest({ text = 'unrelated' })
+        ac.setup({ sources = { ac.history() } })
+        assert(smelt.prompt.accept_suggestion() and smelt.prompt.text() == 'unrelated')
+        smelt.prompt.set_text('run the te')
+    "#).unwrap();
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "run the tests");
+}
+
+#[test]
+fn autocomplete_accepts_a_phrase_or_just_its_first_word() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    for p in [
+        "commit and push",
+        "please commit and push",
+        "now commit and push",
+    ] {
+        app.push_history_entry(p.into());
+    }
+    app.type_text("c");
+    app.drive_lua_tasks();
+    assert!(app.run_lua(
+        r#"
+        assert(not smelt.signal.get("prompt_suggestion"))
+        require("smelt.plugins.autocomplete")
+        smelt.prompt.set_text("co")
+    "#
+    ));
+    app.drive_lua_tasks();
+    app.press_mod(KeyCode::Right, KeyModifiers::CONTROL);
+    assert_eq!(app.prompt_source(), "commit");
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "commit and push");
+}
+
+#[test]
+fn autocomplete_recalls_only_recent_assistant_references() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    for text in [
+        "Old `old/path.rs`",
+        "See `src/café.rs:42:3` or `readConfig` and `read_file`. \
+         Also `db/20260318_create_index.sql:12-18` and `read_configuration_from_environment`.",
+        "[Guide](https://example.org/guide) and dev@example.org",
+        "Use `ferrite`. Skip https://other.test/page?private=1, https://fragment.test/page#section and https://a:b@private.test/guide",
+    ] {
+        app.push_transcript_block(smelt_core::Block::Text { content: text.into() });
+    }
+    app.run_lua_result(r#"require('smelt.plugins.autocomplete')"#)
+        .unwrap();
+    app.publish_turn_end_for_probe();
+    for (typed, want) in [
+        ("see src/ca", "see src/café.rs"),
+        ("edit café.", "edit café.rs"),
+        ("use readC", "use readConfig"),
+        ("use read_f", "use read_file"),
+        ("use read_conf", "use read_configuration_from_environment"),
+        ("see db/2026", "see db/20260318_create_index.sql"),
+        ("see `fer", "see `ferrite"),
+        ("docs https://exa", "docs https://example.org/guide"),
+        ("see example.", "see example.org"),
+        ("mail dev@", "mail dev@example.org"),
+    ] {
+        app.run_lua_result("smelt.prompt.set_text('')").unwrap();
+        app.type_text(typed);
+        app.drive_lua_tasks();
+        app.press(KeyCode::Tab);
+        assert_eq!(app.prompt_source(), want, "{typed}");
+    }
+    for text in [
+        "old/pa",
+        "fer",
+        "dev",
+        "https://other.te",
+        "https://fragment.te",
+        "https://a:",
+        "read",
+    ] {
+        app.run_lua_result("smelt.prompt.set_text('')").unwrap();
+        app.type_text(text);
+        app.drive_lua_tasks();
+        assert_eq!(
+            app.eval_lua::<bool>("return smelt.signal.get('prompt_suggestion')"),
+            Ok(false),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn references_from_text_and_completed_tool_fields_share_one_shape() {
+    use smelt_transcript::transcript_model::{ToolOutput, ToolStatus};
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local text = 'é `dir/café.rs:12:5`'
+        local r = smelt.text.references(text, { format = 'markdown' })[1]
+        assert(r.path == 'dir/café.rs' and r.line == 12 and r.column == 5 and r.inline_code)
+        assert(text:sub(r.start_byte + 1, r.end_byte) == r.text and not r.source)
+        require('smelt.plugins.autocomplete')
+    "#,
+    )
+    .unwrap();
+    let id = app.start_tool(
+        "call".into(),
+        "example".into(),
+        protocol::StyledLines::from_plain("Read docs/guide.md"),
+        [
+            ("path".into(), serde_json::json!("source/My Module")),
+            ("content".into(), serde_json::json!("hidden/secret.rs")),
+        ]
+        .into(),
+    );
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+          _G.count = #assert(smelt.transcript.references({ sources = { 'tool_argument' } }))
+        end)
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(count == 0)").unwrap();
+    app.finish_tool(
+        id,
+        ToolStatus::Ok,
+        Some(Box::new(ToolOutput::new(
+            format!(
+                "{}/truncated.rs\noutput/report.txt:3 dev@private.example",
+                "α".repeat(10000)
+            ),
+            false,
+            None,
+        ))),
+        None,
+    );
+    app.publish_turn_end_for_probe();
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+          assert(#assert(smelt.transcript.references()) == 0)
+          _G.refs = assert(smelt.transcript.references({
+            sources = { 'tool_summary', 'tool_argument', 'tool_output' }, kinds = { 'path' }
+          }))
+        end)
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result(
+        r#"
+        assert(#refs == 3 and refs[1].tool == 'example')
+        assert(refs[1].source == 'tool_summary' and refs[1].path == 'docs/guide.md')
+        assert(refs[2].source == 'tool_argument' and refs[2].path == 'source/My Module')
+        assert(refs[3].source == 'tool_output' and refs[3].path == 'output/report.txt')
+        assert(refs[3].line == 3 and refs[3].start_byte == 20014)
+    "#,
+    )
+    .unwrap();
+    app.type_text("see output/rep");
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "see output/report.txt");
+    app.run_lua_result("smelt.prompt.set_text('mail dev@')")
+        .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(not smelt.signal.get('prompt_suggestion'))")
+        .unwrap();
+}
+
+#[test]
+fn autocomplete_reference_policy_is_configurable_and_preserves_root_paths() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "See `Cargo.toml:8` and [guide](https://example.org/guide#intro)".into(),
+    });
+    app.run_lua_result(
+        r#"
+        _G.ac = require('smelt.plugins.autocomplete')
+        ac.setup({ sources = { ac.references({
+          sources = { 'assistant' }, kinds = { 'url', 'path' },
+          include = function(ref) return ref.path or (ref.has_fragment and not ref.has_query) end,
+        }) } })
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    for (prefix, result) in [
+        ("open Cargo.", "open Cargo.toml"),
+        ("see https://exa", "see https://example.org/guide#intro"),
+    ] {
+        app.run_lua_result("smelt.prompt.set_text('')").unwrap();
+        app.type_text(prefix);
+        app.drive_lua_tasks();
+        app.press(KeyCode::Tab);
+        assert_eq!(app.prompt_source(), result);
+    }
+    app.run_lua_result("smelt.prompt.set_text('open Cargo.')")
+        .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result(
+        "assert(smelt.signal.get('prompt_suggestion')); ac.setup({sources = {ac.history()}})",
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(not smelt.signal.get('prompt_suggestion'))")
+        .unwrap();
+}
+
+#[test]
+fn completer_extensions_merge_rank_and_remove_independently() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(80, 24);
+    app.run_lua_result(
+        r#"
+        local register = smelt.prompt.register_completer
+        local function provider(label)
+          return register({ extend = 'path', candidates = function(before)
+            if before == 'lib.' then
+              calls = calls + 1
+              return { prefix = 'lib.', items = { {label = label} } }
+            end
+          end })
+        end
+        _G.calls = 0
+        _G.first = provider('lib.alpha')
+        _G.second = provider('lib.beta')
+        _G.duplicate = provider('lib.beta')
+        _G.ranker = register({ extend = 'path', rank = function(rows, query)
+          assert(query == 'lib.' and #rows <= 2)
+          if #rows == 2 then rows[1], rows[2] = rows[2], rows[1] end
+        end })
+    "#,
+    )
+    .unwrap();
+    app.type_text("open lib.");
+    app.run_lua_result("calls = 0").unwrap();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.eval_lua::<usize>("return calls"), Ok(3));
+    app.press(KeyCode::Enter);
+    assert_eq!(app.prompt_source(), "open lib.beta");
+    app.run_lua_result("ranker:remove(); smelt.prompt.set_text('open lib.')")
+        .unwrap();
+    app.press(KeyCode::Tab);
+    app.run_lua_result("first:remove()").unwrap();
+    app.press(KeyCode::Enter);
+    assert_eq!(app.prompt_source(), "open lib.beta");
+    app.run_lua_result("second:remove(); smelt.prompt.set_text('open lib.')")
+        .unwrap();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "open lib.beta");
+}
+
+#[test]
+fn completer_extensions_rank_custom_rows_using_the_typed_query() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local register = smelt.prompt.register_completer
+        local rows = { { value = 'alpha' }, { value = 'beta' } }
+        register({ name = 'custom', manual = true, auto = false,
+          detect = function(text) if text == 'pick b' then return 5 end end,
+          matches = function() return rows end,
+          render = function(row) return row.value end,
+          accept = function(row) smelt.prompt.set_text(row.value) end,
+        })
+        register({ extend = 'custom', rank = function(items, query)
+          assert(query == 'b' and items ~= rows)
+          items[1], items[2] = items[2], items[1]
+        end })
+    "#,
+    )
+    .unwrap();
+    app.type_text("pick b");
+    app.press(KeyCode::Tab);
+    app.press(KeyCode::Enter);
+    assert_eq!(app.prompt_source(), "beta");
+}
+
+#[test]
+fn completer_item_key_keeps_selection_when_extensions_change() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local register = smelt.prompt.register_completer
+        register({ name = 'projects', manual = true, auto = false,
+          detect = function(text) if text == 'proj' then return 0 end end,
+          matches = function() return {{ value = 'one' }, { value = 'two' }} end,
+          item_key = function(row) return row.value end,
+          render = function(row) return row.value end,
+          accept = function(row) smelt.prompt.set_text(row.value) end,
+        })
+        _G.ranker = register({ extend = 'projects', rank = function(rows)
+          rows[1], rows[2] = rows[2], rows[1]
+        end })
+    "#,
+    )
+    .unwrap();
+    app.type_text("proj");
+    app.press(KeyCode::Tab);
+    app.run_lua_result("ranker:remove()").unwrap();
+    app.press(KeyCode::Enter);
+    assert_eq!(app.prompt_source(), "two");
+}
+
+#[test]
+fn inline_completion_notifies_once_when_provider_stops_suggesting() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(r#"
+        _G.ended = {}
+        smelt.prompt.register_completer({ inline = function(text)
+          if text == 'a' then return {text = 'apple', on_end = function(why) table.insert(ended, why) end} end
+        end })
+    "#).unwrap();
+    app.type_text("a");
+    app.drive_lua_tasks();
+    app.type_text("b");
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(table.concat(ended) == 'dismiss')")
+        .unwrap();
+}
+
+#[test]
+fn autocomplete_discards_late_replies_from_another_session() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        require('smelt.plugins.autocomplete')
+        smelt.transcript.references = function()
+          if waiting then return {} end
+          smelt.task.external(function(id) _G.waiting = id end)
+          return { { source = 'assistant', kind = 'path', path = 'old/project.rs' } }
+        end
+    "#,
+    )
+    .unwrap();
+    app.fire_launch_ready();
+    app.drive_lua_tasks_once();
+    app.run_lua_result("assert(waiting)").unwrap();
+    app.reset_session();
+    app.run_lua_result("smelt.task.resume(waiting, true)")
+        .unwrap();
+    app.drive_lua_tasks();
+    app.type_text("see old/pr");
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(not smelt.signal.get('prompt_suggestion'))")
+        .unwrap();
+}
+
+#[test]
+fn autocomplete_ambiguous_references_use_the_manual_picker() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(80, 24);
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "See `libsrc/alpine.rs`.".into(),
+    });
+    app.run_lua_result("require('smelt.plugins.autocomplete')")
+        .unwrap();
+    app.publish_turn_end_for_probe();
+    app.type_text("edit libsrc/al");
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(smelt.signal.get('prompt_suggestion')); smelt.prompt.set_text('')")
+        .unwrap();
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "Also `libsrc/alpha.rs`.".into(),
+    });
+    app.publish_turn_end_for_probe();
+    app.type_text("edit libsrc/al");
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(not smelt.signal.get('prompt_suggestion'))")
+        .unwrap();
+    app.press(KeyCode::Tab);
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("libsrc/alpha.rs") && frame.contains("libsrc/alpine.rs"),
+        "{frame}"
+    );
+    app.press(KeyCode::Enter);
+    assert_eq!(app.prompt_source(), "edit libsrc/alpha.rs");
+}
+
+#[test]
+fn autocomplete_ranks_only_workspace_matches_and_forgets_them_on_reset() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.push_transcript_block(smelt_core::Block::Text {
+        content: "See `lib/history.rs` and `missing/history.rs`.".into(),
+    });
+    app.run_lua_result(
+        r#"
+        require('smelt.plugins.autocomplete')
+        smelt.files.search = function()
+          return { items = {
+            { label = 'bin/history.rs', path = 'bin/history.rs', kind = 'file' },
+            { label = 'lib/history.rs', path = 'lib/history.rs', kind = 'file' },
+          } }
+        end
+        smelt.files.accept = function() end
+    "#,
+    )
+    .unwrap();
+    app.publish_turn_end_for_probe();
+    app.type_text("@his");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "@lib/history.rs ");
+    app.reset_session();
+    app.drive_lua_tasks();
+    app.run_lua_result("smelt.prompt.set_text('')").unwrap();
+    app.type_text("@his");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "@bin/history.rs ");
+}
+
+#[test]
+fn inline_completers_fall_through_and_respect_other_suggestions() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    assert!(app.run_lua(
+        r#"
+        local register = smelt.prompt.register_completer
+        register({ inline = function(text, cursor)
+          if text == 'a' then return { text = 'alpha' } end
+        end })
+        _G.second = register({ inline = function(text, cursor)
+          if cursor == #text then return { text = text .. 'eta' } end
+        end })
+    "#
+    ));
+    app.type_text("a");
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "alpha");
+    app.type_text(" b");
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "alpha beta");
+    app.drive_lua_tasks();
+    assert!(app.run_lua(
+        r#"
+        assert(smelt.signal.get('prompt_suggestion'))
+        smelt.prompt.suggest({ text = 'external' })
+        second:remove()
+    "#
+    ));
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "external");
+}
+
+#[test]
+fn autocomplete_keeps_matching_edits_active_without_another_prediction() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(60, 24);
+    app.run_lua_result(
+        r#"
+        local ac = require('smelt.plugins.autocomplete')
+        _G.reads = 0
+        ac.setup({ sources = { ac.predict(function(text)
+          reads = reads + 1
+          if text == 'ca' then return { suffix = 'fé tests', confidence = 1 } end
+        end) } })
+        smelt.prompt.set_text('ca')
+        "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    for key in [
+        KeyCode::Char('f'),
+        KeyCode::Char('é'),
+        KeyCode::Backspace,
+        KeyCode::Char('é'),
+        KeyCode::Char(' '),
+        KeyCode::Char('t'),
+        KeyCode::Char('e'),
+        KeyCode::Char('s'),
+    ] {
+        app.press(key);
+        app.drive_lua_tasks();
+        assert!(app.render_to_frame().text().contains("café tests"));
+        app.run_lua_result("assert(reads == 1 and smelt.signal.get('prompt_suggestion'))")
+            .unwrap();
+    }
+    app.run_lua_result("assert(not smelt.prompt.accept_suggestion(true))")
+        .unwrap();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "café tests");
+}
+
+#[test]
+fn inline_completion_previews_backspace_while_rechecking_the_shorter_prefix() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(60, 24);
+    app.run_lua_result(
+        r#"
+        smelt.prompt.register_completer({ inline = function(text)
+          if text == 'café' then return { text = 'café tests' } end
+          smelt.task.external(function(id) _G.waiting = id end)
+        end })
+        smelt.prompt.set_text('café')
+        "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.press(KeyCode::Backspace);
+    app.drive_lua_tasks();
+    assert_eq!(app.prompt_source(), "caf");
+    assert!(app.render_to_frame().text().contains("café tests"));
+    app.run_lua_result(
+        "assert(not smelt.prompt.accept_suggestion()); smelt.task.resume(waiting, true)",
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    assert!(!app.render_to_frame().text().contains("café tests"));
+}
+
+#[test]
+fn inline_completion_keeps_typed_through_preview_until_provider_replies() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(60, 24);
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.register_completer({ inline = function(text)
+          if text == 'a' then return { text = 'alphabet' } end
+          smelt.task.external(function(id) _G.waiting = id end)
+        end })
+    "#
+    ));
+    app.type_text("a");
+    app.drive_lua_tasks();
+    assert!(app.render_to_frame().text().contains("alphabet"));
+    app.type_text("l");
+    app.drive_lua_tasks_once();
+    assert!(app.run_lua("assert(waiting and not smelt.prompt.accept_suggestion())"));
+    assert!(app.render_to_frame().text().contains("alphabet"));
+    assert!(app.run_lua("smelt.task.resume(waiting, true)"));
+    app.drive_lua_tasks();
+    assert!(!app.render_to_frame().text().contains("alphabet"));
+}
+
+#[test]
+fn removing_an_inline_provider_preserves_other_pending_providers() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    assert!(app.run_lua(
+        r#"
+        local register = smelt.prompt.register_completer
+        _G.first = register({ inline = function() end })
+        register({ inline = function()
+          smelt.task.external(function(id) _G.waiting = id end)
+        end })
+        _G.skip = register({ inline = function() return { text = 'wrong' } end })
+        register({ inline = function() return { text = 'alpha' } end })
+    "#
+    ));
+    app.type_text("a");
+    app.drive_lua_tasks_once();
+    assert!(app.run_lua("first:remove(); skip:remove(); smelt.task.resume(waiting, true)"));
+    app.drive_lua_tasks();
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "alpha");
+}
+
+#[test]
+fn dismissing_pending_inline_completion_prevents_late_preview() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    assert!(app.run_lua(
+        r#"
+        smelt.prompt.register_completer({ inline = function(text)
+          smelt.task.external(function(id) _G.waiting = id end)
+          return { text = text .. 'late' }
+        end })
+    "#
+    ));
+    app.type_text("a");
+    app.drive_lua_tasks_once();
+    assert!(app.run_lua("assert(waiting)"));
+    app.press(KeyCode::Esc);
+    assert!(app.run_lua("smelt.task.resume(waiting, true)"));
+    app.drive_lua_tasks();
+    assert!(app.run_lua("assert(not smelt.signal.get('prompt_suggestion'))"));
+}
+
+#[test]
 fn lua_history_matches_default_to_a_page_but_search_lists_all_indices() {
     let mut app = TestApp::builder().build();
     for i in 0..60 {

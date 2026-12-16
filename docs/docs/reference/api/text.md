@@ -69,6 +69,28 @@ fun(s: string): integer
 
 Return the number of lines in `s`. Counts `\n` separators and adds one if the last line is unterminated; an empty string returns `0`. Matches the line count users see in a renderer that splits on `\n` without dropping the trailing partial line.
 
+## `smelt.text.prose_words`
+
+```lua
+fun(text: string): string[]
+```
+
+Return the prose words recognized by `word_model`, in source order with spelling and duplicates preserved. Strips surrounding punctuation and skips paths, numbers and mixed-case identifiers.
+
+## `smelt.text.references`
+
+```lua
+fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
+```
+
+Types: [`smelt.text.Reference`](types.md#smelttextreference)
+
+Recognize paths, filenames, domains, HTTP(S) links and email addresses
+without opening files. `format = 'markdown'` also recognizes link
+destinations and inline identifiers. URLs with credentials are skipped.
+Filter `has_query` and `has_fragment` before displaying links in pickers.
+Defaults to plain text and at most 256 matches.
+
 ## `smelt.text.sanitize_utf8`
 
 ```lua
@@ -100,6 +122,16 @@ fun(s: string): integer
 ```
 
 Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.
+
+## `smelt.text.word_model`
+
+```lua
+fun(): smelt.text.WordModel
+```
+
+Types: [`smelt.text.WordModel`](types.md#smelttextwordmodel)
+
+Create an empty, in-memory word model independent of prompt history. Both methods are synchronous. Feed it short samples of prose, not a dictionary or a whole document.
 
 ## `smelt.text.wrap_prefixed`
 

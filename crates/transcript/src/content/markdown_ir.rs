@@ -982,7 +982,7 @@ pub(crate) fn is_thematic_break(line: &str) -> bool {
     markers >= 3
 }
 
-fn markdown_options() -> Options {
+pub(super) fn markdown_options() -> Options {
     Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS

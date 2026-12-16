@@ -1,6 +1,9 @@
 //! What opens when a span or a word of text is activated: URLs, email
 //! addresses and existing files, with optional `:line:col` locations.
 
+use super::references::{
+    assignment_value, link_kind, strip_location_suffix, trim_enclosing, LinkKind,
+};
 use crate::buffer::SpanAction;
 use std::path::{Path, PathBuf};
 
@@ -27,25 +30,8 @@ pub fn text_action(text: &str, base_dir: Option<&Path>) -> Option<SpanAction> {
     if text.is_empty() {
         return None;
     }
-    action_for_destination(text, base_dir).or_else(|| {
-        let (_, value) = text.split_once('=')?;
-        let value = trim_enclosing(value);
-        (!value.is_empty())
-            .then(|| action_for_destination(value, base_dir))
-            .flatten()
-    })
-}
-
-fn trim_enclosing(text: &str) -> &str {
-    let mut text = text.trim_start_matches(['(', '[', '{']);
-    loop {
-        let trimmed =
-            crate::content::selection::trim_sentence_punctuation(text).trim_end_matches([']', '}']);
-        if trimmed.len() == text.len() {
-            return text;
-        }
-        text = trimmed;
-    }
+    action_for_destination(text, base_dir)
+        .or_else(|| action_for_destination(assignment_value(text)?, base_dir))
 }
 
 pub(crate) fn action_for_destination(text: &str, base_dir: Option<&Path>) -> Option<SpanAction> {
@@ -67,12 +53,10 @@ pub(crate) fn action_for_destination(text: &str, base_dir: Option<&Path>) -> Opt
 }
 
 pub(crate) fn url_action(text: &str) -> Option<SpanAction> {
-    let lower = text.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
-    {
-        return Some(SpanAction::OpenUrl(text.to_string()));
-    }
-    email_url(text).map(SpanAction::OpenUrl)
+    Some(SpanAction::OpenUrl(match link_kind(text)? {
+        LinkKind::Http | LinkKind::Mailto => text.to_owned(),
+        LinkKind::Email => format!("mailto:{text}"),
+    }))
 }
 
 fn file_reference(text: &str, base_dir: Option<&Path>) -> Option<FileReference> {
@@ -111,52 +95,6 @@ fn file_url_reference(text: &str) -> Option<FileReference> {
     }
     let path = url.to_file_path().ok()?;
     path.is_file().then_some(FileReference { path, line, col })
-}
-
-fn strip_location_suffix(text: &str) -> (&str, Option<u32>, Option<u32>) {
-    let Some((path, last_text)) = text.rsplit_once(':') else {
-        return (text, None, None);
-    };
-    let Some(last) = parse_location_number_or_range_start(last_text) else {
-        return (text, None, None);
-    };
-    if let Some((path, line_text)) = path.rsplit_once(':') {
-        if let Some(line) = parse_location_number(line_text) {
-            return (path, Some(line), Some(last));
-        }
-    }
-    (path, Some(last), None)
-}
-
-fn parse_location_number_or_range_start(text: &str) -> Option<u32> {
-    let Some((line, end)) = text.split_once('-') else {
-        return parse_location_number(text);
-    };
-    parse_location_number(end)?;
-    parse_location_number(line)
-}
-
-fn parse_location_number(text: &str) -> Option<u32> {
-    (!text.is_empty() && text.chars().all(|c| c.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
-}
-
-fn email_url(text: &str) -> Option<String> {
-    if text.contains(char::is_whitespace) || text.starts_with('@') || text.ends_with('@') {
-        return None;
-    }
-    let (local, domain) = text.split_once('@')?;
-    if local.is_empty()
-        || domain.is_empty()
-        || domain.contains([':', '/'])
-        || !domain.contains('.')
-        || domain.starts_with('.')
-        || domain.ends_with('.')
-    {
-        return None;
-    }
-    Some(format!("mailto:{text}"))
 }
 
 #[cfg(test)]

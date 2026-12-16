@@ -24,7 +24,14 @@ smelt.signal.new("prompt_suggestion", false)
 ---@field partial? { text: string, cursor?: integer } The entire prompt and optional cursor after partial acceptance. Omit to leave Ctrl+Right unbound by the suggestion.
 ---@field on_end? fun(reason: "accept"|"partial"|"dismiss"|"replaced") Called once the suggestion stops showing, other than through its `Reg`: after an accept or a partial accept applied its edit, when the user dismissed it, or when another suggestion replaced it.
 
-local shown
+local shown, pending
+
+local function cancel_pending()
+  if not pending then return end
+  local task = pending.task
+  pending = nil
+  task:remove()
+end
 
 local function check_target(target, name)
   assert(type(target) == "table", "smelt.prompt.suggest: " .. name .. " must be a table")
@@ -143,10 +150,38 @@ local function current()
   return shown ~= nil and smelt.prompt.text() == shown.text and smelt.prompt.cursor() == shown.cursor
 end
 
-local function hide()
+local function hide(reason)
+  local ended = shown
   shown = nil
   smelt.prompt.clear_ns(NS)
   smelt.signal.set("prompt_suggestion", false)
+  if reason and ended.on_end then ended.on_end(reason) end
+end
+
+local function show(spec, owner)
+  check_target(spec, "spec")
+  if spec.partial ~= nil then check_target(spec.partial, "partial") end
+  cancel_pending()
+  local text, cursor = smelt.prompt.text(), smelt.prompt.cursor()
+  local runs = suggestion_runs(text, cursor, spec.text)
+  local this = {
+    text = text, cursor = cursor,
+    runs = runs, target_cursor = spec.cursor or #spec.text,
+    partial = spec.partial and { text = spec.partial.text, cursor = spec.partial.cursor },
+    on_end = spec.on_end, owner = owner,
+  }
+  if owner and cursor == #text and spec.text:sub(1, cursor) == text then
+    this.target = spec.text
+    this.anchor = cursor
+    this.rebase_partial = spec._rebase_partial
+  end
+  local replaced = shown
+  smelt.prompt.clear_ns(NS)
+  draw(runs)
+  shown = this
+  smelt.signal.set("prompt_suggestion", true)
+  if replaced and replaced.on_end then replaced.on_end("replaced") end
+  return this
 end
 
 --- Show the diff from the current prompt to `spec.text`, replacing the
@@ -156,22 +191,7 @@ end
 --- Returns a `Reg` whose `:remove()` removes only this suggestion.
 ---@type fun(spec: smelt.prompt.Suggestion): smelt.Reg
 function smelt.prompt.suggest(spec)
-  check_target(spec, "spec")
-  if spec.partial ~= nil then check_target(spec.partial, "partial") end
-  local text, cursor = smelt.prompt.text(), smelt.prompt.cursor()
-  local runs = suggestion_runs(text, cursor, spec.text)
-  local this = {
-    text = text, cursor = cursor,
-    runs = runs, target_cursor = spec.cursor or #spec.text,
-    partial = spec.partial and { text = spec.partial.text, cursor = spec.partial.cursor },
-    on_end = spec.on_end,
-  }
-  local replaced = shown
-  smelt.prompt.clear_ns(NS)
-  draw(runs)
-  shown = this
-  smelt.signal.set("prompt_suggestion", true)
-  if replaced and replaced.on_end then replaced.on_end("replaced") end
+  local this = show(spec)
   return smelt.reg.new(function()
     if shown == this then hide() end
   end)
@@ -201,25 +221,73 @@ end
 --- when none is shown.
 ---@type fun(): boolean
 function smelt.prompt.dismiss_suggestion()
+  cancel_pending()
   if not shown then return false end
-  local on_end = shown.on_end
-  hide()
-  if on_end then on_end("dismiss") end
+  hide("dismiss")
   return true
 end
 
-local function refresh()
-  if shown then smelt.signal.set("prompt_suggestion", current()) end
+function __smelt_internal.prompt.clear_inline(owner, reason)
+  if pending and (not owner or pending.owner == owner) then cancel_pending() end
+  if shown and shown.owner and (not owner or shown.owner == owner) then
+    hide(not owner and "dismiss" or reason)
+  end
 end
 
--- The provider still owns acceptance. Preview typing through the original
--- insertion synchronously, even across several keys before its next reply.
+-- Keep a typed-through preview until the next provider replies.
+function __smelt_internal.prompt.search_inline(providers)
+  cancel_pending()
+  local mode = smelt.vim.mode()
+  if current() or (mode and mode ~= "insert") then return end
+  local text, cursor = smelt.prompt.text(), smelt.prompt.cursor()
+  local search = {}
+  pending = search
+  search.task = smelt.spawn(function()
+    for _, provider in ipairs(providers) do
+      if provider.inline then
+        search.owner = provider
+        local result = provider.inline(text, cursor)
+        if pending ~= search then return end
+        if smelt.prompt.text() ~= text or smelt.prompt.cursor() ~= cursor then break end
+        if result then
+          pending = nil
+          show(result, provider)
+          return
+        end
+      end
+    end
+    pending = nil
+    if shown and shown.owner then hide("dismiss") end
+  end)
+end
+
+local function refresh()
+  if not shown then return end
+  local active = current()
+  if smelt.signal.get("prompt_suggestion") ~= active then smelt.signal.set("prompt_suggestion", active) end
+end
+
+-- Keep the target fixed as bytes move between the prompt and the ghost.
+-- Backspacing past the confirmed prefix needs a new answer, but the old
+-- target can still be drawn while that answer is pending.
 smelt.prompt.win:on("text_changed", function()
   if not shown then return end
   local old, at, text = shown.text, shown.cursor, smelt.prompt.text()
   smelt.prompt.clear_ns(NS)
+  local target = shown.target
   if text == old then
     draw(shown.runs)
+  elseif target and text ~= "" and #text < #target and smelt.prompt.cursor() == #text
+      and target:sub(1, #text) == text then
+    local suffix = target:sub(#text + 1)
+    local runs = insertion_runs(text, #text, suffix)
+    -- Only sources that can recompute partial acceptance can keep Tab live
+    -- without asking the provider again. Other previews stay display-only.
+    if shown.rebase_partial and #text >= shown.anchor then
+      shown.text, shown.cursor, shown.runs = text, #text, runs
+      shown.partial = shown.rebase_partial(text, suffix)
+    end
+    draw(runs)
   else
     local typed = insertion_at(old, at, text)
     if typed then draw(shown.runs, at, typed) end
