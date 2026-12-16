@@ -24,6 +24,7 @@ trait Canvas {
     fn height(&self) -> u16;
     fn cell(&self, x: u16, y: u16) -> Option<&Cell>;
     fn set_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style);
+    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>);
     /// Write a copy of `cell`, image included.
     fn put_cell(&mut self, x: u16, y: u16, cell: &Cell);
     fn restyle(&mut self, x: u16, y: u16, style: Style);
@@ -51,6 +52,10 @@ impl Canvas for GridSlice<'_> {
 
     fn set_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
         GridSlice::set_symbol(self, x, y, symbol, style);
+    }
+
+    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>) {
+        self.set_image_symbol(x, y, symbol, Style::default(), Arc::clone(image));
     }
 
     fn put_cell(&mut self, x: u16, y: u16, cell: &Cell) {
@@ -123,6 +128,12 @@ impl Canvas for WindowCanvas<'_> {
     fn set_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
         if let Some((x, y)) = self.shown(x, y) {
             self.screen.set_symbol(x, y, symbol, style);
+        }
+    }
+
+    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>) {
+        if let Some((x, y)) = self.shown(x, y) {
+            self.screen.set_image(x, y, symbol, image);
         }
     }
 
@@ -510,6 +521,44 @@ pub(crate) struct PaintSliceUd(u64);
 
 impl mlua::UserData for PaintSliceUd {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method(
+            "image",
+            |lua, this, (field, zoom, x, y): (mlua::AnyUserData, Option<u16>, Option<f64>, Option<f64>)| {
+                let field = field.borrow::<crate::lua::api::transcript::DisplayField>()?;
+                with_canvas(this, |c| {
+                    let Some(source) = field.image() else { return Ok(None) };
+                    let Some((pic, fit_width, fit_height)) = source.viewport(
+                        c.width(),
+                        c.height(),
+                        zoom.unwrap_or(100),
+                        x.unwrap_or(50.0),
+                        y.unwrap_or(50.0),
+                    ) else {
+                        return Ok(None);
+                    };
+                    let cols = pic.cols();
+                    let left = (c.width() - cols) / 2;
+                    let top = (c.height() - pic.rows().len() as u16) / 2;
+                    for (i, runs) in pic.rows().iter().enumerate() {
+                        let row = top + i as u16;
+                        if let Some(span) = pic.row_meta(i).atomic {
+                            for (col, symbol) in cell_width::graphemes(&runs[0].0).enumerate() {
+                                c.set_image(left + col as u16, row, symbol, &span.object.image);
+                            }
+                        } else {
+                            let mut col = i32::from(left);
+                            for (text, style) in runs {
+                                col = put_str(c, col, i32::from(row), text, *style);
+                            }
+                        }
+                    }
+                    let fit = lua.create_table_with_capacity(0, 2)?;
+                    fit.set("width", fit_width)?;
+                    fit.set("height", fit_height)?;
+                    Ok(Some(fit))
+                })
+            },
+        );
         methods.add_method("width", |_, this, ()| with_canvas(this, |c| Ok(c.width())));
         methods.add_method("height", |_, this, ()| {
             with_canvas(this, |c| Ok(c.height()))
@@ -760,6 +809,7 @@ pub fn register_paint_slice_docs() {
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Slice"),
         doc: "The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.",
         fields: smelt_core::class_methods! {
+            "image" => fn(field: crate::lua::api::transcript::DisplayField, zoom: Option<u16>, x: Option<f64>, y: Option<f64>) -> Option<mlua::Table>, "Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.",
             "width" => fn() -> u16, "Return the slice width in cells.",
             "height" => fn() -> u16, "Return the slice height in cells.",
             "get" => fn(x: i32, y: i32) -> Option<PaintCell>, "Return the cell at `(x, y)`, or `nil` outside the slice.",

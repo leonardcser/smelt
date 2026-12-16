@@ -458,6 +458,14 @@ impl ConversationLuaHost<'_> {
             )
     }
 
+    pub(crate) fn transcript_display_field_at_row(
+        &mut self,
+        name: &str,
+        row: Option<crate::smelt_edit::RowIndex>,
+    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
+        self.app.transcript_display_field_at_row(name, row)
+    }
+
     pub(crate) fn transcript_output_at_row(
         &mut self,
         row: Option<crate::smelt_edit::RowIndex>,

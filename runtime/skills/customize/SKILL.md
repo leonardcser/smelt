@@ -588,6 +588,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
 | `smelt.plugins.grep` | Search file contents with the grep tool. |
+| `smelt.plugins.image_viewer` | Enter on a show_image block: inspect its saved snapshot full screen. |
 | `smelt.plugins.lsp` | Optional LSP tool facade for agent code navigation. |
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
 | `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |

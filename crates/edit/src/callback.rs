@@ -72,6 +72,8 @@ pub enum WinEvent {
     PointerLeave,
     /// The pointer moved within this leaf with no button held.
     PointerMove,
+    /// Wheel input over a subscribed paint leaf.
+    Wheel,
     /// Window's scroll state changed. Payload carries the new `top` and `follow` flag.
     Scrolled,
     /// Window's cursor row changed, by any means. Payload carries the new row.
@@ -115,6 +117,9 @@ pub enum Payload {
         x: i32,
         y: i32,
         button: Option<MouseButton>,
+        ctrl: bool,
+        clicks: Option<u8>,
+        wheel: Option<(i8, i8)>,
         title: Option<std::sync::Arc<str>>,
     },
     /// Scroll state changed. `top` is the new `scroll_top`; `follow` is tail mode.

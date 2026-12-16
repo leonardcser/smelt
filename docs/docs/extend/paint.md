@@ -127,9 +127,13 @@ end, { name = "myplugin.freshink", history = true })
 Paint leaves and windows use `handle:on(event, fn)`. Coordinates are relative
 to the leaf:
 
-- `press`, `release`, `drag` include `button`. The pressed leaf retains drag
-  and release events even after the pointer leaves it.
+- `press`, `release`, `drag` include `button`. A leaf `press` also includes
+  `clicks` (1, 2 or 3). The pressed leaf retains drag and release events even
+  after the pointer leaves it.
 - `enter`, `leave`, `move` report hover changes with no button held.
+- On paint leaves, `wheel` reports `{ x, y, dx, dy, ctrl }`. Positive deltas
+  mean right or down, negative left or up. Subscribing consumes wheel input over
+  the leaf instead of scrolling the window. `ctrl` reflects the terminal modifier.
 
 ```lua
 local hot = false

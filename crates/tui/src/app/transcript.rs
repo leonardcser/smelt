@@ -9627,6 +9627,20 @@ impl TuiApp {
             .transcript_node_metadata_at_row(&self.lua, width, row)
     }
 
+    pub(crate) fn transcript_display_field_at_row(
+        &mut self,
+        name: &str,
+        row: Option<crate::smelt_edit::RowIndex>,
+    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
+        let row = row.or_else(|| self.transcript_cursor_row())?;
+        let smelt_view::transcript_scene::RenderNodeId::Block(id) =
+            self.transcript_node_at_row(row)?.id
+        else {
+            return None;
+        };
+        self.conversation.transcript_display_field(id, name)
+    }
+
     /// The complete output of the block at display row `row`, or of the block
     /// under the transcript cursor without a row.
     pub(crate) fn transcript_output_at_row(

@@ -123,8 +123,19 @@ fn populate_payload_table(
             x,
             y,
             button,
+            ctrl,
+            clicks,
+            wheel,
             title,
         } => {
+            if let Some((dx, dy)) = wheel {
+                table.set("dx", *dx)?;
+                table.set("dy", *dy)?;
+            }
+            if let Some(count) = clicks {
+                table.set("clicks", *count)?;
+            }
+            table.set("ctrl", *ctrl)?;
             table.set("x", *x)?;
             table.set("y", *y)?;
             if let Some(title) = title {

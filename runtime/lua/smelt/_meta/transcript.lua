@@ -12,6 +12,11 @@ local transcript = {}
 ---@type fun(key: string, roles: smelt.transcript.Role[]): nil
 transcript.block_kind = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Retain a tool's `display_content` field by name at absolute display row `row`, or under the transcript cursor when omitted. Returns nil if absent. Pass image fields to `slice:image` without copying their bytes into Lua.
+---@type fun(name: string, row: integer?): smelt.transcript.DisplayField?
+transcript.display_field_at_row = nil
+
 --- Add or replace named middleware around a renderer part (default `root`).
 --- Later extensions run first and delegate with `next(block, ctx)`. Names are
 --- scoped to the part. The returned `Reg` removes only this registration instance.

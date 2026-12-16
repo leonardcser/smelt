@@ -429,6 +429,16 @@ impl ConversationRuntime {
             .node_metadata_at_row(lua, width, row)
     }
 
+    pub(crate) fn transcript_display_field(
+        &self,
+        id: smelt_transcript::transcript_model::BlockId,
+        name: &str,
+    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
+        let history = self.runtime.open.document().records().history();
+        let output = history.tool_state(id)?.output.as_deref()?;
+        output.content_field(name).cloned()
+    }
+
     /// The complete output transcript block `id` carries, if any.
     pub(crate) fn transcript_block_output(
         &self,

@@ -23,6 +23,18 @@ Types: [`smelt.transcript.Role`](types.md#smelttranscriptrole)
 
 Bind the block-motion key `key`, a single character, to transcript blocks with any of `roles`. With vim, `[` followed by the key jumps to the previous such block and `]` followed by it to the next, with a count. An empty `roles` removes the binding.
 
+## `smelt.transcript.display_field_at_row`
+
+```lua
+fun(name: string, row: integer?): smelt.transcript.DisplayField?
+```
+
+Types: [`smelt.transcript.DisplayField`](types.md#smelttranscriptdisplayfield)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Retain a tool's `display_content` field by name at absolute display row `row`, or under the transcript cursor when omitted. Returns nil if absent. Pass image fields to `slice:image` without copying their bytes into Lua.
+
 ## `smelt.transcript.extend_renderer`
 
 ```lua

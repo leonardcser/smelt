@@ -147,14 +147,115 @@ pub fn fitted(
     align: Align,
     decode: impl FnOnce() -> Option<RgbaImage>,
 ) -> Option<Arc<Picture>> {
+    cached(source, max_cols, max_rows, align, |key| {
+        decode().map(|pixels| build(&pixels, key))
+    })
+}
+
+/// A decoded display snapshot, shared across placements of the same content.
+pub struct Source {
+    id: u64,
+    pixels: RgbaImage,
+}
+
+impl Source {
+    pub fn decode(
+        content: &smelt_transcript::transcript_content::TranscriptContent,
+    ) -> Option<Self> {
+        let read = content.read();
+        let pixels = match read.chunks() {
+            [chunk] => smelt_transcript::image::decode_base64_image(chunk.as_str()),
+            _ => smelt_transcript::image::decode_base64_image(&read.to_string()),
+        }?;
+        Some(Self {
+            id: content.id().get(),
+            pixels,
+        })
+    }
+
+    pub fn viewport(
+        &self,
+        cols: u16,
+        rows: u16,
+        zoom: u16,
+        x: f64,
+        y: f64,
+    ) -> Option<(Arc<Picture>, f64, f64)> {
+        viewport(self.id, &self.pixels, cols, rows, zoom, x, y)
+    }
+}
+
+/// Fit a snapshot to a viewport, enlarging small images. Crop before scaling so
+/// the raster allocation stays bounded by the viewport even at maximum zoom.
+fn viewport(
+    source: u64,
+    pixels: &RgbaImage,
+    cols: u16,
+    rows: u16,
+    zoom: u16,
+    x: f64,
+    y: f64,
+) -> Option<(Arc<Picture>, f64, f64)> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hash = DefaultHasher::new();
+    ("viewport", source).hash(&mut hash);
+    if cols == 0 || rows == 0 {
+        return None;
+    }
+    let (cw, ch) = crate::display_layout::kitty_cell_pixels().unwrap_or(NOMINAL_CELL);
+    let (w, h) = pixels.dimensions();
+    let fit = (f64::from(cols) * f64::from(cw) / f64::from(w))
+        .min(f64::from(rows) * f64::from(ch) / f64::from(h));
+    let scale = fit * f64::from(zoom.clamp(100, 1600)) / 100.0;
+    let axis = |size: u32, cell: u32, limit: u16, position: f64| {
+        let cells = f64::from(size) * scale / f64::from(cell);
+        let visible = (f64::from(limit) * f64::from(cell) / scale).round() as u32;
+        let visible = visible.clamp(1, size);
+        let offset =
+            (f64::from(size - visible) * position.clamp(0.0, 100.0) / 100.0).round() as u32;
+        (offset, visible, (cells.ceil() as u16).clamp(1, limit))
+    };
+    let (left, width, cols) = axis(w, cw, cols, x);
+    let (top, height, rows) = axis(h, ch, rows, y);
+    (left, top, width, height).hash(&mut hash);
+    let picture = cached(hash.finish(), cols, rows, Align::Top, |key| {
+        let crop;
+        let visible = if (width, height) == (w, h) {
+            pixels
+        } else {
+            crop = imageops::crop_imm(pixels, left, top, width, height).to_image();
+            &crop
+        };
+        // Kitty scales the upload to its cell placement. Never expand a crop
+        // into a screen-sized raster on the UI thread.
+        Some(
+            key.graphics_cell
+                .and_then(|_| upload(visible, cols, rows, true))
+                .unwrap_or_else(|| half_blocks(visible, (cols, rows))),
+        )
+    })?;
+    Some((
+        picture,
+        f64::from(w) * fit / f64::from(cw),
+        f64::from(h) * fit / f64::from(ch),
+    ))
+}
+
+fn cached(
+    source: u64,
+    cols: u16,
+    rows: u16,
+    align: Align,
+    make: impl FnOnce(&Key) -> Option<Picture>,
+) -> Option<Arc<Picture>> {
     static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
-    if max_cols == 0 || max_rows == 0 {
+    if cols == 0 || rows == 0 {
         return None;
     }
     let key = Key {
         source,
-        cols: max_cols,
-        rows: max_rows,
+        cols,
+        rows,
         align,
         graphics_cell: crate::display_layout::kitty_cell_pixels(),
     };
@@ -164,8 +265,7 @@ pub fn fitted(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .slot(key);
-    slot.get_or_init(|| decode().map(|pixels| Arc::new(build(&pixels, &key))))
-        .clone()
+    slot.get_or_init(|| make(&key).map(Arc::new)).clone()
 }
 
 fn build(pixels: &RgbaImage, key: &Key) -> Picture {
@@ -220,19 +320,31 @@ fn graphics(
         Align::Bottom => canvas_h - target_h,
     };
     imageops::overlay(&mut canvas, &resized, 0, i64::from(y));
+    upload(&canvas, cols, rows, false)
+}
+
+fn upload(pixels: &RgbaImage, cols: u16, rows: u16, allow_downsample: bool) -> Option<Picture> {
     let mut png = Vec::new();
     PngEncoder::new_with_quality(&mut png, CompressionType::Fast, PngFilter::Adaptive)
         .write_image(
-            canvas.as_raw(),
-            canvas_w,
-            canvas_h,
+            pixels.as_raw(),
+            pixels.width(),
+            pixels.height(),
             image::ExtendedColorType::Rgba8,
         )
         .ok()?;
-    let png: Arc<str> = base64::engine::general_purpose::STANDARD.encode(png).into();
-    if png.len() > MAX_PNG_BASE64 {
-        return None;
+    if png.len() > MAX_PNG_BASE64 / 4 * 3 {
+        if !allow_downsample {
+            return None;
+        }
+        let smaller = imageops::thumbnail(
+            pixels,
+            pixels.width().div_ceil(2),
+            pixels.height().div_ceil(2),
+        );
+        return upload(&smaller, cols, rows, true);
     }
+    let png: Arc<str> = base64::engine::general_purpose::STANDARD.encode(png).into();
     let image: Arc<RasterImage> = kitty::register_image(kitty::next_image_id(), png, cols, rows)?;
     Some(Picture {
         rows: (0..rows)
@@ -315,6 +427,46 @@ mod tests {
         assert_eq!(fit_within(100, 200, 40, 40), (20, 40));
         assert_eq!(fit_within(10, 10, 40, 40), (10, 10));
         assert_eq!(fit_within(1000, 1, 10, 10), (10, 1));
+    }
+
+    #[test]
+    fn oversized_viewer_upload_keeps_kitty_placement() {
+        let mut seed = 12345u32;
+        let noise = RgbaImage::from_fn(800, 800, |_, _| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            image::Rgba(seed.to_le_bytes())
+        });
+        let picture = upload(&noise, 100, 50, true).unwrap();
+        let image = &picture.object.as_ref().unwrap().image;
+        assert_eq!((image.cols, image.rows), (100, 50));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(image.png_base64.as_bytes())
+            .unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().width(), 400);
+    }
+
+    #[test]
+    fn viewport_pans_between_opposite_edges_without_growing_the_grid() {
+        let pixels = RgbaImage::from_fn(32, 32, |x, _| {
+            image::Rgba(if x < 16 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            })
+        });
+        let (left, _, _) = viewport(1, &pixels, 40, 20, 200, 0.0, 50.0).unwrap();
+        let (right, _, _) = viewport(1, &pixels, 40, 20, 200, 100.0, 50.0).unwrap();
+        assert_eq!((left.cols(), left.rows().len()), (40, 20));
+        assert_eq!(
+            left.rows()[0][0].1.fg,
+            Some(Color::Rgb { r: 255, g: 0, b: 0 })
+        );
+        assert_eq!(
+            right.rows()[0][0].1.fg,
+            Some(Color::Rgb { r: 0, g: 0, b: 255 })
+        );
     }
 
     #[test]

@@ -90,6 +90,8 @@ pub enum LuaPaintEvent {
     Leave,
     /// The pointer moved within this leaf with no button held. Payload: `{ x, y }`.
     Move,
+    /// Consumes wheel input over this leaf. Payload: `{ x, y, dx, dy, ctrl }`.
+    Wheel,
 }
 
 impl From<LuaPaintEvent> for crate::smelt_edit::WinEvent {
@@ -101,6 +103,7 @@ impl From<LuaPaintEvent> for crate::smelt_edit::WinEvent {
             LuaPaintEvent::Enter => crate::smelt_edit::WinEvent::PointerEnter,
             LuaPaintEvent::Leave => crate::smelt_edit::WinEvent::PointerLeave,
             LuaPaintEvent::Move => crate::smelt_edit::WinEvent::PointerMove,
+            LuaPaintEvent::Wheel => crate::smelt_edit::WinEvent::Wheel,
         }
     }
 }

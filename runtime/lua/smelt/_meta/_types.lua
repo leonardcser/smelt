@@ -707,6 +707,7 @@
 
 --- The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.
 ---@class smelt.paint.Slice
+---@field image fun(field: smelt.transcript.DisplayField, zoom: integer?, x: number?, y: number?): table? Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.
 ---@field width fun(): integer Return the slice width in cells.
 ---@field height fun(): integer Return the slice height in cells.
 ---@field get fun(x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the slice.
@@ -1195,6 +1196,10 @@
 ---@class smelt.transcript.Cursor
 ---@field viewport_row integer Zero-based row inside the transcript viewport.
 
+--- A retained tool display field. Keep this handle while painting, then release it with the view.
+---@class smelt.transcript.DisplayField
+---@field content_id integer Identity of the backing transcript content.
+
 --- Semantic transcript group snapshot passed to default renderer helpers.
 ---@class smelt.transcript.Group
 ---@field id? integer Stable render-plan group id.
@@ -1480,7 +1485,7 @@
 ---@alias smelt.mode.Above "ask"|"deny"
 
 --- Paint-leaf events accepted by `paint:on(event, fn)`.
----@alias smelt.paint.Event "press"|"release"|"drag"|"enter"|"leave"|"move"
+---@alias smelt.paint.Event "press"|"release"|"drag"|"enter"|"leave"|"move"|"wheel"
 
 --- What a tool call may change: `"read"` reads files only, `"write"` writes inside the workspace or runs in the write sandbox, `"full"` writes outside the workspace or runs without a sandbox.
 ---@alias smelt.permissions.Access "read"|"write"|"full"

@@ -44,6 +44,26 @@ Kitty graphics or colored half-blocks. The model does not see it; it uses
 | ----------- | ------------------------------------- |
 | `file_path` | Absolute path to the image (required) |
 
+#### Full-screen image viewer (opt-in)
+
+To inspect saved snapshots without leaving the transcript, add this to
+`~/.config/smelt/init.lua`:
+
+```lua
+require("smelt.plugins.image_viewer")
+```
+
+Move the transcript cursor to a `show_image` block and press **Enter**.
+
+| Control | Action |
+| --- | --- |
+| `Ctrl` + wheel | Zoom around the pointer if your terminal forwards the modifier |
+| `+` / `-` | Zoom around the center |
+| Double-click | Zoom to 2x at the pointer or return to fit |
+| Scroll, drag, or arrow keys | Pan |
+| `f` | Fit the image to the screen |
+| `Esc` or `q` | Return to the transcript |
+
 ### `write_file`
 
 Writes a file to the local filesystem, overwriting any existing file at the

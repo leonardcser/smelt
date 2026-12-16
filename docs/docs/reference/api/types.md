@@ -1013,6 +1013,7 @@ The area a paint callback draws into: its layout leaf, or the whole screen for `
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `image` | `fun(field: smelt.transcript.DisplayField, zoom: integer?, x: number?, y: number?): table?` | yes | Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable. |
 | `width` | `fun(): integer` | yes | Return the slice width in cells. |
 | `height` | `fun(): integer` | yes | Return the slice height in cells. |
 | `get` | `fun(x: integer, y: integer): smelt.paint.Cell?` | yes | Return the cell at `(x, y)`, or `nil` outside the slice. |
@@ -1688,6 +1689,14 @@ Visible transcript cursor position relative to the committed viewport.
 | --- | --- | --- | --- |
 | `viewport_row` | `integer` | yes | Zero-based row inside the transcript viewport. |
 
+### `smelt.transcript.DisplayField`
+
+A retained tool display field. Keep this handle while painting, then release it with the view.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `content_id` | `integer` | yes | Identity of the backing transcript content. |
+
 ### `smelt.transcript.Group`
 
 Semantic transcript group snapshot passed to default renderer helpers.
@@ -2110,7 +2119,7 @@ Variants: `"ask"` \| `"deny"`
 
 Paint-leaf events accepted by `paint:on(event, fn)`.
 
-Variants: `"press"` \| `"release"` \| `"drag"` \| `"enter"` \| `"leave"` \| `"move"`
+Variants: `"press"` \| `"release"` \| `"drag"` \| `"enter"` \| `"leave"` \| `"move"` \| `"wheel"`
 
 ### `smelt.permissions.Access`
 

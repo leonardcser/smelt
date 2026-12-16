@@ -312,10 +312,21 @@ impl TuiApp {
                     win,
                     crate::smelt_edit::WinEvent::Press,
                     me,
-                    Some(crate::smelt_edit::MouseButton::Left),
+                    None,
                     Some(title),
                 );
                 return EventOutcome::Redraw;
+            }
+        }
+
+        if is_scroll_event(me.kind) {
+            let event = crate::smelt_edit::WinEvent::Wheel;
+            if let Some(HitTarget::Paint(paint)) = self.ui.hit_test(me.column, me.row) {
+                let leaf = WinId(paint.0);
+                if self.ui.has_win_event(leaf, event) {
+                    self.fire_pointer_event(leaf, event, me, None);
+                    return EventOutcome::Redraw;
+                }
             }
         }
 
@@ -467,7 +478,7 @@ impl TuiApp {
                 None
             };
             if let (Some(ev), Some(leaf)) = (pointer_event, Self::pointer_leaf(target)) {
-                self.fire_pointer_event(leaf, ev, me, Some(crate::smelt_edit::MouseButton::Left));
+                self.fire_pointer_event(leaf, ev, me, is_down.then_some(count));
             }
             let HitTarget::Window(win) = target else {
                 return EventOutcome::Redraw;
@@ -648,9 +659,9 @@ impl TuiApp {
         leaf: WinId,
         event: crate::smelt_edit::WinEvent,
         me: MouseEvent,
-        button: Option<crate::smelt_edit::MouseButton>,
+        clicks: Option<u8>,
     ) {
-        self.fire_mouse_event(leaf, event, me, button, None);
+        self.fire_mouse_event(leaf, event, me, clicks, None);
     }
 
     fn fire_mouse_event(
@@ -658,9 +669,22 @@ impl TuiApp {
         leaf: WinId,
         event: crate::smelt_edit::WinEvent,
         me: MouseEvent,
-        button: Option<crate::smelt_edit::MouseButton>,
+        clicks: Option<u8>,
         title: Option<std::sync::Arc<str>>,
     ) {
+        let button = match me.kind {
+            MouseEventKind::Down(MouseButton::Left)
+            | MouseEventKind::Drag(MouseButton::Left)
+            | MouseEventKind::Up(MouseButton::Left) => Some(crate::smelt_edit::MouseButton::Left),
+            _ => None,
+        };
+        let wheel = match me.kind {
+            MouseEventKind::ScrollUp => Some((0, -1)),
+            MouseEventKind::ScrollDown => Some((0, 1)),
+            MouseEventKind::ScrollLeft => Some((-1, 0)),
+            MouseEventKind::ScrollRight => Some((1, 0)),
+            _ => None,
+        };
         let rect = self
             .ui
             .win(leaf)
@@ -681,6 +705,11 @@ impl TuiApp {
                 x: i32::from(me.column) - i32::from(origin.0),
                 y: i32::from(me.row) - i32::from(origin.1),
                 button,
+                clicks,
+                wheel,
+                ctrl: me
+                    .modifiers
+                    .contains(crossterm::event::KeyModifiers::CONTROL),
                 title,
             },
             &mut lua_invoke,

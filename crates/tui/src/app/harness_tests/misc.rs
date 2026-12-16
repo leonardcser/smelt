@@ -9872,6 +9872,135 @@ fn show_image_tool_draws_half_blocks_without_graphics_support() {
 }
 
 #[test]
+fn image_viewer_uses_kitty_for_large_viewports() {
+    use smelt_view::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_swatch(dir.path());
+    let (mut app, _) = run_show_image(&path);
+    set_kitty_detected(true);
+    set_kitty_cell_pixels(Some((16, 32)));
+    app.set_terminal_size(180, 80);
+    app.render_silent();
+    assert!(app.run_lua("require('smelt.plugins.image_viewer')"));
+    app.focus_transcript();
+    let lines = transcript_buffer_lines(&app, 80);
+    let inside = lines
+        .iter()
+        .position(|line| line.contains('\u{10eeee}'))
+        .unwrap();
+    move_transcript_cursor_to_row(&mut app, inside as _);
+    app.press(KeyCode::Enter);
+    let expanded = app.render_to_frame().text();
+    app.press(KeyCode::Char('+'));
+    let zoomed = app.render_to_frame().text();
+    set_kitty_cell_pixels(None);
+    set_kitty_detected(false);
+    for frame in [expanded, zoomed] {
+        assert!(frame.contains("% of fit"));
+        assert!(frame.contains('\u{10eeee}'));
+        assert_eq!(half_block_rows(&frame), 0);
+    }
+}
+
+#[test]
+fn image_viewer_ctrl_wheel_keeps_off_center_marker_under_pointer() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("marker.png");
+    // At fit, the 78x27 image area shows 4x8 pixels per cell. A small
+    // opaque marker on transparent pixels makes drift on either axis visible.
+    let (column, row) = (16, 6);
+    image::RgbaImage::from_fn(312, 216, |x, y| {
+        let marker = (56..68).contains(&x) && (38..50).contains(&y);
+        image::Rgba([255, 0, 0, if marker { 255 } else { 0 }])
+    })
+    .save(&path)
+    .unwrap();
+    let (mut app, _) = run_show_image(&path);
+    app.render_silent();
+    assert!(app.run_lua("require('smelt.plugins.image_viewer')"));
+    app.focus_transcript();
+    move_transcript_cursor_to_row(&mut app, 0);
+    app.press(KeyCode::Enter);
+    let before = app.render_to_frame();
+    let marker = before.style_at(column, row).unwrap();
+    assert_ne!(marker.fg, before.style_at(40, 15).unwrap().fg);
+    for (kind, expected) in [
+        (MouseEventKind::ScrollUp, "125% of fit"),
+        (MouseEventKind::ScrollUp, "156% of fit"),
+        (MouseEventKind::ScrollDown, "125% of fit"),
+    ] {
+        app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::CONTROL,
+        })));
+        let frame = app.render_to_frame();
+        assert!(frame.text().contains(expected), "{}", frame.text());
+        assert_eq!(frame.style_at(column, row).unwrap().fg, marker.fg);
+    }
+}
+
+#[test]
+fn image_viewer_expands_saved_snapshot_and_restores_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_swatch(dir.path());
+    let (mut app, _) = run_show_image(&path);
+    std::fs::remove_file(path).unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(app.run_lua("assert(not package.loaded['smelt.plugins.image_viewer']); require('smelt.plugins.image_viewer')"));
+    app.focus_transcript();
+    let lines = transcript_buffer_lines(&app, 30);
+    let inside = lines.iter().position(|line| line.contains('▀')).unwrap();
+    move_transcript_cursor_to_row(&mut app, inside as _);
+    app.press(KeyCode::Enter);
+    let expanded = app.render_to_frame().text();
+    assert!(expanded.contains("100% of fit"), "{expanded}");
+    assert!(
+        half_block_rows(&expanded) > half_block_rows(&frame),
+        "{expanded}"
+    );
+    app.press(KeyCode::Char('+'));
+    let zoomed = app.render_to_frame().text();
+    assert!(zoomed.contains("125% of fit"), "{zoomed}");
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind::*};
+    for (kind, modifiers, expected) in [
+        (ScrollDown, KeyModifiers::NONE, "125% of fit"),
+        (ScrollLeft, KeyModifiers::NONE, "125% of fit"),
+        (ScrollDown, KeyModifiers::CONTROL, "100% of fit"),
+        (ScrollUp, KeyModifiers::CONTROL, "125% of fit"),
+        (Down(MouseButton::Left), KeyModifiers::NONE, "125% of fit"),
+        (Up(MouseButton::Left), KeyModifiers::NONE, "125% of fit"),
+        (Down(MouseButton::Left), KeyModifiers::NONE, "100% of fit"),
+        (Up(MouseButton::Left), KeyModifiers::NONE, "100% of fit"),
+    ] {
+        app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+            kind,
+            column: 40,
+            row: 15,
+            modifiers,
+        })));
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains(expected), "{frame}");
+    }
+    app.press(KeyCode::Esc);
+    let closed = app.render_to_frame().text();
+    assert_eq!(
+        half_block_rows(&closed),
+        half_block_rows(&frame),
+        "{closed}"
+    );
+    app.focus_transcript();
+    let lines = transcript_buffer_lines(&app, 30);
+    let inside = lines.iter().position(|line| line.contains('▀')).unwrap();
+    move_transcript_cursor_to_row(&mut app, inside as _);
+    app.press(KeyCode::Enter);
+    let reopened = app.render_to_frame().text();
+    assert!(reopened.contains("100% of fit"), "{reopened}");
+}
+
+#[test]
 fn transcript_visual_yank_crosses_image_boundary() {
     let dir = tempfile::tempdir().unwrap();
     let path = save_swatch(dir.path());
