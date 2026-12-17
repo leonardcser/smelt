@@ -1,0 +1,46 @@
+name: Bug
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Search the [open and closed issues](https://github.com/leonardcser/smelt/issues?q=is%3Aissue) first. Keep it short, and remove API keys and other private data from anything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Say what you expected and what happened instead. A screenshot can help with display bugs, but is optional.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: The fewest steps that show the bug.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: smelt version
+      description: Output of `smelt --version`.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and terminal
+      placeholder: macOS 26, Ghostty 1.2
+    validations:
+      required: true
+  - type: input
+    id: layers
+    attributes:
+      label: Multiplexer or remote connection
+      description: If you use tmux, zellij, screen, SSH, Mosh or similar, name it and say if the bug also happens without it. Many display bugs come from these layers.
+      placeholder: tmux 3.5 over SSH, also happens without them
