@@ -139,7 +139,10 @@ pub fn generated_name() -> String {
 }
 
 pub fn enter_or_create(cwd: &Path, spec: WorktreeSpec<'_>) -> Result<WorktreeInfo, String> {
-    let root = managed_repo(cwd).ok_or_else(|| "not in a git repository".to_string())?;
+    let not_in_repo = || "not in a git repository".to_string();
+    let root = managed_repo(cwd).ok_or_else(not_in_repo)?;
+    // `HEAD` as the base means the checkout around `cwd`.
+    let checkout = repository_root(cwd).ok_or_else(not_in_repo)?;
     let requested = match spec.name {
         Some(name) => {
             Some(sanitize_name(name).ok_or_else(|| format!("invalid worktree name: {name:?}"))?)
@@ -147,7 +150,7 @@ pub fn enter_or_create(cwd: &Path, spec: WorktreeSpec<'_>) -> Result<WorktreeInf
         None => None,
     };
     let base_name = requested.unwrap_or_else(generated_name);
-    let default_base = default_base_ref(&root);
+    let default_base = default_base_ref(&checkout);
     let base = text::trim_whitespace(spec.base.unwrap_or(&default_base));
     let base = if base.is_empty() {
         default_base.as_str()
@@ -211,7 +214,7 @@ pub fn enter_or_create(cwd: &Path, spec: WorktreeSpec<'_>) -> Result<WorktreeInf
             base.to_string()
         });
 
-        match git_output(&root, args.iter().map(String::as_str)) {
+        match git_output(&checkout, args.iter().map(String::as_str)) {
             Ok(()) => {
                 return Ok(WorktreeInfo {
                     name,
@@ -366,10 +369,14 @@ pub fn managed_dir(cwd: &Path, root: Option<&Path>) -> Option<PathBuf> {
     Some(worktree_parent_dir(&repo, &resolved))
 }
 
-/// The repository that holds the managed worktrees made from `cwd`, or
-/// `None` when it is too broad to be a workspace.
+/// The checkout that holds the managed worktrees made from `cwd`: the main
+/// worktree, so worktrees made inside one another never nest. `None` when it
+/// is too broad to be a workspace.
 fn managed_repo(cwd: &Path) -> Option<PathBuf> {
-    repository_root(cwd).and_then(smelt_paths::workspace_boundary)
+    linked_worktree_roots(cwd)
+        .map(|(_, main)| main)
+        .or_else(|| repository_root(cwd))
+        .and_then(smelt_paths::workspace_boundary)
 }
 
 /// Holds the lock while Git runs, so a discovery that starts during a
@@ -894,6 +901,27 @@ mod tests {
             );
         }
         assert_eq!(managed_dir(repo.path(), Some(Path::new(".."))), None);
+    }
+
+    #[test]
+    fn worktree_made_inside_another_sits_beside_it() {
+        let repo = repo();
+        let create = |cwd: &Path, name| {
+            let spec = WorktreeSpec {
+                name: Some(name),
+                base: Some("HEAD"),
+                root: None,
+            };
+            enter_or_create(cwd, spec).unwrap()
+        };
+        let first = create(repo.path(), "first");
+        fs::write(first.path.join("notes.md"), "notes\n").unwrap();
+        git(&first.path, &["add", "notes.md"]);
+        git(&first.path, &["commit", "-q", "-m", "notes"]);
+
+        let second = create(&first.path, "second");
+        assert_eq!(second.path.parent(), first.path.parent());
+        assert!(second.path.join("notes.md").exists());
     }
 
     #[test]
