@@ -44,16 +44,10 @@ Kitty graphics or colored half-blocks. The model does not see it; it uses
 | ----------- | ------------------------------------- |
 | `file_path` | Absolute path to the image (required) |
 
-#### Full-screen image viewer (opt-in)
+#### Full-screen image viewer
 
-To inspect saved snapshots without leaving the transcript, add this to
-`~/.config/smelt/init.lua`:
-
-```lua
-require("smelt.plugins.image_viewer")
-```
-
-Move the transcript cursor to a `show_image` block and press **Enter**.
+Move the transcript cursor to a `show_image` block and press **Enter** to inspect
+its saved snapshot.
 
 | Control                     | Action                                                         |
 | --------------------------- | -------------------------------------------------------------- |

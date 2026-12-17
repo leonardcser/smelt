@@ -51,6 +51,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | `smelt.plugins.esc_chord` | Esc-Esc: restore queued input first, otherwise cancel in-flight work or rewind to the previous turn when idle. |
 | `smelt.plugins.file_finder` | /files and /search: find workspace or Git-tracked files by name, or search their contents, with a source preview beside the results. |
 | `smelt.plugins.herdr` | Reports smelt's status and resume command to herdr in a herdr pane. |
+| `smelt.plugins.image_viewer` | Enter on a show_image block: inspect its saved snapshot full screen. |
 | `smelt.plugins.inspector_session` | F3 toggles session details: model, context, tokens, cost, compaction and location. |
 | `smelt.plugins.inspector_timing` | F12 shows live frame times and ranks scopes by total time. |
 | `smelt.plugins.output_view` | `O` in the transcript: open the full output of the block under the cursor. |
@@ -77,7 +78,6 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
 | `smelt.plugins.grep` | Search file contents with the grep tool. |
-| `smelt.plugins.image_viewer` | Enter on a show_image block: inspect its saved snapshot full screen. |
 | `smelt.plugins.lsp` | Optional LSP tool facade for agent code navigation. |
 | `smelt.plugins.notebook` | Optional notebook editing: edit_notebook with cell previews, staleness preflight, and per-path locking. |
 | `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |

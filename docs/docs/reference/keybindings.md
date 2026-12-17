@@ -546,6 +546,22 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | --- | ---- | ------ | ----------- |
     | `tab` | normal | `toggle_all` | Switch between the focused surface's keys and all keys |
 
+??? note "`image_viewer` - Image viewer"
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `ctrl+c` | all | `close` | Close image |
+    | `esc` | all | `close` | Close image |
+    | `q` | all | `close` | Close image |
+    | `down` | all | `down` | Pan down |
+    | `f` | all | `fit` | Fit to screen |
+    | `left` | all | `left` | Pan left |
+    | `right` | all | `right` | Pan right |
+    | `up` | all | `up` | Pan up |
+    | `+` | all | `zoom_in` | Zoom in |
+    | `=` | all | `zoom_in` | Zoom in |
+    | `-` | all | `zoom_out` | Zoom out |
+
 ??? note "`input` - Text inputs of dialogs and pickers"
 
     | Key | Mode | Action | Description |
@@ -772,10 +788,11 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
+    | `enter` | all | `` | inspect transcript image |
     | - | - | `fold_all` | Fold every block |
     | - | - | `fold_close` | Fold the block under the cursor |
     | - | - | `fold_open` | Unfold the block under the cursor |
-    | `enter` | all | `fold_toggle` | Fold or unfold the block under the cursor |
+    | - | - | `fold_toggle` | Fold or unfold the block under the cursor |
     | `ctrl+c` | all | `leave` | Go back to the prompt |
     | - | - | `unfold_all` | Unfold every block |
 

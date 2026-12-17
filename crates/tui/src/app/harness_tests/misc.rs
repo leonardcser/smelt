@@ -9892,7 +9892,6 @@ fn image_viewer_uses_kitty_for_large_viewports() {
     set_kitty_cell_pixels(Some((16, 32)));
     app.set_terminal_size(180, 80);
     app.render_silent();
-    assert!(app.run_lua("require('smelt.plugins.image_viewer')"));
     app.focus_transcript();
     let lines = transcript_buffer_lines(&app, 80);
     let inside = lines
@@ -9929,7 +9928,6 @@ fn image_viewer_ctrl_wheel_keeps_off_center_marker_under_pointer() {
     .unwrap();
     let (mut app, _) = run_show_image(&path);
     app.render_silent();
-    assert!(app.run_lua("require('smelt.plugins.image_viewer')"));
     app.focus_transcript();
     move_transcript_cursor_to_row(&mut app, 0);
     app.press(KeyCode::Enter);
@@ -9960,7 +9958,6 @@ fn image_viewer_expands_saved_snapshot_and_restores_transcript() {
     let (mut app, _) = run_show_image(&path);
     std::fs::remove_file(path).unwrap();
     let frame = app.render_to_frame().text();
-    assert!(app.run_lua("assert(not package.loaded['smelt.plugins.image_viewer']); require('smelt.plugins.image_viewer')"));
     app.focus_transcript();
     let lines = transcript_buffer_lines(&app, 30);
     let inside = lines.iter().position(|line| line.contains('▀')).unwrap();

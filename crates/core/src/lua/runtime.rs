@@ -167,7 +167,6 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.glob",
     "smelt.plugins.goal",
     "smelt.plugins.grep",
-    "smelt.plugins.image_viewer",
     "smelt.plugins.lsp",
     "smelt.plugins.notebook",
     "smelt.plugins.peers",
