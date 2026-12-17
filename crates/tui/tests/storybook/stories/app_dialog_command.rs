@@ -772,6 +772,7 @@ app_story!(workspace_diff, |ctx| {
     let _dir = workspace_repositories(ctx);
     ctx.run_command("diff");
     ctx.wait_for_text("start_frontend");
+    ctx.wait_for_document("smelt.diff.status.preview");
     ctx.assert_snapshot_named("frontend");
     ctx.press_key(KeyCode::Char('j'), KeyModifiers::ALT);
     ctx.wait_for_text("start_backend");
