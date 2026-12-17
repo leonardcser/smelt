@@ -116,7 +116,12 @@ function Header:context()
   if self.question then return nil end
   local message = self.message
   if message then
-    return { { text = (self.o.message_prefix() or "") .. message.text, style = message.style } }
+    local out = {}
+    local prefix = self.o.message_prefix()
+    if prefix then out[1] = { text = prefix, style = MUTED } end
+    out[#out + 1] = { text = message.mark .. " ", style = message.mark_style }
+    out[#out + 1] = { text = message.text, style = { fg = false } }
+    return out
   end
   local text, caption_style = self.o.caption()
   if not text then return nil end
@@ -135,11 +140,13 @@ function Header:tab_at(x)
   end
 end
 
--- Show `text` for a few seconds; `kind` is "error" or "info".
+-- Show `text` after its kind's mark for a few seconds; `kind` is "error" or
+-- "success".
 function Header:flash(text, kind)
   if self.closed then return end
   if self.message then self.message.timer:remove() end
-  local shown = { text = text, style = kind == "error" and "ErrorMsg" or "SmeltAccent" }
+  local shown = kind == "error" and { text = text, mark = glyphs.err, mark_style = { fg = "ErrorMsg" } }
+    or { text = text, mark = glyphs.ok, mark_style = { fg = "SmeltSuccess" } }
   self.message = shown
   shown.timer = smelt.timer.after(MESSAGE_MS, function()
     if self.message == shown then

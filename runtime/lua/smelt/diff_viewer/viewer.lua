@@ -246,7 +246,7 @@ function Viewer:copy()
   self:leave_visual(v)
   if #lines == 0 then return end
   smelt.clipboard.write(table.concat(lines, "\n"))
-  self:flash("copied " .. #lines .. (#lines == 1 and " line" or " lines"), "info")
+  self:flash("copied " .. #lines .. (#lines == 1 and " line" or " lines"), "success")
 end
 
 -- ── repository ─────────────────────────────────────────────────────────

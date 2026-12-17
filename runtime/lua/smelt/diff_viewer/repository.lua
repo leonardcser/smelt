@@ -30,7 +30,7 @@ local function command(viewer, label, verb, done, args)
   return { label = label, verb = verb, refs = true, run = function()
     local ok, err = git(viewer.cwd, args)
     if not ok then return nil, err end
-    viewer:flash(done, "info")
+    viewer:flash(done, "success")
     return true
   end }
 end
@@ -57,7 +57,7 @@ function M.commit(viewer, amend)
       local ok, err = smelt.terminal.run({ "git", "commit", amend and "--amend" or nil }, { cwd = cwd })
       if not ok then return nil, err end
       local head = git(cwd, { "log", "-1", "--format=%h %s" })
-      viewer:flash(head and util.summary(head.stdout) or "committed", "info")
+      viewer:flash(head and util.summary(head.stdout) or "committed", "success")
       return true
     end }
 end
@@ -80,7 +80,7 @@ function M.push(viewer, branch, upstream, force)
       job.rejected = not force and (err:find("[rejected]", 1, true) or err:find("non-fast-forward", 1, true))
       return nil, err
     end
-    viewer:flash(force and "force pushed" or "pushed", "info")
+    viewer:flash(force and "force pushed" or "pushed", "success")
     return true
   end
   job.failed = function(err)

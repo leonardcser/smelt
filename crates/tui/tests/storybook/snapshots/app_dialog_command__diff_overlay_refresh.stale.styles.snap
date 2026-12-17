@@ -6,8 +6,9 @@ dim: 100 24
   0   0   2 fg=AnsiValue(237)
   0   2   8 bg=AnsiValue(236) attrs=bold
   0  10  17 fg=AnsiValue(244)
-  0  27  12 fg=AnsiValue(237)
-  0  40  58 fg=AnsiValue(9)
+  0  27  10 fg=AnsiValue(237)
+  0  38   8 fg=AnsiValue(244)
+  0  46   2 fg=AnsiValue(9)
   0  98   2 fg=AnsiValue(237)
   1  10   1 fg=AnsiValue(244)
   1  12   2 fg=Rgb { r: 113, g: 192, b: 117 }
