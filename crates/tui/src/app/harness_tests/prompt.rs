@@ -3895,7 +3895,10 @@ fn autocomplete_ambiguous_references_use_the_manual_picker() {
 
 #[test]
 fn autocomplete_ranks_only_workspace_matches_and_forgets_them_on_reset() {
-    let mut app = TestApp::builder().with_vim(false).build();
+    let mut app = TestApp::builder()
+        .with_vim(false)
+        .with_ephemeral(true)
+        .build();
     app.push_transcript_block(smelt_core::Block::Text {
         content: "See `lib/history.rs` and `missing/history.rs`.".into(),
     });
@@ -3916,9 +3919,10 @@ fn autocomplete_ranks_only_workspace_matches_and_forgets_them_on_reset() {
     app.type_text("@his");
     app.press(KeyCode::Tab);
     assert_eq!(app.prompt_source(), "@lib/history.rs ");
+    let before = app.session_id();
     app.reset_session();
+    assert_ne!(app.session_id(), before);
     app.drive_lua_tasks();
-    app.run_lua_result("smelt.prompt.set_text('')").unwrap();
     app.type_text("@his");
     app.press(KeyCode::Tab);
     assert_eq!(app.prompt_source(), "@bin/history.rs ");
