@@ -78,10 +78,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "cancel",
         "Cancel the in-flight turn or foreground/background work. During an error pause, stops automatic resume and cancels foreground busy work without discarding queued messages. If queued prompt messages are waiting during an active turn, restores them to the prompt instead of cancelling. In-flight `smelt.engine.ask` requests are unaffected and may still fire callbacks unless their guard is dead.",
         &[],
-        |_, ()| -> LuaResult<()> {
-            crate::lua::with_agent_host(|host| host.cancel_engine_work());
-            Ok(())
-        },
+        |_, ()| -> LuaResult<()> { crate::lua::with_agent_host(|host| host.cancel_engine_work()) },
     )?;
     // Resumes the paused conversation with its command-scoped overrides,
     // without a user message. False when the token is stale, the session is
@@ -90,9 +87,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "__resume_paused",
         &["token"],
         |_, token: u64| -> LuaResult<bool> {
-            Ok(crate::lua::with_agent_host(|host| {
-                host.resume_paused_turn(token)
-            }))
+            crate::lua::with_agent_host(|host| host.resume_paused_turn(token))
         },
     )?;
     m.private_live_only_fn(
@@ -116,13 +111,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, spec: LuaCommandSpec| -> LuaResult<bool> {
             let continuation_token = spec.continuation_token;
             let command = custom_command(spec);
-            Ok(crate::lua::with_agent_host(|host| match continuation_token {
+            crate::lua::with_agent_host(|host| match continuation_token {
                 Some(token) => host.submit_custom_command_continuation(command, token),
                 None => {
                     host.submit_custom_command(command);
                     true
                 }
-            }))
+            })
         },
     )?;
     Ok(())

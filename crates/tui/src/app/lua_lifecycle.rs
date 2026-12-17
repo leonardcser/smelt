@@ -213,7 +213,6 @@ struct LuaTuiGeneration {
     paint_registry: crate::lua::paint::PaintRegistry,
     picker_state: std::collections::HashMap<crate::smelt_edit::WinId, crate::picker::PickerState>,
     placeholders: crate::app::PlaceholderState,
-    theme: smelt_core::theme::Theme,
 }
 
 /// The runtime config and managed model catalog a generation's declarations
@@ -724,7 +723,7 @@ impl TuiApp {
         };
         let candidate = self.lua.next_candidate(inputs, state);
         let candidate_id = candidate.id();
-        let committed_tui = self.begin_lua_tui_candidate(std::sync::Arc::clone(candidate.shared()));
+        let committed_tui = self.begin_lua_tui_candidate(candidate.shared());
         let loaded = crate::lua::scope_app(self, move || candidate.load());
         let mut staged_tui = self.finish_lua_tui_candidate(committed_tui);
         let generation = loaded.map_err(|failed| {
@@ -787,6 +786,12 @@ impl TuiApp {
         let engine = (!plan.startup_runtime).then(|| self.engine_selection());
         if plan.replaces_running {
             errors.extend(self.unload_committed_lua(plan.kind));
+            // Unload handlers can still change session picks after the candidate loaded.
+            let session = self.lua.shared().appearance().session();
+            let changed_theme = generation.shared().appearance().set_session(session);
+            if let Some(theme) = changed_theme {
+                staged_tui.ui.set_theme(theme);
+            }
             if let Some(error) = generation.reload_persistent_state() {
                 errors.push(format!("reload persistent state: {error}"));
             }
@@ -1228,15 +1233,16 @@ impl TuiApp {
     /// marks from none.
     fn begin_lua_tui_candidate(
         &mut self,
-        candidate: std::sync::Arc<crate::lua::LuaShared>,
+        candidate: &std::sync::Arc<crate::lua::LuaShared>,
     ) -> LuaTuiGeneration {
-        let committed = self.swap_ui_carrying_notification(|app| {
+        self.swap_ui_carrying_notification(|app| {
             let mut candidate_ui = app.ui.begin_lua_generation();
+            let theme = candidate.appearance().current();
+            candidate_ui.set_theme(theme);
             let candidate_paint_registry = app.paint_registry.begin_lua_generation();
             let candidate_placeholders = app.prompt.begin_lua_placeholders(&mut candidate_ui);
             let candidate_pickers = app.overlays.pickers().clone();
-            let candidate_theme = app.appearance.base().clone();
-            app.loading_lua = Some(candidate);
+            app.loading_lua = Some(std::sync::Arc::clone(candidate));
 
             LuaTuiGeneration {
                 ui: std::mem::replace(&mut app.ui, candidate_ui),
@@ -1246,11 +1252,8 @@ impl TuiApp {
                 ),
                 picker_state: app.overlays.swap_pickers(candidate_pickers),
                 placeholders: app.prompt.swap_lua_placeholders(candidate_placeholders),
-                theme: app.appearance.swap_generation(candidate_theme),
             }
-        });
-        self.refresh_theme();
-        committed
+        })
     }
 
     /// Restore the committed TUI state after candidate evaluation and return
@@ -1262,7 +1265,6 @@ impl TuiApp {
             paint_registry: std::mem::replace(&mut app.paint_registry, committed.paint_registry),
             picker_state: app.overlays.swap_pickers(committed.picker_state),
             placeholders: app.prompt.swap_lua_placeholders(committed.placeholders),
-            theme: app.appearance.swap_generation(committed.theme),
         });
         self.sync_prompt_placeholder_display();
         candidate
@@ -1275,7 +1277,6 @@ impl TuiApp {
             app.paint_registry = candidate.paint_registry;
             app.overlays.swap_pickers(candidate.picker_state);
             app.prompt.swap_lua_placeholders(candidate.placeholders);
-            app.appearance.set_generation(candidate.theme);
         });
         if self
             .hovered_leaf

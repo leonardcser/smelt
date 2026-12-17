@@ -100,39 +100,8 @@ impl RuntimeLuaHost<'_> {
         Some((decl.read)(&self.app.core.config.settings))
     }
 
-    pub(crate) fn apply_theme(&mut self, spec: &crate::theme::ThemeSpec) -> Result<(), String> {
-        let theme = crate::theme::compile(spec, self.app.appearance.base().is_light())?;
-        self.app.set_generation_theme(theme);
-        Ok(())
-    }
-
-    pub(crate) fn set_theme_group(&mut self, group: String, style: smelt_core::style::Style) {
-        let mut theme = self.app.appearance.generation().clone();
-        theme.set(group, style);
-        self.app.set_generation_theme(theme);
-    }
-
-    pub(crate) fn base_theme_is_light(&self) -> bool {
-        self.app.appearance.base().is_light()
-    }
-
-    pub(crate) fn session_appearance(&self) -> crate::app::appearance::SessionAppearance {
-        self.app.appearance.session().clone()
-    }
-
-    pub(crate) fn set_session_appearance(
-        &mut self,
-        session: crate::app::appearance::SessionAppearance,
-    ) {
-        self.app.set_session_appearance(session);
-    }
-
-    pub(crate) fn theme_is_light(&self) -> bool {
-        self.app.ui.theme().is_light()
-    }
-
-    pub(crate) fn theme_group(&self, group: &str) -> Option<smelt_core::style::Style> {
-        self.app.ui.theme().lookup(group)
+    pub(crate) fn show_theme(&mut self, theme: std::sync::Arc<smelt_core::theme::Theme>) {
+        self.app.show_theme(theme);
     }
 
     pub(crate) fn notify_error(&mut self, message: String) {
@@ -1749,7 +1718,9 @@ impl Drop for DeferredLuaDrain {
 
 impl smelt_core::host::LuaHost for TuiCoreBridge {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut smelt_core::Core)) {
-        TUI_APP.with(|app| callback(&mut app.core));
+        if TUI_APP.is_set() {
+            TUI_APP.with(|app| callback(&mut app.core));
+        }
     }
 
     fn with_session(
@@ -1808,33 +1779,37 @@ pub(crate) fn ui_host_available() -> bool {
     TUI_APP.is_set()
 }
 
-fn with_scoped_app<R>(callback: impl FnOnce(&mut TuiApp) -> R) -> R {
-    TUI_APP.with(|app| {
-        drain_deferred_lua_operations(app);
-        callback(app)
+// Declarations and userdata methods can run without a scoped app. Check here,
+// at the borrow, rather than assuming a Lua registration gate ran first.
+fn try_with_scoped_app<R>(callback: impl FnOnce(&mut TuiApp) -> R) -> Option<R> {
+    TUI_APP.is_set().then(|| {
+        TUI_APP.with(|app| {
+            drain_deferred_lua_operations(app);
+            callback(app)
+        })
     })
 }
 
-pub(crate) fn with_runtime_host<R>(callback: impl FnOnce(&mut RuntimeLuaHost<'_>) -> R) -> R {
-    with_scoped_app(|app| callback(&mut RuntimeLuaHost { app }))
+fn missing_ui_host() -> mlua::Error {
+    mlua::Error::runtime("operation requires an active terminal UI")
+}
+
+pub(crate) fn with_runtime_host<R>(
+    callback: impl FnOnce(&mut RuntimeLuaHost<'_>) -> R,
+) -> mlua::Result<R> {
+    try_with_runtime_host(callback).ok_or_else(missing_ui_host)
 }
 
 pub(crate) fn try_with_runtime_host<R>(
     callback: impl FnOnce(&mut RuntimeLuaHost<'_>) -> R,
 ) -> Option<R> {
-    TUI_APP.is_set().then(|| with_runtime_host(callback))
+    try_with_scoped_app(|app| callback(&mut RuntimeLuaHost { app }))
 }
 
 pub(crate) fn with_conversation_host<R>(
     callback: impl FnOnce(&mut ConversationLuaHost<'_>) -> R,
-) -> R {
-    with_scoped_app(|app| callback(&mut ConversationLuaHost { app }))
-}
-
-/// The active theme's style for `group`, or `None` when the theme has no such
-/// group. The [`crate::lua::parse::Groups`] lookup Lua color arguments use.
-pub(crate) fn theme_group(group: &str) -> Option<smelt_core::style::Style> {
-    try_with_runtime_host(|host| host.theme_group(group)).flatten()
+) -> mlua::Result<R> {
+    try_with_conversation_host(callback).ok_or_else(missing_ui_host)
 }
 
 /// The prompt text Lua last read, and the edit it is from.
@@ -1846,45 +1821,51 @@ struct PromptText {
 pub(crate) fn try_with_conversation_host<R>(
     callback: impl FnOnce(&mut ConversationLuaHost<'_>) -> R,
 ) -> Option<R> {
-    TUI_APP.is_set().then(|| with_conversation_host(callback))
+    try_with_scoped_app(|app| callback(&mut ConversationLuaHost { app }))
 }
 
-pub(crate) fn with_agent_host<R>(callback: impl FnOnce(&mut AgentLuaHost<'_>) -> R) -> R {
-    with_scoped_app(|app| callback(&mut AgentLuaHost { app }))
+pub(crate) fn with_agent_host<R>(
+    callback: impl FnOnce(&mut AgentLuaHost<'_>) -> R,
+) -> mlua::Result<R> {
+    try_with_agent_host(callback).ok_or_else(missing_ui_host)
 }
 
 pub(crate) fn try_with_agent_host<R>(
     callback: impl FnOnce(&mut AgentLuaHost<'_>) -> R,
 ) -> Option<R> {
-    TUI_APP.is_set().then(|| with_agent_host(callback))
+    try_with_scoped_app(|app| callback(&mut AgentLuaHost { app }))
 }
 
-pub(crate) fn with_platform_host<R>(callback: impl FnOnce(&mut PlatformLuaHost<'_>) -> R) -> R {
-    with_scoped_app(|app| callback(&mut PlatformLuaHost { app }))
+pub(crate) fn with_platform_host<R>(
+    callback: impl FnOnce(&mut PlatformLuaHost<'_>) -> R,
+) -> mlua::Result<R> {
+    try_with_platform_host(callback).ok_or_else(missing_ui_host)
 }
 
 pub(crate) fn try_with_platform_host<R>(
     callback: impl FnOnce(&mut PlatformLuaHost<'_>) -> R,
 ) -> Option<R> {
-    TUI_APP.is_set().then(|| with_platform_host(callback))
+    try_with_scoped_app(|app| callback(&mut PlatformLuaHost { app }))
 }
 
-pub(crate) fn with_ui_host<R>(callback: impl FnOnce(&mut UiLuaHost<'_>) -> R) -> R {
-    with_scoped_app(|app| callback(&mut UiLuaHost { app }))
+pub(crate) fn with_ui_host<R>(callback: impl FnOnce(&mut UiLuaHost<'_>) -> R) -> mlua::Result<R> {
+    try_with_ui_host(callback).ok_or_else(missing_ui_host)
 }
 
 pub(crate) fn try_with_ui_host<R>(callback: impl FnOnce(&mut UiLuaHost<'_>) -> R) -> Option<R> {
-    TUI_APP.is_set().then(|| with_ui_host(callback))
+    try_with_scoped_app(|app| callback(&mut UiLuaHost { app }))
 }
 
-pub(crate) fn with_session_host<R>(callback: impl FnOnce(&mut SessionLuaHost<'_>) -> R) -> R {
-    with_scoped_app(|app| callback(&mut SessionLuaHost { app }))
+pub(crate) fn with_session_host<R>(
+    callback: impl FnOnce(&mut SessionLuaHost<'_>) -> R,
+) -> mlua::Result<R> {
+    try_with_session_host(callback).ok_or_else(missing_ui_host)
 }
 
 pub(crate) fn try_with_session_host<R>(
     callback: impl FnOnce(&mut SessionLuaHost<'_>) -> R,
 ) -> Option<R> {
-    TUI_APP.is_set().then(|| with_session_host(callback))
+    try_with_scoped_app(|app| callback(&mut SessionLuaHost { app }))
 }
 
 #[cfg(test)]
@@ -1908,19 +1889,24 @@ mod tests {
         nested.tui.core.config.settings.fast_mode = true;
 
         scope_app(&mut outer.tui, || {
-            assert_eq!(with_session_host(|host| host.session_id()), "outer");
+            assert_eq!(
+                with_session_host(|host| host.session_id()).unwrap(),
+                "outer"
+            );
             scope_app(&mut nested.tui, || {
-                assert_eq!(with_session_host(|host| host.session_id()), "nested");
-                assert!(smelt_core::host::with_core(|core| core
-                    .config
-                    .settings
-                    .fast_mode));
+                assert_eq!(
+                    with_session_host(|host| host.session_id()).unwrap(),
+                    "nested"
+                );
+                assert!(
+                    smelt_core::host::with_core(|core| core.config.settings.fast_mode).unwrap()
+                );
             });
-            assert_eq!(with_session_host(|host| host.session_id()), "outer");
-            assert!(!smelt_core::host::with_core(|core| core
-                .config
-                .settings
-                .fast_mode));
+            assert_eq!(
+                with_session_host(|host| host.session_id()).unwrap(),
+                "outer"
+            );
+            assert!(!smelt_core::host::with_core(|core| core.config.settings.fast_mode).unwrap());
         });
         assert!(try_with_session_host(|_| ()).is_none());
     }
@@ -1933,7 +1919,9 @@ mod tests {
             with_session_host(|host| {
                 assert!(!host.session_id().is_empty());
                 assert!(try_with_session_host(|_| ()).is_none());
-            });
+                assert!(smelt_core::host::try_with_core(|_| ()).is_none());
+            })
+            .unwrap();
             assert!(try_with_session_host(|host| host.session_id()).is_some());
         });
     }

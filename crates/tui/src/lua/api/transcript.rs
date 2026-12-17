@@ -283,13 +283,12 @@ pub(crate) struct TranscriptStreamState {
     projection: smelt_view::transcript_buf::TranscriptProjection,
     width: Option<u16>,
     raw_text: String,
-    saw_delta: bool,
     /// Paces the newest glyphs of the buffer, which is one segment.
     reveal: crate::app::stream_reveal::StreamReveal<()>,
 }
 
 impl LuaTranscriptStream {
-    fn new(buf: LuaBuf, opts: Option<LuaTranscriptStreamOpts>) -> Self {
+    fn new(buf: LuaBuf, opts: Option<LuaTranscriptStreamOpts>) -> LuaResult<Self> {
         let state = std::rc::Rc::new(std::cell::RefCell::new(TranscriptStreamState {
             buf,
             transcript: Transcript::new(),
@@ -297,13 +296,28 @@ impl LuaTranscriptStream {
             projection: smelt_view::transcript_buf::TranscriptProjection::new(),
             width: opts.and_then(|opts| opts.width),
             raw_text: String::new(),
-            saw_delta: false,
             reveal: Default::default(),
         }));
         crate::lua::with_conversation_host(|host| {
             host.register_transcript_stream(std::rc::Rc::downgrade(&state));
-        });
-        Self { state }
+        })?;
+        Ok(Self { state })
+    }
+
+    fn update(
+        &self,
+        edit: impl FnOnce(&mut TranscriptStreamState, &crate::lua::app_ref::ConversationLuaHost<'_>),
+    ) -> LuaResult<()> {
+        crate::lua::with_conversation_host(|host| {
+            let state = &mut *self.state.borrow_mut();
+            edit(state, host);
+            host.render_transcript_stream(
+                state.buf.id,
+                state.width,
+                &mut state.projection,
+                &mut state.transcript.history,
+            );
+        })
     }
 }
 
@@ -316,15 +330,12 @@ impl TranscriptStreamState {
         &mut self.reveal
     }
 
-    fn render(&mut self) {
-        crate::lua::with_conversation_host(|host| {
-            host.render_transcript_stream(
-                self.buf.id,
-                self.width,
-                &mut self.projection,
-                &mut self.transcript.history,
-            );
-        });
+    fn reset(&mut self) {
+        self.reveal.finish_all();
+        self.transcript = Transcript::new();
+        self.projection = smelt_view::transcript_buf::TranscriptProjection::new();
+        self.parser.clear();
+        self.raw_text.clear();
     }
 }
 
@@ -337,8 +348,10 @@ impl LuaType for LuaTranscriptStream {
 impl mlua::UserData for LuaTranscriptStream {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method_mut("append", |_, this, delta: String| {
-            let mut state = this.state.borrow_mut();
-            if !delta.is_empty() {
+            if delta.is_empty() {
+                return Ok(());
+            }
+            this.update(|state, host| {
                 if !state.reveal.tracks(&()) {
                     let baseline = if state.raw_text.is_empty() {
                         crate::app::stream_reveal::Baseline::Empty
@@ -347,60 +360,37 @@ impl mlua::UserData for LuaTranscriptStream {
                     };
                     state.reveal.track((), 0, baseline);
                 }
-                let now = crate::lua::with_conversation_host(|host| host.stream_arrival_time());
-                state.reveal.arrive(&(), now);
-                state.saw_delta = true;
+                state.reveal.arrive(&(), host.stream_arrival_time());
                 state.raw_text.push_str(&delta);
-                let state = &mut *state;
                 state
                     .parser
                     .append_streaming_text(&mut state.transcript.history, &delta);
-                state.render();
-            }
-            Ok(())
+            })
         });
         methods.add_method_mut("finish", |_, this, final_text: Option<String>| {
-            let mut state = this.state.borrow_mut();
-            state.reveal.finish_all();
-            if let Some(text) = final_text.as_deref().filter(|text| !text.is_empty()) {
-                if !state.saw_delta || text != state.raw_text {
-                    state.transcript = Transcript::new();
-                    state.projection = smelt_view::transcript_buf::TranscriptProjection::new();
-                    state.parser.clear();
-                    let state = &mut *state;
+            this.update(|state, _| {
+                if let Some(text) =
+                    final_text.filter(|text| !text.is_empty() && *text != state.raw_text)
+                {
+                    state.reset();
                     state
                         .parser
-                        .append_streaming_text(&mut state.transcript.history, text);
-                    state.raw_text.clear();
-                    state.raw_text.push_str(text);
-                    state.saw_delta = true;
+                        .append_streaming_text(&mut state.transcript.history, &text);
+                    state.raw_text = text;
+                } else {
+                    state.reveal.finish_all();
                 }
-            }
-            let state = &mut *state;
-            state
-                .parser
-                .flush_streaming_text(&mut state.transcript.history);
-            state.render();
-            Ok(())
+                state
+                    .parser
+                    .flush_streaming_text(&mut state.transcript.history);
+            })
         });
-        methods.add_method_mut("reset", |_, this, ()| {
-            let mut state = this.state.borrow_mut();
-            state.reveal.finish_all();
-            state.transcript = Transcript::new();
-            state.projection = smelt_view::transcript_buf::TranscriptProjection::new();
-            state.parser.clear();
-            state.raw_text.clear();
-            state.saw_delta = false;
-            state.render();
-            Ok(())
-        });
+        methods.add_method_mut("reset", |_, this, ()| this.update(|state, _| state.reset()));
         methods.add_method_mut("width", |_, this, width: Option<u16>| {
-            let mut state = this.state.borrow_mut();
             if let Some(width) = width {
-                state.width = Some(width.max(1));
-                state.render();
+                this.update(|state, _| state.width = Some(width.max(1)))?;
             }
-            Ok(state.width)
+            Ok(this.state.borrow().width)
         });
     }
 }
@@ -579,10 +569,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Create a transcript-shaped streaming renderer for `buf`. The returned object feeds deltas through the same incremental markdown parser and renderer used by the main transcript.",
         &["buf", "opts"],
         |_, (buf, opts): (LuaBuf, Option<LuaTranscriptStreamOpts>)| -> LuaResult<LuaTranscriptStream> {
-            Ok(LuaTranscriptStream::new(buf, opts))
+            LuaTranscriptStream::new(buf, opts)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "loaded_text_expensive",
         "Return the currently materialized transcript display text as a single newline-joined string. While a background window load is pending, the no-callback form can return an empty string. Pass `callback` to receive the loaded window's text once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.",
         &["callback"],
@@ -590,14 +580,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             if let Some(callback) = callback {
                 crate::lua::with_conversation_host(|host| {
                     host.request_loaded_transcript_text(callback.into_inner())
-                });
+                })?;
                 return Ok(String::new());
             }
             Ok(crate::lua::try_with_conversation_host(|host| host.loaded_transcript_text())
                 .unwrap_or_default())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "is_empty",
         "Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks_expensive()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).",
         &[],
@@ -605,7 +595,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(crate::lua::try_with_conversation_host(|host| host.transcript_is_empty()).unwrap_or(true))
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "loaded_blocks_expensive",
         "Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. While a background window load is pending, the no-callback form can return an empty table. Pass `callback` to receive the loaded window's blocks once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` is the block's position in the whole transcript but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.",
         &["callback"],
@@ -613,7 +603,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             if let Some(callback) = callback {
                 crate::lua::with_conversation_host(|host| {
                     host.request_loaded_transcript_blocks(callback.into_inner())
-                });
+                })?;
                 return lua.create_table();
             }
             let snaps = crate::lua::try_with_conversation_host(|host| host.loaded_transcript_blocks())
@@ -625,7 +615,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "visible_blocks",
         "Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, nonzero when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks_expensive()`, this does not force loaded-window block layout beyond the visible projection.",
         &[],
@@ -644,7 +634,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "rows",
         "Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.",
         &["start", "count"],
@@ -658,7 +648,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "view",
         "Return the latest committed transcript view, or nil before the first projection. The returned snapshot remains immutable; use `watch_view` to observe later revisions.",
         &[],
@@ -669,12 +659,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             .flatten())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "watch_view",
         "Observe committed transcript views after layout settles and before paint, at most once per frame. Receives an immutable View and runs again only when observable view or navigation state changes. Root layout changes requested by a watcher apply next frame. Returns a removable registration.",
         &["callback"],
         |lua, callback: LuaCallback<(LuaTranscriptView,), ()>| -> LuaResult<LuaReg> {
-            let shared = super::win::current_shared(lua)?;
+            let shared = super::current_shared(lua)?;
             let id = shared
                 .transcript_view_watchers
                 .register(lua, callback.into_inner())?;
@@ -704,17 +694,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             }).unwrap_or(false))
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "top_inset",
         "Set the minimum rows above transcript navigation targets. Reserving overlays can increase this inset; overlapping reservations are not added together. Defaults to zero.",
         &["rows"],
         |lua, rows: crate::smelt_edit::RowIndex| -> LuaResult<()> {
-            let shared = super::win::current_shared(lua)?;
+            let shared = super::current_shared(lua)?;
             shared.transcript_top_inset.store(rows, std::sync::atomic::Ordering::Release);
             Ok(())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "block_kind",
         "Bind the block-motion key `key`, a single character, to transcript blocks with any of `roles`. With vim, `[` followed by the key jumps to the previous such block and `]` followed by it to the next, with a count. An empty `roles` removes the binding.",
         &["key", "roles"],
@@ -725,7 +715,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     "smelt.transcript.block_kind: `key` must be a single character",
                 ));
             };
-            let shared = super::win::current_shared(lua)?;
+            let shared = super::current_shared(lua)?;
             let mut kinds = shared
                 .transcript_block_kinds
                 .lock()
@@ -755,9 +745,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 forward: opts.forward.unwrap_or(false),
             };
             let count = opts.count.unwrap_or(1) as usize;
-            Ok(crate::lua::with_ui_host(|host| {
+            crate::lua::with_ui_host(|host| {
                 host.move_transcript_block(motion, count)
-            }))
+            })
         },
     )?;
     m.fn_(
@@ -770,11 +760,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     crate::app::TRANSCRIPT_WIN,
                     crate::app::transcript_scroll::WindowScrollCommand::Tail,
                 );
-            });
-            Ok(())
+            })
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "display_field_at_row",
         "Retain a tool's `display_content` field by name at absolute display row `row`, or under the transcript cursor when omitted. Returns nil if absent. Pass image fields to `slice:image` without copying their bytes into Lua.",
         &["name", "row"],
@@ -782,7 +771,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(crate::lua::try_with_conversation_host(|host| host.transcript_display_field_at_row(&name, row)).flatten().map(|content| DisplayField { content, pixels: Default::default() }))
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "output_at_row",
         r#"Return the complete output of the block at absolute display row `row`, or of the block under the transcript cursor when `row` is nil, as `{ title, text, mode }`: a finished tool call's result (an agent's report when it has one), a shell command's output, or what a delivery brings. `mode` is the `smelt.buf.new` mode that renders `text`, `"ansi"` or `"markdown"`. Nil for blocks without output and outside the transcript. Unlike renderer metadata, `text` is the whole output, so read it only on demand."#,
         &["row"],

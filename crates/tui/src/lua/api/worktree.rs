@@ -37,7 +37,7 @@ pub(super) fn register(
         "__start_enter",
         &["task_id", "name", "base"],
         move |_, (task_id, name, base): (u64, String, Option<String>)| -> LuaResult<()> {
-            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths());
+            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths())?;
             enter_sink.clone().spawn_blocking_resolve(task_id, move || {
                 match smelt_worktree::enter_or_create(
                     &cwd,
@@ -65,7 +65,7 @@ pub(super) fn register(
         "__start_list",
         &["task_id"],
         move |_, task_id: u64| -> LuaResult<()> {
-            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths());
+            let (cwd, root) = crate::lua::with_session_host(|host| host.worktree_paths())?;
             list_sink.clone().spawn_blocking_resolve(task_id, move || {
                 match smelt_worktree::list_managed(&cwd, Some(&root)) {
                     Ok(worktrees) => serde_json::json!({

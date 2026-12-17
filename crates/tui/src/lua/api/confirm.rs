@@ -46,11 +46,12 @@ pub(super) fn register(
         "__render_preview",
         &["buf", "handle_id", "width"],
         move |lua, (buf, handle_id, width): (LuaBuf, u64, Option<u16>)| -> LuaResult<bool> {
-            let request =
-                match crate::lua::with_agent_host(|host| host.confirm_preview_request(handle_id)) {
-                    Some(request) => request,
-                    None => return Ok(false),
-                };
+            let request = match crate::lua::with_agent_host(|host| {
+                host.confirm_preview_request(handle_id)
+            })? {
+                Some(request) => request,
+                None => return Ok(false),
+            };
             let layout = match smelt_core::lua::LuaRuntime::call_tool_preview(
                 lua,
                 &preview_shared.core,
@@ -114,8 +115,7 @@ pub(super) fn register(
         |_, (handle_id, decision, message): (u64, String, Option<String>)| -> LuaResult<()> {
             crate::lua::with_agent_host(|host| {
                 host.resolve_confirm(handle_id, &decision, message);
-            });
-            Ok(())
+            })
         },
     )?;
 

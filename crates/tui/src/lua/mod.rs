@@ -16,10 +16,9 @@ mod tasks;
 pub(crate) mod ui_ops;
 
 pub(crate) use app_ref::{
-    scope_app, theme_group, try_with_agent_host, try_with_conversation_host,
-    try_with_platform_host, try_with_runtime_host, try_with_session_host, try_with_ui_host,
-    with_agent_host, with_conversation_host, with_platform_host, with_runtime_host,
-    with_session_host, with_ui_host,
+    scope_app, try_with_agent_host, try_with_conversation_host, try_with_platform_host,
+    try_with_runtime_host, try_with_session_host, try_with_ui_host, with_agent_host,
+    with_conversation_host, with_platform_host, with_runtime_host, with_session_host, with_ui_host,
 };
 
 pub(crate) use smelt_core::lua::LuaHandle;
@@ -410,7 +409,7 @@ pub(crate) struct LuaShared {
     /// Last terminal title declaration made while this generation was a
     /// candidate. `Some(None)` means clear the title at commit.
     pub(crate) staged_terminal_title: Mutex<Option<Option<String>>>,
-    theme_metadata: Mutex<api::theme::ThemeMetadata>,
+    appearance: Mutex<crate::app::appearance::Appearance>,
 }
 
 impl Default for LuaShared {
@@ -451,19 +450,14 @@ impl LuaShared {
             pending_focus: Mutex::new(None),
             transcript_view_watchers: Arc::new(TranscriptViewWatchers::default()),
             staged_terminal_title: Mutex::new(None),
-            theme_metadata: Mutex::new(
-                api::theme::ThemeMetadata::of(crate::theme::default_baked()),
-            ),
+            appearance: Mutex::default(),
         }
     }
 
-    /// What this generation's Lua reads about the theme it shows.
-    pub(crate) fn theme_metadata(&self) -> api::theme::ThemeMetadata {
-        self.theme_metadata.lock().unwrap().clone()
-    }
-
-    pub(crate) fn set_theme_metadata(&self, theme: &smelt_core::theme::Theme) {
-        *self.theme_metadata.lock().unwrap() = api::theme::ThemeMetadata::of(theme);
+    pub(crate) fn appearance(
+        &self,
+    ) -> std::sync::MutexGuard<'_, crate::app::appearance::Appearance> {
+        self.appearance.lock().unwrap()
     }
 
     pub(crate) fn queue_command(&self, line: String) -> Result<(), String> {
@@ -735,7 +729,10 @@ impl LuaRuntime {
     /// session's services.
     fn next_generation(&self, target_cwd: Option<&std::path::Path>) -> Self {
         let core_shared = Arc::new(smelt_core::lua::LuaShared::new(&self.shared.session));
-        let shared = Arc::new(LuaShared::with_core(core_shared));
+        let shared = Arc::new(LuaShared {
+            appearance: Mutex::new(self.shared.appearance().next_generation()),
+            ..LuaShared::with_core(core_shared)
+        });
         let core = self.core.next_generation(shared.core_arc(), target_cwd);
         Self::with_core(core, shared, false)
     }
@@ -753,12 +750,14 @@ impl LuaRuntime {
     }
 
     /// Settings from the user's own configuration, evaluated as the TUI loads
-    /// it but without a terminal: UI declarations stay inert. Project config
-    /// is skipped.
+    /// it but without a terminal or project config. Declarations are visible
+    /// to later statements in this generation, without live UI effects.
     pub fn user_settings(
         core: smelt_core::lua::LuaRuntime,
     ) -> Result<smelt_core::config::ResolvedSettings, String> {
         let mut runtime = Self::from_core(core);
+        // The CLI already ran the early files to parse argv.
+        runtime.core.prepare_candidate();
         let lua = runtime.core.lua.clone();
         smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
             runtime.core.load_full_bootstrap();
@@ -3220,6 +3219,99 @@ mod tests {
             rt.has_command("yank"),
             "/yank should be registered as a /copy alias"
         );
+    }
+
+    #[test]
+    fn user_settings_evaluates_config_under_candidate_guards() {
+        let env = smelt_core::env::RuntimeEnv::snapshot()
+            .with_user_config(smelt_paths::UserConfig::Clean);
+        let mut core = smelt_core::lua::LuaRuntime::new_for_runtime(
+            &env,
+            smelt_core::FrontendKind::Tui,
+            None,
+            None,
+        );
+        let config = r#"
+            local function guarded(fn, ...)
+                local ok, err = pcall(fn, ...)
+                assert(not ok and tostring(err):find("unavailable while loading a Lua candidate"))
+            end
+            guarded(os.setlocale, nil)
+            guarded(smelt.process.stop, "missing")
+            smelt.settings.autoupgrade_channel = "unstable"
+        "#;
+        core.set_cli_lua(vec![config.into()]);
+        let settings = LuaRuntime::user_settings(core).unwrap();
+        assert_eq!(settings.autoupgrade_channel, "unstable");
+    }
+
+    #[test]
+    fn terminal_free_styles_follow_the_last_valid_theme() {
+        let rt = LuaRuntime::new();
+        smelt_core::lua::doc::with_ui_host_declarations(&rt.lua, || {
+            rt.lua
+                .load(
+                    r#"
+                    smelt.theme.apply({ name = "mine", groups = { Accent = { fg = {1, 2, 3} } } })
+                    smelt.theme.set("Title", { bold = true })
+                    assert(not pcall(smelt.theme.apply, { groups = { Cycle = "Cycle" } }))
+                    assert(smelt.theme.current().name == "mine")
+                    assert(smelt.theme.rgb("Accent")[2] == 2)
+                    local style = smelt.style.resolve(smelt.style.merge("Title", { fg = "Accent" }))
+                    assert(style.bold and style.fg[3] == 3)
+                    smelt.theme.apply({ groups = {} })
+                    assert(not pcall(smelt.style.resolve, "Title"))
+                    "#,
+                )
+                .exec()
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn terminal_free_declarations_report_invalid_themes_and_missing_hosts_to_lua() {
+        let rt = LuaRuntime::new();
+        smelt_core::lua::doc::with_ui_host_declarations(&rt.lua, || {
+            rt.lua
+                .load(
+                    r#"
+                    local function rejects(message, fn, ...)
+                        local ok, err = pcall(fn, ...)
+                        assert(not ok and tostring(err):find(message, 1, true), tostring(err))
+                    end
+                    rejects("unknown group: Missing", smelt.theme.apply, { groups = { Normal = "Missing" } })
+                    rejects("smelt.theme.set_session requires an active terminal UI", smelt.theme.set_session, {})
+                    rejects("requires an active terminal UI", smelt.prompt.cursor)
+                    local buf = smelt.buf.new()
+                    rejects("requires an active terminal UI", buf.set_readonly, buf, true)
+                    rejects("no host is running", smelt.clipboard.write, "text")
+                    smelt.process.stop("missing")
+                    "#,
+                )
+                .exec()
+                .unwrap();
+        });
+    }
+
+    #[test]
+    fn terminal_free_ui_registrations_leave_no_callbacks() {
+        let rt = LuaRuntime::new();
+        smelt_core::lua::doc::with_ui_host_declarations(&rt.lua, || {
+            rt.lua
+                .load(
+                    r#"
+                    local function callback() end
+                    local win = smelt.prompt.win
+                    assert(not win:on("tick", callback):remove())
+                    assert(not pcall(win.key, win, "x", callback))
+                    assert(not pcall(win.scope, win, "list", { test = callback }))
+                    assert(not pcall(smelt.paint.frame, callback, { map_pointer = callback }))
+                    "#,
+                )
+                .exec()
+                .unwrap();
+        });
+        assert!(rt.shared.callbacks.lock().unwrap().is_empty());
     }
 
     #[test]

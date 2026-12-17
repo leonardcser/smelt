@@ -12,7 +12,7 @@
 use mlua::{FromLuaMulti, IntoLua, IntoLuaMulti, Lua, MaybeSend};
 use std::sync::{Mutex, OnceLock};
 
-use super::doc::{record_module, register_fn_inner, ApiVisibility, Tier};
+use super::doc::{record_module, register_fn_inner, ApiVisibility, CallMode, Tier};
 use super::lua_type::{LuaType, LuaTypeTuple};
 
 const INTERNAL_API_REGISTRY: &str = "__smelt_internal_api";
@@ -245,7 +245,7 @@ impl<'a> LuaMod<'a> {
         name: &'static str,
         doc: &'static str,
         params: &[&'static str],
-        live_only: bool,
+        mode: CallMode,
         f: F,
     ) -> mlua::Result<()>
     where
@@ -262,7 +262,7 @@ impl<'a> LuaMod<'a> {
             FunctionTarget::Metamethod => (self.tbl.clone(), ApiVisibility::Internal),
         };
         register_fn_inner(
-            &table, self.path, name, doc, params, self.lua, f, self.tier, visibility, live_only,
+            &table, self.path, name, doc, params, self.lua, f, self.tier, visibility, mode,
         )
     }
 
@@ -281,7 +281,37 @@ impl<'a> LuaMod<'a> {
         A: FromLuaMulti + LuaTypeTuple,
         R: IntoLuaMulti + LuaType,
     {
-        self.register(FunctionTarget::Facade, name, doc, params, false, f)
+        self.register(
+            FunctionTarget::Facade,
+            name,
+            doc,
+            params,
+            CallMode::Normal,
+            f,
+        )
+    }
+
+    /// A UI binding that also works while evaluating config without a terminal.
+    pub fn declaration_fn<F, A, R>(
+        &self,
+        name: &'static str,
+        doc: &'static str,
+        params: &[&'static str],
+        f: F,
+    ) -> mlua::Result<()>
+    where
+        F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
+        A: FromLuaMulti + LuaTypeTuple,
+        R: IntoLuaMulti + LuaType,
+    {
+        self.register(
+            FunctionTarget::Facade,
+            name,
+            doc,
+            params,
+            CallMode::Declaration,
+            f,
+        )
     }
 
     /// Set the value field `<self.path>.<name>` and document it as type `ty`.
@@ -319,7 +349,14 @@ impl<'a> LuaMod<'a> {
         A: FromLuaMulti + LuaTypeTuple,
         R: IntoLuaMulti + LuaType,
     {
-        self.register(FunctionTarget::Facade, name, doc, params, true, f)
+        self.register(
+            FunctionTarget::Facade,
+            name,
+            doc,
+            params,
+            CallMode::LiveOnly,
+            f,
+        )
     }
 
     /// Register an Internal implementation hook consumed by bundled Lua. The
@@ -340,7 +377,28 @@ impl<'a> LuaMod<'a> {
             name,
             "Bundled runtime implementation hook.",
             params,
-            false,
+            CallMode::Normal,
+            f,
+        )
+    }
+
+    pub fn private_declaration_fn<F, A, R>(
+        &self,
+        name: &'static str,
+        params: &[&'static str],
+        f: F,
+    ) -> mlua::Result<()>
+    where
+        F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
+        A: FromLuaMulti + LuaTypeTuple,
+        R: IntoLuaMulti + LuaType,
+    {
+        self.register(
+            FunctionTarget::Private,
+            name,
+            "Bundled runtime implementation hook.",
+            params,
+            CallMode::Declaration,
             f,
         )
     }
@@ -361,7 +419,7 @@ impl<'a> LuaMod<'a> {
             name,
             "Bundled runtime implementation hook.",
             params,
-            true,
+            CallMode::LiveOnly,
             f,
         )
     }
@@ -385,7 +443,7 @@ impl<'a> LuaMod<'a> {
             name,
             "Internal metatable implementation.",
             params,
-            false,
+            CallMode::Normal,
             f,
         )
     }

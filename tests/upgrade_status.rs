@@ -321,6 +321,11 @@ async fn upgrade_without_channel_flag_follows_the_configured_channel() {
         r#"
             require("smelt.plugins.which_key")
             require("smelt.plugins.goal")
+            smelt.theme.apply("catppuccin-latte")
+            assert(smelt.theme.current().light)
+            smelt.theme.set("Normal", { fg = { light = 81, dark = 33 }, bold = true })
+            assert(smelt.theme.get("Normal").fg == 81)
+            assert(not smelt.theme.session().theme)
             smelt.settings.autoupgrade_channel = "unstable"
         "#,
     );

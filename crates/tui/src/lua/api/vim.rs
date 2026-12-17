@@ -37,7 +37,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.",
         Tier::UiHost,
     )?;
-    m.fn_(
+    m.declaration_fn(
         "mode",
         "Return the vim mode of the focused surface, or `nil` if it isn't vim-enabled.",
         &[],
@@ -54,7 +54,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["mode"],
         |_, mode: LuaVimMode| -> LuaResult<()> {
             let target = mode.into();
-            crate::lua::with_agent_host(|host| host.set_focused_vim_mode(target));
+            crate::lua::with_agent_host(|host| host.set_focused_vim_mode(target))?;
             Ok(())
         },
     )?;
@@ -62,10 +62,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "clear_search",
         "End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.",
         &[],
-        |_, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.clear_search());
-            Ok(())
-        },
+        |_, ()| -> LuaResult<()> { crate::lua::with_ui_host(|host| host.clear_search()) },
     )?;
     Ok(())
 }

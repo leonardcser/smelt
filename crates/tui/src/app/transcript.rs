@@ -10052,28 +10052,9 @@ impl TuiApp {
             .invalidate_transcript_renderer(generation, render_env_key);
     }
 
-    /// Install the theme the Lua generation declared, under the session's
-    /// appearance picks.
-    pub(crate) fn set_generation_theme(&mut self, theme: Theme) {
-        self.appearance.set_generation(theme);
-        self.refresh_theme();
-    }
-
-    /// Replace the session's appearance picks.
-    pub(crate) fn set_session_appearance(
-        &mut self,
-        session: crate::app::appearance::SessionAppearance,
-    ) {
-        self.appearance.set_session(session);
-        self.refresh_theme();
-    }
-
-    /// Show the theme composed from the appearance layers to the Lua
-    /// generation it belongs to. A loading candidate's shows in its forked
-    /// UI, and themed rendering follows once the candidate commits.
-    pub(crate) fn refresh_theme(&mut self) {
-        self.ui.set_theme(self.appearance.compose());
-        self.lua_owner().set_theme_metadata(self.ui.theme());
+    /// Candidates render into a forked UI. Invalidate the transcript only on commit.
+    pub(crate) fn show_theme(&mut self, theme: std::sync::Arc<Theme>) {
+        self.ui.set_theme(theme);
         if !self.lua_candidate_loading() {
             self.apply_theme_change();
         }

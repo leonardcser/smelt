@@ -338,8 +338,6 @@ pub struct TuiApp {
     /// Latest-desired owner for filesystem watcher setup and events.
     pub(crate) auto_reload: crate::auto_reload::AutoReloadController,
     pub(crate) ui: crate::smelt_edit::Ui,
-    /// The layers `ui`'s theme is composed from.
-    pub(crate) appearance: crate::app::appearance::Appearance,
     pub(crate) well_known: WellKnown,
     /// Timers + chord state observed and updated by event dispatch.
     pub(crate) timers: Timers,
@@ -1754,19 +1752,12 @@ impl TuiApp {
         let (term_w, term_h) = terminal::size().unwrap_or((80, 24));
         let placeholder_state = PlaceholderState::default();
         let prompt_placeholder_display = placeholder_state.prompt_display();
-        // Start from the baked default theme. `run()` replaces it after
-        // detecting light/dark, and Lua's `theme.apply(...)` later swaps to the
-        // user's colorscheme - but until then every render path sees a
-        // working theme. Tests that construct TuiApp without calling run()
-        // rely on this.
-        let appearance =
-            crate::app::appearance::Appearance::new(crate::theme::default_baked().as_ref().clone());
         let (ui, well_known) = {
             let mut ui = crate::smelt_edit::Ui::new();
             let ui_clock = Arc::clone(&clock);
             ui.set_clock(Arc::new(move || ui_clock.instant_now()));
             ui.set_terminal_size(term_w, term_h);
-            ui.set_theme(appearance.compose());
+            ui.set_theme(lua.shared().appearance().current());
             let input_display_buf = ui
                 .buf_create_with_id(
                     crate::app::PROMPT_EDIT_BUF,
@@ -1978,7 +1969,6 @@ impl TuiApp {
             startup_selections,
             app_focus: AppFocus::Prompt,
             auto_reload,
-            appearance,
             ui,
             well_known,
             timers: Timers {
@@ -3337,10 +3327,10 @@ impl TuiApp {
         let (light, probe_input) = crate::theme::detect_background();
         // Install the background-aware baked theme before Lua loads so a
         // configured colorscheme remains authoritative for the first frame.
-        let is_light = light.unwrap_or_else(|| self.appearance.base().is_light());
-        self.appearance
-            .set_base(crate::theme::default_baked_with_background(is_light));
-        self.refresh_theme();
+        if let Some(light) = light {
+            let theme = self.lua.shared().appearance().set_background(light);
+            self.show_theme(theme);
+        }
 
         // PlatformRuntime owns the terminal envelope and restores it on normal
         // shutdown, early return, or panic. Lua title effects are committed only

@@ -186,7 +186,7 @@ impl mlua::UserData for LuaBuf {
             |_, (this_ud, text): (mlua::AnyUserData, String)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaBuf>()?;
                 if this.id == crate::app::PROMPT_EDIT_BUF {
-                    crate::lua::with_conversation_host(|host| host.replace_prompt_text(text));
+                    crate::lua::with_conversation_host(|host| host.replace_prompt_text(text))?;
                 } else {
                     crate::lua::with_ui_host(|host| {
                         host.with_ui(|ui| {
@@ -194,7 +194,7 @@ impl mlua::UserData for LuaBuf {
                                 buf.set_text(text);
                             }
                         });
-                    });
+                    })?;
                 }
                 Ok(this_ud)
             },
@@ -221,7 +221,7 @@ impl mlua::UserData for LuaBuf {
                     Lines::Plain(lines) if this.id == crate::app::PROMPT_EDIT_BUF => {
                         crate::lua::with_conversation_host(|host| {
                             host.replace_prompt_text(lines.join("\n"));
-                        });
+                        })?;
                     }
                     Lines::Plain(lines) => crate::lua::with_ui_host(|host| {
                         host.with_ui(|ui| {
@@ -229,13 +229,13 @@ impl mlua::UserData for LuaBuf {
                                 buf.set_all_lines(lines);
                             }
                         });
-                    }),
+                    })?,
                     Lines::Styled(_) if this.id == crate::app::PROMPT_EDIT_BUF => {
                         return Err(LuaError::external(
                             "buf:set_lines: the prompt buffer takes plain string lines",
                         ));
                     }
-                    Lines::Styled(lines) => set_styled_lines(this.id, &lines),
+                    Lines::Styled(lines) => set_styled_lines(this.id, &lines)?,
                 }
                 Ok(this_ud)
             },
@@ -275,7 +275,7 @@ impl mlua::UserData for LuaBuf {
                             buf.readonly = readonly;
                         }
                     });
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -304,7 +304,7 @@ impl mlua::UserData for LuaBuf {
                             buf.clear_namespace(smelt_core::buffer::NsId(ns), start, end);
                         }
                     });
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -344,7 +344,7 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
     // ── smelt.buf.new(opts?) ───────────────────────────────────────
     {
         let s = shared.clone();
-        m.fn_(
+        m.declaration_fn(
             "new",
             "Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival: while a buffer of that name exists, the call returns it, declared by these options alone (left-out options back at their defaults), and keeps its text. A Lua reload retires every buffer the new config does not declare again; an unnamed buffer is never redeclared, so each generation builds its own.",
             &["opts"],
@@ -446,7 +446,7 @@ pub(super) fn create_or_open(
     if let Some(clash) = clash {
         crate::lua::with_runtime_host(|host| {
             host.notify_error(format!("buf: id {} already in use", clash.0));
-        });
+        })?;
     }
 
     Ok(buffer_id)
@@ -509,7 +509,6 @@ fn decode_span(span: mlua::Table) -> LuaResult<Span> {
             .get::<Option<LuaStyle>>("style")?
             .as_ref()
             .map(LuaStyle::resolve)
-            .transpose()?
             .unwrap_or_default(),
         syntax: span.string("syntax")?,
     };
@@ -518,7 +517,7 @@ fn decode_span(span: mlua::Table) -> LuaResult<Span> {
 }
 
 /// Replace buffer `id` with styled `lines`.
-fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) {
+fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaResult<()> {
     use smelt_transcript::content::builder::LineBuilder;
     use smelt_transcript::content::highlight::print_inline_syntax;
     crate::lua::with_ui_host(|host| {
@@ -543,7 +542,7 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) {
             }
             sink.finish();
         })
-    });
+    })
 }
 
 /// `buf:mark(ns, row, col, opts?) → extmark id`. Row is 1-based;
@@ -584,16 +583,24 @@ fn set_extmark(
             let e = end_byte_col.map(|b| smelt_buffer::text::byte_to_cell(&line, b));
             (s, e)
         })
-    });
+    })?;
 
     let mut payload_opts = if let Some(text) = opts.virt_text.clone() {
-        let mut o = ExtmarkOpts::virt_text(text, build_virt_text_hl(&opts)?);
+        let hl = opts
+            .style
+            .as_ref()
+            .and_then(|style| smelt_core::theme::name_of(style.group()));
+        let mut o = ExtmarkOpts::virt_text(text, hl);
         if let Some(pos) = opts.virt_text_pos {
             o = o.with_virt_pos(pos.into());
         }
         o
     } else {
-        let style = build_highlight_style(&opts)?;
+        let style = opts
+            .style
+            .as_ref()
+            .map(LuaStyle::resolve)
+            .unwrap_or_default();
         let meta = smelt_core::buffer::SpanMeta {
             selectable: opts.selectable.unwrap_or(true),
             copy_as: opts.yank_as.clone(),
@@ -626,22 +633,6 @@ fn set_extmark(
             ui.buf_mut(id)
                 .map(|buf| buf.set_extmark(NsId(ns), row0, col0, payload_opts))
         })
-    })
+    })?
     .map_or(Ok(0), |eid: ExtmarkId| Ok(eid.0 as u64))
-}
-
-fn build_virt_text_hl(opts: &LuaMarkOpts) -> LuaResult<Option<String>> {
-    opts.style
-        .as_ref()
-        .map(|style| style.group().map(smelt_core::theme::name_of))
-        .transpose()
-        .map(Option::flatten)
-}
-
-fn build_highlight_style(opts: &LuaMarkOpts) -> LuaResult<crate::smelt_edit::SpanStyle> {
-    opts.style
-        .as_ref()
-        .map(LuaStyle::resolve)
-        .transpose()
-        .map(Option::unwrap_or_default)
 }

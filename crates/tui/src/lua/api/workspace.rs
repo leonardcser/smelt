@@ -55,9 +55,10 @@ impl IntoLua for DirectoryGrant {
     }
 }
 
-fn update(change: WorkspaceChange, path: String) -> (bool, Option<String>) {
-    let result = crate::lua::with_session_host(|host| host.update_workspace(change, path.as_ref()));
-    (result.is_ok(), result.err())
+fn update(change: WorkspaceChange, path: String) -> LuaResult<(bool, Option<String>)> {
+    let result =
+        crate::lua::with_session_host(|host| host.update_workspace(change, path.as_ref()))?;
+    Ok((result.is_ok(), result.err()))
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -74,7 +75,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "List attached projects, active first.",
         &[],
         |_, ()| {
-            Ok(crate::lua::with_session_host(|host| {
+            crate::lua::with_session_host(|host| {
                 let projects = host.projects();
                 projects
                     .iter()
@@ -87,20 +88,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                         git: p.repository_key.is_some(),
                     })
                     .collect::<Vec<_>>()
-            }))
+            })
         },
     )?;
     workspace.live_only_fn(
         "attach",
         "Include a project root in the session without loading its Lua.",
         &["path"],
-        |_, path| Ok(update(Attach, path)),
+        |_, path| update(Attach, path),
     )?;
     workspace.live_only_fn(
         "detach",
         "Remove an inactive project without revoking explicit directory access.",
         &["path"],
-        |_, path| Ok(update(Detach, path)),
+        |_, path| update(Detach, path),
     )?;
 
     let permissions = LuaMod::extend(
@@ -114,7 +115,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "List explicit session directory grants.",
         &[],
         |_, ()| {
-            Ok(crate::lua::with_session_host(|host| {
+            crate::lua::with_session_host(|host| {
                 host.permissions()
                     .directories()
                     .iter()
@@ -123,20 +124,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                         access: (*access).into(),
                     })
                     .collect::<Vec<_>>()
-            }))
+            })
         },
     )?;
     permissions.live_only_fn(
         "grant_directory",
         "Set read or write access to a directory without attaching a project.",
         &["path", "access"],
-        |_, (path, access): (String, DirectoryAccess)| Ok(update(Grant(access.into()), path)),
+        |_, (path, access): (String, DirectoryAccess)| update(Grant(access.into()), path),
     )?;
     permissions.live_only_fn(
         "revoke_directory",
         "Remove an explicit session directory grant.",
         &["path"],
-        |_, path| Ok(update(Revoke, path)),
+        |_, path| update(Revoke, path),
     )?;
     Ok(())
 }

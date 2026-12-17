@@ -75,7 +75,7 @@ fn session_theme_and_color_show_over_config_and_ready_handlers() {
         smelt.theme.set("SmeltStatusBg", { bg = 52 })
         smelt.events.on("ready", function()
             smelt.theme.apply("dracula")
-            smelt.theme.set("SmeltSlug", { bg = 33 })
+            smelt.theme.set("SmeltSlug", { bg = { dark = 33, light = 34 } })
         end)
         "#,
     )
@@ -116,6 +116,26 @@ fn session_theme_and_color_show_over_config_and_ready_handlers() {
         "#,
     )
     .unwrap();
+}
+
+#[test]
+fn session_appearance_changed_during_unload_reaches_the_new_generation() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.events.on("unload", function()
+            smelt.theme.set_session({ tint = 81 })
+        end)
+    "#,
+    )
+    .unwrap();
+    app.reload_lua();
+    app.run_lua_result("assert(smelt.theme.get('SmeltSlug').bg == 81)")
+        .unwrap();
+    assert_eq!(
+        app.tui.ui.theme().get("SmeltSlug").bg,
+        Some(smelt_core::style::Color::AnsiValue(81))
+    );
 }
 
 #[test]

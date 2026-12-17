@@ -451,12 +451,8 @@ fn one_grapheme_or_space(text: Option<&str>) -> LuaResult<&str> {
     Ok(symbol)
 }
 
-fn style_arg(style: Option<crate::lua::parse::LuaStyle>) -> LuaResult<Style> {
-    style
-        .as_ref()
-        .map(crate::lua::parse::LuaStyle::resolve)
-        .transpose()
-        .map(Option::unwrap_or_default)
+fn style_arg(style: Option<LuaStyle>) -> Style {
+    style.as_ref().map(LuaStyle::resolve).unwrap_or_default()
 }
 
 fn cell_to_lua(lua: &Lua, cell: &Cell) -> LuaResult<mlua::Table> {
@@ -582,7 +578,7 @@ impl mlua::UserData for PaintSliceUd {
                 Option<crate::lua::parse::LuaStyle>,
             )| {
                 let symbol = one_grapheme_or_space(ch.as_deref())?;
-                let style = style_arg(style)?;
+                let style = style_arg(style);
                 with_canvas(this, |c| {
                     if let Some((x, y)) = inside(c, x, y) {
                         let style = over(c, x, y, style);
@@ -595,7 +591,7 @@ impl mlua::UserData for PaintSliceUd {
         methods.add_method(
             "put_str",
             |_, this, (x, y, text, style): (i32, i32, String, Option<crate::lua::parse::LuaStyle>)| {
-                let style = style_arg(style)?;
+                let style = style_arg(style);
                 with_canvas(this, |c| Ok(put_str(c, x, y, &text, style)))
             },
         );
@@ -612,7 +608,7 @@ impl mlua::UserData for PaintSliceUd {
                 Option<crate::lua::parse::LuaStyle>,
             )| {
                 let symbol = one_grapheme_or_space(ch.as_deref())?;
-                let style = style_arg(style)?;
+                let style = style_arg(style);
                 with_canvas(this, |c| {
                     let rect = clip(c, x, y, w, h);
                     fill(c, rect, symbol, style);
@@ -623,7 +619,6 @@ impl mlua::UserData for PaintSliceUd {
         methods.add_method(
             "patch_style",
             |_, this, (x, y, w, h, patch): (i32, i32, i32, i32, crate::lua::parse::LuaStyle)| {
-                let patch = patch.resolved_patch()?;
                 with_canvas(this, |c| {
                     let rect = clip(c, x, y, w, h);
                     for y in rect.y..rect.bottom() {
@@ -655,7 +650,7 @@ impl mlua::UserData for PaintSliceUd {
                         let out: Option<LuaCellPatch> = f.call((cell_to_lua(lua, &cell)?, x, y))?;
                         if let Some(out) = out {
                             let style = match out.style {
-                                Some(patch) => patch.resolved_patch()?.apply(cell.style),
+                                Some(patch) => patch.apply(cell.style),
                                 None => cell.style,
                             };
                             match out.ch {

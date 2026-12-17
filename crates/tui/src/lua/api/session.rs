@@ -319,7 +319,7 @@ fn prepare_history(
     let history = crate::lua::with_session_host(|host| match limit {
         Some(_) => host.session_history_tail_read(usize::MAX, Some(HISTORY_TAIL_MAX_BYTES)),
         None => Ok(host.session_history_range_read(0..host.session_history_len())),
-    });
+    })?;
     let request = HistoryRequest {
         history: history.map_err(mlua::Error::RuntimeError)?,
         limit,
@@ -354,7 +354,7 @@ pub(super) fn register(
                     .slug
                     .unwrap_or_else(|| smelt_buffer::text::slugify(&title));
                 host.set_session_title(title, slug, opts.history_count);
-            });
+            })?;
             Ok(())
         },
     )?;
@@ -367,7 +367,7 @@ pub(super) fn register(
             let json = smelt_core::lua::value::table_to_json(lua, &spec)?;
             let event = serde_json::from_value(json).map_err(LuaError::external)?;
             let note = delivery_note(event, body)?;
-            let result = crate::lua::with_session_host(|host| host.enqueue_delivery(note));
+            let result = crate::lua::with_session_host(|host| host.enqueue_delivery(note))?;
             Ok((result.is_ok(), result.err().map(str::to_owned)))
         },
     )?;
@@ -390,7 +390,7 @@ pub(super) fn register(
         "__continue_archived",
         &["goal"],
         |_, goal: String| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.continue_with_archived_history(goal))
+            crate::lua::with_session_host(|host| host.continue_with_archived_history(goal))?
                 .map_err(mlua::Error::external)
         },
     )?;
@@ -400,7 +400,7 @@ pub(super) fn register(
         &["path"],
         |lua, path: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
             let path = std::path::PathBuf::from(smelt_buffer::text::trim_whitespace(&path));
-            match crate::lua::with_session_host(|host| host.change_cwd(path)) {
+            match crate::lua::with_session_host(|host| host.change_cwd(path))? {
                 Ok(cwd) => {
                     let out = lua.create_table()?;
                     out.set("cwd", cwd)?;
@@ -415,12 +415,12 @@ pub(super) fn register(
         "Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.",
         &[],
         |lua, ()| -> LuaResult<mlua::Value> {
-            let breakdown = crate::lua::with_session_host(|host| host.context_breakdown())
+            let breakdown = crate::lua::with_session_host(|host| host.context_breakdown())?
                 .map_err(mlua::Error::runtime)?;
             smelt_core::lua::serde_to_lua(lua, &breakdown)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "info",
         "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.",
         &[],
@@ -458,7 +458,7 @@ pub(super) fn register(
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "resume_argv",
         "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
         &[],
@@ -506,7 +506,7 @@ pub(super) fn register(
         "__prepare_turns",
         &["before"],
         |lua, before: Option<usize>| -> LuaResult<mlua::Value> {
-            let request = crate::lua::with_session_host(|host| host.rewind_page_request(before));
+            let request = crate::lua::with_session_host(|host| host.rewind_page_request(before))?;
             if request.needs_storage() {
                 Ok(mlua::Value::UserData(
                     lua.create_userdata(RewindPageTask(Some(request)))?,
@@ -563,7 +563,7 @@ pub(super) fn register(
                 .unwrap_or(false);
             crate::lua::with_session_host(|host| {
                 host.rewind_to_history(history_idx, restore_vim_insert);
-            });
+            })?;
             Ok(())
         },
     )?;
@@ -575,9 +575,9 @@ pub(super) fn register(
             let restore_vim_insert = opts
                 .and_then(|t| t.get::<bool>("restore_vim_insert").ok())
                 .unwrap_or(false);
-            Ok(crate::lua::with_session_host(|host| {
+            crate::lua::with_session_host(|host| {
                 host.rewind_active_user_turn_if_no_output(restore_vim_insert)
-            }))
+            })
         },
     )?;
     let list_sink = shared.core.resume_sink();
@@ -586,7 +586,7 @@ pub(super) fn register(
         &["task_id"],
         move |_, task_id: u64| -> LuaResult<()> {
             let (storage, current_id) =
-                crate::lua::with_session_host(|host| (host.session_storage(), host.session_id()));
+                crate::lua::with_session_host(|host| (host.session_storage(), host.session_id()))?;
             list_sink.clone().spawn_blocking_resolve(task_id, move || {
                 match storage.list_all_sessions() {
                     Ok(sessions) => {
@@ -618,21 +618,17 @@ pub(super) fn register(
         "load",
         "Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.",
         &["id"],
-        |_, id: String| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.request_session_load(&id));
-            Ok(())
-        },
+        |_, id: String| -> LuaResult<()> { crate::lua::with_session_host(|host| host.request_session_load(&id)) },
     )?;
     m.private_fn("__load_now", &["id"], |_, id: String| -> LuaResult<()> {
-        crate::lua::with_session_host(|host| host.load_session_by_id_now(&id));
-        Ok(())
+        crate::lua::with_session_host(|host| host.load_session_by_id_now(&id))
     })?;
     m.fn_(
         "text",
         "Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.",
         &["id"],
         |_, id: String| -> LuaResult<Option<String>> {
-            Ok(crate::lua::with_session_host(|host| host.session_conversation_text(&id)))
+            crate::lua::with_session_host(|host| host.session_conversation_text(&id))
         },
     )?;
     let search_sink = shared.core.resume_sink();
@@ -640,7 +636,7 @@ pub(super) fn register(
         "__start_search",
         &["task_id", "query"],
         move |_, (task_id, query): (u64, String)| -> LuaResult<()> {
-            let storage = crate::lua::with_session_host(|host| host.session_storage());
+            let storage = crate::lua::with_session_host(|host| host.session_storage())?;
             search_sink
                 .clone()
                 .spawn_blocking_resolve(task_id, move || match storage.search(&query) {
@@ -686,7 +682,7 @@ pub(super) fn register(
                         window: win.map(|win| win.id),
                     },
                 )
-            });
+            })?;
             let out = lua.create_table()?;
             match outcome {
                 crate::app::session_preview::SessionPreviewRenderOutcome::Ready(rows) => {
@@ -717,7 +713,7 @@ pub(super) fn register(
         &["id"],
         |_, id: String| -> LuaResult<(Option<bool>, Option<String>)> {
             Ok(
-                match crate::lua::with_session_host(|host| host.delete_session(&id)) {
+                match crate::lua::with_session_host(|host| host.delete_session(&id))? {
                     Ok(()) => (Some(true), None),
                     Err(err) => (None, Some(err)),
                 },
@@ -728,10 +724,7 @@ pub(super) fn register(
         "fork",
         "Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.",
         &[],
-        |_, ()| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.fork_session());
-            Ok(())
-        },
+        |_, ()| -> LuaResult<()> { crate::lua::with_session_host(|host| host.fork_session()) },
     )?;
     m.live_only_fn(
         "reset",
@@ -743,7 +736,7 @@ pub(super) fn register(
                 "agent_stop",
                 &serde_json::json!({ "reason": "user_cancel_and_clear" }),
             );
-            crate::lua::with_session_host(|host| host.reset_session());
+            crate::lua::with_session_host(|host| host.reset_session())?;
             Ok(())
         },
     )?;

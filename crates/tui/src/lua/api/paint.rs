@@ -21,7 +21,7 @@ use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::LuaReg;
 use std::sync::Arc;
 
-use super::win::current_shared;
+use super::current_shared;
 
 /// Paint-slice placeholder used only to surface the `smelt.paint.Slice`
 /// type name in the paint-callback signature. The actual userdata is
@@ -139,17 +139,15 @@ fn lifecycle_methods<T: 'static, M: mlua::UserDataMethods<T>>(
     id: fn(&T) -> crate::smelt_edit::layout::PaintId,
 ) {
     methods.add_method("remove", move |_, this, ()| {
-        Ok(crate::lua::with_ui_host(|host| host.remove_paint(id(this))))
+        crate::lua::with_ui_host(|host| host.remove_paint(id(this)))
     });
     methods.add_method("invalidate", move |_, this, ()| {
-        Ok(crate::lua::with_ui_host(|host| {
-            host.invalidate_paint(id(this), None)
-        }))
+        crate::lua::with_ui_host(|host| host.invalidate_paint(id(this), None))
     });
     methods.add_method("invalidate_after", move |_, this, ms: u64| {
-        Ok(crate::lua::with_ui_host(|host| {
+        crate::lua::with_ui_host(|host| {
             host.invalidate_paint(id(this), Some(std::time::Duration::from_millis(ms)))
-        }))
+        })
     });
 }
 
@@ -196,15 +194,16 @@ impl mlua::UserData for LuaPaintReg {
              -> LuaResult<LuaReg> {
                 let this = *this_ud.borrow::<LuaPaintReg>()?;
                 let shared = current_shared(lua)?;
-                let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
                 let event: crate::smelt_edit::WinEvent = event.into();
-                crate::lua::with_ui_host(|host| {
+                let id = crate::lua::with_ui_host(|host| -> LuaResult<_> {
+                    let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
                     host.register_paint_event(
                         this.id,
                         event,
                         crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
                     );
-                });
+                    Ok(id)
+                })??;
                 let leaf = this.id;
                 Ok(LuaReg::new(move || {
                     crate::lua::app_ref::defer_registered_lua_operation(
@@ -267,7 +266,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 stage: crate::lua::paint::PaintStage::Leaf,
                 pointer: opts.pointer.unwrap_or(false),
             };
-            register_paint(lua, &s, func, opts.name, options)
+            crate::lua::with_ui_host(|host| register_paint(host, lua, &s, func, opts.name, options))?
         },
     )?;
     let s = shared.clone();
@@ -277,19 +276,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["func", "opts"],
         move |lua, (func, opts): (LuaCallback<(LuaPaintSlice, crate::lua::paint::PaintCtx), ()>, Option<LuaFrameOpts>)| -> LuaResult<LuaEffectReg> {
             let opts = opts.unwrap_or_default();
-            let map_pointer = opts
-                .map_pointer
-                .map(|map| crate::lua::register_callback_handle(&s, lua, map.into_inner()))
-                .transpose()?;
-            let options = crate::lua::paint::PaintOptions {
-                stage: crate::lua::paint::PaintStage::Frame {
-                    order: opts.order.unwrap_or(0),
-                    history: opts.history.unwrap_or(false),
-                    map_pointer,
-                },
-                pointer: opts.pointer.unwrap_or(false),
-            };
-            register_paint(lua, &s, func, opts.name, options).map(|paint| LuaEffectReg { id: paint.id })
+            crate::lua::with_ui_host(|host| {
+                let map_pointer = opts
+                    .map_pointer
+                    .map(|map| crate::lua::register_callback_handle(&s, lua, map.into_inner()))
+                    .transpose()?;
+                let options = crate::lua::paint::PaintOptions {
+                    stage: crate::lua::paint::PaintStage::Frame {
+                        order: opts.order.unwrap_or(0),
+                        history: opts.history.unwrap_or(false),
+                        map_pointer,
+                    },
+                    pointer: opts.pointer.unwrap_or(false),
+                };
+                register_paint(host, lua, &s, func, opts.name, options).map(|paint| LuaEffectReg { id: paint.id })
+            })?
         },
     )?;
 
@@ -297,6 +298,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 }
 
 fn register_paint(
+    host: &mut crate::lua::app_ref::UiLuaHost<'_>,
     lua: &Lua,
     shared: &Arc<LuaShared>,
     func: LuaCallback<(LuaPaintSlice, crate::lua::paint::PaintCtx), ()>,
@@ -305,7 +307,7 @@ fn register_paint(
 ) -> LuaResult<LuaPaintReg> {
     let name = smelt_core::lua::reg::RegistrationScope::name(name);
     let handle_id = crate::lua::register_callback_handle(shared, lua, func.into_inner())?;
-    let paint_id = crate::lua::with_ui_host(|host| host.register_paint(handle_id, name, options));
+    let paint_id = host.register_paint(handle_id, name, options);
     smelt_core::lua::reg::RegistrationScope::resource("paint", paint_id.0, move || {
         crate::lua::try_with_ui_host(|host| host.remove_paint(paint_id)).unwrap_or(false)
     });

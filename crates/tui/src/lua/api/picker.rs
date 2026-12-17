@@ -54,7 +54,7 @@ impl mlua::UserData for LuaPicker {
             |lua, this, (scope, actions): (String, mlua::Table)| {
                 let id = crate::lua::with_ui_host(|host| {
                     host.with_ui(|ui| ui.overlay_for_leaf(this.win))
-                })
+                })?
                 .ok_or_else(|| LuaError::external("picker is closed"))?;
                 super::keymap::install_scope(
                     lua,
@@ -66,8 +66,7 @@ impl mlua::UserData for LuaPicker {
         );
 
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.win));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.win))
         });
 
         // Replace the rows and land the cursor on `selected` (default 1) in
@@ -77,7 +76,7 @@ impl mlua::UserData for LuaPicker {
             |_, this, (items, selected): (mlua::Table, Option<i64>)| -> LuaResult<()> {
                 crate::lua::with_ui_host(|host| {
                     host.set_picker_items(this.win, &items, to_index(selected.unwrap_or(1)))
-                })
+                })?
                 .map_err(LuaError::RuntimeError)
             },
         );
@@ -91,13 +90,11 @@ impl mlua::UserData for LuaPicker {
         });
 
         methods.add_method("set_selected", |_, this, selected: i64| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.set_picker_selected(this.win, to_index(selected)));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.set_picker_selected(this.win, to_index(selected)))
         });
 
         methods.add_method("move", |_, this, delta: i64| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.move_picker_selected(this.win, delta as isize));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.move_picker_selected(this.win, delta as isize))
         });
     }
 }
@@ -131,11 +128,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["opts"],
         |lua, (opts,): (LuaPickerOpts,)| -> LuaResult<LuaPicker> {
             let cleanup = opts.0.get::<Option<mlua::Function>>("cleanup")?;
-            let win = crate::lua::with_ui_host(|host| host.open_picker(opts.0))
+            let win = crate::lua::with_ui_host(|host| host.open_picker(opts.0))?
                 .map_err(|e| LuaError::RuntimeError(format!("picker: {e}")))?;
             if cleanup.is_some() {
                 let id =
-                    crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.overlay_for_leaf(win)))
+                    crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.overlay_for_leaf(win)))?
                         .expect("new picker belongs to an overlay");
                 super::overlay_layout::mount_layout(
                     lua,

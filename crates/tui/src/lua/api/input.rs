@@ -66,8 +66,7 @@ impl mlua::UserData for LuaInput {
         });
 
         methods.add_method("set_text", |_, this, text: String| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.set_input_text(this.win, &text));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.set_input_text(this.win, &text))
         });
 
         methods.add_function(
@@ -80,35 +79,7 @@ impl mlua::UserData for LuaInput {
             )|
              -> LuaResult<LuaReg> {
                 let this = *this_ud.borrow::<LuaInput>()?;
-                let shared = super::win::current_shared(lua)?;
-                let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
-                let event = event.win_event();
-                let installed = crate::lua::try_with_ui_host(|host| {
-                    host.register_window_event(
-                        this.win,
-                        event,
-                        crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
-                    );
-                })
-                .is_some();
-                if !installed {
-                    if let Ok(mut cbs) = shared.callbacks.lock() {
-                        cbs.remove(&id);
-                    }
-                    return Ok(LuaReg::new(|| false));
-                }
-                let win = this.win;
-                Ok(LuaReg::new(move || {
-                    crate::lua::app_ref::defer_registered_lua_operation(
-                        &shared,
-                        id,
-                        crate::lua::app_ref::DeferredLuaOperation::WindowEvent {
-                            window: win,
-                            event,
-                            callback_id: id,
-                        },
-                    )
-                }))
+                super::win::register_event(lua, this.win, event.win_event(), func.into_inner())
             },
         );
 
@@ -123,27 +94,7 @@ impl mlua::UserData for LuaInput {
                         "input:key: unknown chord `{chord}`"
                     )));
                 };
-                let shared = super::win::current_shared(lua)?;
-                let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
-                crate::lua::with_ui_host(|host| {
-                    host.set_window_keymap(
-                        this.win,
-                        key,
-                        crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
-                    );
-                });
-                let win = this.win;
-                Ok(LuaReg::new(move || {
-                    crate::lua::app_ref::defer_registered_lua_operation(
-                        &shared,
-                        id,
-                        crate::lua::app_ref::DeferredLuaOperation::WindowKeymap {
-                            window: win,
-                            key,
-                            callback_id: id,
-                        },
-                    )
-                }))
+                super::win::register_key(lua, this.win, key, func.into_inner())
             },
         );
     }
@@ -173,7 +124,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     });
 
     let shared = shared.clone();
-    m.fn_(
+    m.declaration_fn(
         "new",
         "Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is text shown dim while the input is empty. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
         &["opts"],

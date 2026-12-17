@@ -28,7 +28,7 @@ impl Layer {
 }
 
 /// Theme group lookup: a group's style, or `None` for a name the theme does
-/// not have. `crate::lua::theme_group` reads the active theme.
+/// not have.
 pub(crate) type Groups<'a> = &'a dyn Fn(&str) -> Option<Style>;
 
 /// The Lua type of a color in the shared grammar, for generated stubs.
@@ -170,11 +170,20 @@ fn color_str(s: &str) -> Result<Color, String> {
 
 // ── style + span + title ───────────────────────────────────────────────
 
-/// Shared style value: a theme group or a table of overrides.
-#[derive(Clone, Debug)]
-pub(crate) enum LuaStyle {
-    Group(String),
-    Spec(StylePatch),
+/// A style patch resolved at the Lua boundary. Unset fields keep the base
+/// style. Retain named groups for marks and chrome that track theme changes.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LuaStyle {
+    name: Option<String>,
+    group: Option<Style>,
+    fg: Option<Option<Color>>,
+    bg: Option<Option<Color>>,
+    bold: Option<bool>,
+    dim: Option<bool>,
+    italic: Option<bool>,
+    underline: Option<bool>,
+    crossedout: Option<bool>,
+    reverse: Option<bool>,
 }
 
 impl smelt_core::lua::lua_type::LuaType for LuaStyle {
@@ -221,18 +230,25 @@ pub(crate) fn register_style_doc() {
 }
 
 impl FromLua for LuaStyle {
-    fn from_lua(value: mlua::Value, _: &Lua) -> LuaResult<Self> {
-        Self::parse(value, &crate::lua::theme_group).map_err(LuaError::external)
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        Self::parse(value, &crate::lua::api::theme::groups(lua)).map_err(LuaError::external)
     }
 }
 
 impl LuaStyle {
     fn parse(value: mlua::Value, groups: Groups) -> Result<Self, String> {
         match value {
-            mlua::Value::String(name) => Ok(Self::Group(
-                name.to_str().map_err(|e| e.to_string())?.to_string(),
-            )),
-            mlua::Value::Table(table) => Ok(Self::Spec(style_patch(&table, groups)?)),
+            mlua::Value::String(name) => {
+                let name = name.to_str().map_err(|e| e.to_string())?;
+                let style =
+                    groups(&name).ok_or_else(|| format!("style: unknown theme group '{name}'"))?;
+                Ok(Self {
+                    name: Some(name.to_string()),
+                    group: Some(style),
+                    ..Default::default()
+                })
+            }
+            mlua::Value::Table(table) => style_patch(&table, groups),
             other => Err(format!(
                 "style: expected theme group or style table, got {}",
                 other.type_name()
@@ -240,73 +256,25 @@ impl LuaStyle {
         }
     }
 
-    fn resolve_with(&self, groups: Groups) -> Result<Style, String> {
-        match self {
-            Self::Group(name) => {
-                groups(name).ok_or_else(|| format!("style: unknown theme group '{name}'"))
-            }
-            Self::Spec(patch) => Ok(patch.apply_raw(Style::new())),
+    pub(crate) fn resolve(&self) -> Style {
+        self.apply_raw(Style::new())
+    }
+
+    pub(crate) fn group(&self) -> smelt_core::theme::HlGroup {
+        match &self.name {
+            Some(name) => smelt_core::theme::intern(name),
+            None => smelt_core::theme::intern_anonymous_style(self.resolve()),
         }
     }
 
-    pub(crate) fn resolve(&self) -> LuaResult<Style> {
-        self.resolve_with(&crate::lua::theme_group)
-            .map_err(LuaError::external)
-    }
-
-    pub(crate) fn resolved_patch(&self) -> LuaResult<StylePatch> {
-        match self {
-            Self::Group(_) => Ok(StylePatch {
-                group: Some(self.resolve()?),
-                ..Default::default()
-            }),
-            Self::Spec(patch) => Ok(*patch),
-        }
-    }
-
-    pub(crate) fn group(&self) -> LuaResult<smelt_core::theme::HlGroup> {
-        match self {
-            Self::Group(name) => {
-                self.resolve()?;
-                Ok(smelt_core::theme::intern(name))
-            }
-            Self::Spec(_) => Ok(smelt_core::theme::intern_anonymous_style(self.resolve()?)),
-        }
-    }
-}
-
-/// Read style fields (`fg`, `bg`, `bold`, `dim`, `italic`, `underline`, `crossedout`, `reverse`)
-/// off a table. Unknown keys raise. Colors take any form [`color`]
-/// accepts, with theme groups looked up in `groups`; `fg = false` /
-/// `bg = false` ask for the terminal default.
-#[cfg(test)]
-fn style(t: &mlua::Table, groups: Groups) -> Result<Style, String> {
-    Ok(style_patch(t, groups)?.apply_raw(Style::new()))
-}
-
-/// A partial style: `None` fields keep the base style's value.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct StylePatch {
-    group: Option<Style>,
-    fg: Option<Option<Color>>,
-    bg: Option<Option<Color>>,
-    bold: Option<bool>,
-    dim: Option<bool>,
-    italic: Option<bool>,
-    underline: Option<bool>,
-    crossedout: Option<bool>,
-    reverse: Option<bool>,
-}
-
-impl StylePatch {
-    pub(crate) fn apply(self, base: Style) -> Style {
+    pub(crate) fn apply(&self, base: Style) -> Style {
         let mut out = self.apply_raw(base);
         out.fg = out.fg.filter(|color| *color != Color::Reset);
         out.bg = out.bg.filter(|color| *color != Color::Reset);
         out
     }
 
-    fn apply_raw(self, base: Style) -> Style {
+    fn apply_raw(&self, base: Style) -> Style {
         let base = self.group.unwrap_or(base);
         Style {
             fg: self.fg.unwrap_or(base.fg),
@@ -321,11 +289,16 @@ impl StylePatch {
     }
 }
 
+#[cfg(test)]
+fn style(t: &mlua::Table, groups: Groups) -> Result<Style, String> {
+    Ok(style_patch(t, groups)?.resolve())
+}
+
 /// Parse a partial style table: only keys present in `t` change.
 /// `fg = false` / `bg = false` clear a color.
-pub(crate) fn style_patch(t: &mlua::Table, groups: Groups) -> Result<StylePatch, String> {
+fn style_patch(t: &mlua::Table, groups: Groups) -> Result<LuaStyle, String> {
     // One pass over the keys present: paints restyle cells on every frame.
-    let mut patch = StylePatch::default();
+    let mut patch = LuaStyle::default();
     for pair in t.pairs::<mlua::Value, mlua::Value>() {
         let (key, value) = pair.map_err(|e| e.to_string())?;
         let name = match &key {
@@ -383,7 +356,7 @@ pub(crate) fn rect_to_lua(lua: &Lua, rect: crate::smelt_edit::Rect) -> LuaResult
 }
 
 /// Project a `Style` to a Lua style table. Unset fields are omitted so the
-/// table round-trips through [`style`] and `smelt.theme.apply`.
+/// table round-trips through [`LuaStyle`] and `smelt.theme.apply`.
 pub(crate) fn style_to_lua(lua: &Lua, style: Style) -> LuaResult<mlua::Table> {
     // Room for the colors; attribute flags are rare.
     let t = lua.create_table_with_capacity(0, 2)?;
@@ -432,7 +405,7 @@ pub(crate) fn resolved_style(value: mlua::Value, groups: Groups) -> Result<Style
     if value.is_nil() {
         Ok(Style::new())
     } else {
-        LuaStyle::parse(value, groups)?.resolve_with(groups)
+        Ok(LuaStyle::parse(value, groups)?.resolve())
     }
 }
 

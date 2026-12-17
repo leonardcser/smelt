@@ -7,7 +7,8 @@
 //! Keymap / event registrations return a `Reg` userdata with a
 //! single `:remove()` method that frees the binding.
 
-use crate::lua::{parse_keybind, LuaShared};
+use super::current_shared;
+use crate::lua::parse_keybind;
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
@@ -158,8 +159,7 @@ impl mlua::UserData for LuaDecoration {
             Ok(format!("Decoration#{}", this.id.0))
         });
         methods.add_method("close", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.close_decoration(this.id));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.close_decoration(this.id))
         });
     }
 }
@@ -180,19 +180,16 @@ impl mlua::UserData for LuaWin {
             if is_builtin_win(this.id) {
                 return Ok(());
             }
-            crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.id));
+            crate::lua::with_ui_host(|host| host.close_overlay_leaf(this.id))?;
             Ok(())
         });
 
         methods.add_method("focus", |_, this, ()| -> LuaResult<()> {
-            crate::lua::with_ui_host(|host| host.focus_window(this.id));
-            Ok(())
+            crate::lua::with_ui_host(|host| host.focus_window(this.id))
         });
 
         methods.add_method("focused", |_, this, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_ui_host(|host| {
-                host.is_window_focused(this.id)
-            }))
+            crate::lua::with_ui_host(|host| host.is_window_focused(this.id))
         });
 
         methods.add_method(
@@ -203,15 +200,11 @@ impl mlua::UserData for LuaWin {
                     "height" => crate::smelt_edit::layout::Axis::Vertical,
                     _ => return Err(LuaError::external("resize axis must be width or height")),
                 };
-                Ok(crate::lua::with_ui_host(|host| {
-                    host.resize_window(this.id, axis, delta)
-                }))
+                crate::lua::with_ui_host(|host| host.resize_window(this.id, axis, delta))
             },
         );
         methods.add_method("equalize", |_, this, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_ui_host(|host| {
-                host.with_ui(|ui| ui.equalize_window(this.id))
-            }))
+            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.equalize_window(this.id)))
         });
 
         // ── buf - return the backing Buf handle ────────────────────
@@ -247,7 +240,7 @@ impl mlua::UserData for LuaWin {
                             win.acknowledge_view();
                         }
                     })
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -265,7 +258,7 @@ impl mlua::UserData for LuaWin {
                             }
                         }
                     })
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -308,7 +301,7 @@ impl mlua::UserData for LuaWin {
         methods.add_method(
             "decorate",
             |_, this, opts: mlua::Table| -> LuaResult<LuaDecoration> {
-                let id = crate::lua::with_ui_host(|host| host.open_decoration(this.id, opts))
+                let id = crate::lua::with_ui_host(|host| host.open_decoration(this.id, opts))?
                     .map_err(|e| LuaError::RuntimeError(format!("win:decorate: {e}")))?;
                 smelt_core::lua::reg::RegistrationScope::resource(
                     "decoration",
@@ -341,7 +334,7 @@ impl mlua::UserData for LuaWin {
                 if this.id != crate::app::PROMPT_WIN {
                     crate::lua::with_ui_host(|host| {
                         host.set_cursor_row(this.id, row.saturating_sub(1))
-                    });
+                    })?;
                 }
                 Ok(this_ud)
             },
@@ -366,7 +359,7 @@ impl mlua::UserData for LuaWin {
             |_, (this_ud, delta): (mlua::AnyUserData, i64)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 if this.id != crate::app::PROMPT_WIN {
-                    crate::lua::with_ui_host(|host| host.move_cursor(this.id, delta as isize));
+                    crate::lua::with_ui_host(|host| host.move_cursor(this.id, delta as isize))?;
                 }
                 Ok(this_ud)
             },
@@ -407,7 +400,7 @@ impl mlua::UserData for LuaWin {
                             bottom_padding,
                             cursor,
                         )
-                    });
+                    })?;
                 }
                 Ok(this_ud)
             },
@@ -437,9 +430,7 @@ impl mlua::UserData for LuaWin {
                 if this.id == crate::app::PROMPT_WIN {
                     return Ok(false);
                 }
-                Ok(crate::lua::with_ui_host(|host| {
-                    host.jump_window(this.id, jump)
-                }))
+                crate::lua::with_ui_host(|host| host.jump_window(this.id, jump))
             },
         );
 
@@ -467,27 +458,7 @@ impl mlua::UserData for LuaWin {
                         "win:key: unknown chord `{chord}`"
                     )));
                 };
-                let shared = current_shared(lua)?;
-                let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
-                crate::lua::with_ui_host(|host| {
-                    host.set_window_keymap(
-                        this.id,
-                        key,
-                        crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
-                    );
-                });
-                let win = this.id;
-                Ok(LuaReg::new(move || {
-                    crate::lua::app_ref::defer_registered_lua_operation(
-                        &shared,
-                        id,
-                        crate::lua::app_ref::DeferredLuaOperation::WindowKeymap {
-                            window: win,
-                            key,
-                            callback_id: id,
-                        },
-                    )
-                }))
+                register_key(lua, this.id, key, func.into_inner())
             },
         );
 
@@ -509,7 +480,7 @@ impl mlua::UserData for LuaWin {
                     if let Some(placeholder) = &opts.placeholder {
                         host.set_placeholder(this.id, placeholder.clone());
                     }
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -528,7 +499,7 @@ impl mlua::UserData for LuaWin {
                             config.row_highlights = highlights
                         })
                     });
-                });
+                })?;
                 Ok(this_ud)
             },
         );
@@ -551,36 +522,7 @@ impl mlua::UserData for LuaWin {
             )|
              -> LuaResult<LuaReg> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                let shared = current_shared(lua)?;
-                let id = crate::lua::register_callback_handle(&shared, lua, func.into_inner())?;
-                let event: crate::smelt_edit::WinEvent = event.into();
-                let installed = crate::lua::try_with_ui_host(|host| {
-                    host.register_window_event(
-                        this.id,
-                        event,
-                        crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
-                    );
-                })
-                .is_some();
-                if !installed {
-                    // Drop the orphan callback so the handle table doesn't leak.
-                    if let Ok(mut cbs) = shared.callbacks.lock() {
-                        cbs.remove(&id);
-                    }
-                    return Ok(LuaReg::new(|| false));
-                }
-                let win = this.id;
-                Ok(LuaReg::new(move || {
-                    crate::lua::app_ref::defer_registered_lua_operation(
-                        &shared,
-                        id,
-                        crate::lua::app_ref::DeferredLuaOperation::WindowEvent {
-                            window: win,
-                            event,
-                            callback_id: id,
-                        },
-                    )
-                }))
+                register_event(lua, this.id, event.into(), func.into_inner())
             },
         );
 
@@ -618,7 +560,7 @@ impl mlua::UserData for LuaWin {
             "set_scroll",
             |_, (this_ud, top): (mlua::AnyUserData, ScrollTop)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
-                crate::lua::with_ui_host(|host| host.scroll_window(this.id, top.0));
+                crate::lua::with_ui_host(|host| host.scroll_window(this.id, top.0))?;
                 Ok(this_ud)
             },
         );
@@ -634,7 +576,7 @@ impl mlua::UserData for LuaWin {
                 for w in others {
                     ids.push(w.id);
                 }
-                crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.link_scroll(&ids)));
+                crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.link_scroll(&ids)))?;
                 Ok(this_ud)
             },
         );
@@ -783,7 +725,7 @@ fn parse_row_highlights(
         let mut spec = smelt_core::lua::options::LuaOptions::new(spec?, "win.row_highlight");
         let style = match spec.get::<mlua::Value>("style")? {
             mlua::Value::Nil => smelt_buffer::theme::intern("CursorLine"),
-            value => LuaStyle::from_lua(value, lua)?.group()?,
+            value => LuaStyle::from_lua(value, lua)?.group(),
         };
         let mode = match spec.string("mode")?.as_deref().unwrap_or("always") {
             "always" => crate::smelt_edit::RowHighlightMode::Always,
@@ -827,24 +769,64 @@ fn parse_row_highlights(
     Ok(highlights)
 }
 
-/// Recover the `LuaShared` from the Lua state's app registry. Used by
-/// methods that need to register Lua callback handles.
-pub(super) fn current_shared(lua: &Lua) -> LuaResult<Arc<LuaShared>> {
-    // Stored under the named registry value `__smelt_shared` by
-    // `register_api` below. mlua's named-registry API is the cheapest
-    // pin: same key, same Arc clone, no per-call lookup overhead worth
-    // measuring next to the kbd handler itself.
-    lua.named_registry_value::<mlua::AnyUserData>("__smelt_shared")?
-        .borrow::<SharedHandle>()
-        .map(|h| h.0.clone())
+pub(super) fn register_key(
+    lua: &Lua,
+    window: crate::smelt_edit::WinId,
+    key: crate::smelt_edit::KeyBind,
+    func: mlua::Function,
+) -> LuaResult<LuaReg> {
+    crate::lua::with_ui_host(|host| {
+        let shared = current_shared(lua)?;
+        let id = crate::lua::register_callback_handle(&shared, lua, func)?;
+        host.set_window_keymap(
+            window,
+            key,
+            crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
+        );
+        Ok(LuaReg::new(move || {
+            crate::lua::app_ref::defer_registered_lua_operation(
+                &shared,
+                id,
+                crate::lua::app_ref::DeferredLuaOperation::WindowKeymap {
+                    window,
+                    key,
+                    callback_id: id,
+                },
+            )
+        }))
+    })?
 }
 
-/// Userdata wrapper so an `Arc<LuaShared>` can sit in the Lua registry.
-pub(crate) struct SharedHandle(pub(crate) Arc<LuaShared>);
+pub(super) fn register_event(
+    lua: &Lua,
+    window: crate::smelt_edit::WinId,
+    event: crate::smelt_edit::WinEvent,
+    func: mlua::Function,
+) -> LuaResult<LuaReg> {
+    crate::lua::try_with_ui_host(|host| {
+        let shared = current_shared(lua)?;
+        let id = crate::lua::register_callback_handle(&shared, lua, func)?;
+        host.register_window_event(
+            window,
+            event,
+            crate::smelt_edit::Callback::Lua(crate::smelt_edit::LuaHandle(id)),
+        );
+        Ok(LuaReg::new(move || {
+            crate::lua::app_ref::defer_registered_lua_operation(
+                &shared,
+                id,
+                crate::lua::app_ref::DeferredLuaOperation::WindowEvent {
+                    window,
+                    event,
+                    callback_id: id,
+                },
+            )
+        }))
+    })
+    .unwrap_or_else(|| Ok(LuaReg::new(|| false)))
+}
 
-impl mlua::UserData for SharedHandle {}
-
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
+pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
@@ -856,16 +838,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     // Rows each navigation action of the `list` scope moves by, so Lua
     // lists that drive their own selection step the same way.
-    m.private_fn("__list_steps", &[], |lua, ()| -> LuaResult<mlua::Table> {
+    m.private_declaration_fn("__list_steps", &[], |lua, ()| -> LuaResult<mlua::Table> {
         lua.create_table_from(crate::keymap::LIST_STEPS)
     })?;
-
-    // Stash the shared state so per-method registrations (key/on) can
-    // recover it without each method capturing its own clone.
-    lua.set_named_registry_value(
-        "__smelt_shared",
-        lua.create_userdata(SharedHandle(shared.clone()))?,
-    )?;
 
     record_class(LuaClassDecl {
         name: "smelt.win.Win",
@@ -956,7 +931,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             crate::smelt_edit::Gutters::default().scrollbar
         )
     });
-    m.fn_(
+    m.declaration_fn(
         "new",
         new_doc,
         &["buf", "opts"],
@@ -1168,7 +1143,7 @@ pub(super) fn parse_window_opts(
     out.style = match opts.get::<mlua::Value>("style")? {
         mlua::Value::Nil => None,
         mlua::Value::Boolean(false) => Some(None),
-        value => Some(Some(LuaStyle::from_lua(value, lua)?.group()?)),
+        value => Some(Some(LuaStyle::from_lua(value, lua)?.group())),
     };
     out.prefix = match opts.get::<mlua::Value>("prefix")? {
         mlua::Value::Nil => None,
@@ -1184,8 +1159,7 @@ pub(super) fn parse_window_opts(
                 rest: spec.string("rest")?.unwrap_or_default(),
                 style: spec
                     .get::<Option<LuaStyle>>("style")?
-                    .map(|style| style.group())
-                    .transpose()?,
+                    .map(|style| style.group()),
             };
             spec.finish()?;
             Some(Some(prefix))

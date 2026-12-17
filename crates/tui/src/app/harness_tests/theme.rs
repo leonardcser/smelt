@@ -55,6 +55,16 @@ fn theme_apply_takes_a_name_or_a_spec_and_current_reports_it() {
 }
 
 #[test]
+fn repeating_a_highlight_keeps_the_render_snapshot() {
+    let mut app = TestApp::builder().build();
+    let set = "smelt.theme.set('Accent', { fg = 81 })";
+    app.exec_lua_entry(set).unwrap();
+    let snapshot = app.tui.ui.theme().clone();
+    app.exec_lua_entry(set).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&snapshot, app.tui.ui.theme()));
+}
+
+#[test]
 fn bundled_colorschemes_cover_every_syntax_theme() {
     let mut app = TestApp::builder().build();
     let listed: Vec<String> = app

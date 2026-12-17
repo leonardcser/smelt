@@ -14,8 +14,8 @@ use scoped_tls_hkt::scoped_thread_local;
 /// Exclusive access to the core capability during one Lua entry.
 ///
 /// The callback form lets a frontend delegate Core access without exposing or
-/// downcasting its frontend root. The callback must run synchronously and may
-/// not retain the borrowed Core.
+/// downcasting its frontend root. Run the callback synchronously, at most
+/// once, skipping it if the frontend is already borrowed.
 pub trait LuaHost {
     fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core));
 
@@ -162,13 +162,11 @@ pub fn try_with_host<R>(callback: impl FnOnce(&mut dyn LuaHost) -> R) -> Option<
     HOST.is_set().then(|| HOST.with(|host| callback(host)))
 }
 
-/// Borrow the Core currently lent to Lua.
-///
-/// Panics when called outside [`scope_host`] or [`scope_core`].
-pub fn with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> R {
+/// Borrow the Core currently lent to Lua, or return `None` outside a Lua entry.
+pub fn try_with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> Option<R> {
     let mut callback = Some(callback);
     let mut result = None;
-    HOST.with(|host| {
+    try_with_host(|host| {
         host.with_core(&mut |core| {
             let callback = callback
                 .take()
@@ -176,23 +174,20 @@ pub fn with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> R {
             result = Some(callback(core));
         });
     });
-    result.expect("Lua host did not provide Core access")
+    result
 }
 
-/// Borrow the Core currently lent to Lua, or return `None` outside a Lua entry.
-pub fn try_with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> Option<R> {
-    HOST.is_set().then(|| with_core(callback))
+/// Borrow the Core currently lent to Lua, or fail when none is.
+pub fn with_core<R>(callback: impl FnOnce(&mut Core) -> R) -> mlua::Result<R> {
+    try_with_core(callback).ok_or_else(|| mlua::Error::runtime("no host is running"))
 }
 
 /// Borrow the session currently lent to Lua, or return `None` outside a Lua
 /// entry or under a host without a session.
 pub fn try_with_session<R>(callback: impl FnOnce(&mut dyn LuaSession) -> R) -> Option<R> {
-    if !HOST.is_set() {
-        return None;
-    }
     let mut callback = Some(callback);
     let mut result = None;
-    HOST.with(|host| {
+    try_with_host(|host| {
         host.with_session(&mut |session| {
             let callback = callback
                 .take()

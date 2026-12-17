@@ -3404,7 +3404,7 @@ impl Ui {
         self.surface.theme()
     }
 
-    pub fn set_theme(&mut self, theme: Theme) {
+    pub fn set_theme(&mut self, theme: impl Into<std::sync::Arc<Theme>>) {
         self.surface.set_theme(theme);
         for buf in self.bufs.values_mut() {
             buf.set_theme(self.surface.theme().clone());

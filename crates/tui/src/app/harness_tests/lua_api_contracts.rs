@@ -104,6 +104,25 @@ fn guard_dies_when_a_scope_moves_on_or_a_newer_guard_takes_its_key() {
 }
 
 #[test]
+fn transcript_stream_rejects_edits_without_a_host_before_mutating() {
+    let mut app = TestApp::builder().build();
+    app.exec_lua_entry("stream = smelt.transcript.stream(smelt.buf.new(), { width = 40 })")
+        .unwrap();
+    app.tui
+        .lua
+        .lua()
+        .load(
+            r#"
+        local ok, err = pcall(stream.width, stream, 10)
+        assert(not ok and tostring(err):find("requires an active terminal UI"))
+        assert(stream:width() == 40)
+    "#,
+        )
+        .exec()
+        .unwrap();
+}
+
+#[test]
 fn lua_config_session_and_transcript_contracts_are_available() {
     let mut app = TestApp::builder().build();
     app.push_user_block("hello from lua api test");

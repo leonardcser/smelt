@@ -65,7 +65,7 @@ pub(super) fn register(
         "Prompt history entries and search. UiHost-only.",
         Tier::UiHost,
     )?;
-    m.fn_(
+    m.declaration_fn(
         "entries",
         "Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.",
         &[],
@@ -74,13 +74,13 @@ pub(super) fn register(
                 .unwrap_or_else(|| lua.create_table())
         },
     )?;
-    m.private_fn("count", &[], |_, ()| {
+    m.private_declaration_fn("count", &[], |_, ()| {
         Ok(
             crate::lua::try_with_conversation_host(|host| host.prompt_history().entries().len())
                 .unwrap_or_default(),
         )
     })?;
-    m.fn_(
+    m.declaration_fn(
         "entry",
         "Return one original prompt by its 1-based history index, or nil if out of range.",
         &["index"],
@@ -106,7 +106,7 @@ pub(super) fn register(
                     limit.unwrap_or(50),
                     max_bytes.unwrap_or(usize::MAX),
                 )
-            });
+            })?;
             sink.clone().spawn_blocking_with(task_id, move || {
                 let rows = lookup();
                 move |lua: &Lua| rows.into_lua(lua)
@@ -120,7 +120,7 @@ pub(super) fn register(
         &["task_id", "text"],
         move |_, (task_id, text): (u64, String)| {
             let predict =
-                crate::lua::with_conversation_host(|host| host.prompt_history().complete(text));
+                crate::lua::with_conversation_host(|host| host.prompt_history().complete(text))?;
             sink.clone().spawn_blocking_with(task_id, move || {
                 let hit = predict();
                 move |lua: &Lua| super::text::prediction(lua, hit)
@@ -128,7 +128,7 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "search",
         "Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then fuzzy first-line matches. Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.",
         &["query", "limit"],
@@ -139,7 +139,7 @@ pub(super) fn register(
             }).unwrap_or_default())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "matches",
         "Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.history.matches(\"run the\", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.",
         &["query", "opts"],

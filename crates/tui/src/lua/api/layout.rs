@@ -59,7 +59,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         })
                         .collect::<Vec<_>>()
                 })
-            });
+            })?;
             windows.sort_by_key(|(id, ..)| id.0);
             let out = lua.create_table()?;
             for (id, rect, owner, scopes, focused) in windows {
@@ -77,7 +77,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     {
         let shared = shared.clone();
-        ui.fn_(
+        ui.declaration_fn(
             "invalidate",
             "Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.",
             &[],

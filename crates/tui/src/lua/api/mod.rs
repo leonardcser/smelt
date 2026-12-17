@@ -118,12 +118,20 @@ pub(super) fn register_host_extensions(
     Ok(())
 }
 
+/// The generation that owns this VM, independent of any scoped terminal host.
+fn current_shared(lua: &Lua) -> LuaResult<Arc<LuaShared>> {
+    lua.app_data_ref::<Arc<LuaShared>>()
+        .map(|shared| Arc::clone(&shared))
+        .ok_or_else(|| LuaError::runtime("no TUI generation registered"))
+}
+
 impl LuaRuntime {
     pub(super) fn register_api(
         lua: &Lua,
         shared: &Arc<LuaShared>,
         paths: &smelt_core::lua::runtime::LuaLoadPaths,
     ) -> LuaResult<()> {
+        lua.set_app_data(Arc::clone(shared));
         smelt_core::lua::doc::install_ui_host_availability(
             lua,
             crate::lua::app_ref::ui_host_available,
@@ -173,7 +181,7 @@ impl LuaRuntime {
 
         // UiHost-tier bindings
         buf::register(lua, &smelt, shared)?;
-        win::register(lua, &smelt, shared)?;
+        win::register(lua, &smelt)?;
         dialog::register(lua, &smelt)?;
         engine::register(lua, &smelt)?;
         overlay::register(lua, &smelt)?;
@@ -214,7 +222,7 @@ impl LuaRuntime {
             |_, mode: String| -> LuaResult<()> {
                 let mode = protocol::AgentMode::parse(&mode)
                     .ok_or_else(|| LuaError::RuntimeError(format!("invalid mode `{mode}`")))?;
-                crate::lua::with_agent_host(|host| host.set_mode(mode));
+                crate::lua::with_agent_host(|host| host.set_mode(mode))?;
                 Ok(())
             },
         )?;
@@ -232,12 +240,12 @@ impl LuaRuntime {
                 let effort = protocol::ReasoningEffort::parse(&effort).ok_or_else(|| {
                     LuaError::RuntimeError("reasoning effort must not be empty".into())
                 })?;
-                crate::lua::with_agent_host(|host| host.set_reasoning_effort(effort))
+                crate::lua::with_agent_host(|host| host.set_reasoning_effort(effort))?
                     .map_err(LuaError::RuntimeError)
             },
         )?;
         let smelt_root = LuaMod::extend(lua, smelt.clone(), "smelt", Tier::UiHost);
-        smelt_root.fn_(
+        smelt_root.declaration_fn(
             "focus",
             "Return which top-level pane currently has focus: `\"transcript\"` or `\"prompt\"`.",
             &[],
@@ -261,7 +269,7 @@ impl LuaRuntime {
                         })
                     })
                     .transpose()?;
-                crate::lua::with_agent_host(|host| host.request_quit(exit));
+                crate::lua::with_agent_host(|host| host.request_quit(exit))?;
                 Ok(())
             },
         )?;
@@ -278,7 +286,7 @@ impl LuaRuntime {
             "Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == \"restart\"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error in a session that is not saved (`--ephemeral`) or in a Lua subcommand.",
             &[],
             |_, ()| -> LuaResult<()> {
-                crate::lua::with_agent_host(|host| host.request_restart())
+                crate::lua::with_agent_host(|host| host.request_restart())?
                     .map_err(LuaError::RuntimeError)
             },
         )?;

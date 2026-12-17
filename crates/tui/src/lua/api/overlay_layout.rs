@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 
 /// Never call Lua while the host or the callback registry is borrowed.
 pub(crate) fn release_layout(lua: &Lua, handle: crate::smelt_edit::LuaHandle) -> LuaResult<()> {
-    let shared = super::win::current_shared(lua)?;
+    let shared = super::current_shared(lua)?;
     let cleanup = shared
         .callbacks
         .lock()
@@ -36,17 +36,17 @@ pub(super) fn mount_layout(
     owner: crate::smelt_edit::ScopeOwner,
     cleanup: Option<mlua::Function>,
 ) -> LuaResult<()> {
-    let handle = if let Some(cleanup) = cleanup {
-        let shared = super::win::current_shared(lua)?;
-        Some(crate::smelt_edit::LuaHandle(
-            crate::lua::register_callback_handle(&shared, lua, cleanup)?,
-        ))
-    } else {
-        None
-    };
-    let previous = crate::lua::with_ui_host(|host| {
-        host.with_ui(|ui| ui.replace_layout_cleanup(owner, handle))
-    });
+    let previous = crate::lua::with_ui_host(|host| -> LuaResult<_> {
+        let handle = if let Some(cleanup) = cleanup {
+            let shared = super::current_shared(lua)?;
+            Some(crate::smelt_edit::LuaHandle(
+                crate::lua::register_callback_handle(&shared, lua, cleanup)?,
+            ))
+        } else {
+            None
+        };
+        Ok(host.with_ui(|ui| ui.replace_layout_cleanup(owner, handle)))
+    })??;
     if let Some(old) = previous {
         release_layout(lua, old)?;
     }
@@ -337,7 +337,7 @@ pub(crate) fn split_size_json(size: SplitSize) -> serde_json::Value {
 
 fn split_changed(lua: &Lua, changed: bool) -> LuaResult<bool> {
     if changed {
-        let shared = super::win::current_shared(lua)?;
+        let shared = super::current_shared(lua)?;
         shared.request_layout_refresh();
     }
     Ok(changed)
@@ -370,7 +370,7 @@ impl mlua::UserData for LuaSplit {
                     ui.resolved_split(this.0.id())
                         .is_some_and(|split| split.resize(this.0.options().pane, delta))
                 })
-            });
+            })?;
             split_changed(lua, changed)
         });
         methods.add_method("equalize", |lua, this, ()| {
@@ -379,7 +379,7 @@ impl mlua::UserData for LuaSplit {
                     ui.resolved_split(this.0.id())
                         .is_some_and(|split| split.equalize())
                 })
-            });
+            })?;
             split_changed(lua, changed)
         });
     }
@@ -447,11 +447,10 @@ fn create_split(axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
         .map(|styles| -> LuaResult<_> {
             let normal = styles
                 .get::<crate::lua::parse::LuaStyle>("normal")?
-                .resolve()?;
+                .resolve();
             let active = styles
                 .get::<Option<crate::lua::parse::LuaStyle>>("active")?
                 .map(|style| style.resolve())
-                .transpose()?
                 .unwrap_or(normal);
             Ok(DividerStyles { normal, active })
         })
@@ -580,7 +579,11 @@ fn parse_size(opts: Option<&mlua::Table>, ctx: &str) -> mlua::Result<Option<Natu
 }
 
 /// Parse `smelt.ui.frame` options: `border`, `title` and `padding`.
-fn parse_frame_chrome(opts: Option<&mlua::Table>, ctx: &str) -> Result<FrameChrome, String> {
+fn parse_frame_chrome(
+    lua: &Lua,
+    opts: Option<&mlua::Table>,
+    ctx: &str,
+) -> Result<FrameChrome, String> {
     let Some(t) = opts else {
         return Ok(FrameChrome {
             border: None,
@@ -592,9 +595,11 @@ fn parse_frame_chrome(opts: Option<&mlua::Table>, ctx: &str) -> Result<FrameChro
         None | Some(mlua::Value::Nil) => None,
         _ => crate::lua::parse::border(t).map_err(|e| format!("{ctx}.border: {e}"))?,
     };
-    let title =
-        crate::lua::parse::title(t.get::<mlua::Value>("title").ok(), &crate::lua::theme_group)
-            .map_err(|e| format!("{ctx}.title: {e}"))?;
+    let title = crate::lua::parse::title(
+        t.get::<mlua::Value>("title").ok(),
+        &super::theme::groups(lua),
+    )
+    .map_err(|e| format!("{ctx}.title: {e}"))?;
     let padding = t.get::<u16>("padding").unwrap_or(0);
     Ok(FrameChrome {
         border,
@@ -648,7 +653,7 @@ fn parse_items(t: &mlua::Table, axis_key: &str, ctx: &str) -> mlua::Result<Vec<L
 
 /// Register the node constructors and helpers on the `smelt.ui` module.
 pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
-    m.fn_(
+    m.declaration_fn(
         "leaf",
         "Wrap a Win or Paint handle into a leaf node. `opts.size` sets the leaf's natural size: a `{w, h}` table for a fixed size or a `smelt.ui.sizer(...)` handle the plugin can update live. Without it, windows report their content size and paints report none. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.",
         &["win_or_paint", "opts"],
@@ -659,18 +664,18 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "frame",
         "Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.",
         &["node", "opts"],
-        |_, (node, opts): (LuaUiLayout, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
-            let chrome = parse_frame_chrome(opts.as_ref(), "smelt.ui.frame")
+        |lua, (node, opts): (LuaUiLayout, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
+            let chrome = parse_frame_chrome(lua, opts.as_ref(), "smelt.ui.frame")
                 .map_err(mlua::Error::external)?;
             Ok(LuaUiLayout(LayoutNode::Frame { child: Box::new(node.0), chrome }))
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "sizer",
         "Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer })`. The initial size is `(w, h)`, default `(0, 0)`. `sizer:set_size(w, h)` resizes every leaf using it on the next frame; `sizer:size()` returns the current size.",
         &["w", "h"],
@@ -679,7 +684,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "vbox",
         "Vertical container. `items` is an array of `{ node, height = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
         &["items", "opts"],
@@ -696,7 +701,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "hbox",
         "Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
         &["items", "opts"],
@@ -713,19 +718,19 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
         },
     )?;
 
-    m.private_fn("check_height", &["height"], |_, height: mlua::Value| {
+    m.private_declaration_fn("check_height", &["height"], |_, height: mlua::Value| {
         crate::lua::parse::constraint(Some(height), "smelt.ui.source.height")
             .map(|_| ())
             .map_err(LuaError::external)
     })?;
-    m.private_fn(
+    m.private_declaration_fn(
         "slot_node",
         &["target", "opts"],
         |_, (target, opts): (String, Option<mlua::Table>)| {
             Ok(LuaUiLayout(LayoutNode::Slot(target, opts)))
         },
     )?;
-    m.private_fn(
+    m.private_declaration_fn(
         "expand",
         &["node", "resolve"],
         |lua, (node, resolve): (mlua::Value, mlua::Function)| {
@@ -747,7 +752,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
     )?;
     // A structural source borrows retained leaves. Roll back accidental
     // allocations rather than leaking another view on each geometry change.
-    m.private_fn(
+    m.private_declaration_fn(
         "compose_view",
         &["factory", "ctx"],
         |_, (factory, ctx): (mlua::Function, mlua::Table)| {
@@ -774,7 +779,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
             let Some(node) = factory.into_inner().call::<Option<LuaUiLayout>>(ctx)? else {
                 return Ok((None, None));
             };
-            let leaves = crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))
+            let leaves = crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))?
                 .map_err(LuaError::external)?;
             for leaf in leaves {
                 let (kind, id) = match leaf {
@@ -792,7 +797,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
             if !node.0.nodes().any(|n| matches!(n, LayoutNode::Slot(..))) {
                 crate::lua::with_ui_host(|host| {
                     host.validate_view_layout(&node.0, previous.as_ref().map(|node| &node.0))
-                })
+                })?
                 .map_err(LuaError::external)?;
             }
             Ok((Some(node), Some(scope.finish())))
@@ -800,16 +805,16 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
     )?;
 
     m.fn_("measure", "Measure a node against a width and height budget and return its natural width and height, using the same natural sizes, window wrapping and frames as the compositor. Does not paint or run retained renderers. Give Paint leaves a `size`; a Paint without one has no natural size.", &["node", "width", "height"], |_, (node, width, height): (LuaUiLayout, u16, u16)| -> LuaResult<(u16, u16)> {
-        crate::lua::with_ui_host(|host| host.measure_layout(&node.0, (width, height))).map_err(LuaError::external)
+        crate::lua::with_ui_host(|host| host.measure_layout(&node.0, (width, height)))?.map_err(LuaError::external)
     })?;
 
     m.fn_("leaves", "Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.", &["node"], |_, (node,): (LuaUiLayout,)| -> LuaResult<Vec<LuaLeaf>> {
-        crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))
+        crate::lua::with_ui_host(|host| host.layout_leaves(&node.0))?
             .map(|leaves| leaves.into_iter().map(LuaLeaf).collect())
             .map_err(LuaError::external)
     })?;
 
-    m.fn_("split", "Create a retained split handle independent of its children. `axis` is `\"horizontal\"` (side by side) or `\"vertical\"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize(\"width\" | \"height\", delta)` targets the nearest enclosing split on that axis.", &["axis", "opts"],
+    m.declaration_fn("split", "Create a retained split handle independent of its children. `axis` is `\"horizontal\"` (side by side) or `\"vertical\"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize(\"width\" | \"height\", delta)` targets the nearest enclosing split on that axis.", &["axis", "opts"],
         |_, (axis, opts): (String, Option<SplitOpts>)| -> LuaResult<LuaSplit> {
             let axis = match axis.as_str() {
                 "horizontal" => Axis::Horizontal,

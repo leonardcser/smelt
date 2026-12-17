@@ -45,9 +45,8 @@ pub fn install_ui_host_availability(lua: &Lua, available: fn() -> bool) {
     lua.set_app_data(UiHostAvailability(available));
 }
 
-/// Allow bundled declarations to construct inert UiHost handles without
-/// claiming that a live terminal is available. Runtime calls remain gated by
-/// the frontend-owned availability check.
+/// Permit explicitly registered UI declarations during config and bootstrap
+/// without making a terminal available to other UI calls.
 pub fn with_ui_host_declarations<R>(lua: &Lua, body: impl FnOnce() -> R) -> R {
     if lua.app_data_ref::<UiHostDeclarationContext>().is_none() {
         lua.set_app_data(UiHostDeclarationContext(AtomicUsize::new(0)));
@@ -80,8 +79,16 @@ fn ui_host_declarations_active(lua: &Lua) -> bool {
         .is_some_and(|context| context.0.load(Ordering::Acquire) > 0)
 }
 
-pub(crate) fn require_ui_host(lua: &Lua, api: &str) -> mlua::Result<()> {
-    if ui_host_available(lua) || ui_host_declarations_active(lua) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CallMode {
+    Normal,
+    Declaration,
+    LiveOnly,
+}
+
+fn require_ui_host(lua: &Lua, api: &str, mode: CallMode) -> mlua::Result<()> {
+    if ui_host_available(lua) || (mode == CallMode::Declaration && ui_host_declarations_active(lua))
+    {
         Ok(())
     } else {
         Err(mlua::Error::RuntimeError(format!(
@@ -269,7 +276,7 @@ pub fn visibility_for_type(name: &str) -> ApiVisibility {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn register_fn_inner<F, A, R>(
+pub(super) fn register_fn_inner<F, A, R>(
     tbl: &mlua::Table,
     module: &'static str,
     name: &'static str,
@@ -279,7 +286,7 @@ pub(crate) fn register_fn_inner<F, A, R>(
     f: F,
     tier: Tier,
     visibility: ApiVisibility,
-    live_only: bool,
+    mode: CallMode,
 ) -> mlua::Result<()>
 where
     F: Fn(&Lua, A) -> mlua::Result<R> + MaybeSend + 'static,
@@ -298,11 +305,11 @@ where
     let sig = format!("fun({}): {}", A::lua_param_list(param_names), R::lua_type());
     let api = format!("{module}.{name}");
     let function = lua.create_function(move |lua, args| {
-        if live_only {
+        if mode == CallMode::LiveOnly {
             require_live(lua, &api)?;
         }
         if tier == Tier::UiHost {
-            require_ui_host(lua, &api)?;
+            require_ui_host(lua, &api, mode)?;
         }
         f(lua, args)
     })?;
@@ -314,7 +321,7 @@ where
         sig,
         tier,
         visibility,
-        live_only,
+        live_only: mode == CallMode::LiveOnly,
     });
     Ok(())
 }
@@ -372,11 +379,15 @@ mod tests {
 
         let visible: mlua::Function = module.tbl.get("visible").unwrap();
         assert!(visible.call::<String>(()).is_err());
-        assert_eq!(
-            with_ui_host_declarations(&lua, || visible.call::<String>(()).unwrap()),
-            "visible"
-        );
-        assert!(visible.call::<String>(()).is_err());
+        module
+            .declaration_fn("declare", "Config declaration.", &[], |_, ()| Ok(()))
+            .unwrap();
+        let declare: mlua::Function = module.tbl.get("declare").unwrap();
+        with_ui_host_declarations(&lua, || {
+            assert!(visible.call::<String>(()).is_err());
+            declare.call::<()>(()).unwrap();
+        });
+        assert!(declare.call::<()>(()).is_err());
         assert!(matches!(
             module.tbl.raw_get::<mlua::Value>("hidden").unwrap(),
             mlua::Value::Nil

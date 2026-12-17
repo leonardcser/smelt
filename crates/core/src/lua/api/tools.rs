@@ -416,8 +416,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     tool_name,
                     args: arg_map,
                 })
-            });
-            Ok(())
+            })
         },
     )?;
     Ok(())

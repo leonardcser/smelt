@@ -27,12 +27,10 @@ which case engine state wins). Multiple plugins can hold tokens \
 concurrently; the most recently pushed label wins for display.",
         &["label"],
         |_, label: String| -> LuaResult<LuaReg> {
-            Ok(crate::lua::with_agent_host(|host| {
-                host.busy_registration(label)
-            }))
+            crate::lua::with_agent_host(|host| host.busy_registration(label))
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "is_busy",
         "Return `true` while at least one `smelt.work.busy` token is \
 live. Plugins that need richer state (top label, full stack, retry \

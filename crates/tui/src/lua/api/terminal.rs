@@ -141,7 +141,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     {
         let shared = Arc::clone(shared);
-        m.fn_(
+        m.declaration_fn(
             "set_title",
             "Set the terminal window/tab title using OSC 0. Pass nil to clear it. Control characters are stripped from titles before writing.",
             &["title"],
@@ -153,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     {
         let shared = Arc::clone(shared);
-        m.fn_(
+        m.declaration_fn(
             "clear_title",
             "Clear the terminal window/tab title using OSC 0 with an empty payload.",
             &[],
@@ -170,7 +170,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Some(opts) => opts.get::<Option<u32>>("line")?.filter(|line| *line > 0),
                 None => None,
             };
-            match crate::lua::with_platform_host(|host| host.open_editor(&path, line)) {
+            match crate::lua::with_platform_host(|host| host.open_editor(&path, line))? {
                 Ok(()) => Ok((true, None)),
                 Err(error) => Ok((false, Some(error))),
             }
@@ -186,7 +186,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Some(opts) => opts.get::<Option<String>>("cwd")?,
                 None => None,
             };
-            match crate::lua::with_platform_host(|host| host.run_in_terminal(&argv, cwd.as_deref())) {
+            match crate::lua::with_platform_host(|host| host.run_in_terminal(&argv, cwd.as_deref()))? {
                 Ok(()) => Ok((true, None)),
                 Err(error) => Ok((false, Some(error))),
             }
@@ -215,7 +215,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "size",
         "Return the current terminal size as `{ width, height }` in cells. Useful for choosing between compact and wide overlay layouts without relying on any particular window's current rect.",
         &[],
@@ -234,9 +234,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return true when the smelt terminal window currently has OS focus.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_platform_host(|host| {
-                host.terminal_is_focused()
-            }))
+            crate::lua::with_platform_host(|host| host.terminal_is_focused())
         },
     )?;
 
@@ -245,11 +243,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.",
         &[],
         |_, ()| -> LuaResult<u64> {
-            Ok(crate::lua::with_platform_host(|host| host.input_idle_ms()))
+            crate::lua::with_platform_host(|host| host.input_idle_ms())
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "info",
         "Return environment-derived terminal information: `{ term, term_program, color_term, platform, tmux, screen, ssh }`.",
         &[],

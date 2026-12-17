@@ -74,8 +74,8 @@ impl Surface {
         &self.theme
     }
 
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = Arc::new(theme);
+    pub fn set_theme(&mut self, theme: impl Into<Arc<Theme>>) {
+        self.theme = theme.into();
     }
 
     pub fn force_redraw(&mut self) {

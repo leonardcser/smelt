@@ -91,7 +91,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "pricing",
         "Resolved pricing for the active model as `{ input, output, cache_read, cache_write, source }`. `source` is one of `\"config override\"`, `\"models.dev\"`, or `\"none\"`. Prices are USD per 1M tokens.",
         &[],
@@ -247,7 +247,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "status",
         "Return `{ current, requested, availability, reason?, providers, context_window }` for model selection. `availability` is `available`, `stale_catalog`, `unavailable`, `pending`, or `none`; unavailable reasons are stable snake-case strings. Each managed provider reports sanitized `authenticated`, `status`, `error`, `request_id`, `auth_revision`, and `desired_revision` fields. `context_window` reports the active model's context window probe as `{ status, error, desired_revision, observed_revision }`, where `status` is `ready`, `pending`, or `degraded`. No credential values are included.",
         &[],
@@ -292,7 +292,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(out)
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "fast",
         "Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.",
         &[],
@@ -310,8 +310,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Enable or disable accelerated inference for the current session. See `fast()`.",
         &["enabled"],
         |_, enabled: bool| -> LuaResult<()> {
-            crate::lua::with_session_host(|host| host.set_fast_mode(enabled));
-            Ok(())
+            crate::lua::with_session_host(|host| host.set_fast_mode(enabled))
         },
     )?;
     m.live_only_fn(

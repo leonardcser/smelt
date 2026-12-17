@@ -1019,14 +1019,9 @@ impl LuaRuntime {
         result.err().map(|e| e.to_string())
     }
 
-    /// Load this VM as a candidate generation. It is not live until
-    /// [`Self::activate`]: external effects stay staged and live-only APIs
-    /// are refused. The load runs bootstrap, the early files (whose
-    /// declarations then give way to the session's launch inputs), autoload,
-    /// and with [`LoadSource::Config`] the user and project config. `state`
-    /// seeds `smelt.state` from the generation being replaced. Returns the
-    /// first load error.
-    pub fn load_generation(&mut self, load: GenerationLoad<'_>) -> Option<String> {
+    /// Stage external effects and refuse live-only operations until activation.
+    /// A settings-only evaluation never activates its VM.
+    pub fn prepare_candidate(&mut self) {
         self.shared.set_live(false);
         if let Err(error) = self.install_candidate_stdlib_guards() {
             self.set_load_error(
@@ -1035,6 +1030,17 @@ impl LuaRuntime {
                 format!("candidate standard-library guards: {error}"),
             );
         }
+    }
+
+    /// Load this VM as a candidate generation. It is not live until
+    /// [`Self::activate`]: external effects stay staged and live-only APIs
+    /// are refused. The load runs bootstrap, the early files (whose
+    /// declarations then give way to the session's launch inputs), autoload,
+    /// and with [`LoadSource::Config`] the user and project config. `state`
+    /// seeds `smelt.state` from the generation being replaced. Returns the
+    /// first load error.
+    pub fn load_generation(&mut self, load: GenerationLoad<'_>) -> Option<String> {
+        self.prepare_candidate();
         if let (None, Some(Err(error))) = (&self.load_error, load.state) {
             self.load_warnings
                 .push(format!("smelt.state did not carry across reload: {error}"));

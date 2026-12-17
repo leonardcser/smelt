@@ -6,12 +6,14 @@
 //! `runtime/lua/smelt/colorschemes/<name>.lua` return one and call
 //! `theme.apply("<name>")`.
 
+use crate::app::appearance::{Appearance, SessionAppearance, SessionTheme};
 use crate::theme::{StyleDecl, ThemeSpec};
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
-use smelt_core::style::Style;
+use smelt_core::theme::Theme;
+use std::sync::Arc;
 
 /// Which side of a cell a color paints, for `smelt.theme.rgb`.
 #[derive(Clone, Copy, Debug, LuaAlias)]
@@ -52,32 +54,13 @@ impl smelt_core::lua::lua_type::LuaType for StyleValue {
 
 impl mlua::FromLua for StyleValue {
     fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
-        crate::lua::parse::LuaStyle::from_lua(value.clone(), lua)?.resolve()?;
+        crate::lua::parse::LuaStyle::from_lua(value.clone(), lua)?;
         Ok(Self(value))
     }
 }
 
-/// What host-tier render callbacks read about the theme without borrowing
-/// the UI.
-#[derive(Clone)]
-pub(crate) struct ThemeMetadata {
-    name: Option<String>,
-    is_light: bool,
-    syntax_theme: Option<String>,
-}
-
-impl ThemeMetadata {
-    pub(crate) fn of(theme: &smelt_core::theme::Theme) -> Self {
-        Self {
-            name: theme.name().map(str::to_owned),
-            is_light: theme.is_light(),
-            syntax_theme: theme.syntax_theme().map(str::to_owned),
-        }
-    }
-}
-
 /// What `smelt.theme.current` returns.
-struct LuaCurrentTheme(ThemeMetadata);
+struct LuaCurrentTheme(Arc<Theme>);
 
 impl smelt_core::lua::lua_type::LuaType for LuaCurrentTheme {
     fn lua_type() -> String {
@@ -114,9 +97,9 @@ impl smelt_core::lua::lua_type::LuaType for LuaCurrentTheme {
 impl mlua::IntoLua for LuaCurrentTheme {
     fn into_lua(self, lua: &Lua) -> LuaResult<mlua::Value> {
         let out = lua.create_table()?;
-        out.set("name", self.0.name)?;
-        out.set("light", self.0.is_light)?;
-        out.set("syntax", self.0.syntax_theme)?;
+        out.set("name", self.0.name())?;
+        out.set("light", self.0.is_light())?;
+        out.set("syntax", self.0.syntax_theme())?;
         Ok(mlua::Value::Table(out))
     }
 }
@@ -155,13 +138,28 @@ fn named_spec(lua: &Lua, name: &str) -> LuaResult<ThemeSpec> {
     spec_fn.call(name)
 }
 
-/// The metadata of the theme `lua`'s generation shows. A runtime without a
-/// TUI shows the default theme.
-fn metadata(lua: &Lua) -> ThemeMetadata {
-    super::win::current_shared(lua).map_or_else(
-        |_| ThemeMetadata::of(crate::theme::default_baked()),
-        |shared| shared.theme_metadata(),
+/// Read the generation's snapshot, including in render callbacks without a UI borrow.
+fn current(lua: &Lua) -> Arc<Theme> {
+    super::current_shared(lua).map_or_else(
+        |_| crate::theme::default_baked().clone(),
+        |shared| shared.appearance().current(),
     )
+}
+
+/// Share one snapshot across a style's references. Literal styles need no lookup.
+pub(crate) fn groups(lua: &Lua) -> impl Fn(&str) -> Option<smelt_core::style::Style> + '_ {
+    let theme = std::cell::OnceCell::new();
+    move |name| theme.get_or_init(|| current(lua)).lookup(name)
+}
+
+/// Finish the declaration before projecting it onto a live or staged UI.
+fn update(lua: &Lua, change: impl FnOnce(&mut Appearance) -> Option<Arc<Theme>>) -> LuaResult<()> {
+    let shared = super::current_shared(lua)?;
+    let changed = change(&mut shared.appearance());
+    if let Some(theme) = changed {
+        crate::lua::try_with_runtime_host(|host| host.show_theme(theme));
+    }
+    Ok(())
 }
 
 /// The session's appearance overrides, as `smelt.theme.session` returns them
@@ -206,10 +204,7 @@ impl mlua::IntoLua for LuaSessionAppearance {
     }
 }
 
-fn session_to_lua(
-    lua: &Lua,
-    session: &crate::app::appearance::SessionAppearance,
-) -> LuaResult<LuaSessionAppearance> {
+fn session_to_lua(lua: &Lua, session: &SessionAppearance) -> LuaResult<LuaSessionAppearance> {
     let out = lua.create_table()?;
     if let Some(theme) = &session.theme {
         out.set("theme", theme.name.as_str())?;
@@ -224,7 +219,7 @@ fn session_from_lua(
     lua: &Lua,
     overrides: LuaSessionAppearance,
     is_light: bool,
-) -> LuaResult<crate::app::appearance::SessionAppearance> {
+) -> LuaResult<SessionAppearance> {
     let mut reader = smelt_core::lua::options::LuaOptions::new(overrides.0, "theme.session");
     let name = reader.string("theme")?;
     let tint = reader.get::<mlua::Value>("tint")?;
@@ -240,11 +235,14 @@ fn session_from_lua(
             let spec = named_spec(lua, &name)?;
             let theme = crate::theme::compile(&spec, is_light)
                 .map_err(|error| LuaError::RuntimeError(format!("theme.session: {error}")))?;
-            Some(crate::app::appearance::SessionTheme { name, theme })
+            Some(SessionTheme {
+                name,
+                theme: Arc::new(theme),
+            })
         }
         None => None,
     };
-    Ok(crate::app::appearance::SessionAppearance { theme, tint })
+    Ok(SessionAppearance { theme, tint })
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -261,7 +259,7 @@ highlight-group access and mutations require UiHost.",
         Tier::UiHost,
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "apply",
         "Install a colorscheme as the active theme. `theme` is a colorscheme \
 name, by module slug or display name as `smelt.theme.spec` takes it, or a \
@@ -274,33 +272,31 @@ dangling references raise a runtime error.",
                 ThemeChoice::Name(name) => named_spec(lua, &name)?,
                 ThemeChoice::Spec(spec) => spec,
             };
-            crate::lua::with_runtime_host(|host| host.apply_theme(&spec))
-                .map_err(|error| LuaError::RuntimeError(format!("theme.apply: {error}")))
+            let is_light = super::current_shared(lua)?.appearance().base_is_light();
+            let theme = crate::theme::compile(&spec, is_light)
+                .map_err(|error| LuaError::RuntimeError(format!("theme.apply: {error}")))?;
+            update(lua, |appearance| appearance.set_theme(theme))
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "set",
         "Override a single highlight group's style. `style` is a \
 `StyleDecl` table (`{ fg = 244, bold = true }`). The override \
 sticks until the next `apply()` call. Session overrides from \
 `set_session` still show over it.",
         &["group", "style"],
-        |_, (group, style): (String, StyleDecl)| -> LuaResult<()> {
-            crate::lua::with_runtime_host(|host| {
-                let style = style_decl_to_style(&style, host.theme_is_light());
-                host.set_theme_group(group, style);
-            });
-            Ok(())
+        |lua, (group, style): (String, StyleDecl)| -> LuaResult<()> {
+            update(lua, |appearance| appearance.set_group(group, style))
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "session",
         "Return the session's appearance overrides, set by `smelt.theme.set_session`, `/theme` and `/color`.",
         &[],
         |lua, ()| -> LuaResult<LuaSessionAppearance> {
-            let session = crate::lua::with_runtime_host(|host| host.session_appearance());
+            let session = super::current_shared(lua)?.appearance().session();
             session_to_lua(lua, &session)
         },
     )?;
@@ -310,29 +306,28 @@ sticks until the next `apply()` call. Session overrides from \
         "Replace the session's appearance overrides with `overrides`; a field left out clears that override. `theme` names a bundled colorscheme that replaces the config's whole theme, and `tint` colors the slug pill, prompt bars and statusline separator over whichever theme shows. The overrides last for the session and show over the theme every Lua generation declares, whatever order config, `ready` handlers and reloads change it in. Raises on an unknown colorscheme or color, changing nothing.",
         &["overrides"],
         |lua, (overrides,): (LuaSessionAppearance,)| -> LuaResult<()> {
-            let is_light = crate::lua::with_runtime_host(|host| host.base_theme_is_light());
+            let is_light = super::current_shared(lua)?.appearance().base_is_light();
             let session = session_from_lua(lua, overrides, is_light)?;
-            crate::lua::with_runtime_host(|host| host.set_session_appearance(session));
-            Ok(())
+            update(lua, |appearance| appearance.set_session(Arc::new(session)))
         },
     )?;
 
-    m.fn_(
+    m.declaration_fn(
         "get",
         "Read the resolved `StyleDecl` for `group`. Unknown groups \
 resolve to an empty table.",
         &["group"],
         |lua, group: String| -> LuaResult<mlua::Table> {
-            let style = crate::lua::theme_group(&group).unwrap_or_default();
+            let style = current(lua).lookup(&group).unwrap_or_default();
             crate::lua::parse::style_to_lua(lua, style)
         },
     )?;
 
     let styles = LuaMod::public(lua, smelt, "style", "Compose shared style values without resolving their theme references, or resolve a current style snapshot.", Tier::UiHost)?;
-    styles.fn_("resolve", "Validate a shared style and resolve its theme references. The result is a snapshot; keep references in long-lived views to follow theme changes.", &["style"], |lua, (style,): (crate::lua::parse::LuaStyle,)| {
-        crate::lua::parse::style_to_lua(lua, style.resolve()?)
+    styles.declaration_fn("resolve", "Validate a shared style and resolve its theme references. The result is a snapshot; keep references in long-lived views to follow theme changes.", &["style"], |lua, (style,): (crate::lua::parse::LuaStyle,)| {
+        crate::lua::parse::style_to_lua(lua, style.resolve())
     })?;
-    styles.fn_("merge", "Return a fresh style table with patch fields over base fields. Strings become hl_group references; colors and explicit false stay unchanged. Neither input is modified. A patch hl_group replaces the base group reference, while other explicit base fields remain.", &["base", "patch"], |lua, (base, patch): (StyleValue, StyleValue)| -> LuaResult<mlua::Table> {
+    styles.declaration_fn("merge", "Return a fresh style table with patch fields over base fields. Strings become hl_group references; colors and explicit false stay unchanged. Neither input is modified. A patch hl_group replaces the base group reference, while other explicit base fields remain.", &["base", "patch"], |lua, (base, patch): (StyleValue, StyleValue)| -> LuaResult<mlua::Table> {
         let out = lua.create_table()?;
         for value in [base.0, patch.0] {
             match value {
@@ -344,7 +339,7 @@ resolve to an empty table.",
         Ok(out)
     })?;
 
-    m.fn_(
+    m.declaration_fn(
         "rgb",
         "Resolve any color, or a theme group name such as `\"Comment\"`, to \
 `{ r, g, b }` as the terminal shows it on `layer` (`\"fg\"` when omitted). The \
@@ -354,7 +349,7 @@ Use it to blend colors, for example in a paint.",
         &["color", "layer"],
         |lua, (color, layer): (mlua::Value, Option<LuaColorLayer>)| -> LuaResult<mlua::Table> {
             let layer = layer.unwrap_or(LuaColorLayer::Fg);
-            let color = crate::lua::parse::color(&color, layer.into(), &crate::lua::theme_group)
+            let color = crate::lua::parse::color(&color, layer.into(), &groups(lua))
                 .map_err(LuaError::RuntimeError)?;
             let (r, g, b) = smelt_core::palette::terminal().rgb(color, layer.into());
             lua.create_sequence_from([r, g, b])
@@ -368,21 +363,8 @@ Use it to blend colors, for example in a paint.",
 `light`, and its `syntax` theme. It reflects session overrides from \
 `set_session`.",
         &[],
-        |lua, ()| Ok(LuaCurrentTheme(metadata(lua))),
+        |lua, ()| Ok(LuaCurrentTheme(current(lua))),
     )?;
 
     Ok(())
-}
-
-fn style_decl_to_style(decl: &StyleDecl, is_light: bool) -> Style {
-    Style {
-        fg: decl.fg.as_ref().and_then(|c| c.to_color(is_light)),
-        bg: decl.bg.as_ref().and_then(|c| c.to_color(is_light)),
-        bold: decl.bold.unwrap_or(false),
-        italic: decl.italic.unwrap_or(false),
-        dim: decl.dim.unwrap_or(false),
-        underline: decl.underline.unwrap_or(false),
-        crossedout: decl.crossedout.unwrap_or(false),
-        reverse: decl.reverse.unwrap_or(false),
-    }
 }

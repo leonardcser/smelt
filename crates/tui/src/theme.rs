@@ -110,7 +110,7 @@ pub struct StyleDecl {
 impl StyleDecl {
     /// Resolve to a concrete `Style`, applying `is_light` to any
     /// `{ dark, light }` color branch.
-    fn to_style(&self, is_light: bool) -> Style {
+    pub(crate) fn to_style(&self, is_light: bool) -> Style {
         Style {
             fg: self.fg.as_ref().and_then(|c| c.to_color(is_light)),
             bg: self.bg.as_ref().and_then(|c| c.to_color(is_light)),

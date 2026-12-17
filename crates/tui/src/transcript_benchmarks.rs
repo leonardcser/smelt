@@ -1428,16 +1428,8 @@ fn run_search_bench_sample(target_bytes: usize, report_perf: bool) -> SearchBenc
         });
     let theme_color_ms =
         measure_transcript_view_operation(&mut app, "theme_color", report_perf, |app| {
-            let mut theme = app.tui.appearance.generation().clone();
-            theme.set(
-                "SmeltAccent",
-                smelt_core::style::Style::new().fg(smelt_core::style::Color::Rgb {
-                    r: 190,
-                    g: 120,
-                    b: 255,
-                }),
-            );
-            app.tui.set_generation_theme(theme);
+            app.exec_lua_entry("smelt.theme.set('SmeltAccent', { fg = {190, 120, 255} })")
+                .unwrap();
         });
     app.tui.handle_resize(100, 32);
     app.render_silent();

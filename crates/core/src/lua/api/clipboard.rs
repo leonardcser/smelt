@@ -17,9 +17,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Write `text` to the system clipboard. Raises if the clipboard backend is unavailable.",
         &["text"],
         |_, text: String| -> LuaResult<()> {
-            crate::host::with_core(|core| core.clipboard.write(&text))
-                .map_err(LuaError::RuntimeError)?;
-            Ok(())
+            crate::host::with_core(|core| core.clipboard.write(&text))?
+                .map_err(LuaError::RuntimeError)
         },
     )?;
     m.live_only_fn(

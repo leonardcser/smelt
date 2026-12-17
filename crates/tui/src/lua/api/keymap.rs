@@ -161,27 +161,31 @@ pub(crate) fn install_scope(
     actions: Option<mlua::Table>,
 ) -> LuaResult<()> {
     valid_scope("scope", &name)?;
-    let shared = lua
-        .named_registry_value::<mlua::AnyUserData>("__smelt_shared")?
-        .borrow::<super::win::SharedHandle>()?
-        .0
-        .clone();
-    let mut ids = HashMap::new();
-    if let Some(actions) = actions {
-        for pair in actions.pairs::<String, mlua::Function>() {
-            let (action, func) = pair.map_err(|error| {
-                LuaError::RuntimeError(format!(
-                    "scope `{name}`: actions map names to functions: {error}"
-                ))
-            })?;
+    let shared = super::current_shared(lua)?;
+    let actions = actions
+        .map(|table| {
+            table
+                .pairs::<String, mlua::Function>()
+                .collect::<LuaResult<Vec<_>>>()
+        })
+        .transpose()
+        .map_err(|error| {
+            LuaError::RuntimeError(format!(
+                "scope `{name}`: actions map names to functions: {error}"
+            ))
+        })?
+        .unwrap_or_default();
+    crate::lua::with_ui_host(|host| {
+        let mut ids = HashMap::with_capacity(actions.len());
+        for (action, func) in actions {
             ids.insert(
                 action,
                 crate::lua::register_callback_handle(&shared, lua, func)?,
             );
         }
-    }
-    crate::lua::with_ui_host(|host| host.set_scope(owner, name, ids));
-    Ok(())
+        host.set_scope(owner, name, ids);
+        Ok(())
+    })?
 }
 
 pub(super) fn register(
@@ -494,9 +498,13 @@ pub(super) fn register(
                 };
                 use smelt_core::lua::runtime::KeymapResult;
                 for (index, frame) in chain.frames().into_iter().enumerate() {
+                    let mut native = None;
                     let result = smelt_core::lua::keymaps::dispatch_action(lua, &s, frame, &action, &[], || {
-                        chain.action(index, &action, |call| crate::lua::with_ui_host(|host| host.run_native_action(call)))
+                        chain.action(index, &action, |call| native = Some(call))
                     })?;
+                    if let Some(call) = native {
+                        crate::lua::with_ui_host(|host| host.run_native_action(call))?;
+                    }
                     if result != KeymapResult::NoBinding {
                         return Ok(result == KeymapResult::Consumed);
                     }

@@ -48,7 +48,7 @@ impl LuaPromptMarkOpts {
                 at: start,
                 text,
                 hl: match self.style {
-                    Some(style) => style.group()?,
+                    Some(style) => style.group(),
                     None => smelt_core::theme::intern("GhostText"),
                 },
             }),
@@ -58,7 +58,7 @@ impl LuaPromptMarkOpts {
                     .ok_or_else(|| LuaError::runtime("prompt.mark: a range needs a style"))?;
                 Ok(SourceMark::Style {
                     range: start..end.max(0) as usize,
-                    hl: style.group()?,
+                    hl: style.group(),
                 })
             }
             _ => Err(LuaError::runtime(
@@ -84,7 +84,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             id: crate::app::PROMPT_WIN,
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "set_resize_handle",
         "Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.",
         &["win", "enabled"],
@@ -97,7 +97,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "text",
         "Return the prompt input buffer's current text. Internal attachment markers are stripped - plugins see only the user-visible characters.",
         &[],
@@ -109,49 +109,42 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     m.private_fn("__save_draft", &[], |lua, ()| {
         let mut draft = Some(crate::lua::with_conversation_host(|host| {
             host.prompt_draft()
-        }));
+        })?);
         lua.create_function_mut(move |_, ()| {
             if let Some(draft) = draft.take() {
                 crate::lua::with_conversation_host(|host| {
                     host.edit_prompt(|prompt, ctx| prompt.restore_draft(ctx, draft))
-                });
+                })?;
             }
             Ok(())
         })
     })?;
     m.private_fn("__dialog_open", &[], |_, ()| {
-        Ok(crate::lua::with_ui_host(|host| {
-            host.with_ui(|ui| ui.active_modal().is_some())
-        }))
+        crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.active_modal().is_some()))
     })?;
     m.private_fn("__token", &[], |lua, ()| {
-        crate::lua::with_conversation_host(|host| host.prompt_token(lua))
+        crate::lua::with_conversation_host(|host| host.prompt_token(lua))?
     })?;
     m.private_fn("__command_text", &[], |lua, ()| {
         crate::lua::with_conversation_host(|host| {
             (host.prompt_first_char() == Some('/'))
                 .then(|| host.prompt_text(lua))
                 .transpose()
-        })
+        })?
     })?;
     m.fn_(
         "is_empty",
         "True if the prompt has no text or attachments.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_conversation_host(|host| {
-                host.prompt_is_empty()
-            }))
+            crate::lua::with_conversation_host(|host| host.prompt_is_empty())
         },
     )?;
     m.live_only_fn(
         "set_text",
         "Replace the prompt buffer with `text`, as one step that can be undone. The cursor lands at the end.",
         &["text"],
-        |_, text: String| -> LuaResult<()> {
-            crate::lua::with_conversation_host(|host| host.replace_prompt_text(text));
-            Ok(())
-        },
+        |_, text: String| -> LuaResult<()> { crate::lua::with_conversation_host(|host| host.replace_prompt_text(text)) },
     )?;
     m.live_only_fn(
         "submit",
@@ -160,7 +153,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, text: Option<String>| -> LuaResult<()> {
             crate::lua::with_conversation_host(|host| {
                 host.queue_prompt_submit(text, crate::app::QueueStage::Turn)
-            })
+            })?
             .map_err(LuaError::RuntimeError)
         },
     )?;
@@ -171,7 +164,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, text: Option<String>| -> LuaResult<()> {
             crate::lua::with_conversation_host(|host| {
                 host.queue_prompt_submit(text, crate::app::QueueStage::Request)
-            })
+            })?
             .map_err(LuaError::RuntimeError)
         },
     )?;
@@ -180,9 +173,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the prompt cursor as a byte offset into `text()`.",
         &[],
         |_, ()| -> LuaResult<i64> {
-            Ok(crate::lua::with_conversation_host(|host| {
-                host.prompt_cursor()
-            }))
+            crate::lua::with_conversation_host(|host| host.prompt_cursor())
         },
     )?;
     m.live_only_fn(
@@ -190,7 +181,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.",
         &["pos"],
         |_, pos: i64| -> LuaResult<i64> {
-            Ok(crate::lua::with_conversation_host(|host| host.set_prompt_cursor(pos)))
+            crate::lua::with_conversation_host(|host| host.set_prompt_cursor(pos))
         },
     )?;
     m.live_only_fn(
@@ -200,7 +191,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, (start, end, text): (i64, i64, String)| -> LuaResult<i64> {
             crate::lua::with_conversation_host(|host| {
                 host.replace_prompt_ranges(vec![(start, end, text)])
-            })
+            })?
             .map_err(LuaError::RuntimeError)
         },
     )?;
@@ -213,7 +204,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .into_iter()
                 .map(|change| (change.start, change.end_offset, change.text))
                 .collect();
-            crate::lua::with_conversation_host(|host| host.replace_prompt_ranges(changes))
+            crate::lua::with_conversation_host(|host| host.replace_prompt_ranges(changes))?
                 .map_err(LuaError::RuntimeError)
         },
     )?;
@@ -225,7 +216,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             let mark = opts.into_mark(start.max(0) as usize)?;
             crate::lua::with_conversation_host(|host| {
                 host.add_prompt_mark(smelt_buffer::buffer::NsId(ns), mark)
-            });
+            })?;
             Ok(())
         },
     )?;
@@ -236,8 +227,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         |_, ns: u32| -> LuaResult<()> {
             crate::lua::with_conversation_host(|host| {
                 host.clear_prompt_marks(smelt_buffer::buffer::NsId(ns))
-            });
-            Ok(())
+            })
         },
     )?;
     m.live_only_fn(
@@ -245,10 +235,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Move queued messages above the current draft. Steers return only if the engine hasn't used them. Returns `false` for an empty queue.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_agent_host(|host| host.unqueue_prompt()))
+            crate::lua::with_agent_host(|host| host.unqueue_prompt())
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "queued",
         "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
         &[],
@@ -265,7 +255,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .collect()
         },
     )?;
-    m.fn_(
+    m.declaration_fn(
         "has_stash",
         "Return whether there is a stashed draft.",
         &[],
@@ -281,7 +271,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Stash the Vim selection or whole draft with attachments. Returns `false` if the prompt is empty or a stash exists.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::stash)))
+            crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::stash))
         },
     )?;
     m.live_only_fn(
@@ -289,7 +279,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Restore the stash above existing text. An empty prompt also recovers a whole draft's undo history. Returns `false` if no stash exists.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::unstash)))
+            crate::lua::with_conversation_host(|host| host.edit_prompt(PromptRuntime::unstash))
         },
     )?;
     Ok(())

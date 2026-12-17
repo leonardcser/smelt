@@ -130,7 +130,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.",
         &["id"],
         |_, id: String| -> LuaResult<()> {
-            crate::host::with_core(|core| core.stop_process(id));
+            crate::host::try_with_core(|core| core.stop_process(id));
             Ok(())
         },
     )?;

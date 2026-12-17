@@ -133,7 +133,7 @@ pub(super) fn register_transcript(
             let previous = std::mem::take(&mut *cache.lock().unwrap());
             let (mut window, store) = crate::lua::with_conversation_host(|host| {
                 host.transcript_reference_window(query, previous)
-            });
+            })?;
             let cache = cache.clone();
             sink.clone().spawn_blocking_with(id, move || {
                 let read = if window.needs_storage() {

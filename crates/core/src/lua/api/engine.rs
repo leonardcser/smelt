@@ -430,8 +430,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         )?;
     }
     m.private_live_only_fn("_cancel_summary", &["id"], |_, id: u64| {
-        crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelSummary { id }));
-        Ok(())
+        crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelSummary { id }))
     })?;
     m.private_live_only_fn(
         "_matches_history",
