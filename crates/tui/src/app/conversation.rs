@@ -2004,6 +2004,13 @@ impl ConversationRuntime {
         self.runtime.turns.cancel_generation()
     }
 
+    pub(crate) fn remove_pending_tool(&mut self, invocation_id: protocol::InvocationId) {
+        if let Some(turn) = self.turn.active_mut() {
+            turn.pending
+                .retain(|tool| tool.invocation_id != invocation_id);
+        }
+    }
+
     pub(crate) fn clear_pending_tools(&mut self) {
         if let Some(turn) = self.turn.active_mut() {
             turn.pending.clear();

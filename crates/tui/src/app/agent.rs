@@ -1457,8 +1457,8 @@ impl TuiApp {
                     choice,
                     message,
                 );
-                self.finish_tool(invocation_id, ToolStatus::Denied, None, None);
                 if stops_turn {
+                    self.finish_tool(invocation_id, ToolStatus::Denied, None, None);
                     protocol::log::entry(
                         protocol::log::Level::Info,
                         "agent_stop",
@@ -1468,6 +1468,8 @@ impl TuiApp {
                         }),
                     );
                     self.conversation.clear_pending_tools();
+                } else {
+                    self.deny_pending_tool(req, None);
                 }
                 stops_turn
             }
@@ -1506,12 +1508,35 @@ impl TuiApp {
         smelt_harness::session_host::permissions::recheck(self, mode, req)
     }
 
+    fn deny_pending_tool(
+        &mut self,
+        req: &ConfirmRequest,
+        dispatched: Option<&mut Vec<PendingTool>>,
+    ) {
+        // The kernel sends ToolRejected next. Keep the same block active until
+        // that event retires it together with its pending invocation.
+        if req.native.is_none() {
+            self.set_active_status(req.invocation_id, ToolStatus::Pending);
+            return;
+        }
+        // Native providers need not send a rejection event.
+        self.finish_tool(req.invocation_id, ToolStatus::Denied, None, None);
+        if let Some(pending) = dispatched {
+            pending.retain(|tool| tool.invocation_id != req.invocation_id);
+        } else {
+            self.conversation.remove_pending_tool(req.invocation_id);
+            self.native_ui
+                .pending
+                .retain(|tool| tool.invocation_id != req.invocation_id);
+        }
+    }
+
     fn resolve_confirm_by_policy(
         &mut self,
         req: &ConfirmRequest,
         approved: bool,
         handle_id: Option<u64>,
-        label: &'static str,
+        dispatched: Option<&mut Vec<PendingTool>>,
     ) {
         if let Some(handle_id) = handle_id {
             self.core.confirms.take(handle_id);
@@ -1519,7 +1544,7 @@ impl TuiApp {
                 "confirm_resolved",
                 std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
                     handle_id,
-                    decision: label.into(),
+                    decision: if approved { "auto_allow" } else { "auto_deny" }.into(),
                 }),
             );
         }
@@ -1529,7 +1554,7 @@ impl TuiApp {
             self.send_permission_decision(req.request_id, true, None);
         } else {
             self.send_permission_decision(req.request_id, false, None);
-            self.finish_tool(req.invocation_id, ToolStatus::Denied, None, None);
+            self.deny_pending_tool(req, dispatched);
         }
     }
 
@@ -1553,11 +1578,11 @@ impl TuiApp {
 
         match self.permission_decision_for_confirm(&req) {
             Decision::Allow => {
-                self.resolve_confirm_by_policy(&req, true, Some(handle_id), "auto_allow");
+                self.resolve_confirm_by_policy(&req, true, Some(handle_id), None);
                 true
             }
             Decision::Deny => {
-                self.resolve_confirm_by_policy(&req, false, Some(handle_id), "auto_deny");
+                self.resolve_confirm_by_policy(&req, false, Some(handle_id), None);
                 true
             }
             Decision::Error(error) => {
@@ -1576,13 +1601,13 @@ impl TuiApp {
         ctrl: SessionControl,
         turn: &mut TurnState,
     ) -> SessionControl {
-        self.dispatch_scoped_control(ctrl, &turn.pending, Origin::Turn)
+        self.dispatch_scoped_control(ctrl, &mut turn.pending, Origin::Turn)
     }
 
     pub(crate) fn dispatch_scoped_control(
         &mut self,
         ctrl: SessionControl,
-        pending: &[PendingTool],
+        pending: &mut Vec<PendingTool>,
         origin: Origin,
     ) -> SessionControl {
         match ctrl {
@@ -1595,11 +1620,11 @@ impl TuiApp {
                 let (decision, target) = self.permission_check_for_confirm(&req);
                 match decision {
                     Decision::Allow => {
-                        self.resolve_confirm_by_policy(&req, true, None, "auto_allow");
+                        self.resolve_confirm_by_policy(&req, true, None, Some(pending));
                         return SessionControl::Continue;
                     }
                     Decision::Deny => {
-                        self.resolve_confirm_by_policy(&req, false, None, "auto_deny");
+                        self.resolve_confirm_by_policy(&req, false, None, Some(pending));
                         return SessionControl::Continue;
                     }
                     Decision::Error(ref error) => {

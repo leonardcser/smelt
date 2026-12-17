@@ -13,7 +13,7 @@ use super::conversation::StreamKind;
 
 #[derive(Default)]
 pub(super) struct NativeSessionUi {
-    pending: Vec<PendingTool>,
+    pub(super) pending: Vec<PendingTool>,
     busy: Option<super::BusyToken>,
     /// A session the host ended. Its reports until the engine confirms the
     /// end predate it.
@@ -638,8 +638,8 @@ impl TuiApp {
 
     /// Applies what an event of the native session's own work asks for.
     pub(super) fn dispatch_native_control(&mut self, control: SessionControl) {
-        let pending = std::mem::take(&mut self.native_ui.pending);
-        self.dispatch_scoped_control(control, &pending, Origin::NativeSession);
+        let mut pending = std::mem::take(&mut self.native_ui.pending);
+        self.dispatch_scoped_control(control, &mut pending, Origin::NativeSession);
         self.native_ui.pending = pending;
     }
 

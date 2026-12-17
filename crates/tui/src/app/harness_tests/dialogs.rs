@@ -1667,6 +1667,7 @@ fn a_call_denied_with_a_reason_shows_one_block_with_it() {
     app.start_submitted_turn("run tests");
     request_bash_permission(&mut app, 31, "cargo test", protocol::Access::Write);
     app.resolve_first_confirm(false, Some("use nextest".into()));
+    app.assert_invariants();
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::ToolRejected {
             invocation_id: protocol::InvocationId::new(31),
@@ -1713,6 +1714,9 @@ fn native_tool_permission_shows_its_provider_and_matches_rules_by_raw_name() {
     let handle_id = app.first_pending_confirm().expect("permission dialog");
     let confirm = app.core_probe().confirms.get(handle_id).expect("confirm");
     assert_eq!(confirm.req.tool_name, "ToolSearch");
+    app.resolve_first_confirm(false, Some("skip search".into()));
+    assert!(app.pending_tool_invocation_ids().is_empty());
+    app.assert_invariants();
 }
 
 #[test]
