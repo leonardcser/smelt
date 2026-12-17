@@ -11,7 +11,9 @@ dim: 80 22
   0  69  10 attrs=dim
   5   0  80 fg=AnsiValue(208)
   6   2   6 fg=AnsiValue(244)
-  6   8  15 fg=Reset attrs=bold
+  6   8   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+  6  10   4 fg=Rgb { r: 253, g: 151, b: 31 } attrs=bold
+  6  14   9 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
   7   2  22 fg=AnsiValue(244)
   9   0   2 bg=AnsiValue(237)
   9   2   2 fg=AnsiValue(244) bg=AnsiValue(237)

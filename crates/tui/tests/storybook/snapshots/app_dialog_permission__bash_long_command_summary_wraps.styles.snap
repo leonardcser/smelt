@@ -32,10 +32,27 @@ dim: 70 22
   3  20  30 fg=Rgb { r: 255, g: 255, b: 255 }
  10   0  70 fg=AnsiValue(208)
  11   2   6 fg=AnsiValue(244)
- 11   8  60 fg=Reset attrs=bold
- 12   2  66 fg=Reset attrs=bold
- 13   2  66 fg=Reset attrs=bold
- 14   2  37 fg=Reset attrs=bold
+ 11   8   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 11  10   4 fg=Rgb { r: 253, g: 151, b: 31 } attrs=bold
+ 11  14  21 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 11  35   1 fg=Rgb { r: 249, g: 38, b: 114 } attrs=bold
+ 11  36  31 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 11  67   1 fg=Rgb { r: 190, g: 132, b: 255 } attrs=bold
+ 12   2   1 fg=Rgb { r: 190, g: 132, b: 255 } attrs=bold
+ 12   3   1 fg=Rgb { r: 249, g: 38, b: 114 } attrs=bold
+ 12   4  10 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 12  14   2 fg=Rgb { r: 249, g: 38, b: 114 } attrs=bold
+ 12  16   5 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 12  21   1 fg=Rgb { r: 249, g: 38, b: 114 } attrs=bold
+ 12  22   1 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 12  23   2 fg=Rgb { r: 102, g: 217, b: 239 } attrs=bold
+ 12  25  43 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 13   2  54 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 13  56   2 fg=Rgb { r: 249, g: 38, b: 114 } attrs=bold
+ 13  58  10 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 14   2   4 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
+ 14   6   3 fg=Rgb { r: 253, g: 151, b: 31 } attrs=bold
+ 14   9  30 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold
  16   0   2 bg=AnsiValue(237)
  16   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
  16   4   1 bg=AnsiValue(237)

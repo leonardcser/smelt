@@ -78,9 +78,10 @@ end
 local function header_lines(req)
   local args = req.args or {}
   local subject = runs_command(req) and args.command or summary_text(req.summary)
+  local syntax = req.tool_name == "bash" and "bash" or nil
   local lines = {}
   for line in (tostring(subject or "") .. "\n"):gmatch("([^\n]*)\n") do
-    lines[#lines + 1] = { { text = line, style = { fg = false, bold = true } } }
+    lines[#lines + 1] = { { text = line, syntax = syntax, style = { fg = false, bold = true } } }
   end
   if lines[1] then
     table.insert(lines[1], 1, { text = req.tool_name .. ": ", style = kit.MUTED })
