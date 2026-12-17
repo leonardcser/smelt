@@ -7,9 +7,8 @@ local M = {}
 -- The styled runs of the notice, or nil when nothing waits.
 function M.runs()
   if not smelt.signal.get("pending_interaction") then return nil end
-  local mark, style = glyphs.status("waiting")
   return {
-    { text = mark, style = style, selectable = false },
+    { text = glyphs.idle, style = { fg = "SmeltAccent" }, selectable = false },
     { text = " waiting for you", style = { fg = false } },
   }
 end

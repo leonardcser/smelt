@@ -10,7 +10,7 @@ dim: 80 14
   0  13   9 fg=Rgb { r: 255, g: 255, b: 255 }
   0  69  10 attrs=dim
  10   0   1 fg=AnsiValue(237)
- 10   2   1 fg=AnsiValue(11)
+ 10   2   1 fg=AnsiValue(208)
  10   3  16 fg=Reset
  10  20  60 fg=AnsiValue(237)
  11  32   1 fg=Black bg=White
