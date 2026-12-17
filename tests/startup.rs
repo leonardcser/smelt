@@ -1730,11 +1730,10 @@ smelt.settings.auto_continue = "off"
 smelt.settings.auto_reload = false
 smelt.settings.show_prediction = false
 smelt.settings.vim = {vim}
-local submitted, cleared = false, false
-smelt.events.on("input_submit", function() submitted = true end)
-smelt.prompt.win:on("text_changed", function()
-  if submitted and smelt.prompt.text() == "" then cleared = true end
-  if cleared and not smelt.engine.state().turn_active and smelt.prompt.text() == "first request" then
+local cleared = false
+smelt.events.on("prompt_submit", function(ev) cleared = ev.empty end)
+smelt.prompt.win:on("text_changed", function(ev)
+  if cleared and not smelt.engine.state().turn_active and ev.text == "first request" then
     assert(smelt.fs.write("prompt-restored", "ready"))
   end
 end)
