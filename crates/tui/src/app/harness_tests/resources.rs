@@ -523,6 +523,28 @@ fn reasoning_shortcut_skips_unsupported_configured_levels() {
 }
 
 #[test]
+fn model_picker_accepts_first_result_on_open_and_after_clearing_search() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    add_restricted_reasoning_model(&mut app);
+    let first = app.core_probe().config.available_models[0].key.clone();
+    for filter in [false, true] {
+        app.type_text("/model codex/restricted-model");
+        app.press(KeyCode::Enter);
+        app.type_text("/model");
+        app.press(KeyCode::Enter);
+        if filter {
+            app.type_text("restricted");
+            for _ in "restricted".chars() {
+                app.press(KeyCode::Backspace);
+            }
+        }
+        app.press(KeyCode::Enter);
+        app.settle_lua();
+        assert_eq!(app.core_probe().config.active_model().unwrap().key, first);
+    }
+}
+
+#[test]
 fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
     let mut app = TestApp::builder().with_vim(false).build();
     add_restricted_reasoning_model(&mut app);
@@ -548,8 +570,7 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
 
     app.type_text("/reasoning");
     app.press(KeyCode::Enter);
-    app.press(KeyCode::Enter);
-    app.settle_lua();
+    app.press(KeyCode::Esc);
     assert_eq!(
         app.core_probe().config.reasoning_effort,
         protocol::ReasoningEffort::High
@@ -557,10 +578,11 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
 
     app.type_text("/reasoning");
     app.press(KeyCode::Enter);
-    app.press(KeyCode::Esc);
+    app.press(KeyCode::Enter);
+    app.settle_lua();
     assert_eq!(
         app.core_probe().config.reasoning_effort,
-        protocol::ReasoningEffort::High
+        protocol::ReasoningEffort::Low
     );
 }
 

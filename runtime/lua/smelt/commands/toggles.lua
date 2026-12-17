@@ -65,11 +65,6 @@ smelt.cmd.register_picker("reasoning", {
   desc = "select reasoning effort",
   args_fn = function() return smelt.reasoning.options().efforts end,
   items = reasoning_items,
-  selected = function()
-    for i, effort in ipairs(smelt.reasoning.options().efforts) do
-      if effort == smelt.signal.get("reasoning") then return i end
-    end
-  end,
   apply = set_reasoning,
   prepare = function()
     if not smelt.signal.get("model") then

@@ -426,8 +426,10 @@ fn prompt_docked_picker_relayouts_on_resize() {
 }
 
 #[test]
-fn theme_picker_confirms_selection_without_callback_error() {
+fn theme_picker_previews_on_input_and_confirms_selection() {
     let mut app = TestApp::builder().build();
+    app.run_lua_result("assert(smelt.theme.session().theme == nil)")
+        .unwrap();
 
     app.type_text("/theme");
     app.press(KeyCode::Enter);
@@ -436,6 +438,12 @@ fn theme_picker_confirms_selection_without_callback_error() {
         app.overlays_probe().has_pickers(),
         "theme picker should open"
     );
+    app.run_lua_result("assert(smelt.theme.session().theme == nil)")
+        .unwrap();
+    app.type_text("default");
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("assert(smelt.theme.session().theme == 'default')")
+        .unwrap();
 
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
@@ -487,6 +495,7 @@ fn color_default_previews_cancels_and_restores_custom_colors() {
         );
     };
     open(&mut app);
+    app.run_lua_result("assert_color(tint, tint)").unwrap();
     assert_marker_matches_label(&mut app);
     app.press(KeyCode::Up);
     drive_lua_tasks(&mut app);

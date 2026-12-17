@@ -289,15 +289,14 @@ app_story!(prompt_history_picker_with_notification, |ctx| {
 });
 
 app_story!(prompt_model_picker_with_notification, |ctx| {
-    // `/model` opens a persistent prompt-docked picker after the slash command
-    // resolves. The picker covers the notification and anchors directly above
-    // the prompt chrome.
+    // The check marks the active model while the first result is highlighted.
     ctx.set_viewport(50, 8);
     ctx.seed_models(&[
         ("openai", "gpt-5", "openai"),
         ("anthropic", "claude-sonnet-4", "anthropic"),
         ("copilot", "gpt-4.1", "copilot"),
     ]);
+    ctx.run_command("/model anthropic/claude-sonnet-4");
     ctx.run_command("/model");
     ctx.notify("model notice", None);
     ctx.assert_snapshot();

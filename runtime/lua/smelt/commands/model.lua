@@ -39,16 +39,7 @@ local function model_keys()
   return keys
 end
 
-local function selected()
-  local current = current_key()
-  for i, m in ipairs(models_list()) do
-    if m.key == current or m.provider .. "/" .. m.name == current then return i end
-  end
-  return 1
-end
-
 smelt.cmd.register_picker("model", {
-  selected = selected,
   desc     = "switch model",
   args_fn  = model_keys,
   items    = build_items,

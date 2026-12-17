@@ -1,5 +1,7 @@
 -- `/theme` - preview bundled UI + syntax themes.
 
+local appearance_picker = require("smelt.widgets.appearance_picker")
+
 local names, items = {}, {}
 for i, scheme in ipairs(smelt.theme.list()) do
   names[i] = scheme.name
@@ -10,8 +12,6 @@ for i, scheme in ipairs(smelt.theme.list()) do
   }
 end
 
-local before_picker
-
 -- Show colorscheme `name` for the session, keeping the session tint.
 local function use(name)
   local session = smelt.theme.session()
@@ -21,7 +21,7 @@ local function use(name)
   return ok
 end
 
-smelt.cmd.register_picker("theme", {
+appearance_picker("theme", {
   desc = "preview UI and syntax themes",
   args = names,
   items = items,
@@ -30,7 +30,6 @@ smelt.cmd.register_picker("theme", {
       smelt.notify.info("theme preview is session-local; add smelt.theme.apply(\"" .. arg .. "\") to init.lua to keep it")
     end
   end,
-  prepare = function() before_picker = smelt.theme.session() end,
   on_select = function(item)
     if item and item.label and item.label ~= smelt.theme.session().theme then use(item.label) end
   end,
@@ -39,5 +38,4 @@ smelt.cmd.register_picker("theme", {
       smelt.notify.info("theme preview selected for this session: " .. item.label)
     end
   end,
-  on_dismiss = function() smelt.theme.set_session(before_picker) end,
 })

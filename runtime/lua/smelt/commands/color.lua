@@ -1,6 +1,8 @@
 -- `/color` - set the current session's task-slug color. A session keeps its
 -- color: resuming it shows the color again.
 
+local appearance_picker = require("smelt.widgets.appearance_picker")
+
 local colors, items = {}, { { label = "default", description = "clear session color", prefix = "○ " } }
 for _, p in ipairs(smelt.theme.presets) do
   colors[p.name] = p.ansi
@@ -9,7 +11,6 @@ end
 
 -- Color names by session ID.
 local chosen = smelt.state.persistent("session_color")
-local before_picker
 
 -- Tint the session with color `name`; "default" clears the tint.
 local function tint(name)
@@ -37,12 +38,10 @@ smelt.events.on("session_ended", function(id)
   if chosen[id] then tint("default") end
 end)
 
-smelt.cmd.register_picker("color", {
-  desc       = "set or clear session color",
-  items      = items,
-  apply      = choose,
-  prepare    = function() before_picker = smelt.theme.session() end,
-  on_select  = function(item) tint(item.label) end,
-  on_enter   = function(item) choose(item.label) end,
-  on_dismiss = function() smelt.theme.set_session(before_picker) end,
+appearance_picker("color", {
+  desc      = "set or clear session color",
+  items     = items,
+  apply     = choose,
+  on_select = function(item) tint(item.label) end,
+  on_enter  = function(item) choose(item.label) end,
 })
