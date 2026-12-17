@@ -62,8 +62,9 @@ pub fn resolve(
 }
 
 /// Resolves a safe interactive shell before normal Lua configuration runs.
-/// Model, mode and reasoning choices wait until the frontend has loaded the
-/// configuration that declares them; the result keeps them for that pass.
+/// Model, endpoint, mode and reasoning choices wait until the frontend has
+/// loaded the configuration that declares them; the result keeps them for that
+/// pass.
 pub fn resolve_provisional(
     inputs: &StartupInputs,
     config: Config,
@@ -72,6 +73,9 @@ pub fn resolve_provisional(
     let provisional = StartupInputs {
         overrides: StartupOverrides {
             model: None,
+            api_base: None,
+            api_key_env: None,
+            provider_type: None,
             mode: None,
             mode_cycle: None,
             reasoning_effort: None,
@@ -172,10 +176,13 @@ mod tests {
     }
 
     #[test]
-    fn provisional_startup_defers_reasoning_until_custom_models_are_loaded() {
+    fn provisional_startup_defers_model_choices_until_custom_models_are_loaded() {
         let inputs = StartupInputs {
             overrides: StartupOverrides {
-                model: Some("box/custom-model".into()),
+                model: Some("custom-model".into()),
+                api_base: Some("http://127.0.0.1:9/v1".into()),
+                api_key_env: Some("CUSTOM_KEY".into()),
+                provider_type: Some("anthropic".into()),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 reasoning_cycle: Some(vec![ReasoningEffort::Off, ReasoningEffort::Low]),
                 ..Default::default()
@@ -186,14 +193,10 @@ mod tests {
         let resolved = resolve_provisional(&inputs, placeholder_config(), &[]).unwrap();
 
         assert_eq!(resolved.runtime.reasoning_effort, ReasoningEffort::Off);
-        assert_eq!(resolved.overrides.model, inputs.overrides.model);
-        assert_eq!(
-            resolved.overrides.reasoning_effort,
-            Some(ReasoningEffort::Low)
-        );
-        assert_eq!(
-            resolved.overrides.reasoning_cycle,
-            inputs.overrides.reasoning_cycle
-        );
+        let active = resolved.runtime.active_model().unwrap();
+        assert_eq!(active.api_base, "https://example.invalid/v1");
+        assert_eq!(active.api_key_env, "");
+        assert_eq!(active.provider_type, "openai-compatible");
+        assert_eq!(resolved.overrides, inputs.overrides);
     }
 }
