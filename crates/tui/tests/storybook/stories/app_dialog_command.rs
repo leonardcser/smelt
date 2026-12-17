@@ -751,6 +751,7 @@ app_story!(workspace_files, |ctx| {
     ctx.wait_for_text("2 files");
     ctx.press_key(KeyCode::Up, KeyModifiers::NONE);
     ctx.wait_for_text("start_backend");
+    ctx.wait_for_document("smelt.files.preview");
     ctx.assert_snapshot();
 });
 
