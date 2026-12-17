@@ -125,6 +125,17 @@ async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main
             .contains("up to date with main")
     })
     .await;
+    // Dragging from a tab resizes the page without activating that tab.
+    use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+    let (x, y) = title_position(&mut app, "history");
+    app.mouse(Down(Left), (x, y));
+    app.mouse(Drag(Left), (x, 6));
+    app.mouse(Up(Left), (x, 6));
+    assert_eq!(title_position(&mut app, "history").1, 6);
+    assert!(app
+        .render_to_frame()
+        .text()
+        .contains("up to date with main"));
     click_title(&mut app, "history");
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains("initial version")
@@ -325,8 +336,7 @@ async fn diff_range_reviews_a_branch_against_a_base_without_checkout() {
     assert!(!frame.contains("initial version"), "{frame}");
 }
 
-/// Left-click the border-title span labelled `label` on the view switcher row.
-fn click_title(app: &mut TestApp, label: &str) {
+fn title_position(app: &mut TestApp, label: &str) -> (u16, u16) {
     let frame = app.render_to_frame().text();
     let (row, line) = frame
         .lines()
@@ -334,7 +344,11 @@ fn click_title(app: &mut TestApp, label: &str) {
         .find(|(_, line)| line.contains(" status  branch  history "))
         .expect("view switcher");
     let column = line[..line.find(label).unwrap()].chars().count();
-    let at = (column as u16 + 1, row as u16);
+    (column as u16 + 1, row as u16)
+}
+
+fn click_title(app: &mut TestApp, label: &str) {
+    let at = title_position(app, label);
     use crossterm::event::{MouseButton, MouseEventKind};
     app.mouse(MouseEventKind::Down(MouseButton::Left), at);
     app.mouse(MouseEventKind::Up(MouseButton::Left), at);

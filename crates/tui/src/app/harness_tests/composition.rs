@@ -1059,6 +1059,135 @@ fn process_list_opens_live_output_and_returns_to_the_list() {
 }
 
 #[test]
+fn process_browser_keeps_height_selection_and_scroll_across_output() {
+    use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(90, 24);
+    app.run_lua_result(
+        r#"
+        smelt.process.list = function()
+            local jobs = {}
+            for i = 1, 32 do jobs[i] = {id = 'job' .. i, command = 'command ' .. i, running = true} end
+            return jobs
+        end
+        smelt.process.output = function(id) return {text = 'output for ' .. id, running = true} end
+        smelt.cmd.run('ps')
+        "#,
+    ).unwrap();
+    drive_lua_tasks(&mut app);
+    let header = |app: &mut TestApp| {
+        let frame = app.render_to_frame().text();
+        frame
+            .lines()
+            .position(|line| line.contains("processes"))
+            .unwrap_or_else(|| panic!("{frame}"))
+    };
+    let drag = |app: &mut TestApp, from, to| {
+        app.mouse(Down(Left), (50, from));
+        app.mouse(Drag(Left), (50, to));
+        app.mouse(Up(Left), (50, to));
+    };
+    assert_eq!(header(&mut app), 0);
+    let modal = app.state().active_modal.unwrap();
+    drag(&mut app, 0, 8);
+    assert_eq!(header(&mut app), 8);
+    for _ in 0..20 {
+        app.press(KeyCode::Down);
+    }
+    let list = app.render_to_frame().text();
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.state().active_modal, Some(modal));
+    assert_eq!(header(&mut app), 8);
+    let logs = app.render_to_frame().text();
+    assert!(logs.contains("output for job21"), "{logs}");
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.render_to_frame().text(), list);
+    app.press(KeyCode::Enter);
+    drag(&mut app, 8, 0);
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    app.set_terminal_size(95, 30);
+    assert_eq!(header(&mut app), 0);
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    assert!(app.state().active_modal.is_none());
+    app.assert_invariants();
+}
+
+#[test]
+fn browser_pages_share_placement_and_only_run_while_shown() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        local placements = {}
+        ui.source('dialog', 'frame', function(ctx)
+            placements[#placements + 1] = ctx.data.placement
+            return ctx.next()
+        end)
+        local function page(name)
+            return {kind = 'list', panels = {{ui.text({text = name, interactive = true})}},
+                on_show = function()
+                    assert(active == nil)
+                    active = name
+                    return smelt.reg.new(function() active = nil end)
+                end}
+        end
+        local list = page('list')
+        local browser = smelt.dialog.new(list)
+        assert(active == 'list' and placements[1] == 'page')
+        assert(not pcall(browser.detail, browser, list))
+        assert(active == 'list' and smelt.dialog.current() == browser)
+        local detail = page('detail')
+        detail.placement = 'center'
+        browser:detail(detail)
+        assert(active == 'detail' and placements[#placements] == 'page')
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::Esc);
+    app.run_lua_result("assert(active == 'list')").unwrap();
+    app.press(KeyCode::Esc);
+    app.run_lua_result("assert(active == nil)").unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn locked_browser_keeps_its_size_and_releases_both_pages_on_host_close() {
+    use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(80, 21);
+    app.run_lua_result(
+        r#"
+        local function body(text) return smelt.ui.text({text = text, interactive = true}) end
+        entries, output = body('entries'), body('output')
+        browser = smelt.dialog.new({kind = 'list', height = '50%', resizable = false,
+            panels = {{entries, height = 'fill'}}})
+        "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(entries:rect().y == 11)")
+        .unwrap();
+    app.mouse(Down(Left), (15, 10));
+    app.mouse(Drag(Left), (15, 3));
+    app.mouse(Up(Left), (15, 3));
+    app.run_lua_result("browser:detail({kind = 'view', panels = {{output, height = 'fill'}}})")
+        .unwrap();
+    app.render_silent();
+    app.run_lua_result("assert(output:rect().y == 11)").unwrap();
+    assert!(app.tui.close_active_modal());
+    drive_lua_tasks(&mut app);
+    app.run_lua_result(
+        "assert(not entries:buf() and not output:buf() and not smelt.dialog.current())",
+    )
+    .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(85, 32);

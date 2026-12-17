@@ -1393,25 +1393,22 @@ impl TuiApp {
         }
 
         // Tier 5: bare Esc / Ctrl-C dismisses the active modal.
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
-        let Some(owner) = self
-            .ui
-            .dismiss_modal_for_chord(k.code, k.modifiers, &mut lua_invoke)
+        let mut listeners = Vec::new();
+        let Some((owner, mut handled)) =
+            self.ui
+                .dismiss_modal_for_chord(k.code, k.modifiers, &mut |handle, win, _| {
+                    listeners.push((handle, win));
+                })
         else {
             return Status::Ignored;
         };
-        // Dismiss handlers run while the overlay is still open; one still
-        // open afterwards closes with all its windows and callbacks.
+        // Run after releasing the UI borrow, before deciding whether to close.
+        for (handle, win) in listeners {
+            handled |= self.invoke_lua_callback(handle, win, &crate::smelt_edit::Payload::None);
+        }
         self.flush_lua_callbacks();
-        if let crate::smelt_edit::ModalOwner::Overlay(overlay) = owner {
-            if self.ui.overlay(overlay).is_some() {
-                self.close_overlay(overlay);
-            }
+        if let (crate::smelt_edit::ModalOwner::Overlay(overlay), false) = (owner, handled) {
+            self.close_overlay(overlay);
         }
         Status::Consumed
     }

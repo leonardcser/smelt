@@ -402,7 +402,10 @@ impl TuiApp {
                 self.refresh_main_layout();
                 return EventOutcome::Redraw;
             }
-            if is_scrollbar_capture_transition(cap_before, cap_after) {
+            if is_scrollbar_capture_transition(cap_before, cap_after)
+                || matches!(cap_before, Some(HitTarget::Chrome { .. }))
+                || matches!(cap_after, Some(HitTarget::Chrome { .. }))
+            {
                 return EventOutcome::Redraw;
             }
             return if is_scroll_event(me.kind) {

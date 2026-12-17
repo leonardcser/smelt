@@ -502,7 +502,8 @@ pub struct Ui {
     /// not the selection endpoint, is the source of truth for whether a drag
     /// wants to keep scrolling.
     drag_autoscroll: Option<DragAutoscroll>,
-    /// In-flight chrome drag/resize gesture; `None` when idle.
+    /// Armed on press. A painted handle keeps capture until the first drag;
+    /// only Chrome capture means the resize is active.
     chrome_drag: Option<ChromeDrag>,
     split_interaction: layout::SplitInteraction,
     /// Frozen scrollbar geometry for the active pointer gesture.
@@ -2162,7 +2163,7 @@ impl Ui {
                 id,
                 HitTarget::Chrome {
                     owner: ChromeOwner::Overlay(id),
-                    action: chrome_action(rect, overlay, x, y),
+                    action: chrome_action(rect, overlay.resizable, overlay.draggable.title, x, y),
                 },
             ));
         }
@@ -2475,17 +2476,19 @@ impl Ui {
     /// Fire a `WinEvent` on `win`. Callbacks registered on `win` for `ev` fire in
     /// registration order. The event does not bubble to other leaves - consumers that
     /// need to catch events from multiple panels (e.g. `dialog.lua`) register on each
-    /// relevant leaf.
+    /// relevant leaf. Returns whether a native listener consumed the event;
+    /// the host collects Lua results after releasing the UI borrow.
     pub fn fire_win_event(
         &mut self,
         win: WinId,
         ev: WinEvent,
         payload: Payload,
         lua_invoke: &mut LuaInvoke,
-    ) {
+    ) -> bool {
         let Some(mut cbs) = self.callbacks.take_event(win, ev) else {
-            return;
+            return false;
         };
+        let mut handled = false;
         for cb in cbs.iter_mut() {
             match cb {
                 Callback::Rust(inner) => {
@@ -2494,7 +2497,7 @@ impl Ui {
                         win,
                         payload: payload.clone(),
                     };
-                    let _ = inner(&mut ctx);
+                    handled |= !matches!(inner(&mut ctx), CallbackResult::Pass);
                 }
                 Callback::Lua(handle) => {
                     lua_invoke(*handle, win, &payload);
@@ -2502,6 +2505,7 @@ impl Ui {
             }
         }
         self.callbacks.restore_event(win, ev, cbs);
+        handled
     }
 
     pub fn win(&self, id: WinId) -> Option<&Window> {
@@ -2560,7 +2564,7 @@ impl Ui {
                     let next_h = if override_h == old_declared.1 {
                         new_declared.1
                     } else {
-                        override_h.min(new_term.1)
+                        override_h.min(available_extent(ov, new_term).1)
                     };
                     let next = (next_w, next_h);
                     (next != (override_w, override_h)).then_some((*id, next))
@@ -3255,10 +3259,13 @@ impl Ui {
 
         let term_size = self.surface.terminal_size();
         let theme = std::sync::Arc::clone(self.surface.theme());
-        let active_resize = self.chrome_drag.and_then(|drag| match drag.action {
-            overlay::ChromeAction::Resize(edges) => Some((drag.owner, resize_chrome_ctx(edges))),
-            overlay::ChromeAction::None | overlay::ChromeAction::Move => None,
-        });
+        let active_resize = match self.capture {
+            Some(HitTarget::Chrome {
+                owner,
+                action: ChromeAction::Resize(edges),
+            }) => Some((owner, resize_chrome_ctx(edges))),
+            _ => None,
+        };
         let mut builder = PreparedFrameBuilder {
             commands: Vec::new(),
             wins: &self.wins,
@@ -3465,6 +3472,7 @@ impl Ui {
             Event::Mouse(me) => {
                 match me.kind {
                     MouseEventKind::Down(MouseButton::Left) => {
+                        self.clear_capture();
                         let scene = self.resolve_scene();
                         let hit = self.hit_test_in(&scene, me.column, me.row);
                         if let Some(HitTarget::Scrollbar { owner }) = hit {
@@ -3502,7 +3510,7 @@ impl Ui {
                                         leaf.is_some_and(|win| win.accepts_focus());
                                     let leaf_selectable =
                                         leaf.is_some_and(|win| win.supports_text_selection());
-                                    self.overlay_for_leaf(w).and_then(|owner| {
+                                    raise.and_then(|owner| {
                                         let body_drag = self
                                             .overlay(owner)
                                             .map(|o| o.draggable.body)
@@ -3520,23 +3528,20 @@ impl Ui {
                                         ))
                                     })
                                 }
-                                Some(HitTarget::Paint(p)) => {
-                                    self.overlay_for_paint(p).and_then(|owner| {
-                                        let body_drag = self
-                                            .overlay(owner)
-                                            .map(|o| o.draggable.body)
-                                            .unwrap_or(overlay::BodyDrag::Never);
-                                        let can_drag = match body_drag {
-                                            overlay::BodyDrag::Never => false,
-                                            overlay::BodyDrag::Always
-                                            | overlay::BodyDrag::Inert => true,
-                                        };
-                                        can_drag.then_some((
-                                            overlay::ChromeOwner::Overlay(owner),
-                                            overlay::ChromeAction::Move,
-                                        ))
-                                    })
-                                }
+                                Some(HitTarget::Paint(_)) => raise.and_then(|id| {
+                                    let overlay = self.overlay(id)?;
+                                    let rect = scene.overlays.iter().find(|o| o.id == id)?.rect;
+                                    let movable =
+                                        overlay.draggable.body != overlay::BodyDrag::Never;
+                                    let action = chrome_action(
+                                        rect,
+                                        overlay.resizable,
+                                        movable,
+                                        me.column,
+                                        me.row,
+                                    );
+                                    Some((ChromeOwner::Overlay(id), action))
+                                }),
                                 _ => None,
                             };
                         if let Some((owner, action)) = drag_target {
@@ -3554,7 +3559,6 @@ impl Ui {
                             }
                             if action != overlay::ChromeAction::None {
                                 if let Some(rect) = self.chrome_owner_rect(owner) {
-                                    self.set_capture(HitTarget::Chrome { owner, action });
                                     self.chrome_drag = Some(ChromeDrag {
                                         owner,
                                         action,
@@ -3562,6 +3566,13 @@ impl Ui {
                                         origin_x: me.column,
                                         origin_y: me.row,
                                     });
+                                    // Let the paint receive a click until movement claims the handle.
+                                    if let (Some(HitTarget::Paint(_)), ChromeAction::Resize(_)) =
+                                        (hit, action)
+                                    {
+                                        return Status::Ignored;
+                                    }
+                                    self.set_capture(HitTarget::Chrome { owner, action });
                                     return Status::Consumed;
                                 }
                             }
@@ -3586,6 +3597,15 @@ impl Ui {
                             return Status::Consumed;
                         }
                         if let Some(drag) = self.chrome_drag {
+                            if !matches!(self.capture, Some(HitTarget::Chrome { .. })) {
+                                if (me.column, me.row) == (drag.origin_x, drag.origin_y) {
+                                    return Status::Consumed;
+                                }
+                                self.set_capture(HitTarget::Chrome {
+                                    owner: drag.owner,
+                                    action: drag.action,
+                                });
+                            }
                             self.apply_chrome_drag(drag, me.column, me.row);
                             return Status::Consumed;
                         }
@@ -3602,7 +3622,7 @@ impl Ui {
                             self.clear_capture();
                             return Status::Consumed;
                         }
-                        if self.chrome_drag.is_some() {
+                        if matches!(self.capture, Some(HitTarget::Chrome { .. })) {
                             self.clear_capture();
                             return Status::Consumed;
                         }
@@ -3964,22 +3984,14 @@ impl Ui {
         self.run_focused_callback(Payload::Key { code, mods }, lua_invoke, take, restore)
     }
 
-    /// Final tier of the key cascade: fire `Dismiss` on the active modal's
-    /// root for a bare `Esc` or `Ctrl-C`, and return the dismissed modal's
-    /// owner. Caller runs this AFTER specific keymaps, global Lua keymaps,
-    /// leaf fallback, and any overlay-viewer handler - the modal should close
-    /// only when no one else claimed the chord.
-    ///
-    /// Root dialogs close through their Lua lifecycle callback. A floating
-    /// overlay still open once its `Dismiss` handlers have run closes as a
-    /// whole: the caller runs any queued handlers first, then closes it with
-    /// [`Ui::overlay_close_tree`].
+    /// After keymaps and leaf fallbacks, offer Esc or Ctrl-C to the first
+    /// listener. The host closes an overlay only if dismissal was unhandled.
     pub fn dismiss_modal_for_chord(
         &mut self,
         code: crossterm::event::KeyCode,
         mods: crossterm::event::KeyModifiers,
         lua_invoke: &mut LuaInvoke,
-    ) -> Option<ModalOwner> {
+    ) -> Option<(ModalOwner, bool)> {
         let is_dismiss_chord = matches!(code, crossterm::event::KeyCode::Esc)
             && mods == crossterm::event::KeyModifiers::NONE
             || matches!(code, crossterm::event::KeyCode::Char('c'))
@@ -3987,10 +3999,17 @@ impl Ui {
         if !is_dismiss_chord {
             return None;
         }
-        let modal = self.modal(self.active_modal()?)?.clone();
-        let root = modal.leaves.first().copied()?;
-        self.fire_win_event(root, WinEvent::Dismiss, Payload::None, lua_invoke);
-        Some(modal.owner)
+        let modal = self.modal(self.active_modal()?)?;
+        let owner = modal.owner;
+        let target = modal
+            .leaves
+            .iter()
+            .copied()
+            .find(|&win| self.has_win_event(win, WinEvent::Dismiss));
+        let handled = target.is_some_and(|win| {
+            self.fire_win_event(win, WinEvent::Dismiss, Payload::None, lua_invoke)
+        });
+        Some((owner, handled))
     }
 
     /// Whether `win`'s tail-follow should fire this frame: tail mode is active,
@@ -4406,15 +4425,16 @@ fn resize_chrome_ctx(edges: overlay::ResizeEdges) -> layout::ChromePaintCtx {
 
 /// Resolve the concrete action for a chrome cell. Resize handles win over drag
 /// handles, but top-row drag remains intact unless top resizing is explicitly enabled.
-fn chrome_action(rect: Rect, ov: &Overlay, x: u16, y: u16) -> overlay::ChromeAction {
-    let action = resize_chrome_action(rect, ov.resizable, x, y);
-    if action != overlay::ChromeAction::None {
-        return action;
-    }
-    if ov.draggable.title {
-        overlay::ChromeAction::Move
-    } else {
-        overlay::ChromeAction::None
+fn chrome_action(
+    rect: Rect,
+    resize: overlay::ResizeConfig,
+    movable: bool,
+    x: u16,
+    y: u16,
+) -> ChromeAction {
+    match resize_chrome_action(rect, resize, x, y) {
+        ChromeAction::None if movable => ChromeAction::Move,
+        action => action,
     }
 }
 
@@ -4528,6 +4548,7 @@ fn overlay_resize_bounds(
     term: (u16, u16),
     sizer: &dyn layout::LeafSizer,
 ) -> (u16, u16, u16, u16) {
+    let term = available_extent(overlay, term);
     let natural = overlay.layout.natural_size_with(term, sizer);
     let min_w = overlay
         .min_width
@@ -4591,6 +4612,13 @@ fn overlay_extent(
     }
 }
 
+fn available_extent(overlay: &Overlay, (w, h): (u16, u16)) -> (u16, u16) {
+    match overlay.anchor {
+        Anchor::ScreenBottom { above_rows } => (w, h.saturating_sub(above_rows)),
+        _ => (w, h),
+    }
+}
+
 /// Resolve an overlay's rect size from its `width`/`height` `Constraint`
 /// against the terminal extent. `Fit` reads the layout's natural size on
 /// that axis; explicit sizing modes evaluate independently per axis.
@@ -4602,6 +4630,7 @@ fn resolve_overlay_size(
     sizer: &dyn layout::LeafSizer,
 ) -> (u16, u16) {
     use layout::Constraint::*;
+    let term = available_extent(overlay, term);
     let needs_natural = matches!(
         (overlay.width, overlay.height),
         (Fit, _) | (_, Fit) | (Max(_), _) | (_, Max(_)) | (Min(_), _) | (_, Min(_)),
@@ -6814,9 +6843,7 @@ mod tests {
     }
 
     #[test]
-    fn dismiss_chord_fires_dismiss_once_on_the_modal_root() {
-        // dialog.lua registers one `dismiss` handler on the root leaf, so a
-        // multi-leaf modal must fire it once, not once per leaf.
+    fn dismiss_chord_notifies_only_the_first_listener() {
         use crossterm::event::{KeyCode, KeyModifiers};
         let mut ui = make_ui();
         let root = WinId(60);
@@ -6842,7 +6869,10 @@ mod tests {
             (KeyCode::Esc, KeyModifiers::NONE),
             (KeyCode::Char('c'), KeyModifiers::CONTROL),
         ] {
-            assert_eq!(dismiss(&mut ui, code, mods), Some(ModalOwner::Overlay(id)));
+            assert_eq!(
+                dismiss(&mut ui, code, mods),
+                Some((ModalOwner::Overlay(id), true))
+            );
         }
         assert_eq!(*count.lock().unwrap(), 2);
         // Closing is the host's choice once handlers have run.

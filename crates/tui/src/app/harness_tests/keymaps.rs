@@ -410,6 +410,27 @@ fn unclaimed_esc_closes_a_modal_overlay_with_its_windows() {
     assert_ne!(second, first);
 }
 
+#[test]
+fn overlay_dismiss_handler_can_consume_esc_without_replacing_its_layout() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local body = smelt.ui.text({text = 'reading', interactive = true})
+        local first = true
+        body:on('dismiss', function()
+            if first then first = false; return true end
+        end)
+        smelt.overlay.new({layout = smelt.ui.leaf(body), modal = true})
+        body:focus()
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::Esc);
+    assert!(app.state().active_modal.is_some());
+    app.press(KeyCode::Esc);
+    assert!(app.state().active_modal.is_none());
+}
+
 /// The prompt's Vim Insert mode owns Esc only while the prompt has focus; a
 /// focused overlay's scope keeps its Esc binding.
 #[test]

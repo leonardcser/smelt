@@ -298,9 +298,10 @@ An open dialog returned by `smelt.dialog.new`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `wait` | `fun(self: smelt.dialog.Dialog): any` | yes | Yield until the dialog resolves and return its value (`nil` when closed). Returns at once if it already resolved. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the dialog. |
+| `wait` | `fun(self: smelt.dialog.Dialog): any` | yes | Wait for the result in a task or tool. Cancelling the task closes the dialog. |
 | `resolve` | `fun(self: smelt.dialog.Dialog, value: any)` | yes | Close the dialog and hand `value` to `wait()`. Later calls do nothing. |
 | `close` | `fun(self: smelt.dialog.Dialog)` | yes | Close the dialog; `wait()` returns `nil`. |
+| `detail` | `fun(self: smelt.dialog.Dialog, spec: smelt.dialog.Spec)` | yes | Show new windows in this overlay, or a separate modal if docked or embedded. Esc goes back. |
 | `toggle_expanded` | `fun(self: smelt.dialog.Dialog)` | yes | Toggle the expanded dialog layout. |
 | `leaves` | `fun(self: smelt.dialog.Dialog): smelt.win.Win[]` | yes | Return the dialog's windows in layout order. |
 | `focused` | `fun(self: smelt.dialog.Dialog): smelt.win.Win?` | yes | Return the dialog window that has, or last had, focus. |
@@ -362,7 +363,7 @@ Dialog sizes include the frame. Set `height` or `max_height`, not both.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | `string` |  | Stable source target, independent of the display title. Unnamed dialogs do not run sources. |
-| `kind` | `"sheet"\|"list"\|"view"` |  | Docked size default: fit the content, 60%, or 85% respectively. |
+| `kind` | `"sheet"\|"list"\|"view"` |  | Sheets fit the content. Lists and views start at 100% height. |
 | `title` | `string\|table\|fun(): string\|table` |  | Title text or spans, evaluated on paint. |
 | `context` | `string\|table\|fun(): string\|table\|nil` |  | Right-aligned text or spans. |
 | `hints` | `smelt.ui.Hint[]\|fun(): smelt.ui.Hint[]` |  | Shortcuts shown on the statusline while the dialog has focus. |
@@ -373,7 +374,7 @@ Dialog sizes include the frame. Set `height` or `max_height`, not both.
 | `max_height` | `any` |  | Maximum root-layout height while fitting content. |
 | `min_height` | `any` |  | Minimum root-layout height while fitting content. |
 | `blocks_agent` | `boolean` |  | Block the agent loop while the dialog is open. Defaults to `false`. |
-| `placement` | `string` |  | `docked` (default), `center` or `page`. With `ui.show` also a destination such as `screen.right`. |
+| `placement` | `string` |  | `docked`, `page` or `center`. `ui.show` also accepts slots such as `screen.right`. |
 | `width` | `integer\|string` |  | Total width of a floating dialog. |
 | `data` | `any` |  | Context passed to panel factories. |
 | `on_select` | `fun(fn: fun(item: any)): smelt.Reg` |  | Selection subscription passed to panel factories as `ctx.on_select`. |
@@ -382,7 +383,8 @@ Dialog sizes include the frame. Set `height` or `max_height`, not both.
 | `actions` | `table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any>` |  | Actions of the dialog's scope by name; returning `false` passes the key on. `close`, `expand` and `keys` are built in. |
 | `on_submit` | `fun(dialog: smelt.dialog.Dialog, event: table?): any` |  | Called on Enter in any panel. Without it, Enter leaves the dialog open. |
 | `on_dismiss` | `fun(dialog: smelt.dialog.Dialog): any` |  | Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog. |
-| `on_close` | `fun(dialog: smelt.dialog.Dialog): any` |  | Called once when the dialog resolves or closes. |
+| `on_show` | `fun(dialog: smelt.dialog.Dialog): smelt.Reg?` |  | Runs when shown or restored. A returned registration is removed when hidden. |
+| `on_close` | `fun(dialog: smelt.dialog.Dialog): any` |  | Runs once on close. |
 
 ### `smelt.diff.Diff`
 
@@ -2096,7 +2098,7 @@ Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same windo
 | `jump` | `fun(opts: table): boolean` | yes | Walk the window's jump list, the positions its vim jumps (`G`, `}`, `]u`, searches) left from; vim's `Ctrl-O`, `Ctrl-I` and `''`. Pass exactly one of `opts.older = n` (back `n` jumps), `opts.newer = n` (forward again) or `opts.previous = true` (toggle between the last two positions). Returns whether the cursor moved. The built-in prompt window has no jump list and returns false. |
 | `scope` | `fun(name: string, actions: table?): nil` | yes | Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope. |
 | `key` | `fun(chord: string, func: fun(value: table)): smelt.Reg` | yes | Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords. |
-| `on` | `fun(event: smelt.win.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription. |
+| `on` | `fun(event: smelt.win.Event, func: fun(value: table): boolean?): smelt.Reg` | yes | Subscribe to a window event. Return `true` from `dismiss` to handle Esc or Ctrl-C without closing the overlay. Call `:remove()` to unsubscribe. |
 | `configure` | `fun(opts: table): smelt.win.Win` | yes | Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is dim single-line text shown while the buffer is empty: a string, or false (or `""`) to clear. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options. |
 | `set_row_highlights` | `fun(specs: table): smelt.win.Win` | yes | Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them. |
 | `link_scroll` | `fun(others: smelt.win.Win): smelt.win.Win` | yes | Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining. |

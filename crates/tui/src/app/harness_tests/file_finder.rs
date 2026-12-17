@@ -94,6 +94,31 @@ fn file_finder_rearranges_live_controls_and_keeps_selection() {
 }
 
 #[test]
+fn file_finder_reflows_the_preview_while_dragging_its_header() {
+    use crossterm::event::{MouseButton::Left, MouseEventKind::*};
+    let (_dir, mut app) = fixture_app();
+    app.set_terminal_size(48, 30);
+    app.run_lua_result("smelt.cmd.run('files')").unwrap();
+    wait_for_frame(&mut app, "alpha_preview");
+    app.type_text("alp");
+    wait_for_frame(&mut app, "1 of ");
+    app.mouse(Down(Left), (24, 0));
+    app.mouse(Drag(Left), (24, 12));
+    app.render_silent();
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("alpha_preview"), "{frame}");
+    assert!(
+        frame.contains("alpha.rs") && frame.contains(" alp "),
+        "{frame}"
+    );
+    app.mouse(Drag(Left), (24, 0));
+    app.mouse(Up(Left), (24, 0));
+    let frame = wait_for_frame(&mut app, "alpha_preview");
+    assert!(frame.contains(" alp "), "{frame}");
+    app.assert_invariants();
+}
+
+#[test]
 fn file_finder_keeps_input_and_result_visible_on_short_screens() {
     let (_dir, mut app) = fixture_app();
     app.set_terminal_size(48, 4);

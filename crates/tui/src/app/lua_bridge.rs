@@ -428,22 +428,26 @@ impl TuiApp {
         self.finish_lua_work(&work);
     }
 
-    fn invoke_lua_callback(
+    pub(super) fn invoke_lua_callback(
         &mut self,
         handle: crate::smelt_edit::LuaHandle,
         win: crate::smelt_edit::WinId,
         payload: &crate::smelt_edit::Payload,
-    ) {
+    ) -> bool {
         let Some((func, payload)) = self.lua.prepare_invocation(handle, win, payload) else {
-            return;
+            return false;
         };
         let lua = self.lua.execution();
         crate::lua::scope_app(self, move || {
             let _perf = smelt_perf::perf::begin("lua:event_cb");
-            if let Err(error) = func.call::<()>(payload) {
-                lua.record_error(format!("callback `{}`: {error}", handle.0));
+            match func.call::<mlua::Value>(payload) {
+                Ok(value) => matches!(value, mlua::Value::Boolean(true)),
+                Err(error) => {
+                    lua.record_error(format!("callback `{}`: {error}", handle.0));
+                    false
+                }
             }
-        });
+        })
     }
 
     /// Resume Lua tasks that are waiting on a wakeup. A frame painted first

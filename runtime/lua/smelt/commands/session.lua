@@ -150,7 +150,7 @@ smelt.cmd.register("session", function()
   local data = sections(info)
   smelt.ui.show({
     name = TARGET, data = info,
-    kind = "view",
+    kind = "view", height = "fit",
     title = "session",
     context = info.id and info.id:sub(1, 8) or nil,
     hints = { { action = "copy_id", label = "copy id" }, { action = "copy", label = "copy all" }, { "f1", "keys" } },

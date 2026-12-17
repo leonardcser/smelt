@@ -1,32 +1,5 @@
--- `smelt.dialog`: interactions mounted in the composer or a centered overlay.
--- Optional viewers can instead participate in a retained screen layout.
---
--- The dialog primitive does not know what's inside it. Consumers build their own
--- windows (with `smelt.ui.text`, `smelt.dialog.menu`, `smelt.input.new`,
--- `smelt.list.new` or `smelt.win.new`) and pass them, or `smelt.ui` nodes
--- holding them, in `spec.panels`. A dialog handles only:
---   1. Mounting the panel tree and its chrome.
---   2. Setting and containing focus.
---   3. Putting the dialog in a keymap scope and implementing its actions.
---   4. Bridging Submit/Dismiss events to callbacks.
---   5. Its result: `dialog:wait()` yields until `dialog:resolve(value)`.
---
--- Keys (important):
---   - A dialog belongs to the keymap scope `spec.scope` (default `"dialog"`)
---     and implements `spec.actions`, so its keys work whichever panel has
---     focus and users can rebind them. Declare the scope with
---     `smelt.keymap.scope(name, { extends = "dialog", ... })` to keep the
---     built-in `close`, `expand` and `keys` actions; `<C-o>` runs `expand`
---     and `?` runs `keys`. Text viewers keep `?` for searching backward.
---   - `"dialog.view"` adds `q` to close for read-only dialogs, and
---     `"dialog.viewer"` also closes on `?`.
---   - To bind a key on one panel only, use `win:key(key, fn)`. Example: the
---     confirm dialog binds `tab` only on the options window (jump into the
---     reason input) and `esc` only on the reason input (pop focus back to the
---     options instead of dismissing the dialog).
---
--- Nested dialogs stack; `smelt.dialog.current()` returns the topmost, so
--- window-level `win:key(...)` callbacks can reach the dialog they run in.
+-- A dialog owns its windows, bindings and result. Browser pages share an
+-- overlay so navigation preserves the user's geometry and the list's state.
 
 local frame = require("smelt.chrome.frame")
 local hints = require("smelt.chrome.hints")
@@ -469,7 +442,7 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 --- Dialog sizes include the frame. Set `height` or `max_height`, not both.
 ---@class smelt.dialog.Spec
 ---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
----@field kind? "sheet"|"list"|"view" Docked size default: fit the content, 60%, or 85% respectively.
+---@field kind? "sheet"|"list"|"view" Sheets fit the content. Lists and views start at 100% height.
 ---@field title? string|table|fun(): string|table Title text or spans, evaluated on paint.
 ---@field context? string|table|fun(): string|table|nil Right-aligned text or spans.
 ---@field hints? smelt.ui.Hint[]|fun(): smelt.ui.Hint[] Shortcuts shown on the statusline while the dialog has focus.
@@ -480,7 +453,7 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
 ---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field placement? string `docked` (default), `center` or `page`. With `ui.show` also a destination such as `screen.right`.
+---@field placement? string `docked`, `page` or `center`. `ui.show` also accepts slots such as `screen.right`.
 ---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
 ---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
@@ -489,13 +462,15 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 ---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close`, `expand` and `keys` are built in.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
----@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
+---@field on_show? fun(dialog: smelt.dialog.Dialog): smelt.Reg? Runs when shown or restored. A returned registration is removed when hidden.
+---@field on_close? fun(dialog: smelt.dialog.Dialog): any Runs once on close.
 
 --- An open dialog returned by `smelt.dialog.new`.
 ---@class smelt.dialog.Dialog
----@field wait fun(self: smelt.dialog.Dialog): any Yield until the dialog resolves and return its value (`nil` when closed). Returns at once if it already resolved. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the dialog.
+---@field wait fun(self: smelt.dialog.Dialog): any Wait for the result in a task or tool. Cancelling the task closes the dialog.
 ---@field resolve fun(self: smelt.dialog.Dialog, value: any) Close the dialog and hand `value` to `wait()`. Later calls do nothing.
 ---@field close fun(self: smelt.dialog.Dialog) Close the dialog; `wait()` returns `nil`.
+---@field detail fun(self: smelt.dialog.Dialog, spec: smelt.dialog.Spec) Show new windows in this overlay, or a separate modal if docked or embedded. Esc goes back.
 ---@field toggle_expanded fun(self: smelt.dialog.Dialog) Toggle the expanded dialog layout.
 ---@field leaves fun(self: smelt.dialog.Dialog): smelt.win.Win[] Return the dialog's windows in layout order.
 ---@field focused fun(self: smelt.dialog.Dialog): smelt.win.Win? Return the dialog window that has, or last had, focus.
@@ -503,10 +478,29 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 local Dialog = {}
 Dialog.__index = Dialog
 
-function Dialog:resolve(value)
-  if self._resolved then return end
+local function set_visible(page, shown)
+  if page._activity then page._activity:remove(); page._activity = nil end
+  if not shown then return end
+  if not page._panel and page._focused then page._focused:focus() end
+  if not page._spec.on_show then return end
+  local ok, reg = pcall(page._spec.on_show, page)
+  if not ok then report_callback_error("on_show", reg); return end
+  if not reg then return end
+  local host = page._overlay
+  if page._resolved or (host and host[#host] ~= page) then reg:remove()
+  else page._activity = reg end
+end
+
+-- Replace only the mounted page. Hidden pages retain their windows and scopes.
+local function display(host, page)
+  if not host.native:set_layout(page._layout) then return false end
+  host.native:scope(page._scope, page._actions)
+  return true
+end
+
+local function finish(self)
   self._resolved = true
-  self._value = value
+  set_visible(self, false)
   if type(self._spec.on_close) == "function" then
     local ok, err = pcall(self._spec.on_close, self)
     if not ok then report_callback_error("on_close", err) end
@@ -522,12 +516,39 @@ function Dialog:resolve(value)
   if self._panel then
     if panels[self._spec.name] == self then panels[self._spec.name] = nil end
     self._panel:remove()
-  else
+  elseif self._host then
     self._host:close()
   end
   local waiters = self._waiters
   self._waiters = {}
-  for _, id in ipairs(waiters) do smelt.task.resume(id, value) end
+  for _, id in ipairs(waiters) do smelt.task.resume(id, self._value) end
+end
+
+function Dialog:resolve(value)
+  if self._resolved then return end
+  self._value = value
+  local host = self._overlay
+  if not host then return finish(self) end
+
+  -- Pop all closing pages before running hooks. Only the mounted page's
+  -- windows close with the native overlay; detached windows are ours.
+  local closing = {}
+  repeat
+    local page = table.remove(host)
+    page._resolved = true
+    closing[#closing + 1] = page
+  until page == self
+  local previous = host[#host]
+  if not previous then host.native:close()
+  elseif not display(host, previous) then previous = nil end
+  for i, page in ipairs(closing) do
+    finish(page)
+    if previous or i > 1 then
+      for _, win in ipairs(page._leaves) do win:close() end
+    end
+    page._cleanup()
+  end
+  if previous and previous == host[#host] then set_visible(previous, true) end
 end
 
 function Dialog:close()
@@ -605,7 +626,7 @@ local function compose_view(views, spec, place)
   local chrome, parts = frame.wrap(layout, spec, place)
   local view = views:expand(compose("frame", {
     default = chrome, parts = parts,
-    data = { title = spec.title, name = spec.name, placement = spec.placement or "docked", data = spec.data },
+    data = { title = spec.title, name = spec.name, placement = place.placement or place.slot or place.mode, data = spec.data },
   }))
   local leaves = windows(view)
   local paints = frame.owned(chrome, view)
@@ -665,6 +686,7 @@ local function bindings(dialog, spec)
       else
         dialog:close()
       end
+      return true
     end)
     if dialog._panel then __smelt_internal.dialog.panel_scope(win, scope, actions) end
   end
@@ -678,34 +700,51 @@ local function bindings(dialog, spec)
   return publish, scope, actions
 end
 
-local function mount(dialog, spec, place)
+local function mount(dialog, place, host)
+  local spec = dialog._spec
   local views <close> = __smelt_internal.ui.views()
   local view, leaves, paints = compose_view(views, spec, place)
   views:own(function() frame.release(paints) end)
   local publish, scope, actions = bindings(dialog, spec)
-  publish(leaves)
-  local cleanup = views:cleanup(function() dialog:close() end)
+  if host then
+    for _, page in ipairs(host) do
+      for _, win in ipairs(leaves) do
+        assert(not contains_window(page._leaves, win), "smelt.dialog: details need their own windows")
+      end
+    end
+  end
+  local function close() dialog:close() end
   if place.mode == "overlay" then
-    dialog._host = smelt.overlay.new({
-      layout = view, on_close = cleanup, modal = place.modal ~= false, blocks_agent = spec.blocks_agent,
-      anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
-      above_rows = place.above_rows, border = "none", width = place.width,
-      height = place.height, min_height = spec.min_height,
-      max_height = place.height == "fit" and (spec.max_height or "90%") or nil,
-      resizable = spec.resizable == true, scope = scope, actions = actions,
-    })
+    dialog._layout, dialog._scope, dialog._actions = view, scope, actions
+    dialog._cleanup = views:cleanup()
+    if host then
+      assert(display(host, dialog), "smelt.dialog: browser closed")
+      set_visible(host[#host], false)
+    else
+      host = { place = place, native = smelt.overlay.new({
+        layout = view, on_close = close, modal = place.modal ~= false, blocks_agent = spec.blocks_agent,
+        anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
+        above_rows = place.above_rows, border = "none", width = place.width,
+        height = place.height, min_height = spec.min_height,
+        max_height = place.height == "fit" and (spec.max_height or "90%") or nil,
+        resizable = place.resizable or spec.resizable == true, scope = scope, actions = actions,
+      }) }
+    end
+    dialog._overlay = host
+    table.insert(host, dialog)
   else
     dialog._host = __smelt_internal.dialog.__open({
-      layout = view, cleanup = cleanup, height = place.height,
+      layout = view, cleanup = views:cleanup(close), height = place.height,
       min_height = spec.min_height, max_height = spec.max_height,
       blocks_agent = spec.blocks_agent or false, resizable = spec.resizable ~= false,
     })
     dialog._host:scope(scope, actions)
   end
+  publish(leaves)
   views:commit()
   table.insert(dialog_stack, dialog)
   dialog._unhint = hints.push(spec.hints, scope)
-  if spec.focus then spec.focus:focus() end
+  set_visible(dialog, true)
 end
 
 local function handle(spec)
@@ -721,8 +760,16 @@ function smelt.dialog.new(spec)
   local place = placement.get(spec.kind, spec)
   assert(place.mode ~= "slot" and place.modal ~= false, "dialogs must be modal")
   local dialog = handle(spec)
-  mount(dialog, spec, place)
+  mount(dialog, place)
   return dialog
+end
+
+function Dialog:detail(spec)
+  local host = self._overlay
+  assert(not self._resolved and (not host or host[#host] == self), "smelt.dialog: browser is not active")
+  assert(not spec.blocks_agent, "blocking dialogs cannot be details")
+  if not host then smelt.dialog.new(spec); return end
+  mount(handle(spec), host.place, host)
 end
 
 local function await_user()
@@ -765,7 +812,7 @@ function smelt.ui.show(spec)
   local view = handle(spec)
   local place = placement.get(spec.kind, spec)
   if place.mode ~= "slot" then
-    mount(view, spec, place)
+    mount(view, place)
   else
     __smelt_internal.ui.check_placement(spec.name, place.slot)
     -- The host may disappear and come back. Only factories can recreate leaves.
@@ -783,7 +830,9 @@ function smelt.ui.show(spec)
     -- does the last mount's chrome go. A mount it rejects rolls back its own.
     local live, staged = {}, nil
     local function commit(leaves)
+      local was_visible = #view._leaves > 0
       publish(leaves)
+      if was_visible ~= (#leaves > 0) then set_visible(view, #leaves > 0) end
       if #leaves == 0 then
         frame.release(live)
         live = {}

@@ -85,7 +85,7 @@ function M.open(row)
     viewer = nil
   end)
   viewer = view:overlay({
-    blocks_agent = false, draggable = false, resizable = false,
+    blocks_agent = false, draggable = false,
     layout = smelt.ui.vbox({
       { smelt.ui.leaf(win), height = 0 },
       { smelt.ui.leaf(paint), height = "fill" },

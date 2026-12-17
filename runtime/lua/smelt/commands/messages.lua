@@ -64,11 +64,11 @@ local function summary(entries)
   return table.concat(parts, " " .. glyphs.sep .. " ")
 end
 
-local function show_entry(entry)
+local function detail(entry)
   local win = kit.body(function(width) return body_lines(entry, width) end)
-  smelt.dialog.new({
+  return {
     name = ENTRY,
-    kind = "view", placement = "page",
+    kind = "view",
     title = "messages " .. glyphs.crumb .. " " .. (entry.source or entry.kind),
     context = function()
       local level = entry.kind == "warn" and "warning" or entry.kind
@@ -78,27 +78,21 @@ local function show_entry(entry)
     panels = { { win, height = "fill" } },
     focus = win,
     scope = "dialog.view",
-  }):wait()
+  }
 end
 
 local function open_messages()
-  local cursor
-  while true do
-    local entries = smelt.messages.list()
-    -- Newest first: the one that just went wrong is on top.
-    local rows = {}
-    for i = #entries, 1, -1 do rows[#rows + 1] = entries[i] end
-    local picked
-    picked, cursor = browse({
-      title = "messages", context = summary(entries), scope = "messages",
-      items = rows, cursor = cursor, render = render, preview = body_lines,
-      empty = { "no messages" },
-      hints = { { "enter", "open" }, { action = "clear" }, { "f1", "keys" } },
-      actions = { clear = function(dialog) smelt.messages.clear(); dialog:close() end },
-    })
-    if not picked then break end
-    show_entry(picked)
-  end
+  local entries = smelt.messages.list()
+  -- Newest first: the one that just went wrong is on top.
+  local rows = {}
+  for i = #entries, 1, -1 do rows[#rows + 1] = entries[i] end
+  browse({
+    title = "messages", context = summary(entries), scope = "messages",
+    items = rows, render = render, preview = body_lines, detail = detail,
+    empty = { "no messages" },
+    hints = { { "enter", "open" }, { action = "clear" }, { "f1", "keys" } },
+    actions = { clear = function(dialog) smelt.messages.clear(); dialog:close() end },
+  })
 end
 
 smelt.cmd.register("messages", function() smelt.spawn(open_messages) end,

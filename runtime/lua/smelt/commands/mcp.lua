@@ -94,35 +94,29 @@ local function summary(servers)
   return table.concat(parts, " " .. glyphs.sep .. " ")
 end
 
-local function show_server(server)
+local function detail(server)
   local win = kit.body(function(width) return details(server, width) end)
   local _, word = state(server)
-  smelt.dialog.new({
+  return {
     name = SERVER,
-    kind = "view", placement = "page",
+    kind = "view",
     title = "MCP " .. glyphs.crumb .. " " .. server.name,
     context = server.status and server.status.kind == "connected" and tool_count(server) or word,
     hints = { { "esc", "back" }, { "f1", "keys" } },
     panels = { { win, height = "fill" } },
     focus = win,
     scope = "dialog.view",
-  }):wait()
+  }
 end
 
 local function open_mcp()
-  local cursor
-  while true do
-    local servers = smelt.mcp.list()
-    local picked
-    picked, cursor = browse({
-      title = "MCP", context = summary(servers),
-      items = servers, cursor = cursor, render = render, preview = details,
-      empty = { "no MCP servers configured", "declare one with smelt.mcp.register in init.lua" },
-      hints = { { "enter", "details" }, { "f1", "keys" } },
-    })
-    if not picked then break end
-    show_server(picked)
-  end
+  local servers = smelt.mcp.list()
+  browse({
+    title = "MCP", context = summary(servers),
+    items = servers, render = render, preview = details, detail = detail,
+    empty = { "no MCP servers configured", "declare one with smelt.mcp.register in init.lua" },
+    hints = { { "enter", "details" }, { "f1", "keys" } },
+  })
 end
 
 smelt.cmd.register("mcp", function() smelt.spawn(open_mcp) end, { desc = "show MCP servers and tools" })

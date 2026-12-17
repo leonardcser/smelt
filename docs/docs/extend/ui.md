@@ -122,10 +122,14 @@ Use `spec.on_submit(dialog, event)` for Enter in any panel and
 callback, `smelt.dialog.current()` returns the top modal. For read-only views,
 `scope = "dialog.view"` adds `q` to close; `"dialog.viewer"` also adds `?`.
 
-By default a dialog replaces the prompt. `kind = "sheet"` fits the content,
-`"list"` uses 60% of the height and `"view"` uses 85%. Override with `height`
-or cap with `max_height`, never both. Sizes include the frame. Use
-`placement = "page"` to fill the screen above the statusline.
+Sheets and short reports (`height = "fit"` or `max_height`) dock at the prompt.
+Lists and views start at 100% height above the statusline. Drag the top edge to
+resize, or set `resizable = false` to lock the height.
+
+Call `dialog:detail(spec)` with fresh windows to keep the browser's height.
+Esc restores the list and scroll position. Docked and embedded lists open a
+separate modal. For live updates, return a timer from `on_show`. It stops
+when the page hides and restarts on return.
 
 ### Extend a layout
 

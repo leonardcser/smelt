@@ -46,6 +46,7 @@ function M:overlay(opts)
   opts.layout = self:frame(opts.layout)
   self.owned = frame.owned(opts.layout)
   opts.width, opts.height = place.width, place.height
+  if not self.standalone and opts.resizable == nil then opts.resizable = place.resizable end
   opts.border, opts.modal, opts.anchor, opts.above_rows = "none", true, place.anchor, place.above_rows
   local on_close, unhint = opts.on_close, nil
   opts.on_close = function()
@@ -92,7 +93,7 @@ end
 function M:height()
   local rect = self.host and self.host:rect()
   if rect then return rect.height end
-  local height = smelt.terminal.size().height
+  local height = math.max(0, smelt.terminal.size().height - (self.place.above_rows or 0))
   local value = self.place.height
   if type(value) == "number" then return math.min(height, value) end
   return math.floor(height * (tonumber(value:match("^(%d+)%%$")) or 100) / 100)

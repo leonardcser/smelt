@@ -40,37 +40,31 @@ local function preview(skill, width)
   return lines
 end
 
-local function show_skill(skill)
+local function detail(skill)
   local body = smelt.skills.body(skill.name)
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
   buf:set_source(body or "_No content._")
   local win = smelt.ui.text({ buf = buf, interactive = true }):configure({ hide_cursor = true })
-  smelt.dialog.new({
+  return {
     name = SKILL,
-    kind = "view", placement = "page",
+    kind = "view",
     title = "skills " .. glyphs.crumb .. " " .. skill.name,
     context = origin(skill),
     hints = { { "esc", "back" }, { "f1", "keys" } },
     panels = { { win, height = "fill" } },
     focus = win,
     scope = "dialog.view",
-  }):wait()
+  }
 end
 
 local function open_skills()
-  local cursor
-  while true do
-    local skills = smelt.skills.list()
-    local picked
-    picked, cursor = browse({
-      title = "skills", context = #skills > 0 and tostring(#skills) or nil,
-      items = skills, cursor = cursor, render = render, preview = preview,
-      empty = { "no skills loaded", "add one as ~/.config/smelt/skills/<name>/skill.md" },
-      hints = { { "enter", "read" }, { "f1", "keys" } },
-    })
-    if not picked then break end
-    show_skill(picked)
-  end
+  local skills = smelt.skills.list()
+  browse({
+    title = "skills", context = #skills > 0 and tostring(#skills) or nil,
+    items = skills, render = render, preview = preview, detail = detail,
+    empty = { "no skills loaded", "add one as ~/.config/smelt/skills/<name>/skill.md" },
+    hints = { { "enter", "read" }, { "f1", "keys" } },
+  })
 end
 
 smelt.cmd.register("skills", function() smelt.spawn(open_skills) end, { desc = "show loaded skills" })

@@ -156,7 +156,7 @@ function M.browser(name)
   local footer = ui.declare(name .. ".footer")
   return function(opts)
     local subscribe, publish = ui.selection()
-    local cursor, selected = opts.cursor, nil
+    local cursor, selected
     local empty = #opts.items == 0
     local function entries()
       if empty then return (M.body(function() return M.empty(table.unpack(opts.empty)) end)) end
@@ -182,8 +182,8 @@ function M.browser(name)
       ctx.on_select(function(value) item = value; refresh() end)
       return ui.vbox({ { frame.divider(), height = 1 }, { ui.leaf(win), height = "fill" } })
     end
-    local picked = ui.show({
-      name = name, kind = "list", placement = "page", title = opts.title, context = opts.context,
+    ui.show({
+      name = name, kind = "list", title = opts.title, context = opts.context,
       scope = opts.scope or "dialog.view", actions = opts.actions, data = opts.items, on_select = subscribe,
       hints = empty and { { "f1", "keys" } } or opts.hints,
       panels = {
@@ -191,9 +191,10 @@ function M.browser(name)
         { preview, name = "preview", height = "fill" },
         { ui.slot(footer, { data = opts.items, on_select = subscribe }), height = "fit" },
       },
-      on_submit = function(dialog) if selected then dialog:resolve(selected) end end,
+      on_submit = function(dialog)
+        if selected then dialog:detail(opts.detail(selected)) end
+      end,
     }):wait()
-    return picked, cursor
   end
 end
 

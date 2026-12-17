@@ -200,7 +200,7 @@ function M.wrap(body, spec, place)
   end
   if spec.on_title_press then
     local header = ui.leaves(parts.header)[1]
-    header:on("press", function(event)
+    header:on("release", function(event)
       if event.button == "left" and event.y == 0 and event.x >= title_x then
         spec.on_title_press(event.x - title_x)
       end

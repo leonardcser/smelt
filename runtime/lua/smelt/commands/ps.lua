@@ -5,6 +5,7 @@
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
+local duration = require("smelt.widgets.panes").duration
 local declare = smelt.ui.declare
 local LIST, LOGS = declare("ps"), declare("ps.logs")
 
@@ -30,13 +31,6 @@ smelt.keymap.scope("ps.logs", {
   actions = { kill = "Stop the process", refresh = "Refresh the output" },
   keys = { { "", "x", "kill" }, { "", "<C-r>", "refresh" } },
 })
-
-local function duration(ms)
-  local secs = math.max(0, tonumber(ms) or 0) // 1000
-  if secs < 60 then return secs .. "s" end
-  if secs < 3600 then return (secs // 60) .. "m" end
-  return string.format("%dh %02dm", secs // 3600, (secs % 3600) // 60)
-end
 
 -- List rows and output snapshots carry the same lifecycle fields.
 local function state(job)
@@ -101,7 +95,7 @@ local function hints(job, first)
   return out
 end
 
-local function show_output(id)
+local function output(id)
   local job
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
   local win = smelt.ui.text({ buf = buf, interactive = true, pad_left = frame.pad("view") })
@@ -111,14 +105,13 @@ local function show_output(id)
   end
   refresh()
   win:set_scroll("tail")
-  local timer = smelt.timer.every(1000, refresh)
   local function context()
     local kind, time = state(job)
     local parts = { kind == "running" and ("running " .. time) or time }
     if job.pid then parts[#parts + 1] = "pid " .. job.pid end
     return table.concat(parts, " " .. glyphs.sep .. " ")
   end
-  smelt.dialog.new({
+  return {
     name = LOGS,
     kind = "view",
     title = "processes " .. glyphs.crumb .. " " .. tostring(id),
@@ -127,77 +120,62 @@ local function show_output(id)
     panels = { { win, height = "fill" } },
     focus = win,
     scope = "ps.logs",
+    on_show = function() return smelt.timer.every(1000, refresh) end,
     actions = {
       refresh = refresh,
       kill = function() stop(job, id); refresh() end,
     },
-    on_close = function() if timer then timer:remove(); timer = nil end end,
-  }):wait()
+  }
 end
 
 local function open_ps()
-  while true do
-    local rows = smelt.process.list({ finished = true })
-    local list = smelt.list.new({
-      items = rows,
-      render = render,
-      empty_text = "no background processes",
-      hide_cursor = true,
-      pad_left = frame.pad("view"),
-    })
-    local preview_buf = smelt.buf.new({ readonly = true, mode = "ansi" })
-    local preview = smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = frame.pad("view") })
-    local function show_preview()
-      local job = list:selected()
-      preview_buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")
-      preview:set_scroll("tail")
-    end
-    list:win():on("cursor_moved", show_preview)
-
-    local function refresh_list()
-      rows = smelt.process.list({ finished = true })
-      list:set_items(rows, { key = function(job) return job.id end })
-      show_preview()
-    end
-
-    local function kill_selected()
-      local job = list:selected()
-      if not job then return end
-      stop(job)
-      refresh_list()
-    end
-
-    local panels = { { smelt.ui.leaf(list:win()), height = "fit" } }
-    if #rows > 0 then
-      panels[#panels + 1] = { frame.divider(), height = 1 }
-      panels[#panels + 1] = { preview, height = "fill" }
-    end
-    show_preview()
-
-    local timer = smelt.timer.every(1000, refresh_list)
-    local picked = smelt.dialog.new({
-      name = LIST,
-      kind = "list",
-      title = "processes",
-      context = function() return summary(rows) end,
-      hints = function()
-        if #rows == 0 then return { { "esc", "close" } } end
-        return hints(list:selected(), { "enter", "output" })
-      end,
-      panels = panels,
-      focus = list:win(),
-      scope = "ps",
-      actions = { kill = kill_selected, refresh = refresh_list },
-      on_submit = function(dialog)
-        local job = list:selected()
-        if job then dialog:resolve(job) end
-      end,
-      on_close = function() if timer then timer:remove(); timer = nil end end,
-    }):wait()
-
-    if not picked then break end
-    show_output(picked.id)
+  local rows = {}
+  local list = smelt.list.new({
+    items = rows, render = render, empty_text = "no background processes",
+    hide_cursor = true, pad_left = frame.pad("view"),
+  })
+  local preview_buf = smelt.buf.new({ readonly = true, mode = "ansi" })
+  local preview = smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = frame.pad("view") })
+  local function show_preview()
+    local job = list:selected()
+    preview_buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")
+    preview:set_scroll("tail")
   end
+  list:win():on("cursor_moved", show_preview)
+
+  local function refresh_list()
+    rows = smelt.process.list({ finished = true })
+    list:set_items(rows, { key = function(job) return job.id end })
+    show_preview()
+  end
+  local function kill_selected()
+    local job = list:selected()
+    if not job then return end
+    stop(job)
+    refresh_list()
+  end
+
+  smelt.dialog.new({
+    name = LIST, kind = "list", title = "processes",
+    context = function() return summary(rows) end,
+    hints = function()
+      if #rows == 0 then return { { "esc", "close" } } end
+      return hints(list:selected(), { "enter", "output" })
+    end,
+    panels = {
+      { list:win(), height = "fit" }, { frame.divider(), height = 1 }, { preview, height = "fill" },
+    },
+    focus = list:win(), scope = "ps",
+    actions = { kill = kill_selected, refresh = refresh_list },
+    on_show = function()
+      refresh_list()
+      return smelt.timer.every(1000, refresh_list)
+    end,
+    on_submit = function(dialog)
+      local job = list:selected()
+      if job then dialog:detail(output(job.id)) end
+    end,
+  }):wait()
 end
 
 smelt.cmd.register("ps", function()

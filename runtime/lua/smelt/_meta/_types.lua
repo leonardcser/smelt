@@ -210,9 +210,10 @@
 
 --- An open dialog returned by `smelt.dialog.new`.
 ---@class smelt.dialog.Dialog
----@field wait fun(self: smelt.dialog.Dialog): any Yield until the dialog resolves and return its value (`nil` when closed). Returns at once if it already resolved. Call from inside `smelt.spawn(fn)` or a tool's `execute`; cancelling the waiting task closes the dialog.
+---@field wait fun(self: smelt.dialog.Dialog): any Wait for the result in a task or tool. Cancelling the task closes the dialog.
 ---@field resolve fun(self: smelt.dialog.Dialog, value: any) Close the dialog and hand `value` to `wait()`. Later calls do nothing.
 ---@field close fun(self: smelt.dialog.Dialog) Close the dialog; `wait()` returns `nil`.
+---@field detail fun(self: smelt.dialog.Dialog, spec: smelt.dialog.Spec) Show new windows in this overlay, or a separate modal if docked or embedded. Esc goes back.
 ---@field toggle_expanded fun(self: smelt.dialog.Dialog) Toggle the expanded dialog layout.
 ---@field leaves fun(self: smelt.dialog.Dialog): smelt.win.Win[] Return the dialog's windows in layout order.
 ---@field focused fun(self: smelt.dialog.Dialog): smelt.win.Win? Return the dialog window that has, or last had, focus.
@@ -254,7 +255,7 @@
 --- Dialog sizes include the frame. Set `height` or `max_height`, not both.
 ---@class smelt.dialog.Spec
 ---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
----@field kind? "sheet"|"list"|"view" Docked size default: fit the content, 60%, or 85% respectively.
+---@field kind? "sheet"|"list"|"view" Sheets fit the content. Lists and views start at 100% height.
 ---@field title? string|table|fun(): string|table Title text or spans, evaluated on paint.
 ---@field context? string|table|fun(): string|table|nil Right-aligned text or spans.
 ---@field hints? smelt.ui.Hint[]|fun(): smelt.ui.Hint[] Shortcuts shown on the statusline while the dialog has focus.
@@ -265,7 +266,7 @@
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
 ---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field placement? string `docked` (default), `center` or `page`. With `ui.show` also a destination such as `screen.right`.
+---@field placement? string `docked`, `page` or `center`. `ui.show` also accepts slots such as `screen.right`.
 ---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
 ---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
@@ -274,7 +275,8 @@
 ---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close`, `expand` and `keys` are built in.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
----@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
+---@field on_show? fun(dialog: smelt.dialog.Dialog): smelt.Reg? Runs when shown or restored. A returned registration is removed when hidden.
+---@field on_close? fun(dialog: smelt.dialog.Dialog): any Runs once on close.
 
 --- Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.
 ---@class smelt.diff.Diff
@@ -1477,7 +1479,7 @@
 ---@field jump fun(opts: table): boolean Walk the window's jump list, the positions its vim jumps (`G`, `}`, `]u`, searches) left from; vim's `Ctrl-O`, `Ctrl-I` and `''`. Pass exactly one of `opts.older = n` (back `n` jumps), `opts.newer = n` (forward again) or `opts.previous = true` (toggle between the last two positions). Returns whether the cursor moved. The built-in prompt window has no jump list and returns false.
 ---@field scope fun(name: string, actions: table?): nil Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.
 ---@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.
----@field on fun(event: smelt.win.Event, func: fun(value: table)): smelt.Reg Subscribe `func` to `event` on this window. Returns a Reg handle whose `:remove()` undoes the subscription.
+---@field on fun(event: smelt.win.Event, func: fun(value: table): boolean?): smelt.Reg Subscribe to a window event. Return `true` from `dismiss` to handle Esc or Ctrl-C without closing the overlay. Call `:remove()` to unsubscribe.
 ---@field configure fun(opts: table): smelt.win.Win Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is dim single-line text shown while the buffer is empty: a string, or false (or `""`) to clear. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.
 ---@field set_row_highlights fun(specs: table): smelt.win.Win Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.
 ---@field link_scroll fun(others: smelt.win.Win): smelt.win.Win Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.

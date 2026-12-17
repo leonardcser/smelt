@@ -311,7 +311,6 @@ app_story!(ps_dialog_navigation, |ctx| {
         crossterm::event::KeyCode::Esc,
         crossterm::event::KeyModifiers::NONE,
     );
-    ctx.press_char('j');
     ctx.press_key(
         crossterm::event::KeyCode::Char('r'),
         crossterm::event::KeyModifiers::CONTROL,
@@ -332,7 +331,7 @@ app_story!(ps_dialog_navigation, |ctx| {
     );
     ctx.press_char('d');
     ctx.press_char('d');
-    ctx.run_lua("assert(killed_process == 'proc_1', tostring(killed_process))");
+    ctx.run_lua("assert(killed_process == 'proc_3', tostring(killed_process))");
     ctx.press_key(
         crossterm::event::KeyCode::Char('d'),
         crossterm::event::KeyModifiers::ALT,

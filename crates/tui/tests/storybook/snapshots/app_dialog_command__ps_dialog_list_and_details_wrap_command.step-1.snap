@@ -2,11 +2,11 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-
 ─ processes › proc_123 ─────────────────────── running 2m · pid 4242 ─
  running tests...
+
+
+
 
 
 

@@ -1,11 +1,4 @@
--- Where a surface opens. Decisions and short views dock as a drawer above
--- the prompt, browsers you read on their own take the screen above the
--- statusline, and inspectors float beside the session. The statusline
--- always shows: it names the session and carries the focused surface's keys.
---
--- Kinds: `sheet` (a decision at the prompt), `list` (browse and act),
--- `view` (read), `hud` (live and non-modal) and `picker` (filter and
--- choose above the prompt).
+-- Resolve the destination and initial size before composing a surface.
 
 local M = {}
 
@@ -31,17 +24,20 @@ function M.get(kind, spec)
 
   local target = spec.placement
   local height = spec.height or (spec.max_height and "fit")
+  local viewer = kind == "list" or kind == "view"
+  if not target and viewer and height ~= "fit" then target = "page" end
   -- Docked to the bottom of the screen, over everything but the statusline.
   local function above_statusline(default)
     local statusline = smelt.statusline and smelt.statusline:rows() or 1
-    return { mode = "overlay", anchor = "dock_bottom", above_rows = statusline,
-      width = spec.width or "100%", height = height or default }
+    return { mode = "overlay", placement = "page", anchor = "dock_bottom", above_rows = statusline,
+      width = spec.width or "100%", height = height or default,
+      resizable = spec.resizable ~= false and { top = true } or false }
   end
   if target == "page" then return above_statusline("100%") end
   if target == "center" then
     local sheet = not kind or kind == "sheet"
     local width = sheet and (narrow and w or math.min(66, w - 8)) or "85%"
-    return { mode = "overlay", anchor = "center", width = spec.width or width,
+    return { mode = "overlay", placement = "center", anchor = "center", width = spec.width or width,
       height = height or (sheet and "fit" or "75%"), box = true }
   end
   if target and target ~= "docked" then return { mode = "slot", slot = target, height = height or "fill" } end
@@ -50,7 +46,7 @@ function M.get(kind, spec)
     return { mode = "overlay", anchor = "screen_at", corner = "ne", row = 1, col = 1,
       width = math.min(60, w - 2), height = "fit", modal = false, box = true }
   end
-  local default = kind == "view" and "85%" or kind == "list" and "60%" or "fit"
+  local default = viewer and "100%" or "fit"
   -- Docked surfaces sit under floating ones, so one opened from a page or box
   -- floats in the same place.
   if __smelt_internal.overlay.modal_open() then return above_statusline(default) end

@@ -173,9 +173,7 @@ local function problem(restore_error, run)
   return run and run.persistence_error and ("archive failed: " .. run.persistence_error) or nil
 end
 
--- Shows `run`'s transcript full screen. Returns "close" when the whole
--- viewer should close rather than go back to the run list.
-local function show_transcript(parent_id, run)
+local function show_transcript(browser, parent_id, run)
   local pane = transcript_pane({ interactive = true })
   local function refresh()
     for _, r in ipairs(smelt.agent.runs(parent_id) or {}) do
@@ -184,11 +182,9 @@ local function show_transcript(parent_id, run)
     pane.show(run)
   end
   pane.win:on("resized", refresh)
-  local timer = smelt.timer.every(1000, refresh)
-  local dialog
-  dialog = smelt.dialog.new({
+  browser:detail({
     name = TRANSCRIPT,
-    kind = "view", placement = "page",
+    kind = "view",
     title = "subagents " .. glyphs.crumb .. " " .. (run.title or run.id),
     context = function()
       local _, time = state(run)
@@ -207,19 +203,16 @@ local function show_transcript(parent_id, run)
     scope = "subagents.transcript",
     actions = {
       stop = function() smelt.agent.stop(parent_id, run.id); refresh() end,
-      close = function() dialog:resolve("close") end,
+      close = function() browser:close() end,
     },
-    on_close = function()
-      if timer then timer:remove(); timer = nil end
-      pane.close()
-    end,
+    on_show = function() return smelt.timer.every(1000, refresh) end,
+    on_close = pane.close,
   })
-  return dialog:wait()
 end
 
-local function open()
-  local parent_id = smelt.session.info().id
-  while true do
+function M.open()
+  smelt.spawn(function()
+    local parent_id = smelt.session.info().id
     local entries, restore_error = {}, nil
     local list = smelt.list.new({
       items = entries,
@@ -272,10 +265,9 @@ local function open()
       panels[2] = { parts.preview, height = "fill" }
     end
 
-    local timer = smelt.timer.every(250, refresh)
-    local picked = ui.show({
+    ui.show({
       name = "subagents",
-      kind = "list", placement = "page",
+      kind = "list",
       title = "subagents",
       context = function() return summary(entries) end,
       hints = function()
@@ -302,20 +294,12 @@ local function open()
       },
       on_submit = function(dialog)
         local run = list:selected()
-        if run then dialog:resolve(run) end
+        if run then show_transcript(dialog, parent_id, run) end
       end,
-      on_close = function()
-        if timer then timer:remove(); timer = nil end
-        if pane then pane.close() end
-      end,
+      on_show = function() return smelt.timer.every(250, refresh) end,
+      on_close = pane and pane.close,
     }):wait()
-
-    if not picked or show_transcript(parent_id, picked) == "close" then break end
-  end
-end
-
-function M.open()
-  smelt.spawn(open)
+  end)
 end
 
 if smelt.frontend.is_interactive() then
