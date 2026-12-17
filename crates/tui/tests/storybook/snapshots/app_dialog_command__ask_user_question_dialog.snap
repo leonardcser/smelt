@@ -14,13 +14,13 @@ expression: frame.text()
 
 
 
-─ Auth method ──────────────────────────────────────────────────────────────────
- Which authentication method should I use?
-  1. OAuth
-     redirect to provider login
-  2. API key
-     paste a secret token
-  3. Anonymous
-     skip auth entirely
- press tab to add your own answer…
- ○ read                                                                   1:1 0%
+
+─ question ─────────────────────────────────────────────────────── Auth method ─
+  Which authentication method should I use?
+
+  1. OAuth      redirect to provider login
+  2. API key    paste a secret token
+  3. Anonymous  skip auth entirely
+
+ your own answer…
+ ○ read                                     enter choose  tab own answer  ? keys

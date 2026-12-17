@@ -1,10 +1,18 @@
 -- Transcript navigation bars. The plugin supplies state and overlay placement.
 local bars = require("smelt._bar")
+local glyphs = require("smelt.chrome.glyphs")
+
+-- The top bar names the user message above the view on the transcript's own
+-- background; the bottom pill, raised, jumps back to the newest output.
+local STYLES = {
+  top = { fg = "Comment" },
+  bottom = { fg = "Comment", bg = "SmeltScrollPillBg" },
+}
 
 local function new(kind)
   return bars.overlay({
     name = "smelt.scroll_pills." .. kind,
-    style = { fg = "Comment", bg = "SmeltScrollPillBg", bold = true },
+    style = STYLES[kind],
     win_opts = { surface = "inert" },
     on_press = function(ctx)
       if kind == "bottom" then smelt.transcript.follow_tail()
@@ -16,7 +24,9 @@ local function new(kind)
       render = function(ctx)
         local text = ctx.state.label or ""
         if kind == "top" then
-          text = " " .. smelt.text.fit(text, math.max(0, ctx.width - 2), { suffix = "…" }) .. " "
+          local lead = " " .. glyphs.up .. " "
+          local room = math.max(0, ctx.width - smelt.text.width(lead) - 2)
+          text = lead .. smelt.text.fit(text, room, { suffix = glyphs.ell, pad = false })
           text = text .. string.rep(" ", math.max(0, ctx.width - smelt.text.width(text)))
         end
         return { text = text, selectable = false }

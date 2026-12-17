@@ -117,7 +117,7 @@ end
 
 function Picker:_open(items, placement)
   local views <close> = __smelt_internal.ui.views()
-  local on_select, selected = require("smelt.ui.selection")()
+  local on_select, selected = ui.selection()
   self._selected = selected
   local name = self._spec.name
   local list = smelt.win.new(smelt.buf.new({}), {
@@ -135,6 +135,8 @@ function Picker:_open(items, placement)
     return internal.open({ items = items, placement = placement, list = list, layout = tree, cleanup = views:cleanup() })
   end)
   if not ok then list:close(); error(result, 0) end
+  -- A click outside the picker dismisses it.
+  list:on("dismiss", function() self:_dismiss() end)
   self._handle = result
   views:commit()
   local window = smelt.ui.presentation(name).window

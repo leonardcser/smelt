@@ -880,7 +880,7 @@ local function render(spec, width)
   else
     chart = xy_chart(spec, width)
   end
-  if not chart then return layout.line(smelt.text.fit("Widen pane to see plot", width, { pad = false })) end
+  if not chart then return layout.line(smelt.text.fit("widen pane to see plot", width, { pad = false })) end
   for _, line in ipairs(chart) do lines[#lines + 1] = line end
   local key = legend(spec)
   if key then lines[#lines + 1] = key end

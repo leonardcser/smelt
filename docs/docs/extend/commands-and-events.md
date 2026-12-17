@@ -23,24 +23,38 @@ end, {
 Call another command with `smelt.cmd.run("name args")`. For prompt-template
 commands that need no Lua, see [Custom commands](../customize/commands.md).
 
+## Quit checks
+
+If any check returns a reason, repeat `/quit` or `Ctrl+C` within three seconds
+to quit. The built-in checks cover running commands (`processes`) and a
+stashed prompt (`stash`).
+
+```lua
+smelt.quit_check("tests", function()
+  if tests_running then return "tests running" end
+end)
+smelt.quit_check("stash", nil) -- quit without asking about a stash
+```
+
 ## Events and signals
 
 Use `smelt.events.on` for things that happen and `smelt.signal.on` for values
 that change. Read the current value with `smelt.signal.get(name)`. Both
 subscriptions return a handle. Call `:remove()` to unsubscribe.
 
-| Kind   | Name              | Payload                                                         | When                                                                                                |
-| ------ | ----------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| event  | `session_started` | session id (string)                                             | A session was loaded                                                                                |
-| event  | `turn_start`      | none                                                            | The agent started a turn                                                                            |
-| event  | `turn_end`        | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
-| event  | `tool_start`      | `{ tool, args }`                                                | A tool call began                                                                                   |
-| event  | `tool_end`        | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
-| event  | `input_submit`    | submitted text                                                  | A non-empty input starts running                                                                    |
-| event  | `prompt_submit`   | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
-| signal | `mode`            | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
-| signal | `agent_status`    | `"idle"`, `"working"`, `"blocked"`                              | The agent started or stopped working, or began waiting on you: a permission request or a question   |
-| signal | `cwd_root`        | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
+| Kind   | Name                  | Payload                                                         | When                                                                                                |
+| ------ | --------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| event  | `session_started`     | session id (string)                                             | A session was loaded                                                                                |
+| event  | `turn_start`          | none                                                            | The agent started a turn                                                                            |
+| event  | `turn_end`            | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
+| event  | `tool_start`          | `{ tool, args }`                                                | A tool call began                                                                                   |
+| event  | `tool_end`            | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
+| event  | `input_submit`        | submitted text                                                  | A non-empty input starts running                                                                    |
+| event  | `prompt_submit`       | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
+| signal | `mode`                | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
+| signal | `agent_status`        | `"idle"`, `"working"`, `"blocked"`                              | The agent starts work, stops or waits for input                                                     |
+| signal | `pending_interaction` | `"permission"`, `"question"`, `nil`                             | A dialog starts or stops waiting to open                                                            |
+| signal | `cwd_root`            | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
 
 `prompt_submit` fires once per message. `kind` is `"send"` (now), `"turn"`
 (next turn) or `"request"` (steer). See the [event reference](../reference/api/events.md)

@@ -235,6 +235,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     });
 
+    m.private_fn("modal_open", &[], |_, ()| {
+        Ok(crate::lua::try_with_ui_host(|host| {
+            host.with_ui(|ui| ui.active_modal_overlay().is_some())
+        })
+        .unwrap_or(false))
+    })?;
     m.fn_(
         "new",
         "Open an overlay rendered from `opts.layout` (a `smelt.ui.Node`) and return an `Overlay` userdata. `opts.name` opts the overlay into hot-reload survival. `opts.width` and `opts.height` size the overlay rect (per axis) using the same constraint vocabulary as `smelt.ui.vbox`/`hbox` slots - integer cells, `\"N%\"`, `\"fit\"` (default; read the layout's natural size), `\"fill\"`, `\"max:N\"`, etc. `opts.max_width`/`opts.max_height` cap the resolved size from above; `opts.min_width`/`opts.min_height` floor it from below - pair either with `\"fit\"` to express \"shrink to content, clamped between floor and cap\". `opts.draggable` accepts a boolean or `smelt.overlay.DragConfig`; `opts.resizable` accepts a boolean or `smelt.overlay.ResizeConfig`. `opts.scope` names the overlay's keymap scope and `opts.actions` implements its actions.",

@@ -69,8 +69,8 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         assert!(app.finish_turn());
         app.drive_lua_tasks();
         let frame = app.render_to_frame().text();
-        assert!(frame.contains("Archive and continue"), "{frame}");
-        assert!(frame.contains("Retry compaction"), "{frame}");
+        assert!(frame.contains("archive and continue"), "{frame}");
+        assert!(frame.contains("retry compaction"), "{frame}");
         let source = app.session_snapshot().id;
         app.press(KeyCode::Esc);
         app.drive_lua_tasks();
@@ -100,7 +100,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
         });
         app.drive_lua_tasks();
         let frame = app.render_to_frame().text();
-        assert!(frame.contains("Archive and continue"), "{trigger}: {frame}");
+        assert!(frame.contains("archive and continue"), "{trigger}: {frame}");
         assert_eq!(app.session_snapshot().id, source);
     }
 }
@@ -1803,8 +1803,9 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
             app.drive_lua_tasks();
             assert_eq!(app.session_snapshot().id, source);
             let frame = app.render_to_frame().text();
-            assert!(frame.contains("Archive and continue"), "{frame}");
+            assert!(frame.contains("archive and continue"), "{frame}");
             assert!(!app.agent_running());
+            app.pass_dialog_key_guard();
             app.press(KeyCode::Down);
             app.press(KeyCode::Down);
             app.press(KeyCode::Enter);

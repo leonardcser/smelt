@@ -7,8 +7,8 @@ Working on it…
 
 
 
-  error  provider returned 503: service unavailable
-─ ● interrupted · paused ───────────────────────────────────
+ × provider returned 503: service unavailable
+─ ● interrupted · enter retry ──────────────────────────────
 
 ────────────────────────────────────────────────────────────
  ○ read                                             1:1 100%

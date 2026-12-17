@@ -371,7 +371,7 @@ when moved. A wrapper calls `source.render(ctx)` and retains `source.signals`.
 For state without a signal, call `bar:invalidate()` after changing it. The canonical worked example lives at
 `$XDG_DATA_HOME/smelt/builtins/lua/smelt/statusline.lua`. Each built-in segment
 is its own source (statusline: `slug`, `vim_mode`, `mode`, `tps`,
-`permission`, `keymap`, `procs`, `worktree`, `vim_pending`, `cursor`; prompt
+`permission`, `keymap`, `procs`, `agents`, `vim_pending`, `notice`, `hints`, `cursor`; prompt
 top: `pause`, `indicator`, `elapsed`, `retry`, `model`, `reasoning`, `tokens`, `cost`):
 `bar:remove(name)` drops one, `bar:builtin(name)` returns it for wrapping, and
 `bar:clear()` drops them all. `smelt.bar.new({ name = ... })` makes a new bar;
@@ -566,30 +566,30 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 
 | Plugin | Summary |
 | --- | --- |
-| `smelt.plugins.agent_view` | Read-only agent observation. |
 | `smelt.plugins.auto_continue` | Recover paused turns and apply the configured idle continuation policy. |
 | `smelt.plugins.auto_unstash` | Restore a stashed draft after sending or queueing a message. |
 | `smelt.plugins.banner` | Empty-state logo decoration + shutdown logo/resume-hint banner. |
 | `smelt.plugins.barrelroll` | Barrel roll: `/barrelroll` spins the whole screen one full turn, pulling back as it goes so it spins clear of the edges. |
 | `smelt.plugins.block_nav` | Transcript block navigation. |
 | `smelt.plugins.compact` | Compacts older history while preserving a live recent suffix. |
-| `smelt.plugins.debug_panel` | F3 debug panel. |
 | `smelt.plugins.diff` | /diff and `smelt diff`: a Git status, branch review and history viewer. |
 | `smelt.plugins.esc_chord` | Esc-Esc: restore queued input first, otherwise cancel in-flight work or rewind to the previous turn when idle. |
 | `smelt.plugins.file_finder` | /files and /search: find workspace or Git-tracked files by name, or search their contents, with a source preview beside the results. |
 | `smelt.plugins.herdr` | Reports smelt's status and resume command to herdr in a herdr pane. |
+| `smelt.plugins.inspector_session` | F3 toggles session details: model, context, tokens, cost, compaction and location. |
+| `smelt.plugins.inspector_timing` | F12 shows live frame times and ranks scopes by total time. |
 | `smelt.plugins.output_view` | `O` in the transcript: open the full output of the block under the cursor. |
-| `smelt.plugins.perf_panel` | F12 perf panel. |
 | `smelt.plugins.plan_mode` | The `present_plan` tool and its approval UI. |
 | `smelt.plugins.predict` | Input prediction plugin. |
 | `smelt.plugins.process_control` | Ctrl-G: stop waiting for a foreground command or agent while it keeps running. |
 | `smelt.plugins.scroll_pills` | Clickable scroll-pill overlays navigate the transcript. |
 | `smelt.plugins.snake` | /snake (or F11) - snake in a floating window. hjkl or the arrows steer, space starts over, q, Esc or Ctrl-C closes. |
+| `smelt.plugins.subagents` | /subagents: watch live transcripts and stop running agents. |
 | `smelt.plugins.terminal_title` | Keeps the terminal window/tab title in sync with smelt. |
 | `smelt.plugins.title` | Session title plugin. |
 | `smelt.plugins.turn_notifications` | Optional terminal desktop notification when an agent turn ends. |
 | `smelt.plugins.upgrade` | Upgrade plugin: when to run `smelt upgrade`, and what to show. |
-| `smelt.plugins.version` | /version - surface the running smelt build identity as a notification. |
+| `smelt.plugins.version` | /version - the running smelt build and whether a newer release is known. |
 
 ### Opt-in
 
@@ -608,7 +608,7 @@ Shipped but not autoloaded. Add `require("smelt.plugins.<name>")` to `~/.config/
 | `smelt.plugins.peers` | Discover and message independent live smelt sessions in this repository. |
 | `smelt.plugins.plot` | Optional plot tool: line, area, scatter, bar, histogram and heatmap charts drawn as text, sized to the transcript width. |
 | `smelt.plugins.show_ansi` | Optional show_ansi tool: shows ANSI-colored text, from a file of program output or hand-written escapes. |
-| `smelt.plugins.which_key` | Which-key style popup for pending Lua keymaps: the scopes around focus, innermost first, then global bindings. |
+| `smelt.plugins.which_key` | Show possible next keys in a chord, from local to global bindings. |
 | `smelt.plugins.workspace` | Let the agent list, attach and detach projects in the current session. |
 
 <!-- PLUGINS_END -->

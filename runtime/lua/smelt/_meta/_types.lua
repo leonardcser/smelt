@@ -37,7 +37,8 @@
 ---@class smelt.banner.Subtitle
 ---@field text? string Line text. Omit it to contribute only a `suffix`.
 ---@field style? smelt.Style|string Style of the line. Defaults to dim.
----@field suffix? string Text appended to the version row, e.g. `"→ v0.7.0 · /upgrade"`. Suffixes from several sources join in source order.
+---@field spans? { text: string, style: smelt.Style|string? }[] Styled runs that make up the line, in place of `text`.
+---@field suffix? string|{ text: string, style: smelt.Style|string? }[] Text or styled runs appended to the version row, e.g. `"→ v0.7.0  /upgrade"`. A string suffix is dim. Suffixes from several sources join in source order.
 
 --- A bar: named sources whose items lay out in a strip or a rule. It owns a
 --- window and its renderer; `bar:node()` places it in a layout.
@@ -250,14 +251,13 @@
 ---@field wrap_width? integer Optional pre-layout width hint. Mounted menus use their resolved content width.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
 
---- ── Dialog ────────────────────────────────────────────────────────────
---- Options accepted by `smelt.dialog.new`.
---- Dialogs fit their content by default while preserving transcript context.
---- Sizes describe the complete composed view, including chrome, just like overlays.
---- Pick one of `height` or `max_height`; setting both raises.
+--- Dialog sizes include the frame. Set `height` or `max_height`, not both.
 ---@class smelt.dialog.Spec
 ---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
----@field title? string|table Title rendered in the chrome row.
+---@field kind? "sheet"|"list"|"view" Docked size default: fit the content, 60%, or 85% respectively.
+---@field title? string|table|fun(): string|table Title text or spans, evaluated on paint.
+---@field context? string|table|fun(): string|table|nil Right-aligned text or spans.
+---@field hints? smelt.ui.Hint[]|fun(): smelt.ui.Hint[] Shortcuts shown on the statusline while the dialog has focus.
 ---@field panels? smelt.ui.Panel[] Ordered body panels.
 ---@field layout? smelt.ui.Node Explicit body instead of `panels`. Place `ui.slot(name)` wherever contributions belong.
 ---@field focus? smelt.win.Win Window that receives initial focus. Defaults to the first focusable window.
@@ -265,13 +265,13 @@
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
 ---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field border? table Border override for the default frame.
----@field placement? string `docked` replaces the composer. `center` floats over it. Named optional viewers can also use a screen slot such as `screen.right`.
----@field width? integer|string Width of a centered dialog, default `"85%"`.
+---@field placement? string `docked` (default), `center` or `page`. With `ui.show` also a destination such as `screen.right`.
+---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
 ---@field resizable? boolean Set `false` to disable the default top-edge resize handle.
----@field scope? string Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, `"dialog.viewer"` to also close on `?`, or a scope declared with `smelt.keymap.scope` that extends one of them.
----@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close` and `expand` are built in.
+---@field scope? string Keymap scope. Use `"dialog"` (default), `"dialog.view"` for `q` to close, or a scope extending either.
+---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close`, `expand` and `keys` are built in.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
 ---@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
@@ -522,7 +522,9 @@
 ---@field refresh fun(self: smelt.list.List) Re-apply the filter, render visible rows, and move the cursor to the first item.
 ---@field set_items fun(self: smelt.list.List, items: any[]?, opts: smelt.list.SetItemsOpts?) Replace the source items and refresh the list. With `opts.key`, keep the selected item selected.
 ---@field set_filter fun(self: smelt.list.List, fn: (fun(item: any): boolean)?) Replace or clear the filter predicate and refresh the list.
----@field set_render fun(self: smelt.list.List, fn: fun(item: any): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer?): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field redraw fun(self: smelt.list.List) Render the visible rows again, keeping the cursor. Use it when state the renderer reads changes.
+---@field set_empty_text fun(self: smelt.list.List, text: string) Replace the placeholder and redraw it if the list is empty.
 ---@field visible fun(self: smelt.list.List): any[] Return the filtered items in display order.
 ---@field size fun(self: smelt.list.List): integer Return the number of visible items.
 ---@field cursor fun(self: smelt.list.List): integer? Return the selected visible-item index, or `nil` when empty.
@@ -538,7 +540,7 @@
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
----@field render fun(item: any): smelt.list.Row Returns `{ text, spans?, marks? }` per visible row.
+---@field render fun(item: any, width: integer?): smelt.list.Row Render a visible row. `width` is the available content width in cells, or nil before layout.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
 ---@field empty_text? string Placeholder line shown when no row passes the filter.
 ---@field anchor? "top"|"bottom" Render short lists at the top or bottom of the viewport. Defaults to "top".
@@ -807,6 +809,10 @@
 ---@field on_enter? fun(item: string|smelt.picker.Item, index: integer): nil Persistent-mode accept handler: Enter calls it and the picker stays open.
 ---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Rank the original items. Return 1-based indices in display order; invalid indices are ignored.
 ---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
+
+--- Options accepted by `smelt.process.list`.
+---@class smelt.process.ListOpts
+---@field finished? boolean Include stopping jobs and retained background results, newest results first.
 
 --- A child process started by `smelt.process.spawn`. It is also a `Reg`.
 ---@class smelt.process.Process
@@ -1145,7 +1151,7 @@
 ---@field elapsed_active? boolean True only while elapsed time can continue advancing.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Where the work a finished call left running in the background stands. `"stopped"` when it was killed or its session ended. `elapsed_ms` then measures from the call's start to the work's end, when that is known.
 ---@field thinking_summary? string Folded thinking summary text.
----@field user_message? string Tool user-facing status message.
+---@field user_message? string For a denied call, the user's reason without a label. Otherwise a tool status message.
 ---@field preview_output? smelt.transcript.ToolOutput Immutable pending output metadata for a promoted finished draft.
 ---@field background? boolean True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives.
 ---@field output? smelt.transcript.ToolOutput Tool output metadata.
@@ -1315,6 +1321,7 @@
 --- Registrations are copied and immutable.
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
+---@field denied? string What a denied call left undone, such as `"not written"`, for a tool whose body shows the proposed change. The block reads `denied, not written` above it.
 ---@field output_rows? integer Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
@@ -1352,11 +1359,20 @@
 ---@field required? string[] Parts that a replacement must keep.
 ---@field data? any Context passed to structural sources.
 
+--- A `{ key, label }` pair or an action resolved when the hint is drawn.
+---@class smelt.ui.Hint
+---@field [1]? string Literal key or gesture.
+---@field [2]? string Literal label.
+---@field action? string Action name. Unbound actions are omitted.
+---@field label? string Defaults to the action name.
+---@field scope? string Defaults to the host scope.
+---@field mode? string Defaults to normal mode.
+
 --- A panel in a slot or dialog. Only named factories are replaceable.
 ---@class smelt.ui.Panel
 ---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node) Use a factory so skipped panels allocate no resources.
 ---@field name? string Source name. Leave required controls unnamed.
----@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` except in fixed-height dialogs.
+---@field height? any A `ui.vbox` constraint such as `"fit"`, `"fill"` or `"grow"`. Defaults to `"fit"` except in fixed-height dialogs.
 
 --- Shareable natural-size handle returned by `smelt.ui.sizer`.
 ---@class smelt.ui.Sizer
@@ -1378,7 +1394,7 @@
 ---@field parts? table<string, smelt.ui.Node> Borrowed nodes of a structural source, keyed by role.
 ---@field rows? table<string, integer> Precomputed heights for parts measured by the host.
 ---@field next fun(data?: any): smelt.ui.Node? Delegate to earlier sources and the default. The first call determines the data and result for this invocation.
----@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers pass their item, files.preview and search.preview pass a path record, and resume.preview passes the session.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers and browsers pass the selected item, files.preview and search.preview pass a path record, and resume.preview passes the session.
 
 --- Retained split handle. Compose new children with layout() without resetting user sizing. Identity, axis, minima, resize policy, and divider styles are immutable. Mount a handle only once at a time; persist size(), not the handle.
 ---@class smelt.ui.Split
@@ -1485,7 +1501,7 @@
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
----@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_submit"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"|"view_notice"
 
 --- Strongest matching tier. An empty query returns `recent`.
 ---@alias smelt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"
@@ -1514,7 +1530,7 @@
 ---@alias smelt.permissions.Rule "allow"|"read"|"ask"|"deny"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
----@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"permission_pending"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"pending_interaction"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
 ---@alias smelt.text.ReferenceKind "path"|"name"|"url"|"email"|"code"
 

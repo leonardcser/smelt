@@ -2,7 +2,8 @@
 source: crates/tui/src/app/harness_tests/dialogs.rs
 expression: upgrade_status_dialog(&mut app)
 ---
-─ upgrade status ───────────────────────────────────────────
- No upgrades yet
- Run /upgrade to check and install updates.
- ○ read                                               1:1 0%
+─ upgrade ───────────────────────────────────────── stable ─
+  running       v0.6.2
+
+  no upgrades yet
+ ○ read                               enter upgrade  f1 keys

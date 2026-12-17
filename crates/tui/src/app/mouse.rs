@@ -441,6 +441,13 @@ impl TuiApp {
             });
             if !hits_overlay {
                 let region = self.layout.hit_test(me.column, me.row);
+                // The prompt is the filter of a picker docked over it, so only
+                // a click elsewhere dismisses the picker.
+                if region != HitRegion::Prompt {
+                    if let Some(picker) = self.overlays.prompt_picker().map(|p| p.overlay) {
+                        self.dismiss_overlay(picker);
+                    }
+                }
                 let has_content = self.has_transcript_content();
                 if let Some(focus) = focus_for_region_click(region, has_content) {
                     self.app_focus = focus;

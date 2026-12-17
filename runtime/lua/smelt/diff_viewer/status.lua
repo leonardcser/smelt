@@ -9,12 +9,16 @@ local preview = require("smelt.diff_viewer.preview")
 local slot = require("smelt.slot")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
+local glyphs = require("smelt.chrome.glyphs")
 local display = util.display
 
 ---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
 ---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.
 ---@field label? string The commit the preview shows, for the header.
 ---@field stats_task smelt.Slot Loads line totals of the listed commits.
+-- How much of a conflicted file is searched for markers.
+local MARKER_BYTES = 4 * 1024 * 1024
+
 local Status = {}
 Status.__index = Status
 
@@ -36,10 +40,11 @@ function Status:caption()
   if not (t and (t.branch or t.head)) then return nil end
   local text = t.branch and display(t.branch) or ("detached " .. (t.head or "unborn"):sub(1, 8))
   if t.upstream then
-    text = text .. (t.ahead > 0 and (" ↑" .. t.ahead) or "") .. (t.behind > 0 and (" ↓" .. t.behind) or "")
+    local g = glyphs
+    text = text .. (t.ahead > 0 and (" " .. g.up .. t.ahead) or "") .. (t.behind > 0 and (" " .. g.down .. t.behind) or "")
       .. "  " .. display(t.upstream)
   end
-  if t.operation then text = text .. " · " .. t.operation .. " in progress" end
+  if t.operation then text = text .. " " .. glyphs.sep .. " " .. t.operation .. " in progress" end
   return text
 end
 
@@ -67,7 +72,7 @@ function Status:show_commit(row, commit)
     if diff:file_count() > 0 then
       preview.show_diff(self, diff, commit.id)
     else
-      preview.notice(self, "No changes", nil, commit.id)
+      preview.notice(self, "no changes", commit.id)
     end
     self:preload(row, diff)
   end)
@@ -101,12 +106,12 @@ function Status:show_row(row, from_top)
   if node.index then
     if from_top then preview.show_file(self, self, node.index) else tree.select_file(self, self, node.index) end
   elseif node.section == "unpushed" then
-    preview.notice(self, "Commits not on " .. display(self.tracking.upstream), "p push")
+    preview.notice(self, "commits not on " .. display(self.tracking.upstream))
   elseif node.section == "unpulled" then
-    preview.notice(self, "Commits only on " .. display(self.tracking.upstream), "P pull --rebase")
+    preview.notice(self, "commits only on " .. display(self.tracking.upstream))
   elseif node.last < node.first then
-    preview.notice(self, self.diff:file_count() == 0 and "Working tree clean"
-      or (node.section == "staged" and "Nothing staged" or "Everything is staged"), "r refresh")
+    preview.notice(self, self.diff:file_count() == 0 and "working tree clean"
+      or (node.section == "staged" and "nothing staged" or "everything is staged"))
   elseif self.shown ~= self or self.shown_diff ~= self.diff then
     -- A heading or folder keeps the reading position only in this patch.
     preview.show_file(self, self, node.first)
@@ -271,15 +276,15 @@ function Status:snapshot_loaded(snapshot, err)
       viewer:fail("smelt diff: " .. util.summary(err))
       return
     end
-    preview.notice(self, "Load failed: " .. util.summary(err), "r retry")
+    preview.notice(self, "load failed: " .. util.summary(err))
   else
     self.stale = true
-    viewer:flash("Refresh failed: " .. util.summary(err), "error")
+    viewer:flash("refresh failed: " .. util.summary(err), "error")
   end
   viewer:render_header()
 end
 
-local LABELS = { Stage = "staging", Unstage = "unstaging", Discard = "discarding" }
+local LABELS = { stage = "staging", unstage = "unstaging", discard = "discarding" }
 
 -- The job that applies `action` to files `first` to `last` of `diff`.
 -- Queued right after the job for the files next to them, it joins that job,
@@ -307,6 +312,19 @@ local function hunks_job(diff, verb, action, first, last)
     if action == "discard" then return smelt.git.discard(diff, { rows = { first, last } }) end
     return smelt.git.index(diff, { rows = { first, last } }, action)
   end }
+end
+
+-- The conflicted files from `first` to `last` that still hold conflict
+-- markers, as display paths. Staging one tells Git that it is resolved.
+function Status:unresolved(first, last)
+  local paths = {}
+  for index = first, last do
+    local file = self.diff:file(index)
+    local text = file.status == "U"
+      and smelt.fs.read(self.tracking.root .. "/" .. file.key, { max_bytes = MARKER_BYTES })
+    if text and ("\n" .. text):find("\n<<<<<<< ", 1, true) then paths[#paths + 1] = display(file.path) end
+  end
+  return paths
 end
 
 -- `s`, `u`, `-` and `X` change the files under the sidebar's cursor or
@@ -337,15 +355,15 @@ function Status:change(action)
   end
   if (action == "stage" and section ~= "unstaged") or (action == "unstage" and section ~= "staged") then return end
   if action == "discard" and section ~= "unstaged" then
-    viewer:flash("Only unstaged changes can be discarded; unstage first", "error")
+    viewer:flash("only unstaged changes can be discarded; unstage first", "error")
     return
   end
-  local verb = action == "discard" and "Discard" or (section == "unstaged" and "Stage" or "Unstage")
+  local verb = action == "discard" and "discard" or (section == "unstaged" and "stage" or "unstage")
   local job = rows and hunks_job(diff, verb, action, rows.first, rows.last)
     or files_job(diff, verb, action, first, last)
   local function apply()
     if self.diff ~= diff then
-      viewer:flash("Changes were refreshed; select again", "error")
+      viewer:flash("changes were refreshed; select again", "error")
       return
     end
     viewer:leave_visual(self)
@@ -359,17 +377,25 @@ function Status:change(action)
     end
     viewer.worker:run(job)
   end
-  if action ~= "discard" then
-    apply()
-    return
-  end
-  local what
-  if rows then
-    what = "the selected hunks"
+  if verb == "stage" then
+    local unresolved = self:unresolved(first, last)
+    if #unresolved == 0 then
+      apply()
+      return
+    end
+    local what = #unresolved == 1 and unresolved[1] .. " still has" or #unresolved .. " files still have"
+    viewer:ask(what .. " conflict markers, stage anyway?", { { key = "s", run = apply } })
+  elseif verb == "discard" then
+    local what
+    if rows then
+      what = "the selected hunks"
+    else
+      what = first == last and display(diff:file(first).path) or ((last - first + 1) .. " files")
+    end
+    viewer:ask("discard changes to " .. what .. "?", { { key = "y", run = apply } })
   else
-    what = first == last and display(diff:file(first).path) or ((last - first + 1) .. " files")
+    apply()
   end
-  viewer:ask("Discard changes to " .. what .. "?", { { key = "y", label = "discard", run = apply } })
 end
 
 -- What row `row` identifies, for copying: a file path or a commit.

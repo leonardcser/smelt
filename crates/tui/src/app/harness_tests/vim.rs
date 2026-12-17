@@ -602,13 +602,13 @@ fn vim_visual_ctrl_s_stashes_selection_only() {
     assert_eq!(app.state().prompt_text, "alpha  gamma");
     assert_eq!(app.state().vim_mode, VimMode::Normal);
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("Stashed"), "{frame}");
+    assert!(frame.contains("◌ stashed"), "{frame}");
 
     app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
 
     assert_eq!(app.state().prompt_text, "beta\nalpha  gamma");
     let frame = app.render_to_frame().text();
-    assert!(!frame.contains("Stashed"), "{frame}");
+    assert!(!frame.contains("◌ stashed"), "{frame}");
 }
 
 #[test]

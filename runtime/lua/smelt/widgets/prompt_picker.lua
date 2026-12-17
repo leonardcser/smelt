@@ -1,5 +1,7 @@
 -- Prompt-docked pickers opened by `smelt.picker.new(spec)`.
--- Up/Down navigate, Tab inserts the label, Esc/Ctrl-C dismiss.
+-- Up/Down navigate, Tab inserts the label, Esc/Ctrl-C or a click outside
+-- dismiss. Typing filters, so a picker that closes without a choice puts the
+-- prompt back as it was. Enter with no match does nothing.
 --
 -- Two modes, distinguished by whether `on_enter` is supplied:
 --
@@ -115,19 +117,23 @@ function __smelt_internal.picker.open_prompt(picker, spec)
     -- arg) stay quiet while this picker uses the prompt as its filter input.
     picker:_add(smelt.prompt.acquire and smelt.prompt.acquire() or nil)
 
+    local restore = __smelt_internal.prompt.__save_draft()
+    local session = smelt.guard("session")
+    picker:_add(smelt.reg.new(function()
+      if not picker._result and session:alive() then restore() end
+    end))
+
     view:bind(query, function(action, item, index)
+      if not item then return end
       if indices then index = indices[index] end
       if persistent and action == "enter" then
-        if not item then return end
         if not picker:_call("on_enter", on_enter, item, index) then return picker:_finish(nil) end
         if not picker._finished then refresh() end
         return
       end
-      if item then
-        local label = type(item) == "string" and item or item.label
-        smelt.prompt.set_text(action == "enter" and "" or label)
-      end
-      picker:_finish(item and { action = action, index = index, item = item } or nil)
+      local label = type(item) == "string" and item or item.label
+      smelt.prompt.set_text(action == "enter" and "" or label)
+      picker:_finish({ action = action, index = index, item = item })
     end)
 
     picker._sync = function() update(false) end

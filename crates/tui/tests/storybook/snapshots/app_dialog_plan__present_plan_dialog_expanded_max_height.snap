@@ -7,7 +7,7 @@ expression: frame.text()
 
 
 
-─ plan ─────────────────────────────────────────────────────────────────────────
+─ plan ─────────────────────────────────────────────────────── Parser refactor ─
  # Goal
  Refactor parser state.
 
@@ -15,14 +15,14 @@ expression: frame.text()
  1. Add tests.
  2. Move state handling.
 
+  1. save draft         keep planning
+  2. approve            implement in read mode
+  3. approve and apply  implement in write mode
 
 
 
 
 
 
-╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. save draft
-  2. approve
-  3. approve and apply
- ○ read                                                                   1:1 0%
+
+ ○ read                                                     enter choose  ? keys

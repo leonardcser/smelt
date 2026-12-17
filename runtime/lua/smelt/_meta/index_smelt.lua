@@ -65,12 +65,10 @@ smelt.sleep = nil
 ---@type fun(handler: fun()): smelt.Reg
 smelt.spawn = nil
 
---- The strip at the bottom of the screen, a `smelt.bar.Bar`. Built-in
---- sources, in display order: `slug` (the managed worktree name, or else the
---- session slug), `vim_mode`, `mode`, `tps`, `procs`, `agents`,
---- `permission`, `keymap`, `vim_pending` and `cursor`. Items with `row = 2`
---- or more make it taller.
----@see smelt.bar.Bar
+--- Bottom bar. Sources in display order: `slug` (worktree or session),
+--- `vim_mode`, `mode`, `tps`, `procs`, `agents`, `permission`, `keymap`,
+--- `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.
+--- Set `row = 2` or higher to add rows.
 ---@type smelt.bar.Bar
 smelt.statusline = nil
 

@@ -499,7 +499,7 @@ pub(crate) fn title(v: Option<mlua::Value>, groups: Groups) -> Result<Option<Tit
 /// - integer `n >= 0` → `Length(n)` (zero is valid: a slot with no rows /
 ///   columns, useful as a hidden focus anchor that still participates in
 ///   `overlay_for_leaf`)
-/// - string `"fill"` / `"fit"` → `Fill` / `Fit`
+/// - string `"fill"` / `"fit"` / `"grow"` → `Fill` / `Fit` / `Grow`
 /// - string `"N%"` → `Percentage(N)` (shorthand for the common case)
 /// - string `"min:N"` / `"max:N"` / `"pct:N"` / `"ratio:N/M"` →
 ///   matching variant; `"length:N"` / `"len:N"` are aliases of an
@@ -530,11 +530,11 @@ pub(crate) fn constraint(v: Option<mlua::Value>, ctx: &str) -> Result<Constraint
 
 fn constraint_str(raw: &str, ctx: &str) -> Result<Constraint, String> {
     let s = raw.trim();
-    if s == "fill" {
-        return Ok(Constraint::Fill);
-    }
-    if s == "fit" {
-        return Ok(Constraint::Fit);
+    match s {
+        "fill" => return Ok(Constraint::Fill),
+        "fit" => return Ok(Constraint::Fit),
+        "grow" => return Ok(Constraint::Grow),
+        _ => {}
     }
     if let Some(rest) = s.strip_suffix('%') {
         return parse_u16(rest.trim(), ctx).map(Constraint::Percentage);
@@ -556,12 +556,12 @@ fn constraint_str(raw: &str, ctx: &str) -> Result<Constraint, String> {
                 ))
             }
             other => Err(format!(
-                "{ctx}: unknown kind '{other}' (expected length|fit|fill|min|max|pct|ratio)"
+                "{ctx}: unknown kind '{other}' (expected length|fit|fill|grow|min|max|pct|ratio)"
             )),
         };
     }
     Err(format!(
-        "{ctx}: unknown value '{s}' (expected fit|fill|'N%'|'<kind>:<n>')"
+        "{ctx}: unknown value '{s}' (expected fit|fill|grow|'N%'|'<kind>:<n>')"
     ))
 }
 
@@ -572,6 +572,7 @@ fn constraint_table(t: &mlua::Table, ctx: &str) -> Result<Constraint, String> {
     match kind.as_str() {
         "fill" => Ok(Constraint::Fill),
         "fit" => Ok(Constraint::Fit),
+        "grow" => Ok(Constraint::Grow),
         "length" | "len" => Ok(Constraint::Length(table_u16(t, "n", ctx)?)),
         "min" => Ok(Constraint::Min(table_u16(t, "n", ctx)?)),
         "max" => Ok(Constraint::Max(table_u16(t, "n", ctx)?)),
@@ -581,7 +582,7 @@ fn constraint_table(t: &mlua::Table, ctx: &str) -> Result<Constraint, String> {
             table_u16(t, "den", ctx)?,
         )),
         other => Err(format!(
-            "{ctx}: unknown kind '{other}' (expected length|fit|fill|min|max|pct|ratio)"
+            "{ctx}: unknown kind '{other}' (expected length|fit|fill|grow|min|max|pct|ratio)"
         )),
     }
 }
@@ -951,6 +952,7 @@ mod tests {
         for (src, expected) in [
             (r#"return "fill""#, Constraint::Fill),
             (r#"return "fit""#, Constraint::Fit),
+            (r#"return "grow""#, Constraint::Grow),
             (r#"return "min:5""#, Constraint::Min(5)),
             (r#"return "max:10""#, Constraint::Max(10)),
             (r#"return "pct:30""#, Constraint::Percentage(30)),

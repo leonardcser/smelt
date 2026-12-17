@@ -1,6 +1,6 @@
 -- Clickable scroll-pill overlays navigate the transcript.
 --
---   * Bottom pill - " ↓ jump to bottom " while scrolled off-tail; click re-pins to tail.
+--   * Bottom pill - " ↓ latest " while scrolled off-tail; click re-pins to tail.
 --   * Top pill    - first line of the nearest actionable user message;
 --     click reveals it below the pill, then the next target walks back.
 --     The pill's row is the transcript's top inset, so block jumps and
@@ -51,7 +51,7 @@ local function refresh(view)
   local viewport = view.viewport
   if viewport.height > 0 and viewport.scrollable
     and not viewport.following_tail and not viewport.at_bottom and not cursor_under_bottom_pill(view) then
-    present("bottom", view, " ↓ jump to bottom ")
+    present("bottom", view, " ↓ latest ")
     if cursor_under_bottom_pill(view) then pills.bottom:_dismiss() end
   else
     pills.bottom:_dismiss()

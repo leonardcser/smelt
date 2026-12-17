@@ -56,6 +56,35 @@ fn prompt_picker_ctrl_c_dismisses_before_idle_quit() {
 }
 
 #[test]
+fn cancelling_a_prompt_picker_restores_the_draft_with_attachments_and_cursor() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.type_text("ab");
+    app.insert_attachment("draft.png".into());
+    let before_last_word = app.prompt_source();
+    app.type_text("cd");
+    app.press(KeyCode::Left);
+    let draft = app.prompt_source();
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+            smelt.picker.new({ placement = 'prompt_docked', items = {'abcd'} }):wait()
+        end)
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    assert!(app.overlays_probe().has_pickers());
+    app.type_text("filter");
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.prompt_source(), draft);
+    assert_eq!(app.eval_lua::<i64>("return smelt.prompt.cursor()"), Ok(3));
+    app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
+    assert_eq!(app.prompt_source(), before_last_word);
+    app.assert_invariants();
+}
+
+#[test]
 fn prompt_picker_esc_fires_on_dismiss() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(

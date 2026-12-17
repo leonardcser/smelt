@@ -2,8 +2,9 @@
 source: crates/tui/src/app/harness_tests/dialogs.rs
 expression: upgrade_status_dialog(&mut app)
 ---
-─ upgrade status ───────────────────────────────────────────
- downloading
- v0.7.0 · stable
- 18.0 MiB / 32.0 MiB (56%)
- ○ read                                               1:1 0%
+─ upgrade ───────────────────────────────────────── stable ─
+  running       v0.6.2
+  target        v0.7.0
+  status        ● downloading
+  progress      ███████████░░░░░░░░░  56%  18.0 / 32.0 MiB
+ ○ read                                              f1 keys

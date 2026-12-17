@@ -13,6 +13,7 @@
 
 local nearby = require("smelt.nearby")
 local slot = require("smelt.slot")
+local rows = require("smelt.widgets.rows")
 local util = require("smelt.diff_viewer.util")
 
 local M = {}
@@ -43,24 +44,18 @@ function M.cancel(v)
   v.near:cancel()
 end
 
--- Draw a dim one-line message, and a key hint that is dropped rather than
--- cut off when the pane is narrow.
-local function message(v, text, hint)
-  local line = { { text = text, style = "Comment" } }
-  local width = v.preview:content_width()
-  if hint and (not width or smelt.text.width(text .. "  " .. hint) <= width) then
-    line[2] = { text = "  " .. hint, style = { dim = true } }
-  end
-  v.preview_buf:set_lines({ line })
+-- Draw a muted message.
+local function message(v, text)
+  v.preview_buf:set_lines(text == "" and { "" } or rows.empty(text))
 end
 
 -- Show a message. `key` names what it stands for, such as a commit without
 -- changes.
-function M.notice(v, text, hint, key)
+function M.notice(v, text, key)
   M.cancel(v)
   v.preview:document(nil)
   v.shown, v.shown_diff = key, nil
-  message(v, text, hint)
+  message(v, text)
 end
 
 -- Show `diff` from its top, unless the pane shows it for `key` already.
@@ -87,7 +82,16 @@ function M.show_file(v, files, index)
     v.preview:set_scroll(row)
     v.preview:set_cursor(row)
   end
+  -- A hidden pane scrolls once it shows (see `reveal`).
+  v.pending_top = not v.preview:rect() and row or nil
   v.preview:pan(-((v.preview:scroll() or {}).left or 0))
+end
+
+-- The pane shows again: put the file shown while it was hidden on top.
+function M.reveal(v)
+  local top = v.pending_top
+  v.pending_top = nil
+  if top then v.preview:set_scroll(top) end
 end
 
 -- The file of `files` the pane reads, or nil when it shows something else.
@@ -110,7 +114,7 @@ end
 
 -- Show why a comparison failed.
 function M.failed(v, err)
-  M.notice(v, "Comparison failed: " .. util.summary(err), "r retry")
+  M.notice(v, "comparison failed: " .. util.summary(err))
 end
 
 -- The kept patch of `key`, if any.

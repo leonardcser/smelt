@@ -195,8 +195,8 @@ fn prompt_chrome_stays_right_of_a_left_sidebar() {
     let with_picker = app.render_to_frame().text();
 
     for (frame, markers) in [
-        (with_notice, ["NOTICE", "Stashed", "QUEUED"]),
-        (with_picker, ["PICKER", "Stashed", "QUEUED"]),
+        (with_notice, ["NOTICE", "◌ stashed", "QUEUED"]),
+        (with_picker, ["PICKER", "◌ stashed", "QUEUED"]),
     ] {
         for marker in markers {
             let row = frame
@@ -365,10 +365,13 @@ async fn fast_slash_command_updates_session_state_for_supported_model() {
             if matches!(cmd.as_ref(), protocol::UiCommand::SetFastMode { enabled: true })
     )));
     app.press(KeyCode::F(3));
-    assert!(app
-        .render_to_frame()
-        .text()
-        .contains("active=true supported=true"));
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.contains(" mode ") && line.contains("· fast ")),
+        "the session tab lists fast mode:\n{frame}"
+    );
     app.press(KeyCode::Esc);
 
     app.type_text("/fast off");
@@ -1778,7 +1781,7 @@ fn idle_submit_restores_stash_without_a_blank_row() {
         app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert_eq!(app.state().prompt_text, "");
         let stashed = app.render_to_frame().text();
-        assert!(stashed.contains("Stashed"), "{stashed}");
+        assert!(stashed.contains("◌ stashed"), "{stashed}");
         if after_turn {
             assert!(app.finish_turn());
             assert!(!app.agent_running());
@@ -1816,7 +1819,7 @@ fn sent_message_restores_the_stash_and_clears_its_marker() {
         app.type_text("draft");
         app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
         let stashed = app.render_to_frame().text();
-        assert!(stashed.contains("Stashed"), "{name}:\n{stashed}");
+        assert!(stashed.contains("◌ stashed"), "{name}:\n{stashed}");
 
         app.type_text(submit);
         app.press(KeyCode::Enter);
@@ -1825,7 +1828,7 @@ fn sent_message_restores_the_stash_and_clears_its_marker() {
 
         assert_eq!(app.state().prompt_text, "draft", "{name}");
         let frame = app.render_to_frame().text();
-        assert!(!frame.contains("Stashed"), "{name}:\n{frame}");
+        assert!(!frame.contains("◌ stashed"), "{name}:\n{frame}");
     }
 }
 
@@ -1863,7 +1866,7 @@ fn manual_stash_survives_sends_and_follows_the_rebound_key() {
         "send,turn,request"
     );
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("ctrl+b to unstash"), "{frame}");
+    assert!(frame.contains("◌ stashed  ctrl+b restores"), "{frame}");
     app.press_mod(KeyCode::Char('b'), KeyModifiers::CONTROL);
     assert_eq!(app.state().prompt_text, "draft");
 }
@@ -1941,7 +1944,7 @@ fn commands_keep_the_stash() {
 
         assert_ne!(app.state().prompt_text, "draft", "{name}");
         let frame = app.render_to_frame().text();
-        assert!(frame.contains("Stashed"), "{name}:\n{frame}");
+        assert!(frame.contains("◌ stashed"), "{name}:\n{frame}");
     }
 }
 
@@ -1964,7 +1967,7 @@ fn multiline_stash_keeps_prompt_top_bar_visible() {
             for text in ["", pasted.as_str()] {
                 app.feed_one(SourceEvent::Term(Event::Paste(text.to_string())));
                 let frame = app.render_to_frame().text();
-                assert!(frame.contains("Stashed"), "height {height}:\n{frame}");
+                assert!(frame.contains("◌ stashed"), "height {height}:\n{frame}");
                 assert!(
                     frame.contains("test-model"),
                     "top bar disappeared at height {height}:\n{frame}"
@@ -1975,7 +1978,7 @@ fn multiline_stash_keeps_prompt_top_bar_visible() {
             expected = format!("{expected}\n{pasted}");
             assert_eq!(app.state().prompt_text, expected);
             let frame = app.render_to_frame().text();
-            assert!(!frame.contains("Stashed"), "{frame}");
+            assert!(!frame.contains("◌ stashed"), "{frame}");
             assert!(frame.contains("test-model"), "{frame}");
         }
     }
@@ -3125,6 +3128,41 @@ fn history_browse_returns_the_draft_with_its_images() {
         let frame = app.render_to_frame().text();
         assert!(frame.contains("look [shot.png]"), "vim={vim}:\n{frame}");
         app.assert_invariants();
+    }
+}
+
+#[test]
+fn quitting_takes_a_second_request_while_a_quit_check_has_a_reason() {
+    let quit_command = |app: &mut TestApp| {
+        app.type_text("/quit");
+        app.press(KeyCode::Enter);
+    };
+    let ctrl_c = |app: &mut TestApp| app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let quits = |app: &TestApp| app.quit_requested() || app.state().pending_quit;
+    for request in [&quit_command as &dyn Fn(&mut TestApp), &ctrl_c] {
+        let mut app = TestApp::builder().build();
+        app.run_lua_result(r#"smelt.quit_check("tests", function() return "tests running" end)"#)
+            .unwrap();
+        request(&mut app);
+        assert!(!quits(&app));
+        let frame = app.render_to_frame().text();
+        assert!(
+            frame.contains("tests running · ctrl+c again to quit"),
+            "{frame}"
+        );
+        request(&mut app);
+        assert!(quits(&app));
+
+        let mut app = TestApp::builder().build();
+        app.run_lua_result(
+            r#"
+            smelt.quit_check("tests", function() return "tests running" end)
+            smelt.quit_check("tests", nil)
+            "#,
+        )
+        .unwrap();
+        request(&mut app);
+        assert!(quits(&app));
     }
 }
 

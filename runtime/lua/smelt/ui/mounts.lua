@@ -12,6 +12,12 @@ function Views:release()
   for i = #self, 1, -1 do self[i]:remove(); self[i] = nil end
 end
 
+-- Run `remove` when the transaction releases what it owns: on rollback, or
+-- when the host of an accepted overlay closes.
+function Views:own(remove)
+  self[#self + 1] = { remove = remove }
+end
+
 function Views:__close()
   if not self.mounted then self:release() end
 end

@@ -15,6 +15,10 @@ notify.error = nil
 ---@type fun(msg: string, source: string?): nil
 notify.info = nil
 
+--- Show a notice that an action finished, with a success mark, and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `"lua"`.
+---@type fun(msg: string, source: string?): nil
+notify.success = nil
+
 --- Show a warning notice and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `"lua"`.
 ---@type fun(msg: string, source: string?): nil
 notify.warn = nil

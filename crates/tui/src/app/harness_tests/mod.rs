@@ -285,13 +285,20 @@ fn user_answer_transcript_app(pairs: usize, answer_lines: usize) -> TestApp {
     app
 }
 
-/// Trimmed label of the "jump to previous user message" pill, if visible.
+/// The message the "jump to previous user message" pill names after its
+/// arrow, if visible.
 fn top_scroll_pill_label(app: &TestApp) -> Option<String> {
     let buf = app.ui_probe().named_buf("smelt.scroll_pills.top.buf")?;
     app.ui_probe()
         .buf(buf)
         .and_then(|buf| buf.get_line(0))
-        .map(|line| line.trim().to_string())
+        .map(top_scroll_pill_text)
+}
+
+/// A top pill row without its arrow and padding.
+fn top_scroll_pill_text(line: &str) -> String {
+    let line = line.trim();
+    line.strip_prefix('↑').unwrap_or(line).trim().to_string()
 }
 
 fn drag_transcript_text(

@@ -524,6 +524,8 @@ pub struct DockedSurfaceConfig {
     pub resize: ResizeConfig,
     /// Rows kept available to surrounding content when `height` is `Fit`.
     pub fit_reserved_rows: u16,
+    /// Rows a `Fit` surface may take before it honors `fit_reserved_rows`.
+    pub fit_min_rows: u16,
     pub blocks_agent: bool,
 }
 
@@ -537,6 +539,7 @@ pub struct DockedSurface {
     height_override: Option<u16>,
     resize: ResizeConfig,
     fit_reserved_rows: u16,
+    fit_min_rows: u16,
     expanded: bool,
     modal: ModalId,
     resolved_rect: Option<Rect>,
@@ -1152,7 +1155,8 @@ impl Ui {
     pub fn buf_create(&mut self, opts: BufCreateOpts) -> BufId {
         let id = BufId(self.next_buf_id);
         self.next_buf_id += 1;
-        let buf = Buffer::new(id, opts);
+        let mut buf = Buffer::new(id, opts);
+        buf.set_theme(self.surface.theme().clone());
         self.bufs.insert(id, buf);
         id
     }
@@ -1165,7 +1169,8 @@ impl Ui {
         if self.bufs.contains_key(&id) {
             return Err(id);
         }
-        let buf = Buffer::new(id, opts);
+        let mut buf = Buffer::new(id, opts);
+        buf.set_theme(self.surface.theme().clone());
         self.bufs.insert(id, buf);
         match buf_owner(id) {
             Owner::Lua => self.declare(|declared| declared.bufs.insert(id)),
@@ -1452,6 +1457,7 @@ impl Ui {
                 height_override: None,
                 resize: config.resize,
                 fit_reserved_rows: config.fit_reserved_rows,
+                fit_min_rows: config.fit_min_rows,
                 expanded: false,
                 modal,
                 resolved_rect: None,
@@ -1539,7 +1545,8 @@ impl Ui {
         let natural = surface.layout.natural_size_with(term, &sizer).1;
         let mut height = resolve_constraint(surface.height, term.1, natural);
         if surface.height == Constraint::Fit {
-            height = height.min(term.1.saturating_sub(surface.fit_reserved_rows).max(1));
+            let unreserved = term.1.saturating_sub(surface.fit_reserved_rows);
+            height = height.min(unreserved.max(surface.fit_min_rows));
         }
         if let Some(max_height) = surface.max_height {
             height = height.min(resolve_constraint(max_height, term.1, natural));
@@ -1598,7 +1605,12 @@ impl Ui {
                     .get(win)
                     .is_some_and(|window| window.accepts_focus())
             })
-            .or_else(|| leaves.first().copied())
+            .or_else(|| {
+                leaves
+                    .iter()
+                    .copied()
+                    .find(|win| self.wins.contains_key(win))
+            })
     }
 
     /// Close a modal focus scope and return Lua callback handles owned by it.
@@ -2637,7 +2649,7 @@ impl Ui {
         }
         let is_split_leaf = self.splits().contains_leaf(win)
             && self.wins.get(&win).is_some_and(|w| w.accepts_focus());
-        let is_overlay_leaf = self.overlay_for_leaf(win).is_some();
+        let is_overlay_leaf = self.overlay_for_leaf(win).is_some() && self.wins.contains_key(&win);
         let is_decoration_leaf = self.decoration_for_leaf(win).is_some()
             && self.wins.get(&win).is_some_and(|w| w.accepts_focus());
         let is_active_modal_window = is_active_modal_leaf && self.wins.contains_key(&win);
@@ -3387,6 +3399,9 @@ impl Ui {
 
     pub fn set_theme(&mut self, theme: Theme) {
         self.surface.set_theme(theme);
+        for buf in self.bufs.values_mut() {
+            buf.set_theme(self.surface.theme().clone());
+        }
     }
 
     /// Own the pointer-capture lifecycle for a virtualized scrollbar without
@@ -4555,7 +4570,7 @@ pub fn resolve_constraint(
         }
         Max(n) => natural_axis.min(n).min(term_axis),
         Min(n) => natural_axis.max(n).min(term_axis),
-        Fill => term_axis,
+        Fill | Grow => term_axis,
         Fit | Ratio(_, _) => natural_axis.min(term_axis),
     }
 }
@@ -4810,7 +4825,10 @@ impl<'a> layout::LeafSizer for UiLeafSizer<'a> {
             .saturating_add(win.config().gutters.pad_right)
             .saturating_add(win.config().gutters.scrollbar_width())
             .saturating_add(win.gutter_width(buf));
-        let h = if win.wrap() {
+        let h = if cap.1 == 0 {
+            // A fit-width probe does not need the wrapped row count.
+            0
+        } else if win.wrap() {
             let width = cap.0.saturating_sub(chrome);
             let rows = smelt_buffer::wrap_layout::WrappedLayout::from_buffer(buf, width, true)
                 .visual_count();
@@ -5756,6 +5774,7 @@ mod tests {
                 max_height: None,
                 resize: ResizeConfig::none(),
                 fit_reserved_rows: 0,
+                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );
@@ -5800,6 +5819,7 @@ mod tests {
         let mut ui = make_ui();
         let docked_leaf = WinId(100);
         register_window(&mut ui, docked_leaf);
+        register_window(&mut ui, WinId(99));
         let overlay = ui.overlay_open(stub_overlay().modal(true));
         let (_, docked) = ui.docked_surface_open(
             LayoutTree::leaf(docked_leaf),
@@ -5810,6 +5830,7 @@ mod tests {
                 max_height: None,
                 resize: ResizeConfig::none(),
                 fit_reserved_rows: 0,
+                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );
@@ -5844,6 +5865,7 @@ mod tests {
                 max_height: None,
                 resize: ResizeConfig::none(),
                 fit_reserved_rows: 0,
+                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );
@@ -5857,6 +5879,7 @@ mod tests {
     #[test]
     fn removing_overlay_modality_preserves_focus() {
         let mut ui = make_ui();
+        register_window(&mut ui, WinId(99));
         let overlay = ui.overlay_open(stub_overlay().modal(true));
         assert_eq!(ui.focus(), Some(WinId(99)));
 
@@ -6552,6 +6575,25 @@ mod tests {
     }
 
     #[test]
+    fn modal_overlay_without_focusable_window_focuses_a_window_not_a_paint() {
+        let mut ui = make_ui();
+        let buf = ui.buf_create(BufCreateOpts::default());
+        let config = WindowConfig {
+            surface: WindowSurface::selectable_text(),
+            ..WindowConfig::default()
+        };
+        let win = ui.win_open_split(buf, config).unwrap();
+        let paint = PaintId(1u64 << 32);
+        let layout = LayoutTree::vbox(vec![
+            (Constraint::Length(1), LayoutTree::leaf(paint)),
+            (Constraint::Length(3), LayoutTree::leaf(win)),
+        ]);
+        ui.overlay_open(Overlay::new(layout, crate::Anchor::ScreenCenter).modal(true));
+        assert_eq!(ui.focus(), Some(win));
+        assert!(!ui.set_focus(WinId(paint.0)));
+    }
+
+    #[test]
     fn set_focus_accepts_overlay_leaf() {
         let mut ui = make_ui();
         let buf = ui.buf_create(BufCreateOpts::default());
@@ -6794,6 +6836,7 @@ mod tests {
     fn scope_chain_lists_the_focused_window_then_its_containers() {
         let mut ui = make_ui();
         let a = WinId(70);
+        register_window(&mut ui, a);
         let id = ui.overlay_open(modal_overlay_with_leaves(a, WinId(71), WinId(72)));
         ui.set_focus(a);
         let _ = ui.set_scope(ScopeOwner::Overlay(id), "diff".into(), HashMap::new());

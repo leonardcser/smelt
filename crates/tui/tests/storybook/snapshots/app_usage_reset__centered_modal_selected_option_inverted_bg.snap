@@ -6,15 +6,15 @@ expression: frame.text()
 
 
 
-  ┌ modal buttons ───────────────────────────────────────┐
-  │                                                      │
-  │ Selected actions invert their button background.     │
-  │ Other buttons use a subtle background fill.          │
-  │                                                      │
-  │              Back     Inverted     Next              │
-  │                                                      │
-  └──────────────────────────────────────────────────────┘
+
+┌─ modal buttons ──────────────────────────────────────────┐
+│  Selected actions invert their button background.        │
+│  Other buttons use a subtle background fill.             │
+│                                                          │
+│ Back    Inverted    Next                                 │
+└──────────────────────────────────────────────────────────┘
+ tip  ctrl+enter / ctrl+q  steer the current response with…
 ────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────
- ○ read                                             1:1 100%
+ ○ read                     enter choose  esc cancel  ? keys

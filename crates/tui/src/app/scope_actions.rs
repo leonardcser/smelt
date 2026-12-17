@@ -115,9 +115,18 @@ impl TuiApp {
             && (self.turn_input_is_active() || self.busy_stack.is_busy());
         if cancellable {
             EventOutcome::CancelAgent
-        } else {
+        } else if self.confirm_quit() {
             EventOutcome::Quit
+        } else {
+            EventOutcome::Noop
         }
+    }
+
+    /// Whether the user's request to quit goes through, or first asks for a
+    /// second one.
+    pub(crate) fn confirm_quit(&mut self) -> bool {
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, || lua.confirm_quit())
     }
 
     pub(crate) fn prompt_is_empty(&self) -> bool {

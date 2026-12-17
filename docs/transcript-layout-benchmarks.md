@@ -77,9 +77,10 @@ save duration.
 
 Operations: `prompt_key`, `idle_frame`, `gg_then_G`, `ctrl_d`, `fold_mid`,
 `resize_width`, `search_key` (one incremental search keystroke), `append_block`,
-`debug_panel_toggle` and `perf_panel_toggle` (open and close the F3 and F12
-panels), `debug_panel_tick` and `perf_panel_tick` (one timer repaint with the
-panel open), `stream_delta`, and `spinner_frame`.
+`inspector_session_toggle` and `inspector_timing_toggle` (open and close the
+F3 and F12 inspector tabs), `inspector_session_tick` and
+`inspector_timing_tick` (one timer repaint with the tab open), `stream_delta`,
+and `spinner_frame`.
 
 Expected: every operation under 1 ms at 32,000 blocks with an exponent of 0.25 or
 less. Unsaved `search_key` is the one linear term (one substring scan over cached

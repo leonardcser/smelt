@@ -422,24 +422,13 @@ impl OverlayRuntime {
         std::mem::replace(&mut self.pickers, pickers)
     }
 
-    pub(crate) fn defer_confirm(&mut self, request: Box<smelt_core::ConfirmRequest>) {
-        self.deferred_dialogs.defer_confirm(request);
+    /// The next dialog the agent has waiting, if any.
+    pub(crate) fn deferred_dialog(&self) -> Option<&DeferredDialog> {
+        self.deferred_dialogs.front()
     }
 
-    pub(crate) fn pop_deferred_dialog(&mut self) -> Option<DeferredDialog> {
-        self.deferred_dialogs.pop()
-    }
-
-    pub(crate) fn cancel_deferred_confirm(&mut self, invocation_id: protocol::InvocationId) {
-        self.deferred_dialogs.cancel_invocation(invocation_id);
-    }
-
-    pub(crate) fn clear_deferred_dialogs(&mut self) {
-        self.deferred_dialogs.clear();
-    }
-
-    pub(crate) fn has_deferred_dialog(&self) -> bool {
-        self.deferred_dialogs.is_pending()
+    pub(crate) fn deferred_dialogs_mut(&mut self) -> &mut DeferredDialogs {
+        &mut self.deferred_dialogs
     }
 
     #[cfg(any(test, feature = "harness"))]

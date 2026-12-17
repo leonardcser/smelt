@@ -13,14 +13,14 @@ expression: frame.text()
 
 
 
-────────────────────────────────────────────────────────────────────────────────
- switch_cwd: /tmp/electronics
 
- Run switch_cwd?
+────────────────────────────────────────────────────────────────────────────────
+  switch_cwd: /tmp/electronics
+
   1. allow once
   2. deny
   3. allow switch_cwd for this session
   4. allow /tmp/ for this session
 
-  press tab to add a reason…
- ○ read                                                                   1:1 0%
+ add a reason…
+ ○ read                                         enter choose  tab reason  ? keys

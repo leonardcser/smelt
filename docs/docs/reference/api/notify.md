@@ -27,6 +27,14 @@ fun(msg: string, source: string?): nil
 
 Show an informational notice and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `"lua"`.
 
+## `smelt.notify.success`
+
+```lua
+fun(msg: string, source: string?): nil
+```
+
+Show a notice that an action finished, with a success mark, and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `"lua"`.
+
 ## `smelt.notify.warn`
 
 ```lua

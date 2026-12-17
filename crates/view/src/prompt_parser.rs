@@ -8,7 +8,7 @@ use smelt_buffer::attachment::Attachment;
 use smelt_buffer::buffer::{Buffer, BufferParser, LineCursorPolicy, LineDecoration, SpanMeta};
 use smelt_buffer::cell_width;
 use smelt_buffer::coords::{ProjectionMaps, RowProjection};
-use smelt_buffer::theme::{intern, HlGroup};
+use smelt_buffer::theme::{intern, HlGroup, Theme};
 use std::sync::{Arc, Mutex};
 
 /// Without a placeholder or known commands by default.
@@ -241,7 +241,7 @@ impl ProjectedRows {
 }
 
 impl BufferParser for PromptBufferParser {
-    fn dependency_key(&self, source: &str) -> u64 {
+    fn dependency_key(&self, source: &str, _theme: &Theme) -> u64 {
         u64::from(self.command_token(source).is_some())
     }
 

@@ -4,21 +4,27 @@ expression: frame.styles_text()
 ---
 dim: 32 18
   5   0   2 fg=AnsiValue(208)
-  5   2  11 fg=AnsiValue(208) attrs=dim
-  5  13  19 fg=AnsiValue(208)
- 10   0   1 bg=AnsiValue(237)
- 10   1   1 fg=Black bg=White
- 10   2   3 bg=AnsiValue(237) attrs=dim
- 10   5  18 fg=AnsiValue(208) bg=AnsiValue(237)
+  5  10   8 fg=AnsiValue(208)
+  5  19  11 fg=AnsiValue(244)
+  5  30   2 fg=AnsiValue(208)
+  6   2  28 fg=Reset attrs=bold
+  7   2  28 fg=Reset attrs=bold
+  8   2  28 fg=Reset attrs=bold
+  9   2   8 fg=Reset attrs=bold
+ 10   0   2 bg=AnsiValue(237)
+ 10   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
+ 10   4   1 bg=AnsiValue(237)
+ 10   5  18 fg=Reset bg=AnsiValue(237)
  10  23   9 bg=AnsiValue(237)
- 11   0   5 bg=AnsiValue(237)
- 11   5   8 fg=AnsiValue(208) bg=AnsiValue(237)
- 11  13  19 bg=AnsiValue(237)
- 12   1  29 attrs=dim
- 13   1  23 attrs=dim
- 14   1  29 attrs=dim
- 15   1  23 attrs=dim
- 16   1  30 attrs=dim
+ 11   5   8 fg=Reset
+ 12   5  25 fg=AnsiValue(244)
+ 13   5  19 fg=AnsiValue(244)
+ 14   5  25 fg=AnsiValue(244)
+ 16   1  16 attrs=dim
  17   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
- 17   8  17 bg=AnsiValue(233)
- 17  25   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17   8   4 bg=AnsiValue(233)
+ 17  12   5 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  17   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17  24   2 bg=AnsiValue(233) attrs=dim
+ 17  26   1 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  27   5 fg=AnsiValue(244) bg=AnsiValue(233)

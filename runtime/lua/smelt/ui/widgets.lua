@@ -19,12 +19,12 @@ function smelt.ui.text(opts)
     buf = smelt.buf.new({ mode = opts.markdown and "markdown" or nil, readonly = true })
     local lines = opts.lines
     if type(lines) == "function" then
-      buf:set_source("Loading…")
+      buf:set_source("loading…")
       smelt.spawn(function()
         local ok, err = pcall(function() buf:set_lines(lines()) end)
         if not ok then
           if type(err) == "table" and err.kind == "cancelled" then return end
-          buf:set_source("Unable to load: " .. tostring(err))
+          buf:set_source("unable to load: " .. tostring(err))
         end
         smelt.ui.invalidate()
       end)

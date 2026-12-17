@@ -2,6 +2,8 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
+─ messages ───────────────────────────────────────────────────────────
+  no messages
 
 
 
@@ -11,6 +13,4 @@ expression: frame.text()
 
 
 
-─ messages (0) ───────────────────────────────────────────────────────
-   (no messages)
- ○ read                                                       1:1 100%
+ ○ read                                                        f1 keys

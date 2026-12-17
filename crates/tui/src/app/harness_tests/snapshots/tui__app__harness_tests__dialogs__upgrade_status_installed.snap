@@ -2,7 +2,8 @@
 source: crates/tui/src/app/harness_tests/dialogs.rs
 expression: upgrade_status_dialog(&mut app)
 ---
-─ upgrade status ───────────────────────────────────────────
- installed, run /restart to use it
- v0.7.0
- ○ read                                               1:1 0%
+─ upgrade ───────────────────────────────────────── stable ─
+  running       v0.6.2
+  target        v0.7.0
+  status        ✓ installed
+ ○ read                               enter restart  f1 keys

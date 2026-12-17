@@ -1,13 +1,16 @@
 -- The statusline: a strip bar at the bottom of the screen.
 --
 -- The built-in sources, in display order (`slug`, `vim_mode`, `mode`,
--- `tps`, `procs`, `agents`, `permission`, `keymap`, `vim_pending`,
--- `cursor`), read engine state from signals plus
+-- `tps`, `procs`, `agents`, `permission`, `keymap`, `vim_pending`, `perf`,
+-- `hints`, `cursor`), read engine state from signals plus
 -- `smelt.session.status()` for values that carry pending/stale markers.
 -- Plugins add sources with `smelt.statusline:add(name, fn)`, and replace or
 -- remove a built-in one by its name.
 
 local bar = require("smelt._bar")
+local glyphs = require("smelt.chrome.glyphs")
+local hints = require("smelt.chrome.hints")
+local waiting = require("smelt.chrome.waiting")
 
 -- ── built-in sources ────────────────────────────────────────────────
 
@@ -115,24 +118,27 @@ define("agents", { "running_agents" }, function()
   }
 end)
 
-define("permission", { "permission_pending" }, function()
-  if not signal("permission_pending") then return nil end
-  return {
-    text = "permission pending",
-    style = { fg = "SmeltAccent", bold = true },
-    priority = 2,
-    separated = true,
-  }
+-- The prompt says that the agent waits for the user. While a view covers the
+-- prompt, the statusline says it.
+define("permission", { "pending_interaction" }, function()
+  if not waiting.covered() then return nil end
+  local runs = waiting.runs()
+  return runs and { runs = runs, priority = 2, separated = true }
 end)
 
+-- The keys typed so far of a pending chord, as in `ctrl+x …`.
 define("keymap", { "keymap_pending" }, function()
   local keymap_pending = signal("keymap_pending")
   if not keymap_pending or keymap_pending == "" then return nil end
+  local ok, label = pcall(smelt.keymap.label, keymap_pending)
   return {
-    text = "key " .. keymap_pending,
-    style = { fg = "SmeltAccent", bold = true },
+    runs = {
+      { text = ok and label or keymap_pending },
+      { text = " " .. glyphs.ell, style = { fg = "Comment" } },
+    },
     priority = 2,
     separated = true,
+    align_right = true,
   }
 end)
 
@@ -147,7 +153,108 @@ define("vim_pending", { "vim_pending_input" }, function()
   }
 end)
 
+-- While the timing inspector records frames: the last frames against the
+-- 60 fps budget, context use and cache hits, as in
+-- `frame ▂▃▂▄ 1.8ms  ctx 9%  cache 92%`.
+local FRAME = "app:tick_compositor"
+local BUDGET_US = 16667
+local SPARK = { "▁", "▂", "▃", "▄", "▅", "▆", "▇", "█" }
+local SAMPLE_MS = 500
+local frames, sampled_at = {}, nil
+
+local function sample_frames()
+  local now = smelt.time.now_ms()
+  if sampled_at and now - sampled_at < SAMPLE_MS then return end
+  sampled_at = now
+  for _, r in ipairs((smelt.perf.snapshot(24) or {}).durations or {}) do
+    if r.label == FRAME and r.last_us then
+      frames[#frames + 1] = r.last_us
+      if #frames > #SPARK then table.remove(frames, 1) end
+    end
+  end
+end
+
+local function frame_level(us)
+  if us > BUDGET_US then return "ErrorMsg" end
+  if us > BUDGET_US / 2 then return "WarningMsg" end
+  return "Comment"
+end
+
+local function percent(ratio) return string.format("%d%%", math.floor(ratio * 100 + 0.5)) end
+
+define("perf", nil, function(ctx)
+  if not smelt.perf.enabled() then
+    frames, sampled_at = {}, nil
+    return nil
+  end
+  sample_frames()
+  ctx.invalidate_after(SAMPLE_MS)
+  if #frames == 0 then return nil end
+  local peak, spark = 0, {}
+  for i, us in ipairs(frames) do
+    peak = math.max(peak, us)
+    spark[i] = SPARK[math.max(1, math.min(#SPARK, math.ceil(us / BUDGET_US * #SPARK)))]
+  end
+  local muted = { fg = "Comment" }
+  local runs = {
+    { text = "frame ", style = muted },
+    { text = table.concat(spark), style = { fg = frame_level(peak) } },
+    { text = string.format(" %.1fms", frames[#frames] / 1000) },
+  }
+  local context = (smelt.session.status() or {}).context or {}
+  if context.tokens and context.window and context.window > 0 then
+    runs[#runs + 1] = { text = "  ctx ", style = muted }
+    runs[#runs + 1] = { text = percent(context.tokens / context.window) }
+  end
+  local hit = ((smelt.session.info() or {}).tokens or {}).cache_hit_ratio
+  if hit then
+    runs[#runs + 1] = { text = "  cache ", style = muted }
+    runs[#runs + 1] = { text = percent(hit) }
+  end
+  return { runs = runs, priority = 3, separated = true, align_right = true }
+end)
+
+-- What an action in the open view just did, such as `✓ output copied`. It
+-- takes the place of the keys for a moment.
+local NOTICE_MS = 2000
+local notice, notice_timer
+
+define("notice", nil, function()
+  if not notice then return nil end
+  return {
+    runs = {
+      { text = glyphs.ok, style = { fg = "SmeltSuccess" } },
+      { text = " " .. notice, style = { fg = false } },
+    },
+    priority = 2,
+    separated = true,
+    align_right = true,
+  }
+end)
+
+-- The main keys of the focused surface. They take the cursor's place. They
+-- drop before every other item when space runs out: the middle ones first,
+-- then the last one (`f1`).
+local HINT_PRIORITY = 6
+
+define("hints", nil, function()
+  if notice then return nil end
+  local current = hints.current()
+  if not current then return nil end
+  local items = {}
+  for i, hint in ipairs(current) do
+    items[i] = {
+      runs = hints.runs(hint),
+      priority = i < #current and HINT_PRIORITY + i or HINT_PRIORITY,
+      separated = true,
+      align_right = true,
+    }
+  end
+  return items
+end)
+
 define("cursor", { "cursor_pos", "viewport_pos", "input_epoch" }, function()
+  if notice or hints.current() then return nil end
   local pos = signal("cursor_pos")
   if not pos or not pos.line or pos.line <= 0 then return nil end
   local viewport = signal("viewport_pos")
@@ -164,11 +271,10 @@ define("cursor", { "cursor_pos", "viewport_pos", "input_epoch" }, function()
   }
 end)
 
---- The strip at the bottom of the screen, a `smelt.bar.Bar`. Built-in
---- sources, in display order: `slug` (the managed worktree name, or else the
---- session slug), `vim_mode`, `mode`, `tps`, `procs`, `agents`,
---- `permission`, `keymap`, `vim_pending` and `cursor`. Items with `row = 2`
---- or more make it taller.
+--- Bottom bar. Sources in display order: `slug` (worktree or session),
+--- `vim_mode`, `mode`, `tps`, `procs`, `agents`, `permission`, `keymap`,
+--- `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.
+--- Set `row = 2` or higher to add rows.
 ---@tier ui_host
 ---@type smelt.bar.Bar
 smelt.statusline = bar.new({
@@ -178,5 +284,15 @@ smelt.statusline = bar.new({
   separator = "  ",
   sources = sources,
 })
+
+smelt.events.on("view_notice", function(text)
+  if notice_timer then notice_timer:remove() end
+  notice = text
+  notice_timer = smelt.timer.after(NOTICE_MS, function()
+    notice, notice_timer = nil, nil
+    smelt.statusline:invalidate()
+  end)
+  smelt.statusline:invalidate()
+end)
 
 return smelt.statusline

@@ -9,12 +9,12 @@ use mlua::prelude::*;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// A message kind named in Lua: `"info"`, `"warn"` or `"error"`.
+/// A message kind named in Lua: `"info"`, `"success"`, `"warn"` or `"error"`.
 struct LuaMessageKind(MessageKind);
 
 impl LuaType for LuaMessageKind {
     fn lua_type() -> String {
-        r#""info"|"warn"|"error""#.into()
+        r#""info"|"success"|"warn"|"error""#.into()
     }
 }
 
@@ -23,7 +23,7 @@ impl FromLua for LuaMessageKind {
         let kind = String::from_lua(value, lua)?;
         MessageKind::parse(&kind).map(Self).ok_or_else(|| {
             LuaError::RuntimeError(format!(
-                "smelt.messages.append: kind must be \"info\", \"warn\" or \"error\", got \"{kind}\""
+                "smelt.messages.append: kind must be \"info\", \"success\", \"warn\" or \"error\", got \"{kind}\""
             ))
         })
     }

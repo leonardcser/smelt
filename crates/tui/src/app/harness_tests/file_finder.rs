@@ -203,7 +203,10 @@ fn standalone_search_edits_matches_and_quits_when_closed() {
     .unwrap();
     let frame = wait_for_frame(&mut app, "alpha_preview");
     let rows: Vec<&str> = frame.lines().collect();
-    assert!(!rows[0].contains('─') && !frame.contains('┌'), "{frame}");
+    assert!(
+        rows[0].starts_with("─ search ") && !frame.contains('┌'),
+        "{frame}"
+    );
 
     app.press(KeyCode::Enter);
     app.run_lua_result("assert(opened[1]:match('alpha.rs$') and opened[2] == 1)")
@@ -231,11 +234,14 @@ fn file_finder_counter_uses_total_matches_without_overlapping_query() {
         smelt.cmd.run('files')
     "#).unwrap();
     let frame = wait_for_frame(&mut app, "alpha_preview");
-    assert!(frame.contains("2777 / 2777"), "{frame}");
+    assert!(frame.contains("2777 files"), "{frame}");
     app.type_text(&"query".repeat(30));
-    let frame = wait_for_frame(&mut app, "0 / 2777");
-    let row = frame.lines().find(|row| row.contains("0 / 2777")).unwrap();
+    let frame = wait_for_frame(&mut app, "0 of 2777");
+    // The count ends the query row; the long query scrolls under it.
+    let row = frame.lines().find(|row| row.contains("0 of 2777")).unwrap();
     assert!(row.contains("query"), "{frame}");
+    let input = row.split('│').next().unwrap();
+    assert!(input.trim_end().ends_with("quer 0 of 2777"), "{frame}");
     assert!(frame.contains("no matching files"), "{frame}");
 }
 
@@ -270,14 +276,14 @@ fn file_finder_keeps_stale_results_until_search_completes() {
             "{frame}"
         );
         assert!(!frame.contains("no matching files"), "{frame}");
-        assert!(frame.contains("2 / 2"), "{frame}");
+        assert!(frame.contains("2 files"), "{frame}");
         app.run_lua_result("search_ready = true").unwrap();
         let frame = wait_for_frame(&mut app, "beta preview");
         assert!(!frame.contains("alpha.rs"), "{frame}");
-        assert!(frame.contains("1 / 2"), "{frame}");
+        assert!(frame.contains("1 of 2"), "{frame}");
         app.type_text("!");
         let frame = wait_for_frame(&mut app, "no matching files");
-        assert!(frame.contains("0 / 2"), "{frame}");
+        assert!(frame.contains("0 of 2"), "{frame}");
     }
 }
 
@@ -357,15 +363,15 @@ fn file_finder_empty_and_binary_previews() {
     std::fs::write(dir.path().join("binary.dat"), b"hello\0world").unwrap();
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
     app.type_text("binary");
-    wait_for_frame(&mut app, "(binary file)");
+    wait_for_frame(&mut app, "binary file");
     app.press(KeyCode::Esc);
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
     app.type_text("no_such_file");
-    wait_for_frame(&mut app, "(no matching files)");
+    wait_for_frame(&mut app, "no matching files");
     app.press(KeyCode::Enter);
-    assert!(app.render_to_frame().text().contains(" preview "));
+    assert!(app.render_to_frame().text().contains("no matching files"));
     app.press(KeyCode::Esc);
-    app.set_terminal_size(70, 18);
+    app.set_terminal_size(50, 18);
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
     let frame = wait_for_frame(&mut app, "alpha.rs");
     assert!(!frame.contains(" preview "), "{frame}");
@@ -393,10 +399,10 @@ fn file_finder_git_excludes_untracked_files() {
     assert!(frame.contains("alpha.rs"), "{frame}");
     assert!(!frame.contains("beta.txt"), "{frame}");
     assert!(frame.contains("ignored.txt"), "{frame}");
-    assert!(frame.contains("2 / 2"), "{frame}");
+    assert!(frame.contains("2 files"), "{frame}");
     app.type_text("ignored");
     let frame = wait_for_frame(&mut app, "tracked despite ignore");
-    assert!(frame.contains("1 / 2"), "{frame}");
+    assert!(frame.contains("1 of 2"), "{frame}");
     app.press(KeyCode::Esc);
 }
 
@@ -644,7 +650,7 @@ fn code_search_benchmark() {
                 .to_string()
         };
         app.run_lua_result("smelt.cmd.run('search')").unwrap();
-        wait_for_frame(&mut app, "(type to search)");
+        wait_for_frame(&mut app, "type to search");
         let start = std::time::Instant::now();
         let mut first = None;
         app.type_text(query);
@@ -708,17 +714,30 @@ fn code_search_benchmark() {
 fn file_finder_drops_preview_when_terminal_narrows() {
     let (_dir, mut app) = fixture_app();
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
-    wait_for_frame(&mut app, " preview ");
-    app.set_terminal_size(70, 30);
+    wait_for_frame(&mut app, "alpha_preview");
+    app.set_terminal_size(50, 18);
     app.render_silent();
     app.dispatch_ui_window_events(false);
     let frame = wait_for_frame(&mut app, "alpha.rs");
-    assert!(!frame.contains(" preview "), "{frame}");
+    assert!(!frame.contains("alpha_preview"), "{frame}");
+    app.set_terminal_size(50, 30);
+    app.render_silent();
+    app.dispatch_ui_window_events(false);
+    let frame = wait_for_frame(&mut app, "alpha_preview");
+    assert!(
+        frame.find("alpha_preview").unwrap() < frame.find("alpha.rs").unwrap(),
+        "{frame}"
+    );
     app.set_terminal_size(120, 30);
     app.render_silent();
     app.dispatch_ui_window_events(false);
     let frame = wait_for_frame(&mut app, "alpha_preview");
-    assert!(frame.contains(" preview "), "{frame}");
+    assert!(
+        frame
+            .lines()
+            .any(|row| row.contains('│') && row.contains("alpha_preview")),
+        "{frame}"
+    );
 }
 
 fn search_fixture() -> (tempfile::TempDir, TestApp) {
@@ -749,7 +768,7 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
         "#,
     )
     .unwrap();
-    wait_for_frame(&mut app, "(type to search)");
+    wait_for_frame(&mut app, "type to search");
     app.type_text("task");
     let frame = wait_for_frame(&mut app, "3 matches");
     // Matches read upward from the input in path order, with file icons,
@@ -763,7 +782,7 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
         "{frame}"
     );
     assert_eq!(row("src/lib.rs:63:9: run(task);"), first - 2, "{frame}");
-    assert!(rows[first + 1].contains('├'), "{frame}");
+    assert!(rows[first + 1].starts_with('─'), "{frame}");
     assert!(rows[first - 1].contains("\u{e68b} src/lib.rs"), "{frame}");
     assert!(frame.contains("  2 Task list"), "{frame}");
     let preview_source = |app: &TestApp| {
@@ -813,7 +832,7 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
             .unwrap()
     };
     let first = row("notes.txt:2:1");
-    assert!(frame.rows[first + 1].contains('├'), "{}", frame.text());
+    assert!(frame.rows[first + 1].starts_with('─'), "{}", frame.text());
     let selected = row("src/lib.rs:63:9");
     let col = frame.rows[selected].find("src").unwrap();
     let col = frame.rows[selected][..col].chars().count();
@@ -837,14 +856,14 @@ fn search_git_covers_tracked_files_and_reports_no_matches() {
             .success());
     }
     app.run_lua_result("smelt.cmd.run('search --git')").unwrap();
-    wait_for_frame(&mut app, "(no file selected)");
+    wait_for_frame(&mut app, "type to search");
     app.type_text("task");
     let frame = wait_for_frame(&mut app, "2 matches");
     assert!(!frame.contains("notes.txt"), "{frame}");
     app.type_text("_nowhere");
-    let frame = wait_for_frame(&mut app, "(no matches)");
+    let frame = wait_for_frame(&mut app, "no matches");
     assert!(frame.contains("0 matches"), "{frame}");
-    assert!(frame.contains("(no file selected)"), "{frame}");
+    assert!(!frame.contains("async_task"), "{frame}");
     app.press(KeyCode::Esc);
     assert!(!app.render_to_frame().text().contains(" preview "));
 }
@@ -876,16 +895,12 @@ fn standalone_search_regex_flag_reads_query_as_pattern() {
     assert!(frame.contains("alpha.rs:1:4"), "{frame}");
 }
 
-/// The list box's highlighted row and the row just above its bottom edge.
+/// The highlighted result and the last row above the filter rule.
 fn search_selection(frame: &crate::smelt_edit::SnapshotFrame) -> (Option<usize>, usize) {
-    let top = frame.rows.iter().position(|row| row.contains('┌')).unwrap();
-    let left = frame.rows[top][..frame.rows[top].find('┌').unwrap()]
-        .chars()
-        .count();
-    let bottom = (top + 1..frame.rows.len())
-        .find(|&row| frame.rows[row].chars().nth(left) == Some('├'))
+    let bottom = (1..frame.rows.len())
+        .find(|&row| frame.rows[row].starts_with('─'))
         .unwrap();
-    let selected = (top + 1..bottom).find(|&row| frame.styles[row][left + 2].bg.is_some());
+    let selected = (1..bottom).find(|&row| frame.styles[row][2].bg.is_some());
     (selected, bottom - 1)
 }
 
@@ -902,7 +917,7 @@ fn search_selection_stays_on_the_bottom_row_while_typing() {
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(120, 30);
     app.run_lua_result("smelt.cmd.run('search')").unwrap();
-    let frame = wait_for_frame(&mut app, "(type to search)");
+    let frame = wait_for_frame(&mut app, "type to search");
     let (selected, bottom) = search_selection(&app.render_to_frame());
     assert_eq!(selected, Some(bottom), "{frame}");
     for ch in "task_3".chars() {
@@ -925,7 +940,7 @@ fn search_selection_stays_on_the_bottom_row_while_typing() {
         }
     }
     app.type_text("zz");
-    let frame = wait_for_frame(&mut app, "(no matches)");
+    let frame = wait_for_frame(&mut app, "no matches");
     let (selected, bottom) = search_selection(&app.render_to_frame());
     assert_eq!(selected, Some(bottom), "{frame}");
 }
@@ -935,7 +950,7 @@ fn file_finder_divider_drag_resizes_results_and_preview() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let (_dir, mut app) = fixture_app();
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
-    wait_for_frame(&mut app, " preview ");
+    wait_for_frame(&mut app, "alpha_preview");
     let preview_rect = |app: &TestApp| {
         let win = app.ui_probe().named_win("smelt.files.preview").unwrap();
         app.ui_probe().win(win).unwrap().viewport.unwrap().rect

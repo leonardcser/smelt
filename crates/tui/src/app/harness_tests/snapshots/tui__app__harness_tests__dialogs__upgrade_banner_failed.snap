@@ -21,7 +21,7 @@ expression: upgrade_banner_frame(&mut app)
 
 
 
-  tip ctrl+enter / ctrl+q, steer the current response wit…
+ tip  ctrl+enter / ctrl+q  steer the current response with…
 ────────────────────────────────────────── test/test-model ─
 
 ────────────────────────────────────────────────────────────

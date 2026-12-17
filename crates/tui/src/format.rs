@@ -8,6 +8,7 @@
 use crate::smelt_edit::{Buffer, BufferParser};
 use std::sync::Arc;
 
+use smelt_core::theme::Theme;
 use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi_with_state, AnsiState};
 use smelt_transcript::content::builder::render_into as render_into_buffer;
 use smelt_transcript::content::builder::{wrapped_segments, LineBuilder};
@@ -64,8 +65,12 @@ struct ModeParser {
 }
 
 impl BufferParser for ModeParser {
+    fn dependency_key(&self, _source: &str, theme: &Theme) -> u64 {
+        theme.revision()
+    }
+
     fn parse(&self, buf: &mut Buffer, source: &str, width: u16) {
-        let theme = crate::theme::default_baked().as_ref().clone();
+        let theme = buf.theme().clone();
         let width = width.max(1);
         match &self.mode {
             BufFormat::Plain => {
@@ -168,6 +173,7 @@ mod tests {
     use super::*;
     use crate::smelt_edit::BufId;
     use crate::smelt_edit::{BufCreateOpts, Buffer};
+    use smelt_core::style::{Color, Style};
 
     fn new_buf() -> Buffer {
         Buffer::new(BufId(1), BufCreateOpts::default())
@@ -242,6 +248,20 @@ mod tests {
         buf.set_source("v2".into());
         assert!(buf.ensure_rendered_at(40));
         assert_eq!(buf.get_line(0), Some("v2"));
+    }
+
+    #[test]
+    fn markdown_headings_follow_a_theme_change() {
+        let mut buf = new_buf().attach(BufFormat::Markdown.into_parser());
+        buf.set_source("# Heading".into());
+        for color in [Color::Red, Color::Blue] {
+            let mut theme = Theme::new();
+            theme.set("SmeltHeading", Style::new().fg(color));
+            buf.set_theme(Arc::new(theme));
+            assert!(buf.ensure_rendered_at(40));
+            let heading = buf.highlights_at(0)[0].hl;
+            assert_eq!(buf.theme().resolve(heading).fg, Some(color));
+        }
     }
 
     #[test]

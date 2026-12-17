@@ -9,8 +9,8 @@ expression: frame.text()
 
 
 
-  › Then run the tests.
-─ ● quota exceeded · paused ────────────────────────────────────────────────────
+ › Then run the tests.
+─ ● quota exceeded · enter retry ───────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────────────
  ○ read                                                                 1:1 100%

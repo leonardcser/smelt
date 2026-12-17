@@ -7,8 +7,6 @@ use protocol::{BackgroundOutcome, NativeProcess, UiCommand};
 use smelt_tools::process::{BackgroundJobState, JobInfo, JobOutput};
 
 impl Core {
-    /// Running jobs, then the native session's shell commands, without
-    /// those the user stopped.
     /// Where background job `id` of session `session` stands: a job of
     /// smelt's supervisor, or an agent or shell command of the native
     /// session, whose IDs are namespaced `provider:task`.
@@ -33,28 +31,35 @@ impl Core {
         BackgroundJobState::Gone
     }
 
-    /// Running jobs, then the native session's shell commands.
-    pub fn processes(&self) -> Vec<JobInfo> {
-        let mut processes = self.jobs.list();
-        processes.retain(|job| self.lists_process(&job.id));
-        processes.extend(self.listed_native_processes().map(|process| JobInfo {
+    /// Running jobs, then native commands. The session view also includes
+    /// commands still stopping and completed background jobs.
+    pub fn processes(&self, include_finished: bool) -> Vec<JobInfo> {
+        let (mut processes, finished) = self.jobs.snapshot_jobs(include_finished);
+        processes.extend(self.native_processes.iter().map(|process| JobInfo {
             id: process.id.clone(),
             pid: None,
             command: process.command.clone(),
             elapsed_ms: self.native_elapsed_ms(process),
+            running: true,
+            exit_code: None,
+            termination: None,
         }));
+        if include_finished {
+            processes.extend(finished);
+        } else {
+            processes.retain(|job| !self.process_stopping(&job.id));
+        }
         processes
     }
 
-    /// Whether `processes` lists process `id`: the user did not stop it.
-    fn lists_process(&self, id: &str) -> bool {
-        self.actions.process_effect(id) != Some(Effect::Stop)
+    pub(crate) fn process_stopping(&self, id: &str) -> bool {
+        self.actions.process_effect(id) == Some(Effect::Stop)
     }
 
     fn listed_native_processes(&self) -> impl Iterator<Item = &NativeProcess> {
         self.native_processes
             .iter()
-            .filter(|process| self.lists_process(&process.id))
+            .filter(|process| !self.process_stopping(&process.id))
     }
 
     /// Whether the native session runs work of its own, such as a monitor or
@@ -87,7 +92,7 @@ impl Core {
         self.jobs
             .list()
             .iter()
-            .filter(|job| self.lists_process(&job.id))
+            .filter(|job| !self.process_stopping(&job.id))
             .count()
             + self.listed_native_processes().count()
     }

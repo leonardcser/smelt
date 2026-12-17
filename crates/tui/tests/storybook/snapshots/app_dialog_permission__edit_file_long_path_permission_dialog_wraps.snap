@@ -8,14 +8,14 @@ expression: frame.text()
             /plan.md
   1 old line, 1 new line
 ──────────────────────────────────────────────────────────────────────
- edit_file: smelt-storybook-session-93e4220e873c55398e6e22ff065d617e
-            7efc1a9b326032e323d00a522764901/plans/20260618-083946-vi
-            tual-transcript-performance/plan.md
+  edit_file:
+  smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a9b3
+  26032e323d00a522764901/plans/20260618-083946-virtual-transcript-pe
+  rformance/plan.md
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     1 - # Plan
     1 + # Updated plan
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- Edit this file?
   1. allow once
   2. deny
   3. allow edit_file for this session
@@ -24,5 +24,5 @@ expression: frame.text()
      b326032e323d00a522764901/plans/20260618-083946-virtual-transcrip
      t-performance/ for this session
 
-  press tab to add a reason…
- ○ read                                                         1:1 0%
+ add a reason…
+ ○ read                               enter choose  tab reason  ? keys

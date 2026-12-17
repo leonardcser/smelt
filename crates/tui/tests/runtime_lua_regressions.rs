@@ -1,5 +1,4 @@
 const DIALOG_LUA: &str = include_str!("../../../runtime/lua/smelt/dialog.lua");
-const PS_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/ps.lua");
 const BAR_LUA: &str = include_str!("../../../runtime/lua/smelt/_bar.lua");
 
 fn install_source_registry(lua: &mlua::Lua) {
@@ -21,7 +20,6 @@ fn install_source_registry(lua: &mlua::Lua) {
 const DETACH_LUA: &str = include_str!("../../../runtime/lua/smelt/_detach.lua");
 const PROMPT_CHROME_LUA: &str = include_str!("../../../runtime/lua/smelt/prompt_chrome.lua");
 const COPY_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/copy.lua");
-const LABEL_VALUE_LUA: &str = include_str!("../../../runtime/lua/smelt/label_value.lua");
 const SESSION_TREE_LUA: &str = include_str!("../../../runtime/lua/smelt/session_tree.lua");
 const BANNER_LUA: &str = include_str!("../../../runtime/lua/smelt/banner.lua");
 const BANNER_PLUGIN_LUA: &str = include_str!("../../../runtime/lua/smelt/plugins/banner.lua");
@@ -38,9 +36,17 @@ const TURN_NOTIFICATIONS_LUA: &str =
 const WORKTREE_COMMAND_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/worktree.lua");
 const USAGE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage.lua");
 const USAGE_CACHE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage/cache.lua");
-const USAGE_PROVIDER_LUA: &str = include_str!("../../../runtime/lua/smelt/usage_provider.lua");
 
 fn install_explicit_api_fixtures(lua: &mlua::Lua) {
+    // Resolve runtime modules from this checkout, not the system Lua path.
+    lua.globals()
+        .get::<mlua::Table>("package")
+        .unwrap()
+        .set(
+            "path",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../../runtime/lua/?.lua"),
+        )
+        .unwrap();
     lua.load(
         r#"
         function __smelt_style_stub()
@@ -58,8 +64,10 @@ fn install_explicit_api_fixtures(lua: &mlua::Lua) {
         end
 
         function __smelt_notify_stub(notices, errors)
+          local function record(msg) if notices then notices[#notices + 1] = msg end end
           return {
-            info = function(msg) if notices then notices[#notices + 1] = msg end end,
+            info = record,
+            success = record,
             error = function(msg) if errors then errors[#errors + 1] = msg end end,
             warn = function() end,
           }
@@ -198,34 +206,20 @@ fn install_notifications_preload(lua: &mlua::Lua) {
     .expect("install notification module preload");
 }
 
-/// Opens `/usage` with `provider` active and returns the dialog text. `stubs`
-/// is a Lua table constructor with the `auth` and `parse` fields it reads.
+/// Run the real usage panels and row renderers with a controlled provider and clock.
 fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
     let lua = mlua::Lua::new();
     install_explicit_api_fixtures(&lua);
-    lua.globals()
-        .set("__USAGE_CACHE_LUA", USAGE_CACHE_LUA)
-        .expect("install usage cache source");
-    lua.globals()
-        .set("__USAGE_PROVIDER_LUA", USAGE_PROVIDER_LUA)
-        .expect("install usage provider source");
     lua.globals()
         .set("__USAGE_PROVIDER", provider)
         .expect("install usage provider");
     lua.load(format!(
         r#"
-        package.preload["smelt.commands.usage.cache"] = function()
-          return assert(load(__USAGE_CACHE_LUA, "smelt/commands/usage/cache.lua"))()
-        end
-        package.preload["smelt.usage_provider"] = function()
-          return assert(load(__USAGE_PROVIDER_LUA, "smelt/usage_provider.lua"))()
-        end
         package.loaded["smelt.modal"] = {{ open = function() end }}
 
         local stubs = {stubs}
         smelt = {{
-          __last_buf = nil,
-          __command = nil,
+          keymap = {{ scope = function() end }},
           events = {{ on = function(name, fn) if name == "ready" then smelt.__ready = fn end end }},
           signal = {{
             get = function(name) if name == "model" then return "usage-model" end end,
@@ -248,8 +242,8 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
             list = function() return {{ {{ key = "usage-model", provider = __USAGE_PROVIDER, api_base = "" }} }} end,
             pricing = function() return {{ source = "none" }} end,
           }},
-          session = {{ status = function() return {{ cost = 0 }} end }},
-          text = {{ format_cost = function() return "$0.00" end, width = utf8.len, fit = function(s) return s end }},
+          session = {{ info = function() return {{}} end, status = function() return {{ cost = 0 }} end }},
+          text = {{ format_tokens = tostring, format_cost = function() return "$0.00" end, width = utf8.len, fit = function(s) return s end }},
           __now = 1700000000,
           time = {{ now_ms = function() return smelt.__now * 1000 end, monotonic_ms = function() return smelt.__now * 1000 end, format = function(fmt, opts) return os.date(fmt, ((opts and opts.at) or smelt.__now * 1000) // 1000) end }},
           auth = stubs.auth,
@@ -266,51 +260,47 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
           ui = {{
             show = function(spec)
               smelt.__close = function() end
+              smelt.__view = spec
               for _, panel in ipairs(spec.panels) do panel[1]() end
             end,
-            composer = function() return function(_, opts) return opts.default end end,
-            leaf = function(win) return win end,
-            frame = function(node) return node end,
-            vbox = function(children) return children end,
-            text = function(opts) return opts end,
+            text = function()
+              return {{ configure = function() end, set_renderer = function() end, content_width = function() return 80 end }}
+            end,
           }},
           dialog = {{
-            menu = function(items, opts)
-              smelt.__actions = items
-              smelt.__submit = function(choice) return opts.on_submit(nil, choice) end
-              return {{
-                win = function() return {{ on = function() end }} end,
-                set_items = function(_, value) smelt.__actions = value end,
-              }}
+            menu = function(items)
+              smelt.__choices = items
+              return {{ win = function() return {{}} end }}
             end,
-
+            new = function()
+              return {{ wait = function() return {{ index = assert(smelt.__pick) }} end }}
+            end,
           }},
         }}
         smelt.auth.usage_scope = function() return "test-account" end
+        function smelt.__offers(action)
+          for _, hint in ipairs(smelt.__view.hints()) do
+            if hint.action == action then return true end
+          end
+          return false
+        end
+        function smelt.__text()
+          local parts = {{ smelt.__view.context(), "\n" }}
+          for _, line in ipairs(smelt.__last_buf.rows) do
+            for _, span in ipairs(line) do parts[#parts + 1] = span.text end
+            parts[#parts + 1] = "\n"
+          end
+          return table.concat(parts)
+        end
         "#
     ))
     .exec()
     .expect("install usage command stubs");
     install_source_registry(&lua);
-    lua.load(include_str!("../../../runtime/lua/smelt/ui/charts.lua"))
-        .exec()
-        .expect("load charts");
     lua.load(USAGE_LUA).exec().expect("load usage command");
 
     let rendered: String = lua
-        .load(
-            r#"
-            assert(smelt.__command)()
-            local parts = {}
-            for _, line in ipairs(assert(smelt.__last_buf).rows) do
-              for _, span in ipairs(line) do
-                parts[#parts + 1] = span.text or ""
-              end
-              parts[#parts + 1] = "\n"
-            end
-            return table.concat(parts)
-            "#,
-        )
+        .load("smelt.__command(); return smelt.__text()")
         .eval()
         .expect("render usage dialog");
     (lua, rendered)
@@ -332,7 +322,7 @@ fn usage_command_renders_codex_reset_times() {
         }"#,
     );
     let expected: String = lua
-        .load(r#"return "resets " .. os.date("%b %d %H:%M", 1700000000)"#)
+        .load(r#"return "resets " .. os.date("%H:%M", 1700000000)"#)
         .eval()
         .expect("format expected reset");
 
@@ -360,13 +350,7 @@ fn usage_command_shows_the_limits_claude_code_reports() {
         }"#,
     );
 
-    for expected in [
-        "Claude Code",
-        "5h limit",
-        "42% used",
-        "resets ",
-        "Fable 7d limit",
-    ] {
+    for expected in ["Claude Code", "5h", "42%", "resets ", "Fable 7d"] {
         assert!(
             rendered.contains(expected),
             "{expected} missing from:\n{rendered}"
@@ -390,11 +374,8 @@ fn usage_command_keeps_last_report_and_shows_refresh_failure() {
         smelt.auth.managed_usage = function() return nil, "connection failed" end
         smelt.__now = smelt.__now + 61
         smelt.__command()
-        local text = ""
-        for _, line in ipairs(smelt.__last_buf.rows) do
-          for _, span in ipairs(line) do text = text .. (span.text or "") end
-        end
-        assert(text:find("42%% used"), text)
+        local text = smelt.__text()
+        assert(text:find("42%%"), text)
         assert(text:find("connection failed", 1, true), text)
     "#,
     )
@@ -424,7 +405,7 @@ fn usage_command_prefetches_selected_claude_code() {
         assert(calls == 1, "Claude Code was not prefetched")
         smelt.__command()
         assert(calls == 1, "opening usage ignored prefetch")
-        smelt.__submit({ item = { action = "refresh" } })
+        smelt.__view.actions.refresh()
         assert(calls == 2, "manual refresh reused cache")
         __USAGE_PROVIDER = "anthropic"
         smelt.__model_changed()
@@ -523,13 +504,10 @@ fn usage_command_scopes_cached_reports_to_credentials() {
       smelt.auth.usage_scope = function() return "new-account" end
       smelt.auth.managed_usage = function() return nil, "not logged in" end
       smelt.__command()
-      local text = ""
-      for _, line in ipairs(smelt.__last_buf.rows) do
-        for _, span in ipairs(line) do text = text .. (span.text or "") end
-      end
+      local text = smelt.__text()
       assert(not text:find("old-account", 1, true), text)
       assert(text:find("not logged in", 1, true), text)
-      assert(#smelt.__actions == 1, "a failed report offers no reset")
+      assert(not smelt.__offers('redeem'), "a failed report offers no reset")
     "#,
     )
     .exec()
@@ -550,13 +528,13 @@ fn usage_command_redeems_from_report_and_refreshes_after_mutation() {
         r#"
       local modal
       package.loaded["smelt.modal"].open = function(opts) modal = opts end
-      assert(not smelt.__actions[2].disabled)
-      smelt.__submit({ item = smelt.__actions[2] })
+      assert(smelt.__offers('redeem'))
+      smelt.__view.actions.redeem()
       assert(modal)
       local consumed, fetched = 0, 0
       smelt.auth.redeem_usage_reset = function(provider, opts)
         assert(provider == "codex" and opts.scope == "test-account" and opts.request_id:find("smelt-", 1, true))
-        assert(smelt.__actions[2].disabled, "redemption remained enabled in flight")
+        assert(not smelt.__offers('redeem'), "redemption remained enabled in flight")
         consumed = consumed + 1
         return "Redeemed reset credit."
       end
@@ -567,7 +545,7 @@ fn usage_command_redeems_from_report_and_refreshes_after_mutation() {
       modal.on_submit("redeem")
       modal.on_submit("redeem")
       assert(consumed == 1 and fetched == 1, "redemption was repeated or refresh was skipped")
-      assert(smelt.__actions[2].disabled)
+      assert(not smelt.__offers('redeem'))
     "#,
     )
     .exec()
@@ -590,23 +568,20 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
       end },
     }"#,
     );
-    assert!(rendered.contains("  resets\n"), "{rendered}");
+    let text = rendered.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        rendered.contains("5h usage reset  2 left  does not expire  refills 5h limit"),
+        text.contains("5h usage reset 2 left refills 5h limit"),
         "{rendered}"
     );
     assert!(
-        rendered.contains("Fable reset     1 left  expires Nov 15   refills Fable allowance"),
+        text.contains("Fable reset 1 left expires Nov 15 refills Fable allowance"),
         "{rendered}"
     );
     lua.load(
         r#"
       local modal
       package.loaded["smelt.modal"].open = function(opts) modal = opts end
-      local actions = smelt.__actions
-      assert(#actions == 3, "each reset kind is one action")
-      assert(actions[2].label == "Redeem 5h usage reset" and not actions[2].disabled)
-      assert(actions[3].label == "Redeem Fable reset" and not actions[3].disabled)
+      assert(smelt.__offers('redeem'))
       local ids = {}
       smelt.auth.redeem_usage_reset = function(provider, opts)
         assert(provider == "claude-code" and opts.scope == "test-account")
@@ -614,18 +589,22 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
         if #ids == 1 then error("lost connection") end
         return "Redeemed reset credit."
       end
-      smelt.__submit({ item = actions[3] })
+      smelt.__pick = 2
+      smelt.__view.actions.redeem()
+      assert(#smelt.__choices == 2 and smelt.__choices[1].label == '5h usage reset  2 left')
+      assert(smelt.__choices[2].label == 'Fable reset  1 left')
       local text = {}
       for _, line in ipairs(modal.lines) do
         local row = ""
         for _, span in ipairs(line) do row = row .. span.text end
         text[#text + 1] = row
       end
-      assert(text[1] == "Redeem one Claude Code Fable reset?", text[1])
+      assert(text[1] == "use 1 of 1 Claude Code Fable resets?", text[1])
       assert(text[2] == "Refills your Fable allowance." and text[3] == "It does not reset your whole week.",
         "each sentence of the description is its own line")
       modal.on_submit("redeem")
-      smelt.__submit({ item = smelt.__actions[2] })
+      smelt.__pick = 1
+      smelt.__view.actions.redeem()
       modal.on_submit("redeem")
       assert(#ids == 2 and ids[1].credit == "fable" and ids[2].credit == "session")
       assert(ids[1].request ~= ids[2].request, "different resets shared one claim")
@@ -645,7 +624,11 @@ fn usage_command_shows_over_limit_percentage_without_overflowing_bar() {
       end },
     }"#,
     );
-    assert!(rendered.contains("125% used"), "{rendered}");
+    let row = rendered
+        .lines()
+        .find(|line| line.contains("125%"))
+        .expect("over-limit value");
+    assert!(row.chars().count() <= 80, "{rendered}");
 }
 
 #[test]
@@ -668,12 +651,12 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
       end
       smelt.__now = smelt.__now + 60
       assert(smelt.__tick, "visible usage has no freshness check")()
-      assert(smelt.__actions[2].disabled, "stale credits can still be spent")
+      assert(not smelt.__offers('redeem'), "stale credits can still be spent")
       assert(#jobs == 1)
       smelt.__tick()
       assert(#jobs == 1, "visible refresh was not deduplicated")
       jobs[1]()
-      assert(calls == 1 and smelt.__actions[2].disabled)
+      assert(calls == 1 and not smelt.__offers('redeem'))
       smelt.__close()
       assert(smelt.__tick == nil, "closed usage still polls")
     "#,
@@ -698,9 +681,9 @@ fn usage_command_disables_expired_credits_before_cache_ttl() {
       smelt.spawn = function(fn) jobs[#jobs + 1] = fn end
       smelt.__now = smelt.__now + 2
       smelt.__tick()
-      assert(#jobs == 1 and smelt.__actions[2].disabled)
+      assert(#jobs == 1 and not smelt.__offers('redeem'))
       jobs[1]()
-      assert(smelt.__actions[2].disabled, "expired inventory became redeemable after refresh")
+      assert(not smelt.__offers('redeem'), "expired inventory became redeemable after refresh")
     "#,
     )
     .exec()
@@ -717,7 +700,8 @@ fn usage_command_recovers_from_redemption_exceptions_with_same_request_id() {
       end },
     }"#,
     );
-    lua.load(r#"
+    lua.load(
+        r#"
       local modal, requests = nil, {}
       package.loaded["smelt.modal"].open = function(opts) modal = opts end
       smelt.auth.redeem_usage_reset = function(provider, opts)
@@ -725,13 +709,16 @@ fn usage_command_recovers_from_redemption_exceptions_with_same_request_id() {
         if #requests == 1 then error("lost connection") end
         return "This reset request was already redeemed."
       end
-      smelt.__submit({ item = smelt.__actions[2] })
+      smelt.__view.actions.redeem()
       modal.on_submit("redeem")
-      assert(not smelt.__actions[1].disabled and not smelt.__actions[2].disabled, "exception left usage locked")
-      smelt.__submit({ item = smelt.__actions[2] })
+      assert(smelt.__offers('refresh') and smelt.__offers('redeem'), "exception left usage locked")
+      smelt.__view.actions.redeem()
       modal.on_submit("redeem")
       assert(#requests == 2 and requests[1] == requests[2], "retry can spend a second credit")
-    "#).exec().expect("recover uncertain redemption without double spending");
+    "#,
+    )
+    .exec()
+    .expect("recover uncertain redemption without double spending");
 }
 
 #[test]
@@ -753,17 +740,14 @@ fn usage_command_rebinds_scope_during_deferred_fetch() {
         if call == 1 then coroutine.yield() end
         return { limits = { { label = call == 1 and "wrong-account" or "new-account", used = 2, limit = 100 } } }
       end
-      smelt.__submit({ item = { action = "refresh" } })
+      smelt.__view.actions.refresh()
       assert(coroutine.resume(jobs[1]))
       smelt.auth.usage_scope = function() return "new-account" end
       smelt.__tick()
       assert(#jobs == 2)
       assert(coroutine.resume(jobs[2]))
       assert(coroutine.resume(jobs[1]))
-      local text = ""
-      for _, line in ipairs(smelt.__last_buf.rows) do
-        for _, span in ipairs(line) do text = text .. (span.text or "") end
-      end
+      local text = smelt.__text()
       assert(text:find("new-account", 1, true), text)
       assert(not text:find("wrong-account", 1, true) and not text:find("old-account", 1, true), text)
     "#).exec().expect("discard late cross-account results and rebind visible dialog");
@@ -792,17 +776,17 @@ fn usage_redemption_unwinds_cancellation_after_origin_dialog_closes() {
         end
         return "This reset request was already redeemed."
       end
-      smelt.__submit({ item = smelt.__actions[2] })
+      smelt.__view.actions.redeem()
       modal.on_submit("redeem")
       assert(coroutine.resume(jobs[1]))
       smelt.__command()
-      assert(smelt.__actions[1].disabled and #smelt.__actions == 1, "second dialog ignored in-flight redemption")
+      assert(not smelt.__offers('refresh') and not smelt.__offers('redeem'), "second dialog ignored in-flight redemption")
       close_origin()
       assert(coroutine.resume(jobs[1]))
-      assert(not smelt.__actions[1].disabled and #jobs == 1, "closed origin restarted work or left account locked")
-      smelt.__submit({ item = { action = "refresh" } })
+      assert(smelt.__offers('refresh') and #jobs == 1, "closed origin restarted work or left account locked")
+      smelt.__view.actions.refresh()
       assert(coroutine.resume(jobs[2]))
-      smelt.__submit({ item = smelt.__actions[2] })
+      smelt.__view.actions.redeem()
       modal.on_submit("redeem")
       assert(coroutine.resume(jobs[3]))
       assert(#ids == 2 and ids[1] == ids[2], "uncertain outcome lost its id across dialogs")
@@ -820,9 +804,10 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
         notices, errors, switched = {{}}, {{}}, {{}}
         smelt = {{
           keymap = {{ scope = function() end }},
-          label_value = {{}},
+          text = {{ width = utf8.len }},
           notify = __smelt_notify_stub(notices, errors),
           os = {{ cwd = function() return "/repo" end }},
+          path = {{ expand = function() return "/home/user" end }},
           worktree = {{ list = function() {list} end }},
           session = {{
             switch_cwd = function(path)
@@ -832,8 +817,9 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
           }},
           picker = {{
             new = function(spec)
-              picked_items = spec.items
-              return {{ wait = function() return {{ action = "enter", item = spec.items[_G.pick] }} end }}
+              picked_items = spec.provider("").items
+              for _, row in ipairs(picked_items) do assert(spec.item_key(row)) end
+              return {{ wait = function() return {{ action = "enter", item = picked_items[_G.pick] }} end }}
             end,
           }},
           cmd = {{ register = function(name, fn) if name == "worktree" then worktree_command = fn end end }},
@@ -859,31 +845,20 @@ fn worktree_picker_marks_current_and_switches_to_existing_paths() {
         }"#,
     );
 
-    let (create_action, current_label, current_desc, other_action, other_desc, switched): (
-        String,
-        String,
-        String,
-        String,
-        String,
-        String,
-    ) = lua
-        .load(
-            r#"
-            _G.pick = 3
-            worktree_command("", {}, {})
-            local rows = picked_items
-            return rows[1].action, rows[2].label, rows[2].description, rows[3].action, rows[3].description, switched[1]
-            "#,
-        )
-        .eval()
-        .expect("open worktree picker");
-
-    assert_eq!(create_action, "create");
-    assert_eq!(current_label, "worktree-command*");
-    assert_eq!(current_desc, "/repo/.worktrees/worktree-command");
-    assert_eq!(other_action, "switch");
-    assert_eq!(other_desc, "/repo/.worktrees/feature");
-    assert_eq!(switched, "/repo/.worktrees/feature");
+    lua.load(
+        r#"
+        pick = 1
+        worktree_command("", {}, {})
+        local other, current, create = table.unpack(picked_items)
+        assert(other.action == "switch" and other.description == "/repo/.worktrees/feature")
+        assert(switched[1] == other.path)
+        assert(current.label == "worktree-command" and current.action == "status")
+        assert(current.description == "current  /repo/.worktrees/worktree-command")
+        assert(create.action == "new")
+    "#,
+    )
+    .exec()
+    .expect("open worktree picker");
 }
 
 #[test]
@@ -893,9 +868,9 @@ fn worktree_picker_shows_list_error() {
     let (label, description): (String, String) = lua
         .load(
             r#"
-            _G.pick = 3
+            _G.pick = 2
             worktree_command("", {}, {})
-            return picked_items[3].label, picked_items[3].description
+            return picked_items[2].label, picked_items[2].description
             "#,
         )
         .eval()
@@ -999,7 +974,7 @@ fn dialog_menu_disabled_items_are_not_selectable_or_submittable() {
             local menu = smelt.dialog.menu({
               { label = "Refresh" },
               { label = "Redeem reset", disabled = true },
-              { label = "Cancel" },
+              { label = "cancel" },
             }, {
               on_submit = function(_, choice) submitted[#submitted + 1] = choice.index end,
             })
@@ -1533,13 +1508,6 @@ fn structured_tool_output_uses_shared_code_content() {
     assert_eq!(lang, "json");
 }
 
-#[test]
-fn ps_details_dialog_uses_list_dialog_height() {
-    assert!(PS_LUA.contains("local DIALOG_HEIGHT = \"60%\""));
-    assert_eq!(PS_LUA.matches("height = DIALOG_HEIGHT").count(), 2);
-    assert!(!PS_LUA.contains("max_height = \"70%\""));
-}
-
 fn prompt_chrome_lua_fixture() -> mlua::Lua {
     let lua = mlua::Lua::new();
     install_explicit_api_fixtures(&lua);
@@ -1787,9 +1755,9 @@ fn prompt_queue_keeps_the_stash_marker_when_rows_run_short() {
         smelt.prompt.queue:invalidate()
         local queue = assert(smelt.__wins["smelt.prompt.queue"])
         local expected = {
-          { "Stashed" },
-          { "+2 more", "Stashed" },
-          { "first", "second", "Stashed" },
+          { "◌ stashed" },
+          { "+2 more", "◌ stashed" },
+          { "first", "second", "◌ stashed" },
         }
         for height = 1, 3 do
           queue.rect = function() return { height = height } end
@@ -2068,18 +2036,6 @@ fn prompt_resize_highlight_overrides_top_bar_chrome_and_separator_dots() {
     assert!(active_dashes >= 2);
     assert_eq!(bottom_resize_dashes, 0);
     assert_eq!(bottom_bar_dashes, 1);
-}
-
-#[test]
-fn ps_details_meta_values_are_label_value_rows() {
-    assert!(
-        PS_LUA.contains("local label_value = smelt.label_value or require(\"smelt.label_value\")")
-    );
-    assert!(PS_LUA.contains("append_label_value(lines, \"command\""));
-    assert!(LABEL_VALUE_LUA.contains("local separator = opts.separator or \"  \""));
-    assert!(!PS_LUA.contains("key .. \":\""));
-    assert!(!PS_LUA.contains("META_KEY_WIDTH"));
-    assert!(!PS_LUA.contains("styled_lines ="));
 }
 
 /// Load the banner plugin with hooks that run as soon as they register: as

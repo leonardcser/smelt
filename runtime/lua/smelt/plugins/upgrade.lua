@@ -37,6 +37,9 @@ local RESTART_AWAY_MS = 10 * 60 * 1000
 local RESTART_POLL_MS = 15 * 1000
 
 local idle = require("smelt.idle")
+local glyphs = require("smelt.chrome.glyphs")
+local kit = require("smelt.widgets.rows")
+local hints = require("smelt.chrome.hints")
 
 -- Per-process state that survives /reload.
 local session = smelt.state.get("upgrade")
@@ -158,6 +161,16 @@ local function installed_upgrade()
   if snapshot.current ~= smelt.build.display then return snapshot.current end
 end
 
+-- "→ target  rest" on the banner's version row, the target in green.
+local function toward(target, rest)
+  local muted = { fg = "Comment" }
+  return {
+    { text = "→ ", style = muted },
+    { text = target, style = { fg = "SmeltSuccess" } },
+    { text = "  " .. rest, style = muted },
+  }
+end
+
 -- What follows the running version on the banner's version row: "→ target"
 -- when a newer version is known, then what happened or the command to run.
 local function banner_text()
@@ -165,19 +178,19 @@ local function banner_text()
   local status = snapshot and snapshot.status
   local current = check and check.current or snapshot and snapshot.current
   if status and status.running then
-    local target = status.target and ("→ " .. status.target .. " ") or ""
-    return target .. "· " .. progress_text(status)
+    if status.target then return toward(status.target, progress_text(status)) end
+    return "· " .. progress_text(status)
   elseif status and (status.stage == "failed" or status.stage == "interrupted") then
     return "· upgrade " .. status.stage .. " · /upgrade status"
   elseif current and current ~= smelt.build.display then
     if mode() == "auto" and installed_upgrade() == current and session.restart_blocked ~= current then
-      return "→ " .. current .. " · restarts when idle"
+      return toward(current, "restarts when idle")
     end
-    return "→ " .. current .. " · /restart"
+    return toward(current, "/restart")
   elseif check and check.update then
-    return "→ " .. check.latest .. " · /upgrade"
+    return toward(check.latest, "/upgrade")
   elseif not check and status and status.stage == "available" and status.target then
-    return "→ " .. status.target .. " · /upgrade"
+    return toward(status.target, "/upgrade")
   elseif session.updated_from then
     return "· updated from v" .. session.updated_from .. " · /changelog"
   end
@@ -190,40 +203,18 @@ smelt.banner.source("upgrade", function()
   return suffix and { suffix = suffix }
 end)
 
+-- The open `/upgrade status` view: `{ status, err, refresh }`.
 local status_view
 -- Timer control, defined with the timers below.
 local follow_progress, schedule_check, follow_restart
+-- Status view rendering, defined with the /upgrade command.
+local next_action, status_lines
 
 local function update_view(status, err)
   if not status_view then return end
-  local lines = err and { "Could not read upgrade status", err }
-    or { "No upgrades yet", "Run /upgrade to check and install updates." }
-  if status then
-    local details = {}
-    if status.target then details[#details + 1] = status.target end
-    if status.channel then details[#details + 1] = status.channel end
-    if status.started_at_ms then
-      local now = smelt.time.now_ms()
-      local ended = status.running and now or (status.updated_at_ms or now)
-      details[#details + 1] = smelt.text.format_duration(math.max(0, ended - status.started_at_ms))
-    end
-    lines = { stages[status.stage] or status.stage or "unknown", table.concat(details, " · ") }
-    if status.stage == "downloading" then lines[#lines + 1] = download_text(status) end
-    if status.activity then lines[#lines + 1] = status.activity end
-    if status.error then
-      if lines[#lines] ~= "" then lines[#lines + 1] = "" end
-      lines[#lines + 1] = status.error
-    end
-  end
-  local text = table.concat(lines, "\n")
-  if status_view.text ~= text then
-    status_view.text = text
-    local styled = {}
-    for i, line in ipairs(lines) do
-      styled[i] = { { text = line, style = { bold = i == 1, dim = i == 2 and not err } } }
-    end
-    status_view.buf:set_lines(styled)
-  end
+  status_view.status, status_view.err, status_view.loaded = status, err, true
+  status_view.refresh()
+  hints.refresh()
 end
 
 local function notify_result(snapshot)
@@ -425,7 +416,7 @@ end
 local function busy_reason()
   local reason = idle.busy_reason()
   if reason then return reason end
-  if smelt.signal.get("permission_pending") then return "a dialog is open" end
+  if smelt.signal.get("pending_interaction") then return "a dialog is waiting" end
   if (smelt.signal.get("running_procs") or 0) > 0 then return "a process is running" end
   if (smelt.signal.get("running_agents") or 0) > 0 then return "an agent is running" end
   if smelt.signal.get("auto_continue_status") then return "a continuation is pending" end
@@ -498,6 +489,77 @@ follow_progress()
 follow_restart()
 schedule_check()
 
+-- ── /upgrade status ───────────────────────────────────────────────────
+
+-- Status kind and the word for each stage.
+local STAGE_VIEW = {
+  starting = { "running", "starting" }, checking = { "running", "checking" },
+  downloading = { "running", "downloading" }, verifying = { "running", "verifying" },
+  extracting = { "running", "extracting" }, validating = { "running", "validating" },
+  installing = { "running", "installing" }, building = { "running", "building" },
+  available = { "waiting", "update available" }, installed = { "ok", "installed" },
+  up_to_date = { "ok", "up to date" }, failed = { "failed", "failed" },
+  interrupted = { "failed", "interrupted" },
+}
+
+-- What Enter does in the status view, or nil while an installation runs.
+function next_action(status)
+  if not status then return "upgrade" end
+  if status.running then return nil end
+  if status.stage == "installed" then
+    return installed_upgrade() and "restart" or nil
+  end
+  if status.stage == "available" then return "install" end
+  if status.stage == "failed" or status.stage == "interrupted" then return "retry" end
+  return "check"
+end
+
+local function mib(bytes) return string.format("%.1f", (bytes or 0) / 1048576) end
+
+function status_lines(view, width)
+  local status = view.status
+  local lines = {}
+  kit.add(lines, kit.kv(width, "running", smelt.build.display ~= "" and smelt.build.display or ("v" .. smelt.build.version)))
+  if view.err then
+    lines[#lines + 1] = kit.blank()
+    lines[#lines + 1] = { { text = glyphs.err .. " ", style = { fg = "ErrorMsg" } }, { text = "status unavailable", style = { fg = "ErrorMsg" } } }
+    kit.add(lines, kit.kv(width, "", view.err, { style = { fg = "ErrorMsg" } }))
+    return lines
+  end
+  if not status then
+    lines[#lines + 1] = kit.blank()
+    kit.add(lines, kit.empty(view.loaded and "no upgrades yet" or ("reading status" .. glyphs.ell)))
+    return lines
+  end
+  if status.target then kit.add(lines, kit.kv(width, "target", status.target)) end
+  local entry = STAGE_VIEW[status.stage] or { "stopped", tostring(status.stage or "unknown") }
+  local glyph, gstyle = glyphs.status(entry[1])
+  kit.add(lines, kit.kv(width, "status", {
+    { text = glyph .. " ", style = gstyle },
+    { text = entry[2], style = entry[1] == "failed" and { fg = "ErrorMsg" } or nil },
+  }))
+  local total = status.total_bytes
+  if status.stage == "downloading" and total and total > 0 then
+    local ratio = math.min(1, (status.downloaded_bytes or 0) / total)
+    local value = string.format("%d%%", math.floor(ratio * 100))
+    local size = mib(status.downloaded_bytes) .. " / " .. mib(total) .. " MiB"
+    local bar_w = math.max(4, math.min(32, width - kit.LABEL - 2 - 2 - #value - 2 - #size))
+    local line = { { text = kit.fit("progress", kit.LABEL) .. "  ", style = kit.MUTED } }
+    kit.add(line, kit.meter(ratio, bar_w, { fill = { fg = false } }))
+    line[#line + 1] = { text = "  " .. value }
+    if width - kit.LABEL - 2 - bar_w - 2 - #value >= #size + 2 then line[#line + 1] = { text = "  " .. size, style = kit.MUTED } end
+    lines[#lines + 1] = line
+  end
+  if status.activity then kit.add(lines, kit.kv(width, "activity", status.activity)) end
+  local finished = status.stage == "installed" or status.stage == "failed" or status.stage == "interrupted"
+  if status.started_at_ms and (status.running or finished) then
+    local ended = status.running and smelt.time.now_ms() or (status.updated_at_ms or smelt.time.now_ms())
+    kit.add(lines, kit.kv(width, "elapsed", smelt.text.format_duration(math.max(0, ended - status.started_at_ms))))
+  end
+  if status.error then kit.add(lines, kit.kv(width, "error", status.error, { style = { fg = "ErrorMsg" } })) end
+  return lines
+end
+
 smelt.cmd.register("restart", function()
   local reason = busy_reason()
   if reason then
@@ -514,22 +576,40 @@ smelt.cmd.register("upgrade", function(args)
   local action = (args or ""):match("^%s*(.-)%s*$")
   if action == "status" then
     if not status_view then
-      local buf = smelt.buf.new({ readonly = true })
-      buf:set_source("Reading upgrade status…")
-      local text = smelt.ui.text({ buf = buf })
+      local view = { refresh = function() end }
+      local win, refresh = kit.body(function(width) return status_lines(view, width) end)
+      view.refresh = refresh
+      status_view = view
       smelt.dialog.new({
         name = UPGRADE,
-        title = "upgrade status",
-        max_height = "50%",
-        panels = { { text } },
-        scope = "dialog.viewer",
+        kind = "view",
+        height = "fit",
+        title = "upgrade",
+        context = function() return (view.status and view.status.channel) or channel() end,
+        hints = function()
+          local next_step = next_action(view.status)
+          local out = {}
+          if next_step then out[1] = { "enter", next_step } end
+          out[#out + 1] = { "f1", "keys" }
+          return out
+        end,
+        panels = { { win, height = "fit" } },
+        focus = win,
+        scope = "dialog.view",
+        on_submit = function(dialog)
+          local next_step = next_action(view.status)
+          if next_step == "restart" then
+            dialog:close()
+            smelt.cmd.run("/restart")
+          elseif next_step then
+            request("start", true)
+          end
+        end,
+        on_close = function()
+          if status_view == view then status_view = nil end
+          follow_progress()
+        end,
       })
-      local view = { buf = buf }
-      status_view = view
-      text:on("close", function()
-        if status_view == view then status_view = nil end
-        follow_progress()
-      end)
       follow_progress()
     end
     request("status", true)
@@ -544,7 +624,21 @@ end, { desc = "start or follow an upgrade", args = { "check", "status" } })
 
 -- ── /changelog ────────────────────────────────────────────────────────
 
--- Release notes of recent stable releases as markdown, newest first.
+smelt.keymap.scope("changelog", {
+  desc = "Changelog",
+  extends = "dialog.view",
+  actions = { upgrade = "Install the newest release" },
+  keys = { { "n", "u", "upgrade" } },
+})
+
+local function semver(tag)
+  local a, b, c = tostring(tag or ""):match("^v?(%d+)%.(%d+)%.(%d+)")
+  if not a then return nil end
+  return tonumber(a) * 1e8 + tonumber(b) * 1e4 + tonumber(c)
+end
+
+-- Release notes of recent stable releases as markdown, newest first. Each
+-- heading marks the running release and the ones after it.
 local function fetch_release_notes()
   local response, err = smelt.http.get(RELEASES_URL, {
     headers = {
@@ -557,6 +651,7 @@ local function fetch_release_notes()
   if response.status ~= 200 then return nil, "github returned HTTP " .. tostring(response.status) end
   local releases = smelt.json.decode(response.body or "")
   if type(releases) ~= "table" then return nil, "unexpected response from github" end
+  local running = semver(smelt.build.display) or semver(smelt.build.version)
   local sections = {}
   for _, release in ipairs(releases) do
     local tag = release.tag_name
@@ -564,9 +659,10 @@ local function fetch_release_notes()
         and type(tag) == "string" and tag:match("^v%d+%.%d+%.%d+$") then
       local heading = "# " .. tag
       if type(release.published_at) == "string" then
-        heading = heading .. " · " .. release.published_at:sub(1, 10)
+        heading = heading .. " " .. glyphs.sep .. " " .. release.published_at:sub(1, 10)
       end
-      if tag == smelt.build.display then heading = heading .. " (running)" end
+      if running and semver(tag) == running then heading = heading .. " " .. glyphs.sep .. " running"
+      elseif running and semver(tag) > running then heading = heading .. " " .. glyphs.sep .. " new" end
       local body = type(release.body) == "string" and release.body ~= "" and release.body
         or "_No release notes._"
       sections[#sections + 1] = heading .. "\n\n" .. body:gsub("\r\n", "\n")
@@ -576,24 +672,45 @@ local function fetch_release_notes()
   return table.concat(sections, "\n\n")
 end
 
+local function update_known()
+  local check = session.check
+  if check and check.update then return check.latest end
+  local status = session.snapshot and session.snapshot.status
+  if status and status.stage == "available" then return status.target end
+end
+
 smelt.cmd.register("changelog", function()
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
-  buf:set_source(session.notes or "_Fetching release notes…_")
+  buf:set_source(session.notes or ("_Fetching release notes" .. glyphs.ell .. "_"))
   local text = smelt.ui.text({ buf = buf, interactive = true })
+  text:configure({ hide_cursor = true })
+  local closed = false
+  local running = smelt.build.display ~= "" and smelt.build.display or ("v" .. smelt.build.version)
   smelt.dialog.new({
     name = CHANGELOG,
+    kind = "view", placement = "page",
     title = "changelog",
-    min_height = "30%",
-    max_height = "70%",
-    panels = { { text } },
-    scope = "dialog.viewer",
+    context = "running " .. running,
+    hints = function()
+      if update_known() then return { { action = "upgrade" }, { "f1", "keys" } } end
+      return { { "f1", "keys" } }
+    end,
+    panels = { { text, height = "fill" } },
+    focus = text,
+    scope = "changelog",
+    actions = {
+      upgrade = function(dialog)
+        if not update_known() then return false end
+        dialog:close()
+        smelt.cmd.run("/upgrade")
+      end,
+    },
+    on_close = function() closed = true end,
   })
   if session.notes then return end
-  local closed = false
-  text:on("close", function() closed = true end)
   smelt.spawn(function()
     local notes, err = fetch_release_notes()
     session.notes = notes
-    if not closed then buf:set_source(notes or ("Could not fetch release notes: " .. tostring(err))) end
+    if not closed then buf:set_source(notes or ("could not fetch release notes: " .. tostring(err))) end
   end)
 end, { desc = "show release notes of recent smelt releases" })

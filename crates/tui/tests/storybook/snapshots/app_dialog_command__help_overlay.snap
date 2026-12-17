@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-    ┌ help (F1 to close) ─────────────────────────────┐
-    │prompt input                                     │
-    │  /command  Run a command (try /resume,          │
-    │            /compact, /fork, /ps, /color…)       │
-    │  @<path>  Attach a file or URL                  │
-    │  !<cmd>  Run a shell command                    │
-    │  tab  Autocomplete, or accept the ghost text    │
-    │  esc  Dismiss, or unqueue messages              │
-    │                                                 │
-    │the prompt                                       │
-    │  ctrl+c  Clear the prompt, else cancel the work │
-    │          in progress, else quit                 │
-────└─────────────────────────────────────────────────┘─────
-
-────────────────────────────────────────────────────────────
- ○ read                                               1:1 0%
+─ keys ──────────────────────────────────────────── prompt ─
+ typing ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ /                    run a command
+ @                    attach a file or URL
+ !                    run a shell command
+ prompt ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ ctrl+c               clear the prompt, else cancel the
+                      work in progress, else quit
+ ctrl+s               stash the prompt, or restore the
+                      stash
+ enter                send the prompt, or queue it while a
+                      turn runs
+ ctrl+q / ctrl+enter  send the prompt to the current turn
+ ctrl+x ctrl+e        edit the prompt in $EDITOR
+ cmd+v                paste an image from the clipboard
+ ctrl+right           accept the next part of the
+                      suggestion
+ ○ read                              tab all keys  esc close

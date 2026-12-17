@@ -109,7 +109,10 @@ impl HeadlessSink {
         match kind {
             smelt_core::messages::MessageKind::Error => self.log_error(body),
             smelt_core::messages::MessageKind::Warning => eprintln!("warning: {body}"),
-            smelt_core::messages::MessageKind::Info => eprintln!("{}{body}{}", dim(), reset()),
+            smelt_core::messages::MessageKind::Info
+            | smelt_core::messages::MessageKind::Success => {
+                eprintln!("{}{body}{}", dim(), reset())
+            }
         }
     }
 

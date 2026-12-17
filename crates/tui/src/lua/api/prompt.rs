@@ -106,6 +106,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
+    m.private_fn("__save_draft", &[], |lua, ()| {
+        let mut draft = Some(crate::lua::with_conversation_host(|host| {
+            host.prompt_draft()
+        }));
+        lua.create_function_mut(move |_, ()| {
+            if let Some(draft) = draft.take() {
+                crate::lua::with_conversation_host(|host| {
+                    host.edit_prompt(|prompt, ctx| prompt.restore_draft(ctx, draft))
+                });
+            }
+            Ok(())
+        })
+    })?;
     m.private_fn("__dialog_open", &[], |_, ()| {
         Ok(crate::lua::with_ui_host(|host| {
             host.with_ui(|ui| ui.active_modal().is_some())

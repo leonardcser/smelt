@@ -145,6 +145,12 @@ pub(crate) struct ConversationLuaHost<'a> {
 }
 
 impl ConversationLuaHost<'_> {
+    pub(crate) fn prompt_draft(&self) -> crate::app::prompt_runtime::PromptDraft {
+        self.app
+            .prompt
+            .draft(crate::input::prompt_ctx_ref(&self.app.ui))
+    }
+
     pub(crate) fn replace_prompt_text(&mut self, text: String) {
         {
             let mut context = crate::input::prompt_ctx_mut(&mut self.app.ui);
@@ -1102,6 +1108,25 @@ impl UiLuaHost<'_> {
     /// Close every modal, docked dialogs and modal overlays alike.
     pub(crate) fn close_modals(&mut self) {
         while self.app.close_active_modal() {}
+    }
+
+    /// Whether the user is free for a dialog of the agent, which then opens
+    /// next.
+    pub(crate) fn claim_agent_dialog(&mut self) -> bool {
+        let free = self.app.overlays.deferred_dialog().is_none() && self.app.ready_for_question();
+        if free {
+            self.app.guard_dialog_keys();
+        }
+        free
+    }
+
+    /// Hold `open` until the user is free for a dialog of the agent.
+    pub(crate) fn queue_agent_dialog(&mut self, open: mlua::Function) -> u64 {
+        self.app.overlays.deferred_dialogs_mut().push_lua(open)
+    }
+
+    pub(crate) fn cancel_agent_dialog(&mut self, id: u64) {
+        self.app.overlays.deferred_dialogs_mut().cancel_lua(id);
     }
 
     pub(crate) fn toggle_docked_dialog_expanded(&mut self, dialog: crate::smelt_edit::ContainerId) {

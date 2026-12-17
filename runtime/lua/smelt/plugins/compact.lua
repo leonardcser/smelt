@@ -10,33 +10,24 @@ local function offer_context_recovery()
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
-			local explanation = smelt.ui.text({
-				markdown = "This model cannot compact the current history.\n\n"
-					.. "Archive and continue saves the full history locally and starts a fresh session "
-					.. "on the selected model. The old session stays available.",
+			return require("smelt.widgets.choices").choose({
+				name = TARGET, title = "context full", context = smelt.signal.get("model"),
+				subject = {
+					pad_left = require("smelt.chrome.frame").pad("sheet"),
+					lines = { { { text = "this model cannot compact the history", style = { fg = false, bold = true } } } },
+				},
+				items = {
+					{ label = "keep session", desc = "nothing changes", action = "keep" },
+					{ label = "retry compaction", desc = "summarize older turns again", action = "retry" },
+					{ label = "archive and continue", desc = "save the history, start fresh", action = "archive" },
+				},
 			})
-			local choices = smelt.dialog.menu({
-				"Keep session",
-				"Retry compaction",
-				"Archive and continue",
-			})
-			return smelt.dialog.new({
-				name = TARGET,
-				title = "context limit",
-				blocks_agent = true,
-				focus = choices:win(),
-				on_close = function() recovery_open = false end,
-				layout = smelt.ui.vbox({
-					{ smelt.ui.slot(TARGET, { panels = { { explanation } } }), height = "fit" },
-					{ smelt.ui.leaf(choices:win()), height = "fit" },
-				}, { justify = "space-between" }),
-			}):wait()
 		end)
 		recovery_open = false
 		if not ok or not guard:alive() or not picked then return end
-		if picked.index == 2 then
+		if picked == "retry" then
 			smelt.cmd.run("compact")
-		elseif picked.index == 3 then
+		elseif picked == "archive" then
 			local archived, err = pcall(__smelt_internal.session.__continue_archived, require("smelt.goal").status_text() or "")
 			if not archived then
 				smelt.notify.error(tostring(err))
@@ -145,3 +136,5 @@ smelt.cmd.register("compact", compact.manual, {
 })
 smelt.engine.on_prepare_request(compact.prepare_request)
 smelt.engine.on_context_limit(compact.context_limit)
+
+return { offer_recovery = offer_context_recovery }

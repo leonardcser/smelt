@@ -458,30 +458,14 @@ impl Policy for Frontend<'_> {
                             }
                             Verdict::Allow
                         }
-                        (false, message) => Verdict::Deny(denial_outcome(message)),
+                        (false, message) => Verdict::Deny(ToolOutcome::denied(message)),
                     }
                 }
-                Decision::Deny => Verdict::Deny(ToolOutcome::new(
-                    "The user's permission settings blocked this tool call. \
-                     Try a different approach or ask the user for guidance."
-                        .to_string(),
-                    false,
-                    None,
-                )),
+                Decision::Deny => Verdict::Deny(ToolOutcome::blocked()),
                 Decision::Error(error) => Verdict::Deny(ToolOutcome::new(error, true, None)),
             }
         })
     }
-}
-
-fn denial_outcome(message: Option<String>) -> ToolOutcome {
-    let denial = match message {
-        Some(message) => format!("The user denied this tool call with message: {message}"),
-        None => "The user denied this tool call. Try a different \
-                 approach or ask the user for guidance."
-            .to_string(),
-    };
-    ToolOutcome::new(denial, false, None)
 }
 
 /// The frontend's hooks, which it answers through host callbacks. A

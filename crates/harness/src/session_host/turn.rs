@@ -31,9 +31,23 @@ impl SessionTurns {
         self.pause = None;
     }
 
-    /// An explicit submission can unpause after cancellation, but never
-    /// overrides a provider failure or its retry deadline.
+    /// Whether a provider limit holds the turn back until it resumes.
+    fn waits_for_limit(&self) -> bool {
+        self.pause
+            .is_some_and(|pause| is_resumable_turn_error(pause.kind))
+    }
+
+    /// A new message moves on from a cancelled or failed turn. It waits only
+    /// for a turn that resumes after a provider limit.
     pub fn submitted(&mut self) {
+        if !self.waits_for_limit() {
+            self.pause = None;
+        }
+    }
+
+    /// Starting what is queued moves on from a cancelled turn. A failed one is
+    /// retried first.
+    pub fn queue_released(&mut self) {
         if self
             .pause
             .is_some_and(|pause| pause.kind == Some(protocol::ModelErrorKind::Cancelled))
@@ -42,14 +56,11 @@ impl SessionTurns {
         }
     }
 
-    /// A request can join the active turn or wait for a paused turn to retry.
+    /// A request can join the active turn or wait for a paused turn to resume.
     /// Without either, it must start a new turn instead.
     pub fn request_route(&self, active: bool) -> crate::queue::RequestRoute {
         use crate::queue::RequestRoute;
-        if self
-            .pause
-            .is_some_and(|pause| pause.kind != Some(protocol::ModelErrorKind::Cancelled))
-        {
+        if self.waits_for_limit() {
             RequestRoute::WaitForRetry
         } else if active {
             RequestRoute::Steer

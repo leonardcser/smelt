@@ -87,6 +87,25 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             )
         },
     )?;
+    // Whether the user is free for a dialog of the agent, which then opens next.
+    module.private_fn("__claim", &[], |_, ()| -> LuaResult<bool> {
+        Ok(crate::lua::with_ui_host(|host| host.claim_agent_dialog()))
+    })?;
+    // Queue `open` for when the user is free for a dialog of the agent, and
+    // return an id for `__cancel_queued`.
+    module.private_fn(
+        "__queue",
+        &["open"],
+        |_, open: mlua::Function| -> LuaResult<u64> {
+            Ok(crate::lua::with_ui_host(|host| {
+                host.queue_agent_dialog(open)
+            }))
+        },
+    )?;
+    module.private_fn("__cancel_queued", &["id"], |_, id: u64| -> LuaResult<()> {
+        crate::lua::with_ui_host(|host| host.cancel_agent_dialog(id));
+        Ok(())
+    })?;
     module.private_fn("__close_all", &[], |_, ()| -> LuaResult<()> {
         crate::lua::with_ui_host(|host| host.close_modals());
         Ok(())

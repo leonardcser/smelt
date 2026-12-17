@@ -42,6 +42,6 @@ fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 
 Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec), [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-Open a modal interaction. Read the result with `dialog:wait()` in a task.
-For optional, user-placeable views use `smelt.ui.show` instead.
+Open a modal interaction immediately. Read the result with `dialog:wait()` in a task.
+Use `smelt.ui.request` for agent questions and `smelt.ui.show` for optional views.
 

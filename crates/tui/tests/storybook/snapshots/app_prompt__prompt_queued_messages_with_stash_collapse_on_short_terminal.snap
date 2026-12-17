@@ -5,9 +5,9 @@ expression: frame.text()
 
 
 
-  › follow-up 10
-  +9 more queued
-  ◌ Stashed (ctrl+s to unstash)
+ › follow-up 10
+ +9 more
+ ◌ stashed  ctrl+s restores
 ─ ● … ────────────────────────────────────────────
 
 ──────────────────────────────────────────────────

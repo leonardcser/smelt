@@ -22,7 +22,7 @@ local function push_remote(cwd)
   local repo, err = smelt.git.repo({ cwd = cwd })
   if not repo then return nil, err end
   if repo.remote then return repo.remote end
-  return nil, #repo.remotes == 0 and "No remote to push to" or "Several remotes: set remote.pushDefault"
+  return nil, #repo.remotes == 0 and "no remote to push to" or "several remotes: set remote.pushDefault"
 end
 
 -- A job that runs `git <args>` and says `done` once it succeeds.
@@ -36,28 +36,28 @@ local function command(viewer, label, verb, done, args)
 end
 
 function M.pull(viewer)
-  return command(viewer, "pulling", "Pull", "Pulled", { "pull", "--rebase" })
+  return command(viewer, "pulling", "pull", "pulled", { "pull", "--rebase" })
 end
 
 function M.fetch(viewer)
-  return command(viewer, "fetching", "Fetch", "Fetched", { "fetch", "--prune" })
+  return command(viewer, "fetching", "fetch", "fetched", { "fetch", "--prune" })
 end
 
 -- Commit with `git commit` on the terminal, so Git's editor, template and
 -- hooks work as they do outside smelt.
 function M.commit(viewer, amend)
   local cwd = viewer.cwd
-  return { label = amend and "amending" or "committing", verb = amend and "Amend" or "Commit", refs = true,
+  return { label = amend and "amending" or "committing", verb = amend and "amend" or "commit", refs = true,
     run = function()
       if amend then
-        if not git(cwd, { "rev-parse", "--verify", "--quiet", "HEAD" }) then return nil, "Nothing to amend" end
+        if not git(cwd, { "rev-parse", "--verify", "--quiet", "HEAD" }) then return nil, "nothing to amend" end
       elseif git(cwd, { "diff", "--cached", "--quiet" }) then
-        return nil, "Nothing staged"
+        return nil, "nothing staged"
       end
       local ok, err = smelt.terminal.run({ "git", "commit", amend and "--amend" or nil }, { cwd = cwd })
       if not ok then return nil, err end
       local head = git(cwd, { "log", "-1", "--format=%h %s" })
-      viewer:flash(head and util.summary(head.stdout) or "Committed", "info")
+      viewer:flash(head and util.summary(head.stdout) or "committed", "info")
       return true
     end }
 end
@@ -66,7 +66,7 @@ end
 -- asks how to go on: rebasing keeps the remote commits, forcing drops them.
 function M.push(viewer, branch, upstream, force)
   local cwd = viewer.cwd
-  local job = { label = force and "force pushing" or "pushing", verb = force and "Force push" or "Push", refs = true }
+  local job = { label = force and "force pushing" or "pushing", verb = force and "force push" or "push", refs = true }
   job.run = function()
     local args = { "push" }
     if force then args[#args + 1] = "--force-with-lease" end
@@ -80,17 +80,17 @@ function M.push(viewer, branch, upstream, force)
       job.rejected = not force and (err:find("[rejected]", 1, true) or err:find("non-fast-forward", 1, true))
       return nil, err
     end
-    viewer:flash(force and "Force pushed" or "Pushed", "info")
+    viewer:flash(force and "force pushed" or "pushed", "info")
     return true
   end
   job.failed = function(err)
     if not job.rejected then return false end
-    viewer:ask("Push rejected: remote has commits you lack.", {
-      { key = "r", label = "rebase, push", run = function()
+    viewer:ask("push rejected, remote has new commits", {
+      { key = "r", label = "rebase + push", run = function()
         viewer.worker:run(M.pull(viewer))
         viewer.worker:run(M.push(viewer, branch, upstream, false))
       end },
-      { key = "f", label = "force, drop them", run = function()
+      { key = "f", label = "force", run = function()
         viewer.worker:run(M.push(viewer, branch, upstream, true))
       end },
     })

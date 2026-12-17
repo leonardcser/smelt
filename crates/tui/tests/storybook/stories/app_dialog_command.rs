@@ -241,7 +241,7 @@ app_story!(diff_overlay_narrow, |ctx| {
 app_story!(stats_dialog, |ctx| {
     ctx.set_viewport(70, 12);
     ctx.run_command("stats");
-    ctx.wait_for_text("No metrics recorded yet.");
+    ctx.wait_for_text("no usage recorded yet");
     ctx.assert_snapshot();
 });
 
@@ -250,7 +250,7 @@ app_story!(ps_dialog_list_and_details_wrap_command, |ctx| {
     ctx.run_lua(
         r#"
         local command = "ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfiles 2>/dev/null || true; cd /Users/leo/dev/rust/smelt && cargo test -p smelt-tui"
-        local row = { id = "proc_123", pid = 4242, command = command, elapsed_ms = 125000 }
+        local row = { id = "proc_123", pid = 4242, command = command, elapsed_ms = 125000, running = true }
         smelt.process.list = function() return { row } end
         smelt.process.output = function()
           return { text = "running tests...\n", running = true, pid = 4242, elapsed_ms = 125000 }
@@ -269,9 +269,9 @@ app_story!(ps_dialog_navigation, |ctx| {
     ctx.run_lua(
         r#"
         local rows = {
-          { id = "proc_1", command = "first command", elapsed_ms = 1000 },
-          { id = "proc_2", command = "second command", elapsed_ms = 2000 },
-          { id = "proc_3", command = "third command", elapsed_ms = 3000 },
+          { id = "proc_1", command = "first command", elapsed_ms = 1000, running = true },
+          { id = "proc_2", command = "second command", elapsed_ms = 2000, running = true },
+          { id = "proc_3", command = "third command", elapsed_ms = 3000, running = true },
         }
         smelt.process.list = function() return rows end
         smelt.process.output = function(id)
@@ -316,7 +316,8 @@ app_story!(ps_dialog_navigation, |ctx| {
         crossterm::event::KeyCode::Char('r'),
         crossterm::event::KeyModifiers::CONTROL,
     );
-    assert!(ctx.frame_text().contains("ps · ctrl+x: kill"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("x stop"), "{frame}");
     ctx.press_key(
         crossterm::event::KeyCode::Char('x'),
         crossterm::event::KeyModifiers::CONTROL,
@@ -336,7 +337,8 @@ app_story!(ps_dialog_navigation, |ctx| {
         crossterm::event::KeyCode::Char('d'),
         crossterm::event::KeyModifiers::ALT,
     );
-    assert!(ctx.frame_text().contains("(no jobs)"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("no background processes"), "{frame}");
     ctx.run_lua("killed_process = nil; opened_process = nil");
     ctx.press_key(
         crossterm::event::KeyCode::Char('d'),
@@ -399,7 +401,7 @@ app_story!(rewind_dialog_long_messages, |ctx| {
     let frame = ctx.frame_text();
     let dialog = frame.split("─ rewind ").nth(1).expect("rewind dialog");
     assert!(dialog.contains("1. write the parser"), "{frame}");
-    assert!(dialog.contains("4. (current)"), "{frame}");
+    assert!(dialog.contains("4. now · keep every turn"), "{frame}");
     assert!(dialog.contains("aligned with its message"), "{frame}");
     assert!(dialog.contains("behavior for new users"), "{frame}");
     assert!(
@@ -555,6 +557,7 @@ app_story!(ask_user_question_wrapped_options, |ctx| {
         }]))]),
     });
     ctx.assert_snapshot();
+    ctx.pass_dialog_key_guard();
     ctx.press_key(
         crossterm::event::KeyCode::Down,
         crossterm::event::KeyModifiers::NONE,
@@ -595,6 +598,7 @@ app_story!(ask_user_question_multiple_questions, |ctx| {
             ]),
         )]),
     });
+    ctx.pass_dialog_key_guard();
     ctx.press_key(
         crossterm::event::KeyCode::Char('1'),
         crossterm::event::KeyModifiers::NONE,
@@ -617,6 +621,7 @@ app_story!(ask_user_question_dialog_expanded_max_height, |ctx| {
 app_story!(ask_user_question_custom_input_wraps, |ctx| {
     ctx.set_viewport(52, 18);
     open_ask_user_question_dialog(ctx);
+    ctx.pass_dialog_key_guard();
     ctx.press_tab();
     ctx.type_prompt(
         "Use OAuth for browser sign-in, but keep an API-key fallback for automation and support scripts.",
@@ -729,10 +734,13 @@ fn workspace_repositories(ctx: &mut AppStoryCtx) -> tempfile::TempDir {
 app_story!(workspace_file_completion, |ctx| {
     let _dir = workspace_repositories(ctx);
     ctx.set_viewport(60, 10);
-    ctx.type_prompt("@main");
+    // Refreshes preserve the first result to arrive. Finish the query with
+    // both projects indexed so the best match is selected deterministically.
+    ctx.type_prompt("@mai");
     ctx.wait_for_frame("both project completions", |frame| {
         frame.contains("frontend/main.rs") && frame.contains("backend/main.rs")
     });
+    ctx.type_prompt("n");
     ctx.assert_snapshot();
 });
 
@@ -741,7 +749,7 @@ app_story!(workspace_files, |ctx| {
 
     let _dir = workspace_repositories(ctx);
     ctx.run_command("files");
-    ctx.wait_for_text("2 / 2");
+    ctx.wait_for_text("2 files");
     ctx.press_key(KeyCode::Up, KeyModifiers::NONE);
     ctx.wait_for_text("start_backend");
     ctx.assert_snapshot();
@@ -768,7 +776,7 @@ app_story!(workspace_diff, |ctx| {
     ctx.press_key(KeyCode::Char('j'), KeyModifiers::ALT);
     ctx.wait_for_text("start_backend");
     ctx.press_char('s');
-    ctx.wait_for_text("Everything is staged");
+    ctx.wait_for_text("everything is staged");
     ctx.assert_snapshot_named("backend_staged");
 });
 
@@ -899,7 +907,8 @@ app_story!(resume_delete_confirms, |ctx| {
     );
     ctx.run_command("resume");
     ctx.settle_tasks();
-    assert!(ctx.frame_text().contains("ctrl+x: delete"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("ctrl+x delete"), "{frame}");
 
     let ctrl_x = |ctx: &mut AppStoryCtx| {
         ctx.press_key(
@@ -908,16 +917,20 @@ app_story!(resume_delete_confirms, |ctx| {
         )
     };
     ctrl_x(ctx);
+    let frame = ctx.frame_text();
+    assert!(frame.contains("delete drop this session?"), "{frame}");
+    assert!(frame.contains("ctrl+x delete  esc keep"), "{frame}");
     ctx.assert_snapshot();
     ctx.press_key(
         crossterm::event::KeyCode::Esc,
         crossterm::event::KeyModifiers::NONE,
     );
     ctx.run_lua("assert(deleted == nil, tostring(deleted))");
-    assert!(ctx.frame_text().contains("drop this session"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("drop this session"), "{frame}");
 
     ctrl_x(ctx);
-    ctx.press_enter();
+    ctrl_x(ctx);
     ctx.settle_tasks();
     ctx.run_lua(&format!(
         "assert(deleted == '{}', tostring(deleted))",

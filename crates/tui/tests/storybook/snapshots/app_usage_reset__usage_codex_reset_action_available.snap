@@ -16,17 +16,17 @@ expression: frame.text()
 
 
 
-─ usage ────────────────────────────────────────────────────────────────────
- cost $0.0000
+─ usage ───────────────────────────────────────────────────── Codex · plus ─
+  session ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  cost           $0.0000
+  input                0
+  output               0
 
- Codex
-   plan plus
-   credits 12
-   usage limit resets 2 available  both expire Jan 31
-   5h limit  |██████████████▋░░░|  82% used  resets Jan 01 00:00
-   7d limit  |████████▏░░░░░░░░░|  45% used  resets Jan 01 01:00
+  limits ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  5h       ██████████████████████████░░░░░░   82%  resets Jan 01
+  7d       ██████████████░░░░░░░░░░░░░░░░░░   45%  resets Jan 01
+  credits  12
 
-╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. Refresh usage
-  2. Redeem usage limit reset
- ○ read                                                               1:1 0%
+  resets ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  usage reset   2 left  expire Jan 31
+ ○ read                                      r refresh  u use reset  f1 keys

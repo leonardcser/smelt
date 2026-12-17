@@ -1,5 +1,7 @@
 -- Built-in /export command. Copy conversation markdown to clipboard or write to a file.
 
+local kit = require("smelt.widgets.choices")
+
 local TARGET = smelt.ui.declare("export")
 
 local function format_timestamp(ms)
@@ -118,13 +120,25 @@ smelt.cmd.register("export", function()
   local info = smelt.session.info()
 
   smelt.spawn(function()
-    local options = smelt.dialog.menu({ "Copy to clipboard", "Write to file" })
+    local path = default_export_path(info)
+    local options = kit.choices({
+      { label = "copy to clipboard", desc = "markdown" },
+      { label = "write to file", desc = path:match("([^/]+)$") or path },
+    }, {
+      on_submit = function(index)
+        local dialog = smelt.dialog.current()
+        if dialog then dialog:resolve({ index = index }) end
+      end,
+    })
 
     local picked = smelt.dialog.new({
-      name   = TARGET,
-      title  = "export",
-      height = "30%",
-      panels = { { options:win() } },
+      name    = TARGET,
+      kind    = "sheet",
+      title   = "export",
+      context = #history .. " messages",
+      hints   = { { "enter", "choose" }, { "?", "keys" } },
+      focus   = options:win(),
+      panels  = { { options:node() } },
     }):wait()
 
     if not picked or not picked.index then return end
@@ -132,16 +146,15 @@ smelt.cmd.register("export", function()
     local markdown = format_markdown(info, history)
     if picked.index == 1 then
       smelt.clipboard.write(markdown)
-      smelt.notify.info("conversation copied to clipboard")
+      smelt.notify.success("conversation copied to clipboard")
     elseif picked.index == 2 then
-      local path = default_export_path(info)
       local ok, err = smelt.fs.write(path, markdown)
       if not ok then
         smelt.notify.error("export failed: " .. err)
         return
       end
       local name = path:match("([^/]+)$") or path
-      smelt.notify.info("exported to " .. name)
+      smelt.notify.success("exported to " .. name)
     end
   end)
 end, { desc = "copy conversation to clipboard" })

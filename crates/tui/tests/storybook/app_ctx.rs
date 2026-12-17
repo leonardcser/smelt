@@ -95,6 +95,10 @@ impl AppStoryCtx {
         self.app.advance_animation(ms);
     }
 
+    pub fn pass_dialog_key_guard(&mut self) {
+        self.app.pass_dialog_key_guard();
+    }
+
     /// Advance until every received stream chunk is fully revealed.
     pub fn finish_stream_reveal(&mut self) {
         self.advance_time(tui::app::test_harness::STREAM_REVEAL_LIMIT.as_millis() as u64);

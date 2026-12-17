@@ -9,11 +9,11 @@ expression: frame.text()
 
 
 
- remove...
- read-only directory...
- grant directory access...
- write                      ~/output
- read                       ~/docs
+ - revoke access
+ + grant read access
+ + grant write access
+   output              write  ~/output
+   docs                read   ~/docs
 ────────────────────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────────────

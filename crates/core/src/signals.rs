@@ -634,7 +634,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("mode"),
     state("model"),
     state("notification_visible"),
-    state("permission_pending"),
+    state("pending_interaction"),
     state("prompt_queue_revision"),
     state("prompt_resize_active"),
     state("prompt_stashed"),
@@ -661,6 +661,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("turn_error"),
     event("turn_start"),
     event("unload"),
+    event("view_notice"),
     state("viewport_pos"),
     state("vim_mode"),
     state("vim_pending_input"),
@@ -714,6 +715,18 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
             .map_or(mlua::Value::Nil, mlua::Value::String),
         None => mlua::Value::Nil,
     });
+    signals.register_lua_projector::<Option<crate::public_status::PublicReason>, _>(
+        |reason, lua| {
+            use crate::public_status::PublicReason;
+            let label = match reason {
+                Some(PublicReason::Permission) => "permission",
+                Some(PublicReason::Question) => "question",
+                _ => return mlua::Value::Nil,
+            };
+            lua.create_string(label)
+                .map_or(mlua::Value::Nil, mlua::Value::String)
+        },
+    );
     signals.register_lua_projector::<bool, _>(|b, _| mlua::Value::Boolean(*b));
     signals.register_lua_projector::<crate::config::SettingValue, _>(|value, lua| {
         use crate::config::SettingValue;
@@ -948,7 +961,10 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("task_label", String::new());
     signals.declare("running_procs", 0u32);
     signals.declare("running_agents", 0u32);
-    signals.declare("permission_pending", false);
+    signals.declare(
+        "pending_interaction",
+        None::<crate::public_status::PublicReason>,
+    );
     signals.declare("notification_visible", false);
     signals.declare("prompt_queue_revision", 0u64);
     signals.declare("prompt_resize_active", false);

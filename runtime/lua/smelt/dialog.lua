@@ -16,7 +16,8 @@
 --     and implements `spec.actions`, so its keys work whichever panel has
 --     focus and users can rebind them. Declare the scope with
 --     `smelt.keymap.scope(name, { extends = "dialog", ... })` to keep the
---     built-in `close` and `expand` actions; `<C-o>` runs `expand`.
+--     built-in `close`, `expand` and `keys` actions; `<C-o>` runs `expand`
+--     and `?` runs `keys`. Text viewers keep `?` for searching backward.
 --   - `"dialog.view"` adds `q` to close for read-only dialogs, and
 --     `"dialog.viewer"` also closes on `?`.
 --   - To bind a key on one panel only, use `win:key(key, fn)`. Example: the
@@ -26,6 +27,10 @@
 --
 -- Nested dialogs stack; `smelt.dialog.current()` returns the topmost, so
 -- window-level `win:key(...)` callbacks can reach the dialog they run in.
+
+local frame = require("smelt.chrome.frame")
+local hints = require("smelt.chrome.hints")
+local placement = require("smelt.chrome.placement")
 
 smelt.dialog = smelt.dialog or {}
 
@@ -40,8 +45,9 @@ smelt.keymap.scope("dialog", {
   actions = {
     close  = "Close the dialog",
     expand = "Toggle the expanded dialog layout",
+    keys   = "Show this dialog's keys",
   },
-  keys = { { "", "<C-o>", "expand" } },
+  keys = { { "", "<C-o>", "expand" }, { "n", "?", "keys" } },
 })
 
 smelt.keymap.scope("dialog.view", {
@@ -53,7 +59,6 @@ smelt.keymap.scope("dialog.view", {
 smelt.keymap.scope("dialog.viewer", {
   desc = "Read-only content viewers",
   extends = "dialog.view",
-  keys = { { "n", "?", "close" } },
 })
 
 -- Open dialogs, oldest first. `smelt.dialog.current()` returns the last so
@@ -450,29 +455,24 @@ end
 
 -- ── Chrome ────────────────────────────────────────────────────────────
 
-local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "body" } })
+local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "header", "body", "footer" } })
 
-local function frame(body, spec)
-  local centered = spec.placement == "center"
-  local chrome = smelt.ui.frame(body, {
-    border = spec.border or (centered and { all = "Comment" } or { top = "SmeltAccent" }),
-    title = smelt.ui.title(spec.title, { pad = true }),
-  })
-  return compose("frame", {
-    default = chrome, parts = { body = body },
-    data = { title = spec.title, name = spec.name, placement = spec.placement or "docked", data = spec.data },
-  })
-end
+--- A `{ key, label }` pair or an action resolved when the hint is drawn.
+---@class smelt.ui.Hint
+---@field [1]? string Literal key or gesture.
+---@field [2]? string Literal label.
+---@field action? string Action name. Unbound actions are omitted.
+---@field label? string Defaults to the action name.
+---@field scope? string Defaults to the host scope.
+---@field mode? string Defaults to normal mode.
 
--- ── Dialog ────────────────────────────────────────────────────────────
-
---- Options accepted by `smelt.dialog.new`.
---- Dialogs fit their content by default while preserving transcript context.
---- Sizes describe the complete composed view, including chrome, just like overlays.
---- Pick one of `height` or `max_height`; setting both raises.
+--- Dialog sizes include the frame. Set `height` or `max_height`, not both.
 ---@class smelt.dialog.Spec
 ---@field name? string Stable source target, independent of the display title. Unnamed dialogs do not run sources.
----@field title? string|table Title rendered in the chrome row.
+---@field kind? "sheet"|"list"|"view" Docked size default: fit the content, 60%, or 85% respectively.
+---@field title? string|table|fun(): string|table Title text or spans, evaluated on paint.
+---@field context? string|table|fun(): string|table|nil Right-aligned text or spans.
+---@field hints? smelt.ui.Hint[]|fun(): smelt.ui.Hint[] Shortcuts shown on the statusline while the dialog has focus.
 ---@field panels? smelt.ui.Panel[] Ordered body panels.
 ---@field layout? smelt.ui.Node Explicit body instead of `panels`. Place `ui.slot(name)` wherever contributions belong.
 ---@field focus? smelt.win.Win Window that receives initial focus. Defaults to the first focusable window.
@@ -480,13 +480,13 @@ end
 ---@field max_height? any Maximum root-layout height while fitting content.
 ---@field min_height? any Minimum root-layout height while fitting content.
 ---@field blocks_agent? boolean Block the agent loop while the dialog is open. Defaults to `false`.
----@field border? table Border override for the default frame.
----@field placement? string `docked` replaces the composer. `center` floats over it. Named optional viewers can also use a screen slot such as `screen.right`.
----@field width? integer|string Width of a centered dialog, default `"85%"`.
+---@field placement? string `docked` (default), `center` or `page`. With `ui.show` also a destination such as `screen.right`.
+---@field width? integer|string Total width of a floating dialog.
 ---@field data? any Context passed to panel factories.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
 ---@field resizable? boolean Set `false` to disable the default top-edge resize handle.
----@field scope? string Keymap scope of the dialog, default `"dialog"`. Use `"dialog.view"` for read-only dialogs that close on `q`, `"dialog.viewer"` to also close on `?`, or a scope declared with `smelt.keymap.scope` that extends one of them.
----@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close` and `expand` are built in.
+---@field scope? string Keymap scope. Use `"dialog"` (default), `"dialog.view"` for `q` to close, or a scope extending either.
+---@field actions? table<string, fun(dialog: smelt.dialog.Dialog, event: table?): any> Actions of the dialog's scope by name; returning `false` passes the key on. `close`, `expand` and `keys` are built in.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog, event: table?): any Called on Enter in any panel. Without it, Enter leaves the dialog open.
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
 ---@field on_close? fun(dialog: smelt.dialog.Dialog): any Called once when the dialog resolves or closes.
@@ -518,6 +518,7 @@ function Dialog:resolve(value)
       break
     end
   end
+  if self._unhint then self._unhint() end
   if self._panel then
     if panels[self._spec.name] == self then panels[self._spec.name] = nil end
     self._panel:remove()
@@ -585,32 +586,41 @@ local function windows(node)
   return out
 end
 
-local function compose_view(views, spec, embedded)
+local function compose_view(views, spec, place)
   assert(not (spec.layout and spec.panels), "smelt.dialog: use layout or panels, not both")
   local body
   if spec.layout then
     body = views:expand(spec.layout)
   else
-    local opts = { panels = spec.panels, fixed = spec.height ~= nil, data = spec.data }
+    local opts = { panels = spec.panels, fixed = place.height ~= "fit", data = spec.data, on_select = spec.on_select }
     if spec.name then body = views:expand(smelt.ui.slot(spec.name, opts))
     else body = views:panels(nil, opts) end
   end
   -- Removing the last source collapses an embedded viewer like an empty slot.
-  if not body and embedded then return nil, {} end
+  if not body and place.mode == "slot" then return nil, {} end
   assert(body and #windows(body) > 0, "smelt.dialog: body must contain a window")
   local layout = compose("body", {
     default = body, parts = { body = body }, data = { name = spec.name, data = spec.data },
   })
-  local view = views:expand(frame(layout, spec))
+  local chrome, parts = frame.wrap(layout, spec, place)
+  local view = views:expand(compose("frame", {
+    default = chrome, parts = parts,
+    data = { title = spec.title, name = spec.name, placement = spec.placement or "docked", data = spec.data },
+  }))
   local leaves = windows(view)
-  assert(__smelt_internal.ui.retains(view, body), "smelt.dialog: view must retain every body window")
+  local paints = frame.owned(chrome, view)
+  if not __smelt_internal.ui.retains(view, body) then
+    frame.release(paints)
+    error("smelt.dialog: view must retain every body window")
+  end
 
   -- Reject bad options before the host opens: closing a half-built dialog
   -- would destroy the caller's panels and leave the previous dialog covered.
   if spec.focus ~= nil and not contains_window(leaves, spec.focus) then
+    frame.release(paints)
     error("smelt.dialog: focus must be a window handle in the composed view", 2)
   end
-  return view, leaves
+  return view, leaves, paints
 end
 
 local function bindings(dialog, spec)
@@ -636,6 +646,7 @@ local function bindings(dialog, spec)
   local actions = {
     close  = function() dialog:close() end,
     expand = function() dialog:toggle_expanded() end,
+    keys   = function() smelt.cmd.run("/help") end,
   }
   for name, fn in pairs(spec.actions or {}) do
     actions[name] = function(event) return call("action " .. name, fn, event) end
@@ -667,22 +678,25 @@ local function bindings(dialog, spec)
   return publish, scope, actions
 end
 
-local function mount(dialog, spec)
+local function mount(dialog, spec, place)
   local views <close> = __smelt_internal.ui.views()
-  local view, leaves = compose_view(views, spec)
+  local view, leaves, paints = compose_view(views, spec, place)
+  views:own(function() frame.release(paints) end)
   local publish, scope, actions = bindings(dialog, spec)
   publish(leaves)
   local cleanup = views:cleanup(function() dialog:close() end)
-  if spec.placement == "center" then
+  if place.mode == "overlay" then
     dialog._host = smelt.overlay.new({
-      layout = view, on_close = cleanup, modal = true, blocks_agent = spec.blocks_agent,
-      anchor = "center", border = "none", width = spec.width or "85%",
-      height = spec.height or "75%", min_height = spec.min_height, max_height = spec.max_height,
-      resizable = spec.resizable, scope = scope, actions = actions,
+      layout = view, on_close = cleanup, modal = place.modal ~= false, blocks_agent = spec.blocks_agent,
+      anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
+      above_rows = place.above_rows, border = "none", width = place.width,
+      height = place.height, min_height = spec.min_height,
+      max_height = place.height == "fit" and (spec.max_height or "90%") or nil,
+      resizable = spec.resizable == true, scope = scope, actions = actions,
     })
   else
     dialog._host = __smelt_internal.dialog.__open({
-      layout = view, cleanup = cleanup, height = spec.height or "fit",
+      layout = view, cleanup = cleanup, height = place.height,
       min_height = spec.min_height, max_height = spec.max_height,
       blocks_agent = spec.blocks_agent or false, resizable = spec.resizable ~= false,
     })
@@ -690,6 +704,7 @@ local function mount(dialog, spec)
   end
   views:commit()
   table.insert(dialog_stack, dialog)
+  dialog._unhint = hints.push(spec.hints, scope)
   if spec.focus then spec.focus:focus() end
 end
 
@@ -698,20 +713,48 @@ local function handle(spec)
   return setmetatable({ _spec = spec, _leaves = {}, _waiters = {} }, Dialog)
 end
 
---- Open a modal interaction. Read the result with `dialog:wait()` in a task.
---- For optional, user-placeable views use `smelt.ui.show` instead.
+--- Open a modal interaction immediately. Read the result with `dialog:wait()` in a task.
+--- Use `smelt.ui.request` for agent questions and `smelt.ui.show` for optional views.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 function smelt.dialog.new(spec)
   assert(type(spec) == "table", "smelt.dialog.new: expected table of options")
-  assert(not spec.placement or spec.placement == "center" or spec.placement == "docked", "dialogs must be modal")
+  local place = placement.get(spec.kind, spec)
+  assert(place.mode ~= "slot" and place.modal ~= false, "dialogs must be modal")
   local dialog = handle(spec)
-  mount(dialog, spec)
+  mount(dialog, spec, place)
   return dialog
 end
 
---- Show an optional named view using `ui.configure` preferences. Build its
---- windows inside panel factories so it can mount in a screen slot without
---- stealing focus. Use `dialog.new` when a decision is required.
+local function await_user()
+  local internal, queued = __smelt_internal.dialog, nil
+  if internal.__claim() then return end
+  local ok, err = pcall(smelt.task.external, function(id)
+    queued = internal.__queue(function() smelt.task.resume(id) end)
+  end, { interactive = true })
+  if ok then return end
+  if queued then internal.__cancel_queued(queued) end
+  error(err, 0)
+end
+
+local function ask(spec)
+  local page = {}
+  for key, value in pairs(spec) do page[key] = value end
+  page.blocks_agent = true
+  return smelt.dialog.new(page):wait()
+end
+
+--- Wait until the user stops typing or closes their view, then return `request(ask)`.
+--- Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
+--- and waits for its result. Call it once per page.
+---@type fun(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
+function smelt.ui.request(request)
+  assert(type(request) == "function", "ui.request: expected a function")
+  await_user()
+  return request(ask)
+end
+
+--- Open a named view using `ui.configure` preferences. Build windows in panel
+--- factories so the view can open in a screen slot without taking focus.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 function smelt.ui.show(spec)
   assert(type(spec.name) == "string" and spec.name ~= "", "ui.show requires a name")
@@ -719,12 +762,12 @@ function smelt.ui.show(spec)
   spec = smelt.ui.presentation(spec.name, spec)
   if spec.height then spec.max_height = nil end
   local previous = panels[spec.name]
-  local view
-  local placement = spec.placement or "docked"
-  if placement == "docked" or placement == "center" then
-    view = smelt.dialog.new(spec)
+  local view = handle(spec)
+  local place = placement.get(spec.kind, spec)
+  if place.mode ~= "slot" then
+    mount(view, spec, place)
   else
-    __smelt_internal.ui.check_placement(spec.name, placement)
+    __smelt_internal.ui.check_placement(spec.name, place.slot)
     -- The host may disappear and come back. Only factories can recreate leaves.
     local function check_layout(node)
       local ok, leaves = pcall(smelt.ui.leaves, node)
@@ -734,13 +777,32 @@ function smelt.ui.show(spec)
     for _, panel in ipairs(spec.panels or {}) do
       if type(panel[1]) ~= "function" then check_layout(panel[1]) end
     end
-    view = handle(spec)
     local publish = bindings(view, spec)
-    view._panel = smelt.ui.source(placement, spec.name, function()
+    -- Each mount builds new chrome. The host publishes the leaves of the
+    -- mount it accepts, or none once the view leaves the slot; only then
+    -- does the last mount's chrome go. A mount it rejects rolls back its own.
+    local live, staged = {}, nil
+    local function commit(leaves)
+      publish(leaves)
+      if #leaves == 0 then
+        frame.release(live)
+        live = {}
+      elseif staged then
+        frame.release(live, staged)
+        live, staged = staged, nil
+      end
+    end
+    view._panel = smelt.ui.source(place.slot, spec.name, function()
       return __smelt_internal.ui.nested_layout(spec.name, function(views)
-        return compose_view(views, spec, true)
-      end, publish)
-    end, { height = spec.height or "fill" })
+        local node, leaves, paints = compose_view(views, spec, place)
+        staged = paints
+        views:own(function()
+          frame.release(paints, live)
+          if staged == paints then staged = nil end
+        end)
+        return node, leaves
+      end, commit)
+    end, { height = place.height })
     panels[spec.name] = view
   end
   if previous then previous:close() end

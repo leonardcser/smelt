@@ -912,9 +912,7 @@ fn plain_user_history_block(
 }
 
 fn invocation_status(inv: &protocol::ToolInvocation) -> ToolStatus {
-    if inv.result.content.contains("denied this tool call")
-        || inv.result.content.contains("blocked this tool call")
-    {
+    if inv.result.is_denied() {
         ToolStatus::Denied
     } else if inv.result.is_error {
         ToolStatus::Err
@@ -976,7 +974,7 @@ fn push_assistant_blocks(
                 called_at_ms: inv.called_at_ms,
                 elapsed_active: false,
                 output: Some(Box::new(output)),
-                user_message: None,
+                user_message: inv.result.denial_reason().map(str::to_owned),
                 preview_output: None,
                 in_background: false,
                 background_outcome: None,
@@ -1949,6 +1947,7 @@ impl TuiApp {
 
     fn install_loaded_session(&mut self, loaded: smelt_session::Session) {
         let session_cwd = self.conversation.install_loaded_session(loaded);
+        self.sync_task_label_from_session();
         if let crate::app::cwd::SessionCwdRestore::Fallback {
             requested,
             fallback,
@@ -3685,10 +3684,13 @@ mod checkpoint_tests {
             dots.len() >= 4,
             "the coal must keep breathing while preparation waits"
         );
-        for (key, title) in [(3, "debug"), (12, "performance")] {
+        for key in [3, 12] {
             let started = std::time::Instant::now();
             app.press(crossterm::event::KeyCode::F(key));
-            assert!(app.render_unsettled_silent().text().contains(title));
+            assert!(app
+                .render_unsettled_silent()
+                .text()
+                .contains("─ inspector ─"));
             assert!(started.elapsed() < Duration::from_millis(250));
             app.press(crossterm::event::KeyCode::F(key));
         }

@@ -52,6 +52,7 @@ smelt.transcript.register_tool("bash", {
     return detach.waiting_hint(block)
   end,
   body = function(block, ctx)
+    if block.status == "denied" then return nil end
     local items = {}
     local fields = block.output and block.output.content_fields
     local output = (fields and fields.captured) or block.output

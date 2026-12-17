@@ -1133,20 +1133,22 @@ impl DiffView {
     fn line(&self, raw: usize, syntax: Option<&Chunk>, theme: &Theme) -> DocumentRow {
         let line = self.diff.lines[raw];
         let source = self.diff.source(raw, false);
+        let file_section = |file: &File| {
+            // Name the section only when the files span more than one.
+            let files = &self.diff.files;
+            (files.first().map(|first| first.section) != files.last().map(|last| last.section))
+                .then(|| file.section.name())
+        };
         let (text, group, prefix) = match line.kind {
             Kind::File => {
                 let file =
                     &self.diff.files[self.diff.files.partition_point(|file| file.start <= raw) - 1];
-                (
-                    format!(
-                        "{}  {}  {}",
-                        file.status,
-                        display_text(&file.path),
-                        file.section.name()
-                    ),
-                    "Normal",
-                    0,
-                )
+                let mut text = format!("{}  {}", file.status, display_text(&file.path));
+                if let Some(section) = file_section(file) {
+                    text.push_str("  ");
+                    text.push_str(section);
+                }
+                (text, "Normal", 0)
             }
             Kind::Add => (format!("+ {}", display_text(source)), "SmeltDiffAddBg", 2),
             Kind::Delete => (
@@ -1168,11 +1170,14 @@ impl DiffView {
         } else if line.kind == Kind::File {
             let file =
                 &self.diff.files[self.diff.files.partition_point(|file| file.start <= raw) - 1];
-            let section_start = row.text.len() - file.section.name().len();
-            let mut spans = vec![
-                (0, file.status.len(), intern(file.highlight_group())),
-                (section_start, row.text.len(), intern("Comment")),
-            ];
+            let mut spans = vec![(0, file.status.len(), intern(file.highlight_group()))];
+            if let Some(section) = file_section(file) {
+                spans.push((
+                    row.text.len() - section.len(),
+                    row.text.len(),
+                    intern("Comment"),
+                ));
+            }
             for (count, sign, group) in [
                 (file.additions, '+', "SmeltDiffAddCount"),
                 (file.deletions, '-', "SmeltDiffDeleteCount"),

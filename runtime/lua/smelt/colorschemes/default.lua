@@ -61,6 +61,7 @@ local groups = {
   SmeltUserBg         = bg(dl(236, 252)),
   SmeltUserTimestamp  = fg({ dark = { 128, 128, 128 }, light = { 112, 112, 112 } }),
   SmeltScrollPillBg   = bg(dl(234, 253)),
+  SmeltRaisedBg       = bg(dl(236, 252)),
   SmeltCodeBlockBg    = bg(dl(233, 253)),
   SmeltSeparator      = fg(dl(237, 250)),
   SmeltResizeHandle   = fg(dl(15, 0), { bold = true }),

@@ -331,22 +331,23 @@ local function banner_text(goal)
   return text
 end
 
--- The banner as header items. When the row is narrow the goal text shrinks
--- first, then the progress, then the label; the mode always stays.
+-- The banner as header items: the label, one space, then the goal and its
+-- progress. When the row is narrow the goal text shrinks first, then the
+-- progress, then the label; the mode always stays.
 local function banner_items(goal)
   local label, label_group = banner_label(goal)
   local banner = { hl_group = "SmeltGoalBanner" }
   local items = {
     { text = label, style = { hl_group = label_group }, fill = "SmeltGoalBanner", priority = 1, truncatable = true },
-    { text = banner_text(goal), style = banner, priority = 3, truncatable = true, separated = true },
+    { text = " " .. banner_text(goal), style = banner, priority = 3, truncatable = true },
   }
   local progress = progress_label(goal.progress)
   if progress then
-    items[#items + 1] = { text = progress, style = banner, priority = 2, truncatable = true, separated = true }
+    items[#items + 1] = { text = " · " .. progress, style = banner, priority = 2, truncatable = true }
   end
   local mode = banner_mode(goal)
   if mode then
-    items[#items + 1] = { text = " " .. mode .. " ", style = { hl_group = "SmeltGoalBannerMode" }, align_right = true }
+    items[#items + 1] = { text = mode .. " ", style = { hl_group = "SmeltGoalBannerMode" }, align_right = true }
   end
   return items
 end
@@ -479,11 +480,11 @@ end
 local command_handlers = {
   clear = function()
     M.clear()
-    smelt.notify.info("goal cleared", "goal")
+    smelt.notify.success("goal cleared", "goal")
   end,
   done = function()
     local goal, err = M.complete()
-    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.info("goal marked done", "goal") end
+    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.success("goal marked done", "goal") end
   end,
   pause = function()
     local goal, err = M.pause()
@@ -500,11 +501,11 @@ local command_handlers = {
   end,
   progress = function(rest)
     local goal, err = M.update_status({ progress = rest })
-    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.info("goal progress updated", "goal") end
+    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.success("goal progress updated", "goal") end
   end,
   summary = function(rest)
     local goal, err = M.update_status({ summary = rest })
-    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.info("goal summary updated", "goal") end
+    if not goal then smelt.notify.warn(err, "goal") else smelt.notify.success("goal summary updated", "goal") end
   end,
   auto = function(rest)
     local on = rest ~= "off" and rest ~= "false" and rest ~= "0"
@@ -669,6 +670,8 @@ function M.setup()
   sync_context_note()
 
   smelt.signal.on("session_epoch", function()
+    -- The history of a loaded session already holds its last note.
+    observed_context_sessions[session_id()] = nil
     sync_context_note()
     publish_goal()
   end)

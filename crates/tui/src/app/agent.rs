@@ -5,6 +5,7 @@ use crate::app::{
 };
 use protocol::{Content, Decision, HistoryItem};
 use smelt_core::*;
+use smelt_harness::session_host::dispatch::Origin;
 use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
 
 /// Interactive submission, continuation and work held across frame dispatch.
@@ -1423,13 +1424,15 @@ impl TuiApp {
         let req = &entry.req;
         let invocation_id = req.invocation_id;
         let tool_name = req.tool_name.as_str();
-        let label = match choice {
-            ConfirmChoice::Yes => "approved",
-            ConfirmChoice::Session | ConfirmChoice::SessionPath => "approved for this session",
-            ConfirmChoice::No => "denied",
-        };
         if let Some(ref msg) = message {
-            self.set_active_user_message(invocation_id, format!("{label}: {msg}"));
+            let note = match choice {
+                ConfirmChoice::Yes => format!("approved: {msg}"),
+                ConfirmChoice::Session | ConfirmChoice::SessionPath => {
+                    format!("approved for this session: {msg}")
+                }
+                ConfirmChoice::No => msg.clone(),
+            };
+            self.set_active_user_message(invocation_id, note);
         }
         match choice {
             ConfirmChoice::Yes | ConfirmChoice::Session | ConfirmChoice::SessionPath => {
@@ -1447,7 +1450,7 @@ impl TuiApp {
             }
             ConfirmChoice::No => {
                 self.lua.release_tool_preparation(invocation_id);
-                let has_message = message.is_some();
+                let stops_turn = message.is_none();
                 smelt_harness::session_host::permissions::resolve(
                     &mut self.core,
                     entry,
@@ -1455,10 +1458,7 @@ impl TuiApp {
                     message,
                 );
                 self.finish_tool(invocation_id, ToolStatus::Denied, None, None);
-                if has_message {
-                    self.conversation.remove_pending_tool(invocation_id);
-                    false
-                } else {
+                if stops_turn {
                     protocol::log::entry(
                         protocol::log::Level::Info,
                         "agent_stop",
@@ -1468,8 +1468,8 @@ impl TuiApp {
                         }),
                     );
                     self.conversation.clear_pending_tools();
-                    true
                 }
+                stops_turn
             }
         }
     }
@@ -1512,7 +1512,6 @@ impl TuiApp {
         approved: bool,
         handle_id: Option<u64>,
         label: &'static str,
-        pending: Option<&mut Vec<PendingTool>>,
     ) {
         if let Some(handle_id) = handle_id {
             self.core.confirms.take(handle_id);
@@ -1531,11 +1530,6 @@ impl TuiApp {
         } else {
             self.send_permission_decision(req.request_id, false, None);
             self.finish_tool(req.invocation_id, ToolStatus::Denied, None, None);
-            if let Some(pending) = pending {
-                pending.retain(|pending| pending.invocation_id != req.invocation_id);
-            } else {
-                self.conversation.remove_pending_tool(req.invocation_id);
-            }
         }
     }
 
@@ -1559,11 +1553,11 @@ impl TuiApp {
 
         match self.permission_decision_for_confirm(&req) {
             Decision::Allow => {
-                self.resolve_confirm_by_policy(&req, true, Some(handle_id), "auto_allow", None);
+                self.resolve_confirm_by_policy(&req, true, Some(handle_id), "auto_allow");
                 true
             }
             Decision::Deny => {
-                self.resolve_confirm_by_policy(&req, false, Some(handle_id), "auto_deny", None);
+                self.resolve_confirm_by_policy(&req, false, Some(handle_id), "auto_deny");
                 true
             }
             Decision::Error(error) => {
@@ -1582,17 +1576,15 @@ impl TuiApp {
         ctrl: SessionControl,
         turn: &mut TurnState,
     ) -> SessionControl {
-        self.dispatch_scoped_control(ctrl, &mut turn.pending)
+        self.dispatch_scoped_control(ctrl, &turn.pending, Origin::Turn)
     }
 
     pub(crate) fn dispatch_scoped_control(
         &mut self,
         ctrl: SessionControl,
-        pending: &mut Vec<PendingTool>,
+        pending: &[PendingTool],
+        origin: Origin,
     ) -> SessionControl {
-        let should_queue =
-            self.typed_within_confirm_defer() && !self.prompt_buf().source().is_empty();
-
         match ctrl {
             SessionControl::Continue | SessionControl::End(_) => ctrl,
             SessionControl::NeedsConfirm(mut req) => {
@@ -1603,17 +1595,11 @@ impl TuiApp {
                 let (decision, target) = self.permission_check_for_confirm(&req);
                 match decision {
                     Decision::Allow => {
-                        self.resolve_confirm_by_policy(&req, true, None, "auto_allow", None);
+                        self.resolve_confirm_by_policy(&req, true, None, "auto_allow");
                         return SessionControl::Continue;
                     }
                     Decision::Deny => {
-                        self.resolve_confirm_by_policy(
-                            &req,
-                            false,
-                            None,
-                            "auto_deny",
-                            Some(pending),
-                        );
+                        self.resolve_confirm_by_policy(&req, false, None, "auto_deny");
                         return SessionControl::Continue;
                     }
                     Decision::Error(ref error) => {
@@ -1622,14 +1608,13 @@ impl TuiApp {
                     Decision::Ask => {}
                 }
 
-                if should_queue {
-                    self.set_active_status(req.invocation_id, ToolStatus::Confirm);
-                    self.overlays.defer_confirm(req);
+                self.set_active_status(req.invocation_id, ToolStatus::Confirm);
+                if self.agent_dialogs_wait() {
+                    self.overlays
+                        .deferred_dialogs_mut()
+                        .push_confirm(req, origin);
                     return SessionControl::Continue;
                 }
-
-                self.close_focused_non_blocking_overlay();
-                self.set_active_status(req.invocation_id, ToolStatus::Confirm);
 
                 let snapshot = smelt_core::signals::ConfirmRequested {
                     handle_id: 0,
@@ -1657,6 +1642,7 @@ impl TuiApp {
                         ..snapshot
                     }),
                 );
+                self.guard_dialog_keys();
                 let lua = self.lua.execution();
                 crate::lua::scope_app(self, move || lua.fire_confirm_open(handle_id));
                 SessionControl::Continue

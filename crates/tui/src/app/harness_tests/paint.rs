@@ -566,7 +566,7 @@ fn scrolling_reports_the_move_and_leaves_only_new_rows_as_damage() {
     );
     for (row, text) in &damaged {
         assert!(
-            *row < -dy || text.contains("jump to bottom"),
+            *row < -dy || text.contains("↓ latest"),
             "only rows that scrolled in at the top, and the jump pill that appeared, are damage: {damaged:?}"
         );
     }

@@ -604,6 +604,21 @@ impl LuaExecution {
         invoke_confirm_open(&self.core, handle_id);
     }
 
+    /// Whether the user's request to quit goes through: see
+    /// `smelt.quit_check`. A broken check never keeps the app open.
+    pub(crate) fn confirm_quit(&self) -> bool {
+        let result = smelt_core::lua::module::internal_api_function(
+            &self.core.lua,
+            "smelt.prompt",
+            "confirm_quit",
+        )
+        .and_then(|confirm| confirm.call::<bool>(()));
+        result.unwrap_or_else(|error| {
+            self.core.record_error(format!("quit: {error}"));
+            true
+        })
+    }
+
     pub(crate) fn mode_note(&self, name: &str) -> String {
         mode_note(&self.core, name)
     }
@@ -2633,8 +2648,8 @@ mod tests {
             let BlockLayout::Vbox(items) = expanded else {
                 panic!("expected expanded tool vbox");
             };
-            let BlockLayout::Gutter { child, .. } = &items[1] else {
-                panic!("expected custom body gutter, got {:?}", items[1]);
+            let Some(BlockLayout::Gutter { child, .. }) = items.last() else {
+                panic!("expected custom body gutter, got {:?}", items.last());
             };
             assert_text_layout(child, expected);
         }
@@ -3763,7 +3778,12 @@ mod tests {
     fn upgrade_banner(rt: &LuaRuntime) -> Option<String> {
         lua_eval(
             rt,
-            "local r = _G.upgrade_banner(); return r and r.suffix or nil",
+            r#"local r = _G.upgrade_banner()
+            local suffix = r and r.suffix
+            if type(suffix) ~= "table" then return suffix end
+            local parts = {}
+            for _, span in ipairs(suffix) do parts[#parts + 1] = span.text end
+            return table.concat(parts)"#,
         )
     }
 
@@ -3782,7 +3802,7 @@ mod tests {
         assert!(lua_eval::<bool>(&rt, "return _G.restart_armed"));
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restarts when idle")
+            Some("→ v0.6.3  restarts when idle")
         );
         rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
         assert!(cli_calls(&rt).is_empty(), "the user is still here");
@@ -3792,7 +3812,7 @@ mod tests {
             "_G.idle.turn = true",
             "_G.idle.busy = true",
             "_G.idle.modal = true",
-            "_G.idle.signals.permission_pending = true",
+            "_G.idle.signals.pending_interaction = 'question'",
             "_G.idle.signals.running_procs = 1",
             "_G.idle.signals.running_agents = 2",
             "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
@@ -3836,7 +3856,7 @@ mod tests {
             ["v0.6.3 installed, but this session cannot restart into it: the installed version cannot load your config: init.lua:3: boom"]
         );
         assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
-        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
     }
 
     #[test]
@@ -3847,7 +3867,7 @@ mod tests {
             &format!("smelt.settings.autoupgrade = 'install'; {INSTALLED}"),
         );
         assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
-        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
 
         rt.lua
             .load("smelt.settings.autoupgrade = 'auto'; _G.settings_changed()")
@@ -3896,7 +3916,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restarts when idle")
+            Some("→ v0.6.3  restarts when idle")
         );
         assert!(drain_notifications(&rt).is_empty());
         assert!(drain_warnings(&rt).is_empty());
@@ -3983,7 +4003,7 @@ mod tests {
             drain_notifications(&rt),
             ["update v0.6.3 available, run /upgrade"]
         );
-        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /upgrade"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /upgrade"));
 
         rt.lua
             .load(r#"smelt.settings.autoupgrade = "off"; _G.settings_changed()"#)
@@ -3999,7 +4019,7 @@ mod tests {
         load_upgrade_plugin(&rt, "_G.cli.check = check_report(true, false)");
         rt.lua.load("_G.tick()").exec().unwrap();
         assert_eq!(cli_calls(&rt), [CHECK]);
-        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /upgrade"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /upgrade"));
         assert_eq!(lua_eval::<i64>(&rt, "return _G.check_delay_ms"), 3_600_000);
 
         rt.lua
@@ -4019,7 +4039,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), ["upgrade check --json --channel unstable"]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ main@abc1234 · /upgrade")
+            Some("→ main@abc1234  /upgrade")
         );
 
         // Publishing the channel the last check used changes nothing.
@@ -4094,7 +4114,7 @@ mod tests {
         assert!(lua_eval::<bool>(&rt, "return _G.progress_armed"));
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · downloading")
+            Some("→ v0.6.3  downloading")
         );
 
         rt.lua.load(r#"
@@ -4103,7 +4123,7 @@ mod tests {
         "#).exec().unwrap();
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert!(!lua_eval::<bool>(&rt, "return _G.progress_armed"));
-        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3 · /restart"));
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
     }
 
     #[test]
@@ -4153,7 +4173,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), [INSTALL]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3 · restarts when idle")
+            Some("→ v0.6.3  restarts when idle")
         );
         assert_eq!(drain_notifications(&rt).len(), 1);
         rt.lua
@@ -4322,7 +4342,7 @@ mod tests {
         assert_eq!(cli_calls(&rt), [INSTALL]);
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ main@abc1234 · downloading 50%")
+            Some("→ main@abc1234  downloading 50%")
         );
         assert!(drain_errors(&rt).is_empty());
         drain_notifications(&rt);
@@ -4339,7 +4359,7 @@ mod tests {
         );
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
-            Some("→ v0.6.3-1-abc1234 · restarts when idle")
+            Some("→ v0.6.3-1-abc1234  restarts when idle")
         );
     }
 
@@ -4357,15 +4377,23 @@ mod tests {
               }
             end
             smelt.ui.text = function()
-              return { on = function(_, event, fn) assert(event == "close"); _G.close_status = fn end }
+              return {
+                configure = function() end,
+                set_renderer = function() end,
+                content_width = function() return 60 end,
+              }
             end
-            smelt.dialog.new = function(spec) assert(spec.title == "upgrade status") end
+            smelt.dialog.new = function(spec)
+              assert(spec.title == "upgrade")
+              _G.close_status = spec.on_close
+            end
             _G.cli.status = status_report('{"operation_id":"worker","running":true,"stage":"building","channel":"unstable","target":"main@abc1234","activity":"Compiling smelt-tui"}')
         "#,
         );
         assert!(rt.run_command("upgrade", Some("status".into())));
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
-        assert_eq!(lua_eval::<u32>(&rt, "return _G.status_updates"), 1);
+        // The view paints once on open and once when the status arrives.
+        assert_eq!(lua_eval::<u32>(&rt, "return _G.status_updates"), 2);
         rt.lua.load(r#"
             _G.cli.status = status_report('{"operation_id":"worker","running":false,"stage":"interrupted","channel":"unstable","target":"main@abc1234"}')
             _G.upgrade_progress_tick()
@@ -4373,7 +4401,7 @@ mod tests {
             _G.upgrade_progress_tick()
         "#).exec().unwrap();
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
-        assert_eq!(lua_eval::<u32>(&rt, "return _G.status_updates"), 2);
+        assert_eq!(lua_eval::<u32>(&rt, "return _G.status_updates"), 3);
         assert_eq!(
             drain_warnings(&rt),
             ["main@abc1234 (unstable): interrupted, run /upgrade to retry"]

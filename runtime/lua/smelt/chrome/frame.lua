@@ -1,0 +1,247 @@
+-- The frame around a surface: its header rule, the rules and dividers inside
+-- its body, and the padding that lines body text up under the title.
+--
+--   drawer  ─ title ──────────────────── context ─   docked above the prompt,
+--                                                    or a page above the statusline
+--   box     ┌─ title ─────────── context ─┐         a floating box
+--
+-- Edges are gray; a request the turn waits on (`blocks_agent`) carries the
+-- accent, because it needs you.
+
+local glyphs = require("smelt.chrome.glyphs")
+local placement = require("smelt.chrome.placement")
+local spans = require("smelt.widgets.spans")
+
+local ui = smelt.ui
+local M = {}
+
+local EDGE = { fg = "SmeltSeparator" }
+local MUTED = { fg = "Comment" }
+local TITLE = { fg = false }
+-- Rule cells before a drawer's title.
+local LEAD = 1
+
+-- The paints the frame made, by handle string. A paint outlives the layouts
+-- that show it until removed, so the host of a layout releases them (see
+-- `M.release`).
+local made = {}
+
+-- A leaf that draws with `draw(slice, ctx)`.
+function M.paint(draw, w, h)
+  local p = smelt.paint.new(function(slice, ctx) draw(slice, ctx) end)
+  made[tostring(p)] = p
+  return ui.leaf(p, { size = { w or 1, h or 1 } })
+end
+
+-- The frame's paints among the leaves of each node, for `M.release`. Pass
+-- the frame `M.wrap` built as well as what a composer made of it, which
+-- may leave the frame's own rows out.
+function M.owned(...)
+  local out = {}
+  for i = 1, select("#", ...) do
+    for _, leaf in ipairs(ui.leaves((select(i, ...)))) do
+      local key = tostring(leaf)
+      if made[key] then out[key] = made[key] end
+    end
+  end
+  return out
+end
+
+-- Remove the paints of `old` that `new` does not show; both come from
+-- `M.owned`. A host calls it when a layout replaces another, and with no
+-- `new` once it closes.
+function M.release(old, new)
+  for key, p in pairs(old or {}) do
+    if made[key] == p and not (new and new[key]) then
+      made[key] = nil
+      p:remove()
+    end
+  end
+end
+
+-- A one-row rule of `glyph` across the leaf.
+local function rule(glyph)
+  return M.paint(function(slice) slice:fill(0, 0, slice:width(), 1, glyph, EDGE) end)
+end
+
+-- Lay out `left` and `right` on row `y` of `w` cells, `fill` between them.
+-- Reserve the title, then fit the context. Keep the start of long messages.
+local function row(slice, y, w, left, right, fill, fill_style)
+  local lw, rw = spans.width(left), spans.width(right)
+  if lw + rw + 1 > w then
+    left = spans.cut(left, w)
+    lw = spans.width(left)
+    local room = w - lw - 1
+    right = room >= 4 and spans.cut(right, room) or {}
+    rw = spans.width(right)
+  end
+  local x = spans.put(slice, 0, y, left)
+  local gap = w - lw - rw
+  if gap > 0 and fill then slice:fill(x, y, gap, 1, fill, fill_style) end
+  spans.put(slice, w - rw, y, right)
+end
+
+local function title_spans(spec)
+  return spans.of(spec.title, TITLE), spans.of(spec.context, MUTED)
+end
+
+-- ─ title ──────────────── context ─
+local function rule_header(spec)
+  return M.paint(function(slice)
+    local w = slice:width()
+    local edge = spec.blocks_agent and { fg = "SmeltAccent" } or EDGE
+    local title, context = title_spans(spec)
+    local left, right = {}, {}
+    if #title > 0 then
+      left[1] = { text = string.rep(glyphs.h, LEAD) .. " ", style = edge }
+      for _, s in ipairs(title) do left[#left + 1] = s end
+      left[#left + 1] = { text = " ", style = edge }
+    end
+    if #context > 0 then
+      right[1] = { text = " " }
+      for _, s in ipairs(context) do right[#right + 1] = s end
+      right[#right + 1] = { text = " " .. string.rep(glyphs.h, LEAD), style = edge }
+    end
+    row(slice, 0, w, left, right, glyphs.h, edge)
+  end)
+end
+
+-- ┌─ title ───────── context ─┐
+local function box_top(spec)
+  return M.paint(function(slice)
+    local w = slice:width()
+    local title, context = title_spans(spec)
+    local left = { { text = "┌" .. glyphs.h .. " ", style = EDGE } }
+    for _, s in ipairs(title) do left[#left + 1] = s end
+    left[#left + 1] = { text = " ", style = EDGE }
+    local right = {}
+    if #context > 0 then
+      right[1] = { text = " " }
+      for _, s in ipairs(context) do right[#right + 1] = s end
+      right[#right + 1] = { text = " " .. glyphs.h, style = EDGE }
+    end
+    -- The corner stays when the right side drops for room.
+    row(slice, 0, w - 1, left, right, glyphs.h, EDGE)
+    slice:set(w - 1, 0, "┐", EDGE)
+  end)
+end
+
+local function box_bottom()
+  return M.paint(function(slice)
+    local w = slice:width()
+    slice:fill(0, 0, w, 1, glyphs.h, EDGE)
+    slice:set(0, 0, "└", EDGE)
+    slice:set(w - 1, 0, "┘", EDGE)
+  end)
+end
+
+-- A box side; `tees` maps body rows that hold a full-width rule to the
+-- junction drawn there.
+local function box_side(tees)
+  return M.paint(function(slice)
+    for y = 0, slice:height() - 1 do slice:set(0, y, tees[y] or glyphs.v, EDGE) end
+  end)
+end
+
+-- A title row without rules, for a band docked at the top of the screen.
+local function band_header(spec)
+  return M.paint(function(slice)
+    local title, context = title_spans(spec)
+    local left = { { text = " " } }
+    for _, s in ipairs(title) do left[#left + 1] = s end
+    local right = {}
+    for _, s in ipairs(context) do right[#right + 1] = s end
+    if #right > 0 then right[#right + 1] = { text = " " } end
+    row(slice, 0, slice:width(), left, right, " ")
+  end)
+end
+
+-- Cells between a body's edge and its text in a surface of `kind`.
+function M.pad(kind)
+  -- Picker rows carry their own leading cell, so they line up with the prompt.
+  if kind == "picker" then return 0 end
+  return LEAD + 1
+end
+
+-- Cells left for body text in a surface of `kind`: the host width less the
+-- box sides and the body window's padding.
+function M.body_width(kind, spec)
+  local w = placement.term()
+  local place = placement.get(kind, spec)
+  local host = place.width or w
+  if type(host) == "string" then
+    local pct = tonumber(host:match("^(%d+)%%$"))
+    host = pct and math.floor(w * pct / 100) or w
+  end
+  return math.max(1, math.min(host, w) - (place.box and 2 or 0) - M.pad(kind) - 1)
+end
+
+-- Return the layout and its borrowed parts. Body windows keep their own
+-- padding, including those contributed by a source.
+function M.wrap(body, spec, place)
+  place = place or placement.get(spec.kind, spec)
+  local parts = { body = body }
+  local middle = body
+  local title_x = LEAD + 1
+  if place.box then
+    local left, right = {}, {}
+    for _, y in ipairs(spec.rules or {}) do left[y], right[y] = "├", "┤" end
+    middle = ui.hbox({
+      { box_side(left), width = 1 }, { body, width = "fill" }, { box_side(right), width = 1 },
+    })
+    parts.header, parts.footer = box_top(spec), box_bottom()
+    title_x = 3
+  elseif spec.kind == "hud" and place.mode == "slot" then
+    parts.header, parts.footer = band_header(spec), rule(glyphs.h)
+    title_x = 1
+  else
+    parts.header = rule_header(spec)
+  end
+  if spec.on_title_press then
+    local header = ui.leaves(parts.header)[1]
+    header:on("press", function(event)
+      if event.button == "left" and event.y == 0 and event.x >= title_x then
+        spec.on_title_press(event.x - title_x)
+      end
+    end)
+  end
+  -- A host that fits its content measures the body, which still takes the
+  -- rows the host gets beyond that.
+  local grow = (spec.fit or place.height == "fit") and "grow" or "fill"
+  local items = { { parts.header, height = 1 }, { middle, height = grow } }
+  if parts.footer then items[3] = { parts.footer, height = "fit" } end
+  return ui.vbox(items), parts
+end
+
+-- `label ╌╌╌╌╌╌╌ right` in `width` cells: a section inside a body. `right`
+-- is text or spans.
+function M.section_line(label, width, right)
+  local r = right and spans.of(right, MUTED) or {}
+  local rw = spans.width(r)
+  local rule_w = width - smelt.text.width(label) - 1 - (#r > 0 and rw + 2 or 0)
+  local line = {
+    { text = label, style = MUTED },
+    { text = " " .. string.rep(glyphs.dash, math.max(0, rule_w)) .. (#r > 0 and " " or ""), style = EDGE },
+  }
+  for _, s in ipairs(r) do line[#line + 1] = s end
+  return line
+end
+
+-- A one-row section leaf, inset like the body text of `kind`.
+function M.section(label, kind)
+  return M.paint(function(slice)
+    local text = type(label) == "function" and label() or label or ""
+    if text == "" then return end
+    local pad = M.pad(kind)
+    spans.put(slice, pad, 0, M.section_line(text, math.max(0, slice:width() - pad - 1)))
+  end)
+end
+
+-- A dashed rule across the body between a list and its preview, like the
+-- rules around an approval's diff. Sections are margins instead and keep
+-- the body inset.
+function M.divider()
+  return rule(glyphs.dash)
+end
+
+return M

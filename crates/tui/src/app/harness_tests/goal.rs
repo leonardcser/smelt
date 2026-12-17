@@ -392,7 +392,7 @@ fn goal_creation_while_running_waits_until_its_queued_request_is_consumed() {
             ));
             let frame = app.render_to_frame();
             assert!(
-                frame.rows[0].contains(" GOAL finish queued work"),
+                frame.rows[0].contains(" GOAL  finish queued work"),
                 "{}",
                 frame.text()
             );
@@ -414,7 +414,7 @@ fn lua_goal_renders_top_banner_not_statusline() {
 
     let frame = app.render_to_frame();
     assert!(
-        frame.rows[0].contains(" GOAL finish the dedicated goal banner"),
+        frame.rows[0].contains(" GOAL  finish the dedicated goal banner"),
         "frame:\n{}",
         frame.text()
     );
@@ -535,7 +535,7 @@ fn lua_goal_banner_prefers_live_progress() {
 
     let frame = app.render_to_frame();
     assert!(
-        frame.rows[0].contains(" GOAL Goal progress UI · Step 3/7, wiring status banner"),
+        frame.rows[0].contains(" GOAL  Goal progress UI · Step 3/7, wiring status banner"),
         "frame:\n{}",
         frame.text()
     );
@@ -659,7 +659,7 @@ fn lua_goal_banner_stays_above_transcript_scroll_pill() {
 
     let frame = app.render_to_frame();
     assert!(
-        frame.rows[0].contains(" GOAL keep the banner visible"),
+        frame.rows[0].contains(" GOAL  keep the banner visible"),
         "frame:\n{}",
         frame.text()
     );

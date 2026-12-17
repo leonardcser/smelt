@@ -1,6 +1,6 @@
 -- /snake (or F11) - snake in a floating window. hjkl or the arrows steer,
 -- space starts over, q, Esc or Ctrl-C closes. Rebind them in scope `snake`.
--- The title shows the score and the best one this session.
+-- The header shows the score and the best one this session.
 --
 -- Two board rows share one terminal row: `▀` paints the top half in its
 -- foreground and the bottom half in its background.
@@ -30,6 +30,9 @@ smelt.keymap.scope("snake", {
     { "", "<C-c>",   "close"   },
   },
 })
+
+local frame = require("smelt.chrome.frame")
+local hints = require("smelt.chrome.hints")
 
 local W, H = 32, 32
 local TICK_MS = 100
@@ -123,25 +126,28 @@ local function close()
   if not ui then return end
   ui.timer:remove()
   ui.paint:remove()
+  frame.release(ui.chrome)
+  ui.unhint()
   ui.win:close()
   ui, game = nil, nil
 end
 
--- Re-opening the named overlay refreshes its title with the score.
+-- Re-opening the named overlay refreshes its chrome with the score.
 show = function()
-  local title = (" snake %d · best %d "):format(game.score, session.best or 0)
-  if game.dead then title = title .. "· game over " end
+  local context = ("%d  best %d"):format(game.score, session.best or 0)
+  if game.dead then context = "game over  " .. context end
+  local board = smelt.ui.vbox({
+    { smelt.ui.leaf(ui.win), height = 0 },
+    { smelt.ui.leaf(ui.paint, { size = { W, H // 2 } }), height = "fit" },
+  })
+  local layout = frame.wrap(board, { kind = "hud", title = "snake", context = context, fit = true })
   smelt.overlay.new({
     name = "smelt.snake",
-    title = title,
-    border = { all = "Comment" },
+    border = "none",
     anchor = "screen_at", corner = "ne", row = 1, col = 0,
-    width = W + 2, height = H // 2 + 2,
-    -- The empty window holds focus so the scope's keys fire; the board is a paint.
-    layout = smelt.ui.vbox({
-      { smelt.ui.leaf(ui.win), height = 0 },
-      { smelt.ui.leaf(ui.paint, { size = { W, H // 2 } }), height = "fit" },
-    }),
+    -- The board plus the box sides.
+    width = W + 2, height = "fit",
+    layout = layout,
     modal = false,
     draggable = true,
     resizable = false,
@@ -151,6 +157,10 @@ show = function()
       restart = restart, close = close,
     },
   })
+  -- Reopening the named overlay replaced the last one; drop its chrome.
+  local chrome = frame.owned(layout)
+  frame.release(ui.chrome, chrome)
+  ui.chrome = chrome
 end
 
 local function open()
@@ -158,6 +168,7 @@ local function open()
   new_game()
   ui = { win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true }) }
   ui.paint = smelt.paint.new(paint, { name = "smelt.snake.paint" })
+  ui.unhint = hints.push({ { "hjkl", "steer" }, { "space", "restart" }, { "q", "close" } })
   show()
   ui.win:focus()
   ui.timer = smelt.timer.every(TICK_MS, tick)

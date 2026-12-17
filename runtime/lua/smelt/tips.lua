@@ -10,9 +10,8 @@ smelt.tips = M
 local prompt_tips = {}
 local prompt_by_id = {}
 
-local banner_tips = {
-  "f1 help   / commands   @ attach   ! shell",
-}
+-- The keys the banner lists under the version.
+local banner_keys = { { "f1", "help" }, { "/", "commands" }, { "@", "attach" }, { "!", "shell" } }
 
 local ROTATE_MS = 12000
 local current_tip_id = nil
@@ -190,11 +189,13 @@ end
 
 function M._banner_lines()
   if not tips_enabled() then return nil end
-  local out = { { text = "", style = { dim = true } } }
-  for _, text in ipairs(banner_tips) do
-    out[#out + 1] = { text = text, style = { dim = true } }
+  local spans = {}
+  for i, pair in ipairs(banner_keys) do
+    if i > 1 then spans[#spans + 1] = { text = "   " } end
+    spans[#spans + 1] = { text = pair[1] }
+    spans[#spans + 1] = { text = " " .. pair[2], style = { fg = "Comment" } }
   end
-  return out
+  return { { text = "", style = { dim = true } }, { spans = spans } }
 end
 
 local function register_all(list)

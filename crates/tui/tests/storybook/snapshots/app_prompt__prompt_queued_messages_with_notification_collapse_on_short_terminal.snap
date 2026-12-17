@@ -4,10 +4,10 @@ expression: frame.text()
 ---
 
 
-  info  this is a notification
-  › follow-up 9
-  › follow-up 10
-  +8 more queued
+ i this is a notification
+ › follow-up 9
+ › follow-up 10
+ +8 more
 ─ ● … ────────────────────────────────────────────
 
 ──────────────────────────────────────────────────

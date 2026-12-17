@@ -1,105 +1,40 @@
--- `/usage` and `/cost` - show session cost plus active-provider usage limits.
+-- `/usage` and `/cost` - session cost plus the active provider's plan limits.
 --
--- Design:
---   * Provider usage is cached and prefetched in the background on startup.
---   * Opening the dialog renders whatever we have instantly; provider data is
---     dimmed while a refresh is in flight and bright once fresh.
---   * Closing the dialog unsubscribes from further updates.
+-- Provider usage is cached and prefetched in the background on startup.
+-- Opening the view renders whatever is cached at once; limits are dimmed
+-- while a refresh is in flight and bright once fresh. Closing the view
+-- unsubscribes from further updates.
 
-local declare = smelt.ui.declare
-local TARGET = declare("usage", { host = "viewer", panels = { "pricing", "provider" } })
-local RESET = declare("usage.reset")
-local compose = smelt.ui.composer("usage.provider", { root = { "report", "actions" } })
+local glyphs = require("smelt.chrome.glyphs")
+local kit = require("smelt.widgets.rows")
 local cache = require("smelt.commands.usage.cache")
 local usage_provider = require("smelt.usage_provider").detect
 local modal = require("smelt.modal")
 
-local DIM = { fg = "Comment" }
-local HEAD = { fg = "SmeltAccent", bold = true }
-local VALUE = { fg = "Normal" }
-local ERR = { fg = "ErrorMsg" }
+local declare = smelt.ui.declare
+local TARGET = declare("usage", { host = "viewer", panels = { "pricing", "provider" } })
+local RESET, RESET_PICK = declare("usage.reset"), declare("usage.reset.pick")
 
-local function span(text, style) return { text = text, style = style } end
-local function row(...) return { ... } end
-local function text_row(text, style) return row(span(text, style)) end
-local function blank() return row(span("", DIM)) end
-local function append(dst, src) for _, line in ipairs(src) do dst[#dst + 1] = line end end
+smelt.keymap.scope("usage", {
+  desc = "Usage",
+  extends = "dialog.view",
+  actions = {
+    refresh = "Refresh provider usage",
+    redeem  = "Use a usage limit reset",
+  },
+  keys = {
+    { "n", "r",     "refresh" },
+    { "",  "<C-r>", "refresh" },
+    { "n", "u",     "redeem"  },
+  },
+})
 
--- ── Dimming ────────────────────────────────────────────────────────────
+local MUTED = kit.MUTED
+local fmt_tokens, fmt_cost = smelt.text.format_tokens, smelt.text.format_cost
 
-local function dim_span(s)
-  local out = { text = s.text }
-  local style = {}
-  if type(s.style) == "table" then
-    for k, v in pairs(s.style) do style[k] = v end
-  end
-  style.dim = true
-  out.style = style
-  return out
-end
+local function sep() return " " .. glyphs.sep .. " " end
 
-local function dim_line(line)
-  local out = {}
-  for _, s in ipairs(line) do out[#out + 1] = dim_span(s) end
-  return out
-end
-
-local function dim_lines(lines)
-  local out = {}
-  for _, line in ipairs(lines) do out[#out + 1] = dim_line(line) end
-  return out
-end
-
--- ── Formatting helpers ─────────────────────────────────────────────────
-
-local function format_time(at_ms, format)
-  if not at_ms then return nil end
-  return smelt.time.format(format, { at = at_ms })
-end
-
-local function reset_text(value)
-  local formatted = format_time(value, "%b %d %H:%M")
-  if not formatted then return nil end
-  return "resets " .. formatted
-end
-
--- ── Reset-credit presentation and redemption ───────────────────────────
-
-local function expiry_less(a, b)
-  if a.expires_at_ms and b.expires_at_ms then return a.expires_at_ms < b.expires_at_ms end
-  if a.expires_at_ms then return true end
-  if b.expires_at_ms then return false end
-  return false
-end
-
-local function codex_reset_credit_groups(inventory)
-  if type(inventory) ~= "table" or #inventory == 0 then return nil end
-  local groups = {}
-  local by_key = {}
-  for _, credit in ipairs(inventory) do
-    local key = credit.expires_at_ms and format_time(credit.expires_at_ms, "%Y-%m-%d") or "none"
-    local group = by_key[key]
-    if not group then
-      group = { count = 0, expires_at_ms = credit.expires_at_ms }
-      by_key[key] = group
-      groups[#groups + 1] = group
-    end
-    group.count = group.count + 1
-    if credit.expires_at_ms and (not group.expires_at_ms or credit.expires_at_ms < group.expires_at_ms) then
-      group.expires_at_ms = credit.expires_at_ms
-    end
-  end
-  table.sort(groups, expiry_less)
-  return groups
-end
-
-local function expiry_group_text(group)
-  if not group.expires_at_ms then
-    return group.count == 1 and "1 does not expire" or tostring(group.count) .. " do not expire"
-  end
-  local verb = group.count == 1 and " expires " or " expire "
-  return tostring(group.count) .. verb .. (format_time(group.expires_at_ms, "%b %d") or "unknown")
-end
+-- ── Reset credits ─────────────────────────────────────────────────────
 
 local function reset_options(credits)
   local options = credits and credits.options
@@ -112,146 +47,196 @@ local function reset_choices(credits)
   if not credits then return {} end
   local choices = {}
   for _, option in ipairs(reset_options(credits)) do
-    choices[#choices + 1] = { id = option.id, label = option.label, description = option.description, count = option.count or 0 }
+    choices[#choices + 1] = {
+      id = option.id, label = option.label, description = option.description,
+      count = option.count or 0, expires_at_ms = option.expires_at_ms, refills = option.refills,
+    }
   end
-  if #choices == 0 then choices[1] = { label = "usage limit reset", count = credits.count or 0 } end
+  if #choices == 0 and (credits.count or 0) > 0 then
+    choices[1] = { label = "usage reset", count = credits.count or 0 }
+  end
   return choices
 end
 
--- One aligned line per reset: its name, credits left, expiry and what it refills.
-local function add_reset_option_lines(lines, options)
-  local rows = {}
-  local widths = { 0, 0, 0 }
-  for _, option in ipairs(options) do
-    local cells = {
-      tostring(option.label),
-      tostring(option.count) .. " left",
-      option.expires_at_ms and ("expires " .. (format_time(option.expires_at_ms, "%b %d") or "unknown")) or "does not expire",
-    }
-    for i, cell in ipairs(cells) do widths[i] = math.max(widths[i], #cell) end
-    rows[#rows + 1] = { cells = cells, refills = option.refills }
-  end
-  lines[#lines + 1] = text_row("  resets", DIM)
-  for _, item in ipairs(rows) do
-    local function cell(i) return string.format("%-" .. widths[i] .. "s", item.cells[i]) end
-    local line = row(span("    " .. cell(1) .. "  ", DIM), span(cell(2), VALUE), span("  " .. cell(3), DIM))
-    if item.refills then line[#line + 1] = span("  refills " .. item.refills, DIM) end
-    lines[#lines + 1] = line
-  end
-end
-
-local function add_reset_credit_lines(lines, credits)
-  if not credits then return end
-  local options = reset_options(credits)
-  if #options > 0 then
-    add_reset_option_lines(lines, options)
-    return
-  end
-  local count = credits.count
-  local label = count == 1 and "1 available" or tostring(count) .. " available"
-  local line = row(span("  usage limit resets ", DIM), span(label, VALUE))
-
-  local inventory = credits.inventory
-  local inventory_matches = type(inventory) == "table" and #inventory == count
-  local groups = inventory_matches and codex_reset_credit_groups(inventory) or nil
-  if inventory_matches and #inventory == 1 and inventory[1].expires_at_ms then
-    line[#line + 1] = span("  expires " .. (format_time(inventory[1].expires_at_ms, "%b %d %H:%M") or "unknown"), DIM)
-  elseif groups and #groups == 1 then
-    local group = groups[1]
-    if not group.expires_at_ms then
-      line[#line + 1] = span(group.count == 1 and "  does not expire" or "  do not expire", DIM)
-    elseif group.count == 2 then
-      line[#line + 1] = span("  both expire " .. (format_time(group.expires_at_ms, "%b %d") or "unknown"), DIM)
-    else
-      line[#line + 1] = span("  all expire " .. (format_time(group.expires_at_ms, "%b %d") or "unknown"), DIM)
+-- Expiry groups of a Codex inventory, soonest first: `{ count, expires_at_ms? }`.
+local function expiry_groups(credits)
+  local inventory = credits and credits.inventory
+  if type(inventory) ~= "table" or #inventory ~= credits.count then return {} end
+  local groups, by_day = {}, {}
+  for _, credit in ipairs(inventory) do
+    local day = credit.expires_at_ms and smelt.time.format("%Y-%m-%d", { at = credit.expires_at_ms }) or "never"
+    local group = by_day[day]
+    if not group then
+      group = { count = 0, expires_at_ms = credit.expires_at_ms }
+      by_day[day], groups[#groups + 1] = group, group
+    end
+    group.count = group.count + 1
+    if credit.expires_at_ms and credit.expires_at_ms < (group.expires_at_ms or math.huge) then
+      group.expires_at_ms = credit.expires_at_ms
     end
   end
-  lines[#lines + 1] = line
-
-  if groups and #groups > 1 then
-    for _, group in ipairs(groups) do
-      lines[#lines + 1] = row(span("    " .. expiry_group_text(group), DIM))
-    end
-  end
+  table.sort(groups, function(a, b) return (a.expires_at_ms or math.huge) < (b.expires_at_ms or math.huge) end)
+  return groups
 end
 
--- ── Shared report rendering ────────────────────────────────────────────
+local function expiry_text(at_ms, count)
+  if not at_ms then return count == 1 and "does not expire" or "do not expire" end
+  return (count == 1 and "expires " or "expire ") .. smelt.time.format("%b %d", { at = at_ms })
+end
 
-local function usage_lines(title, report)
+-- ── Rows ──────────────────────────────────────────────────────────────
+
+local function short_label(label)
+  return (tostring(label or ""):gsub("%s+limit$", ""))
+end
+
+local function dimmed(lines)
+  for _, line in ipairs(lines) do
+    for _, s in ipairs(line) do
+      local st = {}
+      if type(s.style) == "table" then for k, v in pairs(s.style) do st[k] = v end
+      elseif type(s.style) == "string" then st.fg = s.style end
+      st.dim = true
+      s.style = st
+    end
+  end
+  return lines
+end
+
+-- Cost and token totals, right-aligned, with the price per million tokens.
+local function session_rows(width)
+  local status = smelt.session.status() or {}
+  local tokens = (smelt.session.info() or {}).tokens or {}
+  local pricing = smelt.model.pricing() or {}
+  local priced = pricing.source and pricing.source ~= "none"
+  local function rate(value)
+    value = tonumber(value) or 0
+    if not priced or value == 0 then return "" end
+    return fmt_cost(value) .. " / 1M"
+  end
+  local rows = {
+    { "cost", fmt_cost(tonumber(status.cost) or 0), "" },
+    { "input", fmt_tokens(tonumber(tokens.input) or 0), rate(pricing.input) },
+    { "output", fmt_tokens(tonumber(tokens.output) or 0), rate(pricing.output) },
+  }
+  if (tonumber(tokens.cache_read) or 0) > 0 then
+    rows[#rows + 1] = { "cache read", fmt_tokens(tokens.cache_read), rate(pricing.cache_read) }
+  end
+  if (tonumber(tokens.cache_write) or 0) > 0 then
+    rows[#rows + 1] = { "cache write", fmt_tokens(tokens.cache_write), rate(pricing.cache_write) }
+  end
+  local lines = {}
+  for _, r in ipairs(rows) do
+    lines[#lines + 1] = kit.cells(width, {
+      { text = r[1], w = kit.LABEL, style = MUTED },
+      { text = r[2], w = 8, align = "right" },
+      { text = r[3], w = 14, align = "right", style = MUTED, min = 40 },
+    })
+  end
+  return lines
+end
+
+-- One meter per limit: label, bar, percent used, and the reset time, which
+-- keeps its full width while the bar gives way.
+-- The window a limit spans, from labels like "5h limit" or "review 7d limit".
+local function window_ms(label)
+  local n, unit = tostring(label or ""):match("(%d+)%s*([hd])")
+  if not n then return nil end
+  return tonumber(n) * (unit == "h" and 3600000 or 86400000)
+end
+
+-- How much of its window has passed, 0..1, or nil when unknown.
+local function elapsed(item)
+  local span, reset = window_ms(item.label), tonumber(item.reset_at_ms)
+  if not span or not reset then return nil end
+  return math.max(0, math.min(1, 1 - (reset - smelt.time.now_ms()) / span))
+end
+
+-- Meters stay gray while usage keeps pace with the window; they turn yellow
+-- ahead of pace and red when the limit runs out before it resets.
+local function pace_color(ratio, done)
+  if ratio >= 0.95 then return "ErrorMsg" end
+  if not done then return ratio >= 0.8 and "WarningMsg" or nil end
+  if ratio < 0.25 then return nil end
+  local rate = ratio / math.max(done, 0.05)
+  if rate >= 1.5 then return "ErrorMsg" end
+  if rate >= 1.1 then return "WarningMsg" end
+end
+
+local function limit_rows(report, width)
   local rows = {}
   if type(report.summary) == "table" then rows[#rows + 1] = report.summary end
   for _, item in ipairs(report.limits or {}) do
     if type(item) == "table" then rows[#rows + 1] = item end
   end
-
-  local lines = { text_row(title, HEAD) }
-  if report.plan then lines[#lines + 1] = row(span("  plan ", DIM), span(report.plan, VALUE)) end
-  if report.credits then lines[#lines + 1] = row(span("  credits ", DIM), span(report.credits, VALUE)) end
-  add_reset_credit_lines(lines, report.reset_credits)
-  if #rows == 0 then lines[#lines + 1] = text_row("  no usage data available", DIM) end
-  local rendered = {}
-  for _, usage in ipairs(rows) do
-    local used = tonumber(usage.used) or 0
-    local limit = tonumber(usage.limit) or 0
-    local ratio = limit > 0 and used / limit or 0
-    rendered[#rendered + 1] = {
-      label = usage.label,
-      ratio = ratio,
-      value = limit > 0 and string.format("%.0f%% used", ratio * 100) or tostring(used) .. " used",
-      note = reset_text(usage.reset_at_ms),
-    }
+  local label_w = 4
+  for _, item in ipairs(rows) do label_w = math.max(label_w, smelt.text.width(short_label(item.label))) end
+  if report.credits then label_w = math.max(label_w, smelt.text.width("credits")) end
+  label_w = math.min(label_w, kit.LABEL)
+  local prefix = width >= 64 and "resets " or ""
+  local reset_w = 0
+  for _, item in ipairs(rows) do
+    local when = kit.when(item.reset_at_ms)
+    if when then reset_w = math.max(reset_w, smelt.text.width(prefix .. when)) end
   end
-  append(lines, smelt.ui.meters(rendered, 18))
+  local tail = 2 + 4 + (reset_w > 0 and reset_w + 2 or 0)
+  local bar_w = math.max(4, math.min(32, width - label_w - 2 - tail))
+
+  local lines = {}
+  for _, item in ipairs(rows) do
+    local used, limit = tonumber(item.used) or 0, tonumber(item.limit) or 0
+    local ratio = limit > 0 and used / limit or 0
+    local value = limit > 0 and string.format("%d%%", math.floor(ratio * 100 + 0.5)) or fmt_tokens(used)
+    local done = elapsed(item)
+    local color = limit > 0 and pace_color(ratio, done) or nil
+    local line = { { text = kit.fit(short_label(item.label), label_w) .. "  ", style = MUTED } }
+    kit.add(line, kit.meter(ratio, bar_w, { fill = color and { fg = color } or MUTED, tick = done }))
+    line[#line + 1] = { text = "  " .. kit.fit(value, 4, { align = "right" }), style = color and { fg = color } or nil }
+    local when = kit.when(item.reset_at_ms)
+    if when then line[#line + 1] = { text = "  " .. prefix .. when, style = MUTED } end
+    lines[#lines + 1] = line
+  end
+  if report.credits then
+    lines[#lines + 1] = { { text = kit.fit("credits", label_w) .. "  ", style = MUTED }, { text = tostring(report.credits) } }
+  end
+  return lines, label_w
+end
+
+local function reset_rows(credits, width, label_w)
+  local lines = {}
+  local choices = reset_choices(credits)
+  local lw = label_w
+  for _, choice in ipairs(choices) do lw = math.max(lw, smelt.text.width(choice.label)) end
+  for _, choice in ipairs(choices) do
+    local groups = choice.id == nil and expiry_groups(credits) or {}
+    local expiry
+    if choice.expires_at_ms then expiry = expiry_text(choice.expires_at_ms, 1)
+    elseif #groups == 1 then expiry = expiry_text(groups[1].expires_at_ms, groups[1].count) end
+    lines[#lines + 1] = kit.cells(width, {
+      { text = choice.label, w = lw, style = MUTED },
+      { text = tostring(choice.count) .. " left", w = 7, align = "right" },
+      { text = expiry or "", flex = true, style = MUTED },
+    })
+    if #groups > 1 then
+      for _, group in ipairs(groups) do
+        lines[#lines + 1] = kit.cells(width, {
+          { text = "", w = lw },
+          { text = tostring(group.count), w = 7, align = "right" },
+          { text = expiry_text(group.expires_at_ms, group.count), flex = true, style = MUTED },
+        })
+      end
+    end
+    if choice.refills then
+      lines[#lines + 1] = kit.cells(width, {
+        { text = "", w = lw },
+        { text = "refills " .. choice.refills, flex = true, style = MUTED },
+      })
+    end
+  end
   return lines
 end
 
--- ── Cost/pricing (always local, always bright) ─────────────────────────
-
-local function rate(value)
-  value = tonumber(value) or 0
-  if value == 0 then return "-" end
-  return smelt.text.format_cost(value)
-end
-
-local function cost_and_pricing_lines()
-  local cost = smelt.session.status().cost or 0
-  local pricing = smelt.model.pricing() or {}
-  local left = "cost " .. smelt.text.format_cost(cost)
-  local input = tonumber(pricing.input) or 0
-  local output = tonumber(pricing.output) or 0
-  if pricing.source == "none" then return { row(span(left, VALUE)) } end
-  local right = string.format("input %s / output %s per 1M", rate(input), rate(output))
-  local source = pricing.source and pricing.source ~= "none" and ("  " .. pricing.source) or ""
-  return { row(span(left, VALUE), span("  │  ", DIM), span(right, DIM), span(source, DIM)) }
-end
-
--- ── Dialog rendering ───────────────────────────────────────────────────
-
-local function loading_provider_lines(title)
-  return {
-    text_row(title, HEAD),
-    smelt.ui.meters({ { label = "loading", ratio = 0, value = "refreshing…" } }, 18)[1],
-  }
-end
-
-local function render_provider(buf, entry, title, supported)
-  local lines = {}
-  if not supported then
-    lines[#lines + 1] = text_row("No subscription usage for active provider: " .. title, DIM)
-  elseif entry and entry.report then
-    local provider_lines = usage_lines(title, entry.report)
-    append(lines, entry.fresh and provider_lines or dim_lines(provider_lines))
-  elseif not (entry and entry.error) then
-    append(lines, dim_lines(loading_provider_lines(title)))
-  end
-  if entry and entry.error then
-    lines[#lines + 1] = text_row(title .. ": " .. entry.error, ERR)
-  end
-  lines[#lines + 1] = blank()
-  buf:set_lines(lines)
-end
-
--- ── Command handler ────────────────────────────────────────────────────
+-- ── View ──────────────────────────────────────────────────────────────
 
 local function usage_key(provider, api_base)
   return cache.key(provider, (api_base or "") .. "\0" .. (smelt.auth.usage_scope(provider) or ""))
@@ -264,17 +249,27 @@ local function fetch_usage(provider, api_base, key)
   return report, err
 end
 
-local function provider_panel()
+-- The configured provider name, for providers without plan limits.
+local function provider_name(fallback)
+  local caps = smelt.model.capabilities and smelt.model.capabilities() or {}
+  return caps.provider or fallback
+end
+
+local function provider_panel(view)
   local provider, title, api_base = usage_provider()
   local key = provider and usage_key(provider, api_base)
-  local buf = smelt.buf.new({ readonly = true })
-
-  local callback
+  local entry = key and cache.get(key)
   local closed = false
-  -- Credits from the account's last report, kept while a redemption or refresh is in flight.
-  local shown_credits
-  local function fetch(fetch_key)
-    return fetch_usage(provider, api_base, fetch_key)
+  local shown_credits = entry and entry.report and entry.report.reset_credits
+  local refresh_view
+
+  local function fetch(fetch_key) return fetch_usage(provider, api_base, fetch_key) end
+
+  local function callback(next_entry)
+    if closed then return end
+    entry = next_entry
+    if entry and entry.report then shown_credits = entry.report.reset_credits end
+    refresh_view()
   end
 
   local function sync_scope()
@@ -293,57 +288,57 @@ local function provider_panel()
     if key and not closed then cache.refresh(key, fetch) end
   end
 
-  local function fresh_credits()
-    local entry = key and cache.get(key)
-    return entry and entry.fresh and entry.report.reset_credits or nil
-  end
-
-  -- Credits left for the choice `credit_id` names, as fresh usage reports them.
   local function reset_count(credit_id)
-    for _, choice in ipairs(reset_choices(fresh_credits())) do
+    local current = key and cache.get(key)
+    local credits = current and current.fresh and current.report.reset_credits or nil
+    for _, choice in ipairs(reset_choices(credits)) do
       if choice.id == credit_id then return choice.count end
     end
     return 0
   end
 
-  local function open_reset_confirmation(choice)
+  local function available_choices()
+    if entry and entry.redeeming then return {} end
+    local out = {}
+    for _, choice in ipairs(reset_choices(shown_credits)) do
+      if reset_count(choice.id) > 0 then out[#out + 1] = choice end
+    end
+    return out
+  end
+
+  local function confirm_reset(choice)
     sync_scope()
     local credit_id = choice.id
     local count = reset_count(credit_id)
     if count <= 0 then
-      smelt.notify.info("No usage limit reset credits are available.", "usage")
+      smelt.notify.info("no usage limit resets are available", "usage")
       return
     end
-
     local confirmation_key = key
     local scope = smelt.auth.usage_scope(provider)
-    local lines = { { span("Redeem one " .. title .. " " .. choice.label .. "?", HEAD) } }
+    local lines = { { { text = string.format("use 1 of %d %s %ss?", count, title, choice.label), style = { bold = true } } } }
     for sentence in tostring(choice.description or ""):gmatch("[^\n]+") do
-      lines[#lines + 1] = { span(sentence, DIM) }
+      lines[#lines + 1] = { { text = sentence, style = MUTED } }
     end
-    lines[#lines + 1] = { span("This spends one of your available reset credits.", DIM) }
-    lines[#lines + 1] = { span("Available: ", DIM), span(tostring(count), VALUE) }
     modal.open({
       name = RESET,
-      title = "usage limit reset",
+      title = "usage reset",
       lines = lines,
       actions = {
-        { label = "Use a reset", value = "redeem" },
-        { label = "Cancel", value = "cancel" },
+        { label = "use reset", value = "redeem" },
+        { label = "cancel", value = "cancel" },
       },
       on_submit = function(value)
         if value ~= "redeem" or closed then return end
         sync_scope()
         if key ~= confirmation_key or reset_count(credit_id) <= 0 then
-          smelt.notify.info("Usage changed - refresh usage before redeeming a reset.", "usage")
+          smelt.notify.info("usage changed - refresh usage before using a reset", "usage")
           cache.prefetch(key, fetch)
           return
         end
         cache.redeem(key, credit_id, function(request_id)
           return smelt.auth.redeem_usage_reset(provider, {
-            scope = scope,
-            request_id = request_id,
-            credit_id = credit_id,
+            scope = scope, request_id = request_id, credit_id = credit_id,
           })
         end, function(message, err)
           if message then smelt.notify.info(message, "usage")
@@ -354,82 +349,127 @@ local function provider_panel()
     })
   end
 
-  -- One redeem action per reset the report offers. Only fresh usage can spend one.
-  local function usage_actions()
-    local entry = key and cache.get(key)
-    local redeeming = entry and entry.redeeming
-    local actions = { { label = "Refresh usage", action = "refresh", disabled = not provider or redeeming } }
-    for _, choice in ipairs(reset_choices(shown_credits)) do
-      actions[#actions + 1] = {
-        label = "Redeem " .. choice.label,
-        action = "redeem",
-        choice = choice,
-        disabled = redeeming or reset_count(choice.id) <= 0,
+  -- One reset kind goes straight to the confirmation; several ask which first.
+  local function redeem()
+    local choices = available_choices()
+    if #choices == 0 then
+      smelt.notify.info("no usage limit resets are available", "usage")
+      return
+    end
+    if #choices == 1 then return confirm_reset(choices[1]) end
+    smelt.spawn(function()
+      local items = {}
+      for i, choice in ipairs(choices) do
+        items[i] = { label = choice.label .. "  " .. choice.count .. " left",
+          description = choice.refills and ("refills " .. choice.refills) or nil }
+      end
+      local menu = smelt.dialog.menu(items)
+      local picked = smelt.dialog.new({
+        name = RESET_PICK, kind = "sheet", title = "usage reset", context = title,
+        hints = { { "enter", "use" }, { "esc", "cancel" }, { "?", "keys" } },
+        panels = { { menu:win() } }, focus = menu:win(),
+      }):wait()
+      if picked then confirm_reset(choices[picked.index]) end
+    end)
+  end
+
+  local function context()
+    if not provider then return provider_name(title) end
+    local parts = { title }
+    local report = entry and entry.report
+    if report and report.plan then parts[#parts + 1] = report.plan end
+    if entry and (entry.refreshing or entry.redeeming) then parts[#parts + 1] = "refreshing" end
+    return table.concat(parts, sep())
+  end
+
+  local function hints()
+    local out = {}
+    if provider and not (entry and entry.redeeming) then out[#out + 1] = { action = "refresh" } end
+    if #available_choices() > 0 then out[#out + 1] = { action = "redeem", label = "use reset" } end
+    out[#out + 1] = { "f1", "keys" }
+    return out
+  end
+
+  local function limits(width)
+    local lines = { kit.section("limits", width) }
+    if not provider then
+      lines[#lines + 1] = kit.note("no plan limits for " .. provider_name(title))
+      return lines
+    end
+    local report = entry and entry.report
+    local label_w = kit.LABEL
+    if report then
+      local rows
+      rows, label_w = limit_rows(report, width)
+      if #rows == 0 then rows = { kit.note("no limits reported") } end
+      kit.add(lines, entry.fresh and rows or dimmed(rows))
+    elseif not (entry and entry.error) then
+      lines[#lines + 1] = kit.note("loading" .. glyphs.ell)
+    end
+    if entry and entry.error then
+      lines[#lines + 1] = {
+        { text = glyphs.err .. " ", style = { fg = "ErrorMsg" } },
+        { text = entry.error, style = { fg = "ErrorMsg" } },
       }
     end
-    return actions
+    local resets = reset_rows(shown_credits, width, label_w)
+    if #resets > 0 then
+      lines[#lines + 1] = kit.blank()
+      lines[#lines + 1] = kit.section("resets", width)
+      kit.add(lines, (entry and entry.fresh) and resets or dimmed(resets))
+    end
+    return lines
   end
 
-  local actions_menu = smelt.dialog.menu(usage_actions(), {
-    on_submit = function(_, choice)
-      local action = choice.item.action
-      if action == "refresh" then
-        refresh_usage()
-      elseif action == "redeem" then
-        open_reset_confirmation(choice.item.choice)
-      end
-    end,
-  })
-
-  callback = function(entry)
-    if closed then return end
-    if entry and entry.report then shown_credits = entry.report.reset_credits end
-    render_provider(buf, entry, title, provider ~= nil)
-    actions_menu:set_items(usage_actions())
-  end
-
-  callback(key and cache.get(key))
+  local win, refresh = kit.body(limits)
+  refresh_view = refresh
+  local panel = { context = context, hints = hints, refresh = refresh_usage, redeem = redeem }
+  view.provider = panel
+  smelt.reg.new(function()
+    closed = true
+    if key then cache.unsubscribe(key, callback) end
+    if view.provider == panel then view.provider = nil end
+  end)
   if key then
     cache.subscribe(key, callback)
-    smelt.reg.new(function()
-      closed = true
-      cache.unsubscribe(key, callback)
-    end)
     cache.prefetch(key, fetch)
     smelt.timer.every(1000, function()
       sync_scope()
       cache.prefetch(key, fetch)
     end)
   end
-  local content = smelt.ui.leaf(smelt.ui.text({ buf = buf, wrap = false }))
-  local actions = smelt.ui.frame(smelt.ui.leaf(actions_menu:win()), { border = { style = "dashed", top = "Comment" } })
-  local layout = smelt.ui.vbox({ { content, height = "fit" }, { actions, height = "fit" } }, { justify = "space-between" })
-  return compose("root", {
-    default = layout, parts = { report = content, actions = actions }, data = { refresh = refresh_usage },
-  })
+  return win
 end
 
-local function pricing_panel()
-  local lines = cost_and_pricing_lines()
-  lines[#lines + 1] = blank()
-  return smelt.ui.text({ lines = lines, wrap = false })
+local function pricing(width)
+  local lines = { kit.section("session", width) }
+  kit.add(lines, session_rows(width))
+  lines[#lines + 1] = kit.blank()
+  return lines
 end
 
 local function open_usage()
+  -- A replacement provider owns its own actions. Only advertise and dispatch
+  -- the built-in ones while its panel is mounted.
+  local view = {}
+  local function delegate(name)
+    return function()
+      if view.provider then return view.provider[name]() end
+    end
+  end
   smelt.ui.show({
-    name = TARGET,
-    title = "usage",
-    max_height = "50%",
-    min_height = 0,
+    name = TARGET, kind = "view", height = "fit", title = "usage",
+    context = delegate("context"), hints = delegate("hints"),
     panels = {
-      { pricing_panel, name = "pricing" },
-      { provider_panel, name = "provider" },
+      { function() return (kit.body(pricing, { interactive = false })) end, name = "pricing", height = "fit" },
+      { function() return provider_panel(view) end, name = "provider" },
     },
-    scope = "dialog.view",
+    scope = "usage",
+    actions = { refresh = delegate("refresh"), redeem = delegate("redeem") },
   })
 end
 
--- ── Startup prefetch ───────────────────────────────────────────────────
+-- ── Startup prefetch ──────────────────────────────────────────────────
 
 local function prefetch_active()
   local provider, _, api_base = usage_provider()

@@ -29,7 +29,7 @@ local SPEC = { args = "NAME", flags = { { name = "base", short = "b", kind = "st
 
 local function notify_entered(info)
   local name = info.name or info.branch or info.path or "worktree"
-  smelt.notify.info("entered worktree " .. name)
+  smelt.notify.success("entered worktree " .. name)
 end
 
 local function enter(spec)
@@ -94,89 +94,68 @@ local function show_status()
     actions = {
       copy = function()
         smelt.clipboard.write(table.concat(plain, "\n") .. "\n")
-        smelt.notify.info("worktree status copied")
+        smelt.notify.success("worktree status copied")
       end,
     },
   })
 end
 
-local function picker_rows(opts)
-  opts = opts or {}
-  local rows = {}
-  local cwd = opts.cwd or ""
-  local worktrees = opts.worktrees
-  local current_worktree
+local glyphs = require("smelt.chrome.glyphs")
+local spans = require("smelt.widgets.spans")
 
+local display = spans.path
+
+-- Rows: other worktrees first (closest to the prompt), then the checkout in
+-- use, then the create row. A query that names no worktree offers to create it.
+local function picker_rows(query, worktrees, list_error)
+  local cwd = smelt.os.cwd()
+  local rows, current = {}, nil
   for _, wt in ipairs(worktrees or {}) do
-    if wt.current then
-      current_worktree = wt
-      break
-    end
-  end
-
-  rows[#rows + 1] = {
-    label = "create new...",
-    description = "type a name, then press enter",
-    search_terms = "new create worktree",
-    action = "create",
-  }
-
-  if current_worktree then
-    local name = current_worktree.name or current_worktree.branch or "current"
-    rows[#rows + 1] = {
-      label = name .. "*",
-      description = current_worktree.path or cwd,
-      search_terms = table.concat({ "current", current_worktree.name or "", current_worktree.branch or "", current_worktree.path or "" }, " "),
-      action = "status",
-      prefix_style = { fg = opts.accent },
-      label_style = { fg = opts.accent },
-    }
-  else
-    rows[#rows + 1] = {
-      label = "current",
-      description = cwd,
-      search_terms = "current " .. cwd,
-      action = "status",
-    }
-  end
-
-  if not worktrees then
-    rows[#rows + 1] = {
-      label = "could not list worktrees",
-      description = opts.list_error,
-      _synthetic = true,
-    }
-    return rows
-  end
-
-  for _, wt in ipairs(worktrees) do
-    if not wt.current then
-      local label = wt.name or wt.branch or wt.path
-      local parts = {}
-      if wt.branch and wt.branch ~= "" and wt.branch ~= label then parts[#parts + 1] = wt.branch end
-      if wt.path and wt.path ~= "" then parts[#parts + 1] = wt.path end
+    if wt.current then current = wt
+    else
+      local base = wt.base and wt.base ~= "" and ("from " .. wt.base .. "  ") or ""
       rows[#rows + 1] = {
-        label = label,
-        description = table.concat(parts, "  "),
+        label = wt.name or wt.branch or wt.path,
+        description = base .. display(wt.path),
         search_terms = table.concat({ wt.name or "", wt.branch or "", wt.path or "" }, " "),
-        action = "switch",
-        name = wt.name,
-        path = wt.path,
+        prefix = "  ", action = "switch", name = wt.name, path = wt.path,
       }
     end
   end
+  rows[#rows + 1] = {
+    label = current and (current.name or current.branch) or "main checkout",
+    description = "current  " .. display(current and current.path or cwd),
+    search_terms = "current " .. cwd,
+    prefix = glyphs.run .. " ", prefix_style = { fg = "SmeltSuccess" },
+    action = "status",
+  }
+  if not worktrees then
+    rows[#rows + 1] = { label = "could not list worktrees", description = list_error, action = "error", _synthetic = true }
+  end
 
+  query = (query or ""):gsub("^%s+", ""):gsub("%s+$", "")
+  if query ~= "" then
+    local order = smelt.fuzzy.rank(rows, query)
+    local ranked, exact = {}, false
+    for _, i in ipairs(order) do
+      ranked[#ranked + 1] = rows[i]
+      if rows[i].name == query then exact = true end
+    end
+    if not exact then
+      ranked[#ranked + 1] = {
+        label = "create " .. query, description = "new worktree from main",
+        prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
+        action = "create", name = query,
+      }
+    end
+    return ranked
+  end
+  rows[#rows + 1] = {
+    label = "new worktree", description = "type a name",
+    prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
+    action = "new",
+  }
   return rows
-end
-
-local function picker_items()
-  local worktrees, list_error = smelt.worktree.list()
-  return picker_rows({
-    cwd = smelt.os.cwd(),
-    worktrees = worktrees,
-    list_error = list_error,
-    accent = "SmeltAccent",
-  })
 end
 
 local function switch_to(path)
@@ -185,14 +164,17 @@ local function switch_to(path)
     smelt.notify.error(err)
     return
   end
-  smelt.notify.info("entered worktree " .. path)
+  smelt.notify.success("entered worktree " .. path)
 end
 
 local function open_picker()
+  local worktrees, list_error = smelt.worktree.list()
   local result = smelt.picker.new({
     name = PICKER,
-    items = picker_items(),
+    title = "worktrees",
     placement = "prompt_docked",
+    provider = function(query) return { items = picker_rows(query, worktrees, list_error) } end,
+    item_key = function(item) return item.action .. ":" .. (item.name or item.label) end,
   }):wait()
   if not result or result.action ~= "enter" then return end
 
@@ -200,6 +182,8 @@ local function open_picker()
   if item.action == "switch" and item.path and item.path ~= "" then
     switch_to(item.path)
   elseif item.action == "create" then
+    smelt.spawn(function() enter({ name = item.name }) end)
+  elseif item.action == "new" then
     smelt.prompt.set_text("/worktree ")
     smelt.prompt.set_cursor(#"/worktree " + 1)
   elseif item.action == "status" then

@@ -3,14 +3,14 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 60 10
-  5   2   5 fg=AnsiValue(9) attrs=bold
-  5   9  42 attrs=dim
+  5   1   1 fg=AnsiValue(9) attrs=bold
   6   0   1 fg=AnsiValue(237)
   6   2   1 fg=Rgb { r: 136, g: 39, b: 20 } attrs=bold
   6   4  11 fg=AnsiValue(244) attrs=dim
   6  15   3 fg=AnsiValue(237)
-  6  18   6 fg=AnsiValue(244) attrs=dim
-  6  25  35 fg=AnsiValue(237)
+  6  18   5 fg=Reset
+  6  23   6 fg=AnsiValue(244)
+  6  30  30 fg=AnsiValue(237)
   7   1   1 fg=Black bg=White
   8   0  60 fg=AnsiValue(237)
   9   0   8 fg=AnsiValue(244) bg=AnsiValue(234)

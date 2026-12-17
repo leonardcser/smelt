@@ -10,11 +10,13 @@ local preview = require("smelt.diff_viewer.preview")
 local slot = require("smelt.slot")
 local tree = require("smelt.diff_viewer.tree")
 local util = require("smelt.diff_viewer.util")
+local glyphs = require("smelt.chrome.glyphs")
 local display = util.display
 
 ---@class smelt.diff_viewer.List: smelt.diff_viewer.View
 ---@field commits smelt.git.Commit[] The loaded commits, newest first.
 ---@field entries table[] What each sidebar row stands for: a commit, the combined changes, or more.
+---@field info_hidden boolean Whether the message pane is left out, as for the combined changes.
 ---@field opened? smelt.diff_viewer.Files The commit whose files the sidebar shows.
 ---@field page_task smelt.Slot Loads commits; its info labels the header.
 ---@field stats_task smelt.Slot Loads line totals.
@@ -24,7 +26,7 @@ List.__index = List
 -- Make the view table `v` of `viewer` a list view.
 function List.attach(viewer, v)
   v.viewer = viewer
-  v.commits, v.entries = {}, {}
+  v.commits, v.entries, v.info_hidden = {}, {}, true
   -- The page load, labelled for the header, and the totals load.
   v.page_task, v.stats_task = slot.new(), slot.new()
   return setmetatable(v, List)
@@ -39,9 +41,9 @@ function List:caption()
   return self.page_task:info() or self.title
 end
 
--- One list row: a dim prefix, a label cut to fit, then its line totals
--- once they are known.
-local function list_row(prefix, label, style, totals, width)
+-- One list row: a dim prefix, a label cut to fit, a dim note, then its
+-- line totals once they are known.
+local function list_row(prefix, label, note, totals, width)
   local counts = {}
   if totals then
     if totals.additions > 0 then counts[#counts + 1] = { text = " +" .. totals.additions, style = "SmeltDiffAddCount" } end
@@ -52,10 +54,11 @@ local function list_row(prefix, label, style, totals, width)
       counts[1] = { text = " empty", style = "Comment" }
     end
   end
-  local room = width - smelt.text.width(prefix)
+  note = note and (" " .. note) or ""
+  local room = width - smelt.text.width(prefix) - smelt.text.width(note)
   for _, count in ipairs(counts) do room = room - #count.text end
   local row = { { text = prefix, style = "Comment" },
-    { text = smelt.text.fit(label, math.max(1, room), { pad = false }), style = style } }
+    { text = smelt.text.fit(label, math.max(1, room), { pad = false }) }, { text = note, style = "Comment" } }
   for _, count in ipairs(counts) do row[#row + 1] = count end
   return row
 end
@@ -63,8 +66,8 @@ end
 function List:empty_text()
   if self.error then return self.error end
   if not self.loaded then return "" end
-  if self.name == "branch" then return "Up to date with " .. display(self.base or "the base") end
-  return "No commits"
+  if self.name == "branch" then return "up to date with " .. display(self.base or "the base") end
+  return "no commits"
 end
 
 function List:render()
@@ -72,17 +75,22 @@ function List:render()
   self.entries = {}
   local rows = {}
   local width = self.sidebar:content_width() or 38
+  -- On a branch, the commits sit under a heading that stands for all of
+  -- their changes, as a Status section heading does for its files.
+  local indent = ""
   if self.name == "branch" and self.head and #self.commits > 0 then
     self.entries[1] = { combined = true }
-    rows[1] = list_row("", "Combined changes vs " .. display(self.base), "SmeltAccent", self.totals, width)
+    local count = #self.commits .. (self.more and "+" or "")
+    rows[1] = list_row("", "commits", count, self.totals, width)
+    indent = "  "
   end
   for _, entry in ipairs(self.commits) do
     self.entries[#self.entries + 1] = entry
-    rows[#rows + 1] = list_row(entry.id:sub(1, 7) .. " ", display(entry.subject), nil, stats[entry.id], width)
+    rows[#rows + 1] = list_row(indent .. entry.id:sub(1, 7) .. " ", display(entry.subject), nil, stats[entry.id], width)
   end
   if self.more then
     self.entries[#self.entries + 1] = { more = true }
-    rows[#rows + 1] = { { text = "Load older commits (Enter)", style = "Comment" } }
+    rows[#rows + 1] = { { text = "load older commits", style = "Comment" } }
   end
   if #rows == 0 then rows[1] = { { text = self:empty_text(), style = "Comment" } } end
   self.sidebar:document(nil)
@@ -111,15 +119,31 @@ function List:target(entry)
   return entry.id, opts
 end
 
-function List:entry_info(entry)
-  if entry.combined then
-    local count = #self.commits .. (self.more and "+ commits" or (#self.commits == 1 and " commit" or " commits"))
-    local head = self.viewer.head
-    return { (head and display(head) or "Branch") .. " changes vs " .. display(self.base), "Committed changes only",
-      count }
+-- Show `lines` in the message pane, or leave the pane out when nil.
+function List:set_info(lines)
+  local hidden = lines == nil
+  if lines then
+    self.info_buf:set_lines(lines)
+    self.info:set_scroll(1)
   end
-  local lines = { entry.id:sub(1, 8) .. " | " .. display(entry.author) .. " | " .. display(entry.age) }
+  if hidden == self.info_hidden then return end
+  self.info_hidden = hidden
+  self.viewer:render()
+end
+
+-- The message of a commit entry. The combined changes have none: the
+-- header names the comparison.
+function List:entry_info(entry)
+  if entry.combined then return nil end
+  -- The subject, who and when, then the rest of the message.
+  local sep = " " .. glyphs.sep .. " "
+  local lines = {}
   for line in (entry.message .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = display(line) end
+  local subject = table.remove(lines, 1) or ""
+  if lines[1] == "" then table.remove(lines, 1) end
+  table.insert(lines, 1, { { text = subject, style = { bold = true } } })
+  table.insert(lines, 2, { { text = entry.id:sub(1, 8) .. sep .. display(entry.author) .. sep .. display(entry.age),
+    style = "Comment" } })
   return lines
 end
 
@@ -127,7 +151,7 @@ function List:show_entry(key, diff)
   if diff:file_count() > 0 then
     preview.show_diff(self, diff, key)
   else
-    preview.notice(self, "No changes", nil, key)
+    preview.notice(self, "no changes", key)
   end
 end
 
@@ -157,16 +181,15 @@ function List:select()
   if key and preview.has(self, key) then return end
   if not key then
     self.title = nil
-    self.info_buf:set_lines({ "" })
-    preview.notice(self, entry and "Older commits" or self:empty_text(), entry and "Enter load" or nil)
+    self:set_info(nil)
+    preview.notice(self, entry and "older commits" or self:empty_text())
     viewer:render_header()
     return
   end
   local head = viewer.head
   self.title = entry.combined and (display(self.base) .. "..." .. (head and display(head) or self.head:sub(1, 8)))
-    or (entry.id:sub(1, 8) .. " - first parent")
-  self.info_buf:set_lines(self:entry_info(entry))
-  self.info:set_scroll(1)
+    or (entry.id:sub(1, 8) .. " " .. glyphs.sep .. " first parent")
+  self:set_info(self:entry_info(entry))
   viewer:render_header()
   preview.load(self, key, opts, function(diff, err, loading)
     if not diff then
@@ -238,15 +261,15 @@ function List:page_loaded(page, err, append, closing)
   local viewer = self.viewer
   if not page then
     if append or self.opened then
-      viewer:flash("History load failed: " .. util.summary(err), "error")
+      viewer:flash("history load failed: " .. util.summary(err), "error")
       return
     end
     self.loaded, self.error, self.commits, self.head, self.more = true, util.summary(err), {}, nil, false
     self:render()
     self.sidebar:set_cursor(1)
     self.title = nil
-    self.info_buf:set_lines({ "History unavailable" })
-    preview.notice(self, self.error, self.name == "branch" and "alt-b base  r retry" or "r retry")
+    self:set_info({ "history unavailable" })
+    preview.notice(self, self.error)
     viewer:render_header()
     return
   end
@@ -293,7 +316,7 @@ function List:open_files(diff)
     tree.show(self, files, 1)
   else
     self.sidebar:set_cursor(1)
-    preview.notice(self, "No changes", nil, files)
+    preview.notice(self, "no changes", files)
   end
   self.viewer:focus_pane(self, "files")
 end
@@ -331,8 +354,8 @@ end
 -- Open the files of `revision`, which need not be in the list.
 function List:show_revision(revision)
   local viewer = self.viewer
-  self.title = display(revision) .. " - first parent"
-  self.info_buf:set_lines({ "Revision " .. display(revision), "Read-only commit review", "Backspace returns to commits" })
+  self.title = display(revision) .. " " .. glyphs.sep .. " first parent"
+  self:set_info({ "revision " .. display(revision), { { text = "read-only commit review", style = "Comment" } } })
   viewer:render_header()
   local opts = { cwd = viewer.cwd, paths = viewer.paths, revision = revision }
   preview.load(self, "revision " .. revision, opts, function(diff, err)

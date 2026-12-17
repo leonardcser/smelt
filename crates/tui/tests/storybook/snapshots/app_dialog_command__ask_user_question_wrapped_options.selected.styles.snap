@@ -3,24 +3,36 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 46 26
- 11   0   2 fg=AnsiValue(208)
- 11   2  11 fg=AnsiValue(208) attrs=dim
- 11  13  33 fg=AnsiValue(208)
- 14   1   4 attrs=dim
- 15   1  41 attrs=dim
- 16   1  42 attrs=dim
- 17   1  31 attrs=dim
- 18   0   1 bg=AnsiValue(237)
- 18   1   1 fg=Black bg=White
- 18   2   3 bg=AnsiValue(237) attrs=dim
- 18   5  27 fg=AnsiValue(208) bg=AnsiValue(237)
- 18  32  14 bg=AnsiValue(237)
- 19   1  41 attrs=dim
- 20   1  42 attrs=dim
- 21   1  18 attrs=dim
- 22   1   4 attrs=dim
- 23   1  33 attrs=dim
- 24   1  33 attrs=dim
+  9   0   2 fg=AnsiValue(208)
+  9  10  22 fg=AnsiValue(208)
+  9  33  11 fg=AnsiValue(244)
+  9  44   2 fg=AnsiValue(208)
+ 10   2  42 fg=Reset attrs=bold
+ 11   2  42 fg=Reset attrs=bold
+ 13   2   2 fg=AnsiValue(244)
+ 13   5  15 fg=Reset
+ 14   5  37 fg=AnsiValue(244)
+ 15   5  38 fg=AnsiValue(244)
+ 16   5  27 fg=AnsiValue(244)
+ 17   0   2 bg=AnsiValue(237)
+ 17   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
+ 17   4   1 bg=AnsiValue(237)
+ 17   5  27 fg=Reset bg=AnsiValue(237)
+ 17  32  14 bg=AnsiValue(237)
+ 18   5  37 fg=AnsiValue(244)
+ 19   5  38 fg=AnsiValue(244)
+ 20   5  14 fg=AnsiValue(244)
+ 21   2   2 fg=AnsiValue(244)
+ 21   5   9 fg=Reset
+ 22   5  29 fg=AnsiValue(244)
+ 24   1  16 attrs=dim
  25   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
- 25   8  31 bg=AnsiValue(233)
- 25  39   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 25   8   2 bg=AnsiValue(233)
+ 25  10   5 fg=Reset bg=AnsiValue(233) attrs=bold
+ 25  15   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 25  22   2 bg=AnsiValue(233) attrs=dim
+ 25  24   3 fg=Reset bg=AnsiValue(233) attrs=bold
+ 25  27  11 fg=AnsiValue(244) bg=AnsiValue(233)
+ 25  38   2 bg=AnsiValue(233) attrs=dim
+ 25  40   1 fg=Reset bg=AnsiValue(233) attrs=bold
+ 25  41   5 fg=AnsiValue(244) bg=AnsiValue(233)

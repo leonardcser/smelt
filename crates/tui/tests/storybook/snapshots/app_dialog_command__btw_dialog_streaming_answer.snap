@@ -12,15 +12,15 @@ expression: frame.text()
 
 
 
-─ show me a tiny rust example ────────────────────────────────────────
+
+
+
+
+
+
+
+─ btw ────────────────────────────────────────────── test/test-model ─
+  show me a tiny rust example
+
  .
-
-
-
-
-
-
-
-
-
- ○ read                                                       1:1 100%
+ ○ read                                             esc close  f1 keys

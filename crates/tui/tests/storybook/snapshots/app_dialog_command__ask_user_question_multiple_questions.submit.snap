@@ -15,12 +15,12 @@ expression: frame.text()
 
 
 
-─ questions ────────────────────────────────────────────────────────────────────
- ← ✓ Auth method  Storage  Submit →
-  1. Auth method
-     OAuth
-  2. Storage
-     not answered
-  3. Submit answers
-     answer every question first
- ○ read                                                                  3:1 40%
+
+
+─ questions ─────────────────────────────────────────────────────────── review ─
+  ✓ Auth method   Storage   submit
+
+  1. Auth method     OAuth
+  2. Storage         not answered
+  3. submit answers  answer every question first
+ ○ read                                                     enter choose  ? keys

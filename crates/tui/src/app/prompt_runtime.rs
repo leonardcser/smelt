@@ -23,6 +23,16 @@ pub(crate) struct PromptRuntime {
     placeholders: PlaceholderState,
 }
 
+/// A temporary prompt editor can roll back without making its filter text
+/// an undo step or losing embedded attachment positions.
+pub(crate) struct PromptDraft {
+    source_tick: u64,
+    text: AttachedText,
+    cursor: usize,
+    from_paste: bool,
+    history: crate::smelt_edit::UndoHistory,
+}
+
 pub(super) struct PendingPromptRecovery {
     pub(super) from_queue: bool,
     replay: crate::input::PromptReplay,
@@ -172,6 +182,28 @@ impl PromptRuntime {
 
     pub(crate) fn replace_labelled_text(&mut self, ctx: &mut EditCtx<'_>, text: &str) {
         self.input.replace_labelled_text(ctx, text);
+    }
+
+    pub(crate) fn draft(&self, ctx: EditCtxRef<'_>) -> PromptDraft {
+        PromptDraft {
+            source_tick: ctx.buf.source_tick(),
+            text: ctx.buf.attached_text(),
+            cursor: ctx.win.cpos(),
+            from_paste: self.input.from_paste,
+            history: ctx.buf.history.clone(),
+        }
+    }
+
+    pub(crate) fn restore_draft(&mut self, ctx: &mut EditCtx<'_>, draft: PromptDraft) -> bool {
+        self.input.from_paste = draft.from_paste;
+        if ctx.buf.source_tick() == draft.source_tick && ctx.win.cpos() == draft.cursor {
+            return false;
+        }
+        let (text, attachments) = draft.text.into_parts();
+        self.input
+            .install_source(ctx, text, draft.cursor, attachments);
+        ctx.buf.history = draft.history;
+        true
     }
 
     pub(crate) fn replace_text(&mut self, ctx: &mut EditCtx<'_>, text: String) {

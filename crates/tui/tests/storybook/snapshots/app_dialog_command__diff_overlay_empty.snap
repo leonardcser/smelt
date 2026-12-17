@@ -2,23 +2,23 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-  ┌ Status  Branch  History ───────────────┬────────────────────────────────┐
-  │ unstaged (0)                           │ Working tree clean  r refresh  │
-  │                                        │                                │
-  │ staged (0)                             │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │
-  │                                        │                                │…
-──│                                        │                                │───
-  └────────────────────────────────────────┴────────────────────────────────┘
-────────────────────────────────────────────────────────────────────────────────
- NORMAL  ○ read                                                         1:1 100%
+─  status  branch  history  ────────────────────────────────────────────────────
+  unstaged none                           │ working tree clean
+                                          │
+  staged none                             │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+ NORMAL  ○ read                                     r refresh  tab view  f1 keys

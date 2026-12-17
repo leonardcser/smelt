@@ -213,11 +213,12 @@ mod tests {
         assert!(app
             .render_to_frame()
             .text()
-            .contains("Archive and continue"));
+            .contains("archive and continue"));
         let release = app.pause_persistence();
         app.session_append_history(HistoryItem::user(protocol::Content::text(
             "unsaved request",
         )));
+        app.pass_dialog_key_guard();
         app.press(crossterm::event::KeyCode::Down);
         app.press(crossterm::event::KeyCode::Down);
         let started = std::time::Instant::now();

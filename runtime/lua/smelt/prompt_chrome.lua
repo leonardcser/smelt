@@ -16,6 +16,8 @@
 -- `smelt.prompt.node(opts)` stacks the five for a layout composer.
 
 local bar = require("smelt._bar")
+local glyphs = require("smelt.chrome.glyphs")
+local waiting = require("smelt.chrome.waiting")
 local tips = require("smelt.tips")
 local reasoning_source = require("smelt.reasoning_source")
 
@@ -24,6 +26,7 @@ local INDICATOR_PRIORITY = 1
 local LABEL_PRIORITY = 2
 local SECONDARY_PRIORITY = 3
 local OPTIONAL_PRIORITY = 4
+local MUTED_STYLE = { fg = "Comment" }
 local COMMENT_DIM_STYLE = { fg = "Comment", dim = true }
 local input_signals = { "input_epoch", "prompt_queue_revision" }
 local tip_signals = { "input_epoch", "notification_visible", "prompt_queue_revision", "prompt_stashed", "work_state" }
@@ -36,8 +39,12 @@ local MORE_ROW, STASH_ROW = -2, -1
 local function stash_source()
   if not smelt.prompt.has_stash() then return nil end
   local key = smelt.keymap.label(smelt.keymap.key_for("prompt", "stash", smelt.keymap.mode()))
-  local hint = key and (" (" .. key .. " to unstash)") or ""
-  return { text = "◌ Stashed" .. hint, style = { fg = "Comment" }, row = STASH_ROW }
+  local runs = { { text = glyphs.stash .. " stashed", style = MUTED_STYLE } }
+  if key then
+    runs[#runs + 1] = { text = "  " .. key }
+    runs[#runs + 1] = { text = " restores", style = MUTED_STYLE }
+  end
+  return { runs = runs, row = STASH_ROW }
 end
 
 -- One row per queued message, newest last. When the layout gives the queue
@@ -54,20 +61,20 @@ local function queued_source(ctx)
   local items = {}
   for i = #queued - shown + 1, #queued do
     local row = queued[i]
-    local marker = row.kind == "request" and "»" or "›"
+    local marker = row.kind == "request" and glyphs.now or glyphs.next
     -- Each queued message owns one row. Normalize preview whitespace so line
     -- breaks and tabs cannot displace the prompt chrome.
     local preview = (row.text or ""):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
     items[#items + 1] = {
       runs = {
-        { text = marker .. " ", style = { fg = "Comment" }, selectable = false },
-        { text = preview, style = { fg = "Comment" } },
+        { text = marker .. " ", style = MUTED_STYLE, selectable = false },
+        { text = preview, style = MUTED_STYLE },
       },
       row = i,
     }
   end
   if hidden > 0 and room > 0 then
-    items[#items + 1] = { text = "+" .. hidden .. " more queued", style = COMMENT_DIM_STYLE, row = MORE_ROW }
+    items[#items + 1] = { text = glyphs.more .. hidden .. " more", style = COMMENT_DIM_STYLE, row = MORE_ROW }
   end
   return items
 end
@@ -86,7 +93,7 @@ smelt.prompt.queue = bar.new({
     { "stash", { render = stash_source, signals = { "prompt_stashed", "vim_mode" } } },
     { "queued", { render = queued_source, signals = { "input_epoch", "prompt_queue_revision" } } },
   },
-  win_opts = { pad_left = 2, pad_right = 2, focus_on_click = smelt.prompt.win },
+  win_opts = { pad_left = 1, pad_right = 1, focus_on_click = smelt.prompt.win },
 })
 
 -- ── auxiliary bar ───────────────────────────────────────────────────
@@ -101,12 +108,9 @@ local function tip_source()
   if work_state and work_state ~= "idle" then return nil end
   local tip = tips._prompt_tip()
   if not tip then return nil end
-  local runs = { { text = "tip ", style = { fg = "SmeltAccent", bold = true }, selectable = false } }
-  if (tip.key or "") ~= "" then
-    runs[#runs + 1] = { text = tip.key, style = { fg = "Comment" } }
-    runs[#runs + 1] = { text = ", ", style = COMMENT_DIM_STYLE, selectable = false }
-  end
-  runs[#runs + 1] = { text = tip.text or "", style = { fg = "Comment" } }
+  local runs = { { text = "tip", style = COMMENT_DIM_STYLE, selectable = false } }
+  if (tip.key or "") ~= "" then runs[#runs + 1] = { text = "  " .. tip.key } end
+  runs[#runs + 1] = { text = "  " .. (tip.text or ""), style = MUTED_STYLE }
   return { runs = runs }
 end
 
@@ -118,7 +122,7 @@ end
 smelt.prompt.aux = bar.new({
   name = "smelt.prompt.aux",
   sources = { { "tip", { render = tip_source, signals = tip_signals } } },
-  win_opts = { pad_left = 2, pad_right = 2, focus_on_click = smelt.prompt.win },
+  win_opts = { pad_left = 1, pad_right = 1, focus_on_click = smelt.prompt.win },
 })
 
 -- ── built-in sources of the top bar ─────────────────────────────────
@@ -359,7 +363,7 @@ define("pause", { "auto_continue_status" }, function()
   if not pause then return nil end
   local reason = pause.kind == "quota" and "quota exceeded"
     or pause.kind == "rate_limited" and "rate limited" or "interrupted"
-  local action = "paused"
+  local action
   if pause.phase == "resuming" then
     action = "resuming now"
   elseif pause.phase == "waiting_for_idle" then
@@ -371,16 +375,29 @@ define("pause", { "auto_continue_status" }, function()
     local time = smelt.time.format(format, { at = at })
     if time then action = "resuming at " .. time end
   end
-  return {
+  local items = {
     coal_item(function(now)
       return mix(heat(), ash(), cooled(paused_at, now, 0))
     end, function(now) return cooled(paused_at, now, 1) < 1 end),
     { text = reason, style = COMMENT_DIM_STYLE, priority = INDICATOR_PRIORITY, separated = true },
-    { text = action, style = COMMENT_DIM_STYLE, priority = LABEL_PRIORITY, separated = true },
   }
+  if action then
+    items[#items + 1] = { text = action, style = COMMENT_DIM_STYLE, priority = LABEL_PRIORITY, separated = true }
+  elseif pause.kind ~= "context_window" then
+    items[#items + 1] = {
+      runs = { { text = "enter", style = { fg = false } }, { text = " retry", style = MUTED_STYLE } },
+      priority = LABEL_PRIORITY,
+      separated = true,
+    }
+  end
+  return items
 end)
 
-define("indicator", { "auto_continue_status", "work_state", "work_label" }, function(ctx)
+-- A dialog the agent waits to open takes the indicator's place: nothing moves
+-- until the user answers it.
+define("indicator", { "auto_continue_status", "pending_interaction", "work_state", "work_label" }, function(ctx)
+  local notice = waiting.runs()
+  if notice then return { runs = notice, priority = INDICATOR_PRIORITY } end
   local state = work_state()
   if not state then return nil end
 

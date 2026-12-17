@@ -83,7 +83,7 @@ fn stashing_expanded_multiline_prompt_keeps_top_bar_visible() {
     app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
     let frame = app.render_to_frame().text();
     assert_eq!(app.state().prompt_text, "");
-    assert!(frame.contains("Stashed"), "{frame}");
+    assert!(frame.contains("◌ stashed"), "{frame}");
     assert!(
         frame.contains("test-model"),
         "top bar disappeared:\n{frame}"

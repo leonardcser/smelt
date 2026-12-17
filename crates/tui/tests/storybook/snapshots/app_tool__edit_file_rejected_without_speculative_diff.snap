@@ -6,7 +6,7 @@ expression: frame.text()
   read_file must be called before edit_file
 
 * edit_file src/blocked.rs                                                 14:37:03
-
+  denied, not written
 
 
 

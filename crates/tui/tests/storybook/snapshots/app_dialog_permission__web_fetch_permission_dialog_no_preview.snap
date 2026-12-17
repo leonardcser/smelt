@@ -10,13 +10,13 @@ expression: frame.text()
 
 
 
-──────────────────────────────────────────────────────────────────────
- web_fetch: https://example.com/page
 
- Run web_fetch?
+──────────────────────────────────────────────────────────────────────
+  web_fetch: https://example.com/page
+
   1. allow once
   2. deny
   3. allow web_fetch for this session
 
-  press tab to add a reason…
- ○ read                                                         1:1 0%
+ add a reason…
+ ○ read                               enter choose  tab reason  ? keys

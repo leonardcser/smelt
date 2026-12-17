@@ -15,13 +15,13 @@ expression: upgrade_banner_frame(&mut app)
                      ▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀
                     ▀▀▀ ▀▀▀▀▀ ▀▀▀ ▀  ▀▀▀
                     ▄▄▀ ▀ ▀ ▀ ▀▄▄ ▀▄  ▀▄
-           v0.6.2 → main@abc1234 · downloading 50%
+           v0.6.2 → main@abc1234  downloading 50%
 
           f1 help   / commands   @ attach   ! shell
 
 
 
-  tip ctrl+enter / ctrl+q, steer the current response wit…
+ tip  ctrl+enter / ctrl+q  steer the current response with…
 ────────────────────────────────────────── test/test-model ─
 
 ────────────────────────────────────────────────────────────

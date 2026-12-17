@@ -239,7 +239,7 @@ impl TreeIndex {
                 status: ' ',
                 binary: false,
                 path: String::new(),
-                label: format!("{} ({})", file_section.name(), end - start),
+                label: group_label(file_section.name(), end - start),
                 depth: 0,
                 parent: None,
                 file: None,
@@ -452,7 +452,7 @@ impl CommitSection {
         } else {
             shown.to_string()
         };
-        format!("{relation} {} ({count})", label(&self.upstream))
+        format!("{relation} {} {count}", label(&self.upstream))
     }
 }
 
@@ -726,7 +726,16 @@ impl DiffTree {
         }
         row.text
             .extend(std::iter::repeat_n(' ', width.saturating_sub(col)));
-        if !node.group && indent.len() < label_width.saturating_sub(1) {
+        if node.group {
+            // The count after a heading's name is dim.
+            let start = name
+                .rfind(' ')
+                .map_or(0, |space| text_width(&name[..=space]));
+            let end = text_width(name).min(label_width);
+            if start < end {
+                row.spans.push(span(start, end, intern("Comment")));
+            }
+        } else if indent.len() < label_width.saturating_sub(1) {
             row.spans.push(span(
                 indent.len(),
                 indent.len() + 1,
@@ -783,6 +792,15 @@ fn span(start: usize, end: usize, hl: HlGroup) -> Span {
         meta: SpanMeta::default(),
         hl_eol: false,
         on_cursor_row: false,
+    }
+}
+
+/// A section heading: its name and how many files it holds.
+fn group_label(name: &str, count: usize) -> String {
+    if count == 0 {
+        format!("{name} none")
+    } else {
+        format!("{name} {count}")
     }
 }
 
@@ -998,7 +1016,7 @@ mod tests {
         for width in [30, 40, 60] {
             tree.set_width(width);
             for (index, label, added, deleted) in [
-                (0, "unstaged (4)", "+1000003", "-12343"),
+                (0, "unstaged 4", "+1000003", "-12343"),
                 (3, "    M 界.rs", "+1000000", "-12340"),
                 (4, "  M z.rs", "+1", "-1"),
                 (7, "M README", "+1", "-1"),
@@ -1075,7 +1093,7 @@ mod tests {
             .contains("M 界.rs"));
         let group = &tree.rows(0..1, &crate::theme::Theme::default())[0].text;
         assert!(
-            group.contains("unstaged (4)") && group.contains("+1000003 -12343"),
+            group.contains("unstaged 4") && group.contains("+1000003 -12343"),
             "{group}"
         );
         assert_eq!(label("line\t\n\u{1b}"), "line\\t\\n\\u{1b}");
@@ -1130,7 +1148,7 @@ mod tests {
         assert_eq!(tree.toggle(unpushed + 1), None);
 
         let rows = tree.rows_at(unpushed..unpushed + 3, Some(60));
-        assert_eq!(rows[0].text.trim_end(), "unpushed to origin/main (2)");
+        assert_eq!(rows[0].text.trim_end(), "unpushed to origin/main 2");
         assert_eq!(rows[1].text.trim_end(), "aaaaaaa fix: tab");
         assert_eq!(rows[1].spans[0].col_end, 8);
         let narrow = tree.rows_at(unpushed + 2..unpushed + 3, Some(20));
@@ -1143,7 +1161,7 @@ mod tests {
             tree.rows_at(unpulled..unpulled + 1, Some(60))[0]
                 .text
                 .trim_end(),
-            "unpulled from origin/main (1+)",
+            "unpulled from origin/main 1+",
             "a truncated list says so"
         );
         assert!(tree.rows_at(unpulled + 1..unpulled + 2, Some(60))[0]

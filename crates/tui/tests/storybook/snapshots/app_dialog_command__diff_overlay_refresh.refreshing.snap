@@ -2,27 +2,27 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-   ┌ Status  Branch  History ─────────────────┬──────────────────────────────────── refreshing ─┐
-   │ unstaged (1) +1 -1                       │             M  parser.rs  unstaged +1 -1        │
-   │ M parser.rs +1 -1                        │             @@ -1 +1 @@                         │
-   │                                          │    1        - let strict = false;               │
-   │ staged (0)                               │          1  + let strict = true;                │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-  t│                                          │                                                 │
-───│                                          │                                                 │───
-   └──────────────────────────────────────────┴─────────────────────────────────────────────────┘
-────────────────────────────────────────────────────────────────────────────────────────────────────
- NORMAL  ○ read                                                                              2:1 33%
+─  status  branch  history  ─────────────────────────────────────────────────────────── refreshing ─
+  unstaged 1 +1 -1                        │             M  parser.rs +1 -1
+  M parser.rs +1 -1                       │             @@ -1 +1 @@
+                                          │    1        - let strict = false;
+  staged none                             │          1  + let strict = true;
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+ NORMAL  ○ read                                                 s stage  c commit  tab view  f1 keys

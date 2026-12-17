@@ -14,7 +14,7 @@ local list = {}
 list.nav = nil
 
 --- Build a structured list with its own buffer and list window.
---- `opts.items` is the data source; `opts.render(item)` returns
+--- `opts.items` is the data source; `opts.render(item, width)` returns
 --- `{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
 --- whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
 --- row passes the filter. `opts.anchor = "bottom"` pads short result sets

@@ -15,7 +15,7 @@ ui.composer = nil
 
 --- Configure the next open of a named host. See `ui.slots()` for supported
 --- options. `"*"` defaults apply only to hosts supporting each option.
---- `placement` accepts `docked`, `center` or a declared destination such as
+--- `placement` accepts `docked`, `center`, `page` or a destination such as
 --- `screen.right`. Picker `window` options merge by property, not by style
 --- attribute. Removing the registration restores earlier preferences.
 ---@type fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg
@@ -31,7 +31,7 @@ ui.declare = nil
 ---@type fun(node: smelt.ui.Node, opts: table?): smelt.ui.Node
 ui.frame = nil
 
---- Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
+--- Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
 ---@type fun(items: table, opts: table?): smelt.ui.Node
 ui.hbox = nil
 
@@ -72,9 +72,20 @@ ui.progress = nil
 ---@type fun(target: string, name: string): smelt.Reg
 ui.remove = nil
 
---- Show an optional named view using `ui.configure` preferences. Build its
---- windows inside panel factories so it can mount in a screen slot without
---- stealing focus. Use `dialog.new` when a decision is required.
+--- Wait until the user stops typing or closes their view, then return `request(ask)`.
+--- Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
+--- and waits for its result. Call it once per page.
+---@type fun(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
+ui.request = nil
+
+--- Create a selection shared by panels. Pass the first result as `on_select`
+--- to a slot or dialog. Call the second with the selected item, or nil to
+--- clear it. A new subscriber receives the latest value immediately.
+---@type fun(): (fun(fn: fun(item: any)): smelt.Reg, fun(item: any))
+ui.selection = nil
+
+--- Open a named view using `ui.configure` preferences. Build windows in panel
+--- factories so the view can open in a screen slot without taking focus.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 ui.show = nil
 
@@ -94,18 +105,16 @@ ui.slot = nil
 ---@type fun(): { name: string, structural: boolean, destination: boolean, options: string[] }[]
 ui.slots = nil
 
---- Add or replace a named panel. Smaller orders come first, with ties in
---- registration order. Built-ins have orders 10, 20, ...; wrappers inherit
---- order and height from `ctx.next()` unless overridden. New names default
---- to the end. For each name, nil or an error
---- falls through to the previous factory. Screen slots update on the next layout;
---- other hosts resolve slots when opened or given a new layout. `height` accepts
---- the same constraints as vbox items.
+--- Add or replace a panel. Panels sort by `order`, then registration time.
+--- Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
+--- order and height. `height` accepts `vbox` constraints. Returning `nil` or
+--- raising an error falls back to the previous factory.
 ---
---- On `screen`, wrap `root`, `body` or `center` with `ctx.next()` or return a
---- replacement node. `ctx.data` has `term_w`, `term_h`, `prompt_input_rows`
---- and the current `dialog` stage, which must appear exactly once when present.
---- Compose existing nodes here. Put fresh views, timers and subscriptions in slots.
+--- Screen slots update on the next layout. Other slots update when their host
+--- opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
+--- `center` using existing nodes. `ctx.data` gives `term_w`, `term_h`,
+--- `prompt_input_rows` and `dialog`. Include an active dialog exactly once.
+--- Create windows, timers and subscriptions in slots.
 ---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
 ui.source = nil
 
@@ -131,7 +140,7 @@ ui.text = nil
 ---@type fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
 ui.title = nil
 
---- Vertical container. `items` is an array of `{ node, height = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
+--- Vertical container. `items` is an array of `{ node, height = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
 ---@type fun(items: table, opts: table?): smelt.ui.Node
 ui.vbox = nil
 

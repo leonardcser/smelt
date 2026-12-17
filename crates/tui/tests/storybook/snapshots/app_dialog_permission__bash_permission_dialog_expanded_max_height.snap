@@ -8,19 +8,19 @@ expression: frame.text()
 
 
 ────────────────────────────────────────────────────────────────────────────────
- bash: ls -la /tmp/foo
- List files in /tmp/foo
+  bash: ls -la /tmp/foo
+  List files in /tmp/foo
 
-
-
-
-
-
-
- Run this command?
   1. allow once
   2. deny
   3. allow bash for this session
 
-  press tab to add a reason…
- ○ read                                                                   1:1 0%
+ add a reason…
+
+
+
+
+
+
+
+ ○ read                                         enter choose  tab reason  ? keys

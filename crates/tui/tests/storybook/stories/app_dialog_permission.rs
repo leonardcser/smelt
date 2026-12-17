@@ -43,7 +43,7 @@ app_story!(bash_permission_dialog, |ctx| {
 
 app_story!(bash_permission_dialog_without_sandbox, |ctx| {
     open_bash_permission_dialog(ctx, false);
-    ctx.wait_for_text("Run without the sandbox?");
+    ctx.wait_for_text("runs without the sandbox");
 });
 
 app_story!(permission_request_deferred_while_typing, |ctx| {
@@ -76,6 +76,7 @@ app_story!(bash_permission_dialog_expanded_max_height, |ctx| {
 app_story!(bash_permission_reason_input_wraps, |ctx| {
     ctx.set_viewport(58, 22);
     open_bash_permission_dialog(ctx, true);
+    ctx.pass_dialog_key_guard();
     ctx.press_tab();
     ctx.type_prompt(
         "Needed to inspect the temporary directory before deciding whether the generated fixtures can be reused.",
@@ -216,6 +217,7 @@ app_story!(
     edit_file_permission_allowed_restores_transcript_diff,
     |ctx| {
         open_edit_file_permission_after_draft(ctx);
+        ctx.pass_dialog_key_guard();
         ctx.press_char('1');
         ctx.assert_snapshot();
     }

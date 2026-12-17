@@ -2,15 +2,15 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-
-
-
-
-
-
-
 ─ stats ──────────────────────────────────────────────────────────────
- No metrics recorded yet.
- ○ read                                                       1:1 100%
+  no usage recorded yet
+
+
+
+
+
+
+
+
+
+ ○ read                                               q close  f1 keys

@@ -8,7 +8,7 @@ local slot = require("smelt.slot")
 
 ---@class smelt.diff_viewer.Job
 ---@field label string What the header says while the job runs, such as `staging`.
----@field verb string What failure messages call the job, such as `Stage`.
+---@field verb string What failure messages call the job, such as `stage`.
 ---@field run fun(): true?, string? Runs in a task: true, or nil and why.
 ---@field refs? boolean The job changes commits or refs, not only the working tree and index.
 ---@field failed? fun(err: string): boolean? Reports the job's own failure and returns true.

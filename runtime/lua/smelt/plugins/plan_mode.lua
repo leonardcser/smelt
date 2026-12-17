@@ -1,6 +1,8 @@
 -- The `present_plan` tool and its approval UI. The plan mode itself is in
 -- `smelt.modes`, so headless sessions have it too.
 
+local kit = require("smelt.widgets.choices")
+
 local TARGET = smelt.ui.declare("plan")
 
 local function read_text(path)
@@ -57,11 +59,6 @@ smelt.transcript.register_tool("present_plan", {
 })
 
 local PLAN_KIND = "smelt.plan"
-
-local function plan_mode_fg()
-  local style = smelt.theme and smelt.theme.get and smelt.theme.get("SmeltModePlan") or nil
-  return (style and style.fg) or 79
-end
 
 local function now_stamp()
   return smelt.time.format("%Y%m%d-%H%M%S")
@@ -265,33 +262,17 @@ local function register_present_plan()
         return { content = "present_plan requires slug for a new plan", is_error = true }
       end
 
-      local options = {
-        { label = "save draft",        action = "draft" },
-        { label = "approve",           action = "approve" },
-        { label = "approve and apply", action = "apply" },
-      }
-
-      local choices = smelt.dialog.menu(options, {
-        on_submit = function(dialog, choice)
-          dialog:resolve(choice.item.action)
-        end,
-      })
-
-      local action = smelt.dialog.new({
-        name = TARGET,
-        title = {
-          { text = "plan", style = { fg = plan_mode_fg(), bold = true } },
+      local name = trim(args.title)
+      if name == "" then name = (args.plan_path or ""):match("([^/]+)/plan%.md$") or "" end
+      local action = kit.choose({
+        name = TARGET, title = "plan", context = name,
+        subject = { markdown = plan },
+        items = {
+          { label = "save draft",        desc = "keep planning",           action = "draft" },
+          { label = "approve",           desc = "implement in read mode",  action = "approve" },
+          { label = "approve and apply", desc = "implement in write mode", action = "apply" },
         },
-        border       = { top = "SmeltModePlan" },
-        blocks_agent = true,
-        focus        = choices:win(),
-        min_height   = 0,
-        max_height   = "fill",
-        layout = smelt.ui.vbox({
-          { smelt.ui.slot(TARGET, { panels = { { smelt.ui.text({ markdown = plan }) } } }), height = "fit" },
-          { smelt.ui.frame(smelt.ui.leaf(choices:win()), { border = { style = "dashed", top = "Comment" } }), height = "fit" },
-        }, { justify = "space-between" }),
-      }):wait()
+      })
 
       if action == nil then
         return { content = "plan dismissed; continue discussing or call present_plan again when ready", is_error = true }

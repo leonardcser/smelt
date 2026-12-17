@@ -6,8 +6,7 @@ for i, scheme in ipairs(smelt.theme.list()) do
   local detail = scheme.detail or scheme.syntax or scheme.module
   items[i] = {
     label = scheme.name,
-    description = detail,
-    prefix = scheme.light and "☀ " or "☾ ",
+    description = (scheme.light and "light" or "dark") .. "  " .. (detail or ""),
   }
 end
 

@@ -1,8 +1,17 @@
 -- Context inspection is local: it never adds a message or makes a model request.
+
+local glyphs = require("smelt.chrome.glyphs")
+local kit = require("smelt.widgets.rows")
+
 local TARGET = smelt.ui.declare("context", { host = "viewer", panels = { "grid" } })
-local DIM = { fg = "Comment" }
-local function span(text, style) return { text = text, style = style } end
-local function fmt(bytes) return smelt.text.format_tokens(math.ceil(bytes / 4)) end
+local MUTED = kit.MUTED
+local TOP_TOOLS = 5
+
+local function tokens(bytes) return math.ceil(bytes / 4) end
+local function fmt(bytes) return smelt.text.format_tokens(tokens(bytes)) end
+
+-- A theme color eased toward the muted text color, so categories read as
+-- one calm palette.
 local function muted(group, amount)
   local color, neutral = smelt.theme.rgb(group), smelt.theme.rgb("Comment")
   local rgb = {}
@@ -10,92 +19,130 @@ local function muted(group, amount)
   return { fg = rgb }
 end
 
-smelt.cmd.register("context", function()
-  local data = smelt.session.context_breakdown()
-  local window = smelt.session.status().context.window
-  if window and window <= 0 then window = nil end
-  local total = data.system_bytes + data.tool_bytes + data.history_bytes
-  local capacity = window and window * 4 or total
-  local scale = math.max(total, capacity, 1)
-  local system = { name = "System", bytes = data.system_bytes, style = muted("SmeltHeading", 0.65) }
-  local groups, prompt_groups = { system }, {}
+-- Prompt parts in assembly order, then tools, history and free space.
+local function groups_of(data, capacity)
+  local system = { name = "system", bytes = data.system_bytes, style = muted("SmeltHeading", 0.75) }
+  local groups, by_kind = { system }, {}
   local categories = {
-    skills = { name = "Skills", style = muted("SmeltSuccess", 0.12) },
-    instructions = { name = "Instructions", style = muted("SmeltReasonMedium", 0.12) },
-    plugins = { name = "Plugins", style = muted("SmeltReasonHigh", 0.12) },
+    skills = { name = "skills", style = muted("SmeltSuccess", 0.12) },
+    instructions = { name = "instructions", style = muted("SmeltReasonMedium", 0.12) },
+    plugins = { name = "plugins", style = muted("SmeltReasonHigh", 0.12) },
   }
-  -- Preserve the assembled prompt's section order for both the grid and legend.
-  for _, section in ipairs(data.sections) do
+  for _, section in ipairs(data.sections or {}) do
     local category = categories[section.kind]
     if category then
-      local group = prompt_groups[section.kind]
+      local group = by_kind[section.kind]
       if not group then
         group = { name = category.name, bytes = 0, style = category.style }
-        prompt_groups[section.kind] = group
-        groups[#groups + 1] = group
+        by_kind[section.kind], groups[#groups + 1] = group, group
       end
       group.bytes = group.bytes + section.bytes
       system.bytes = system.bytes - section.bytes
     end
   end
-  groups[#groups + 1] = { name = "Tools", bytes = data.tool_bytes, style = muted("SmeltReasonUltra", 0.55) }
-  groups[#groups + 1] = { name = "History", bytes = data.history_bytes, style = muted("SmeltLink", 0.12) }
-  if window then
-    groups[#groups + 1] = { name = "Free", bytes = math.max(0, capacity - total), style = DIM, free = true }
+  groups[#groups + 1] = { name = "tools", bytes = data.tool_bytes, style = muted("SmeltReasonUltra", 0.35) }
+  groups[#groups + 1] = { name = "history", bytes = data.history_bytes, style = muted("SmeltLink", 0.12) }
+  local total = data.system_bytes + data.tool_bytes + data.history_bytes
+  if capacity then
+    groups[#groups + 1] = { name = "free", bytes = math.max(0, capacity - total), free = true }
   end
+  return groups, total
+end
 
-  local width = math.max(20, math.min(60, smelt.terminal.size().width - 4))
-  local columns, rows = math.floor(width / 2), 8
-  local cells = columns * rows
-  local heading = "~" .. fmt(total)
-  if window then
-    heading = heading .. " / " .. smelt.text.format_tokens(window)
-      .. string.format("  %.1f%%", total / capacity * 100)
-  else
-    heading = heading .. "  ·  window unknown"
+-- Cells per group across `w`: proportional, at least one for any group in use.
+local function split(groups, scale, w)
+  local cells, used, biggest = {}, 0, 1
+  for i, g in ipairs(groups) do
+    cells[i] = g.bytes > 0 and math.max(1, math.floor(g.bytes / scale * w + 0.5)) or 0
+    used = used + cells[i]
+    if cells[i] > cells[biggest] then biggest = i end
   end
-  if data.native then heading = heading .. "  ·  partial" end
-  local lines = { { span(heading, { fg = total > capacity and "WarningMsg" or "Normal" }) }, {} }
+  cells[biggest] = math.max(0, cells[biggest] + w - used)
+  return cells
+end
 
-  -- Round cumulative boundaries so the grid always contains exactly `cells` squares.
-  local cumulative = 0
-  for _, group in ipairs(groups) do
-    cumulative = cumulative + group.bytes
-    group.last = math.floor(cumulative / scale * cells + 0.5)
-  end
-  local index = 1
-  for row = 1, rows do
-    local line = {}
-    for column = 1, columns do
-      local cell = (row - 1) * columns + column
-      while index < #groups and cell > groups[index].last do index = index + 1 end
-      local group = groups[index]
-      local empty = cell > group.last
-      line[#line + 1] = span((group.free or empty) and "· " or "■ ", empty and DIM or group.style)
-    end
-    lines[#lines + 1] = line
-  end
-  lines[#lines + 1] = {}
-  local legend_columns = width >= 44 and 2 or 1
-  local legend_width = math.floor(width / legend_columns)
+local function bar_line(groups, cells)
   local line = {}
-  for _, group in ipairs(groups) do
-    if group.bytes > 0 or group.free then
-      local label = string.format("%-12s %s", group.name, fmt(group.bytes))
-      line[#line + 1] = span(group.free and "· " or "■ ", group.style)
-      line[#line + 1] = span(label .. string.rep(" ", math.max(1, legend_width - #label - 2)), DIM)
-      if #line == legend_columns * 2 then lines[#lines + 1] = line; line = {} end
+  for i, g in ipairs(groups) do
+    if cells[i] > 0 then
+      line[#line + 1] = g.free and { text = string.rep(glyphs.shade, cells[i]), style = { fg = "SmeltSeparator" } }
+        or { text = string.rep(glyphs.block, cells[i]), style = g.style }
     end
   end
-  if #line > 0 then lines[#lines + 1] = line end
+  return line
+end
 
+local function percent(part, whole)
+  local pct = math.floor(part / whole * 100 + 0.5)
+  if pct == 0 and part > 0 then return "<1%" end
+  return pct .. "%"
+end
+
+local function context_lines(data, window, width)
+  local capacity = window and window * 4 or nil
+  local groups, total = groups_of(data, capacity)
+  local scale = math.max(total, capacity or 0, 1)
+  local bar_w = math.min(width, 64)
+  local cells = split(groups, scale, bar_w)
+  local lines = { bar_line(groups, cells), bar_line(groups, cells), kit.blank() }
+
+  for _, g in ipairs(groups) do
+    if g.bytes > 0 or g.free then
+      lines[#lines + 1] = kit.cells(width, {
+        { text = g.free and glyphs.shade or glyphs.block, style = g.free and { fg = "SmeltSeparator" } or g.style },
+        { text = g.name, w = kit.LABEL, style = MUTED },
+        { text = fmt(g.bytes), w = 7, align = "right" },
+        { text = percent(g.bytes, scale), w = 4, align = "right", style = MUTED },
+      })
+    end
+  end
+
+  local tools = {}
+  for _, t in ipairs(data.tools or {}) do tools[#tools + 1] = t end
+  table.sort(tools, function(a, b) return a.bytes > b.bytes end)
+  if #tools > 0 then
+    lines[#lines + 1] = kit.blank()
+    lines[#lines + 1] = kit.section("largest tools", width)
+    for i = 1, math.min(TOP_TOOLS, #tools) do
+      lines[#lines + 1] = kit.cells(width, {
+        { text = tools[i].name, w = math.max(kit.LABEL + 2, math.min(28, width - 9)), style = MUTED },
+        { text = fmt(tools[i].bytes), w = 7, align = "right" },
+      })
+    end
+    if #tools > TOP_TOOLS then
+      lines[#lines + 1] = kit.note(string.format("%d more", #tools - TOP_TOOLS))
+    end
+  end
+  return lines
+end
+
+local function summary(data, window)
+  local total = data.system_bytes + data.tool_bytes + data.history_bytes
+  local parts = { "~" .. fmt(total) }
+  if window then
+    parts[1] = parts[1] .. " / " .. smelt.text.format_tokens(window)
+    parts[#parts + 1] = string.format("%d%%", math.floor(tokens(total) / window * 100 + 0.5))
+  else
+    parts[#parts + 1] = "window unknown"
+  end
+  if data.native then parts[#parts + 1] = "partial" end
+  return table.concat(parts, " " .. glyphs.sep .. " ")
+end
+
+smelt.cmd.register("context", function()
+  local data = smelt.session.context_breakdown()
+  local window = smelt.session.status().context.window
+  if window and window <= 0 then window = nil end
   smelt.ui.show({
     name = TARGET, data = data,
+    kind = "view",
+    height = "fit",
     title = "context",
-    max_height = "85%",
+    context = summary(data, window),
+    hints = { { "q", "close" }, { "f1", "keys" } },
     panels = { { function()
-      return smelt.ui.text({ lines = lines, interactive = true })
+      return (kit.body(function(width) return context_lines(data, window, width) end))
     end, name = "grid" } },
-    scope = "dialog.viewer",
+    scope = "dialog.view",
   })
 end, { desc = "show context usage as a colored grid" })

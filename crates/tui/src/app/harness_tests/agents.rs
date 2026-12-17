@@ -80,7 +80,7 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
             end
             return list
         end
-        require('smelt.plugins.agent_view').open()
+        require('smelt.plugins.subagents').open()
     "#,
     )
     .unwrap();
@@ -89,20 +89,23 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
     let probe = app.ui_probe();
     let win = probe.win(probe.focus().unwrap()).unwrap();
     let buf = probe.buf(win.buf).unwrap();
-    assert!(buf.get_line(0).unwrap().starts_with("● Root"), "{frame}");
+    assert!(buf.get_line(0).unwrap().starts_with("●  Root"), "{frame}");
     assert!(
-        buf.get_line(1).unwrap().starts_with("└─ ● Child"),
+        buf.get_line(1).unwrap().starts_with("└─ ●  Child"),
         "{frame}"
     );
     assert!(
-        buf.get_line(2).unwrap().starts_with("   └─ ● Grandchild"),
+        buf.get_line(2).unwrap().starts_with("   └─ ●  Grandchild"),
         "{frame}"
     );
     assert!(
-        buf.get_line(0).unwrap().trim_end().ends_with("7.3k"),
+        buf.get_line(0)
+            .unwrap()
+            .trim_end()
+            .ends_with("7.3k  running"),
         "{frame}"
     );
-    assert!(frame.contains("agents  3 running"), "{frame}");
+    assert!(frame.contains("3 running ─"), "{frame}");
     assert!(frame.contains("Agent: Stop refused"), "{frame}");
     app.press(KeyCode::Char('j'));
     app.feed_one(SourceEvent::engine(EngineEvent::AgentOutput {
@@ -159,7 +162,7 @@ fn agent(
 }
 
 #[test]
-fn agent_observation_viewer_lists_active_agents_first_and_dims_finished_ones() {
+fn agent_observation_viewer_lists_active_agents_first_and_bolds_running_ones() {
     use protocol::AgentStatus::{Completed, Failed, Running};
     let mut app = TestApp::builder().build();
     app.set_terminal_size(110, 30);
@@ -175,7 +178,7 @@ fn agent_observation_viewer_lists_active_agents_first_and_dims_finished_ones() {
             &parent, id, owner, title, status,
         )));
     }
-    app.run_lua_result("require('smelt.plugins.agent_view').open()")
+    app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
     drive_lua_tasks(&mut app);
     let frame = app.render_to_frame();
@@ -183,39 +186,39 @@ fn agent_observation_viewer_lists_active_agents_first_and_dims_finished_ones() {
     let probe = app.ui_probe();
     let win = probe.win(probe.focus().unwrap()).unwrap();
     let buf = probe.buf(win.buf).unwrap();
-    let rows: Vec<String> = (0..5)
-        .map(|row| buf.get_line(row).unwrap().trim_end().to_owned())
-        .collect();
-    assert_eq!(
-        rows,
-        [
-            "✓ Parent of live",
-            "└─ ● Live child",
-            "● Live root",
-            "✓ Finished root",
-            "✗ Broken",
-        ],
-        "{text}"
-    );
-    assert!(text.contains("agents  2 running · 3 done"), "{text}");
-    let dim_at = |name: &str| {
+    for (row, expected) in [
+        "✓  Parent of live",
+        "└─ ●  Live child",
+        "●  Live root",
+        "✓  Finished root",
+        "×  Broken",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let line = buf.get_line(row).unwrap();
+        assert!(line.starts_with(expected), "row {row}: {line:?}\n{text}");
+    }
+    assert!(text.contains("2 running · 1 failed ─"), "{text}");
+    let bold_at = |name: &str| {
         let (y, line) = text
             .lines()
             .enumerate()
             .find(|(_, line)| line.contains(name))
             .unwrap();
         let x = line[..line.find(name).unwrap()].chars().count() as u16;
-        frame.style_at(x, y as u16).unwrap().dim
+        frame.style_at(x, y as u16).unwrap().bold
     };
-    assert!(dim_at("Finished root"), "{text}");
-    assert!(!dim_at("Live root"), "{text}");
-    assert!(!dim_at("Broken"), "{text}");
-    assert!(!text.contains("ctrl+x: stop"), "{text}");
+    assert!(!bold_at("Finished root"), "{text}");
+    assert!(bold_at("Live root"), "{text}");
+    assert!(!bold_at("Broken"), "{text}");
+    assert!(!text.contains("ctrl+x stop"), "{text}");
     app.drain_engine_sends();
     app.press(KeyCode::Char('j'));
     drive_lua_tasks(&mut app);
     let text = app.render_to_frame().text();
-    assert!(text.contains("Live child · ctrl+x: stop"), "{text}");
+    assert!(text.contains("transcript · Live child"), "{text}");
+    assert!(text.contains("ctrl+x stop"), "{text}");
     app.type_text("dd");
     assert!(app
         .drain_engine_sends()
@@ -241,7 +244,7 @@ fn agent_observation_viewer_does_not_enable_delegation_or_require_a_parent_turn(
     assert!(app.run_lua(
         r#"
         assert(not smelt.agent.fork)
-        require('smelt.plugins.agent_view').open()
+        require('smelt.plugins.subagents').open()
     "#
     ));
     drive_lua_tasks(&mut app);
@@ -612,12 +615,13 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::ReadNativeProcess { session_id: to, id } if *to == session_id && id == "claude-code:task")));
 
-    // A stopped shell leaves the list at once.
+    // A stop leaves the running list but stays visible in the session view.
     assert!(app.run_lua("smelt.process.stop('claude-code:task')"));
     assert!(sent(&mut app, |command| matches!(command,
         protocol::UiCommand::StopNativeProcess { session_id: to, id, .. } if *to == session_id && id == "claude-code:task")));
     let rows: i64 = app.eval_lua("return #smelt.process.list()").unwrap();
     assert_eq!(rows, 0);
+    app.run_lua_result("local row = smelt.process.list({finished = true})[1]; assert(row.running and row.stopping)").unwrap();
     assert!(!app.render_to_frame().text().contains("proc"));
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes: Vec::new(),
@@ -658,19 +662,19 @@ fn ps_dialog_lists_a_shell_the_agent_starts_while_it_is_open() {
     app.press(KeyCode::Enter);
     app.feed_one(SourceEvent::LuaWakeup);
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("(no jobs)"), "{frame}");
+    assert!(frame.contains("no background processes"), "{frame}");
 
     let now = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
     app.feed_one(SourceEvent::engine(native_shell(now, true)));
     let frame = app.advance_animation(1000).text();
     assert!(frame.contains("npm run dev"), "{frame}");
-    assert!(!frame.contains("(no jobs)"), "{frame}");
+    assert!(!frame.contains("no background processes"), "{frame}");
 
     app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
         processes: Vec::new(),
     }));
     let frame = app.advance_animation(1000).text();
-    assert!(frame.contains("(no jobs)"), "{frame}");
+    assert!(frame.contains("no background processes"), "{frame}");
 }
 
 #[test]
@@ -969,6 +973,19 @@ fn agent_says(app: &mut TestApp, parent: &str, id: &str, index: usize, text: &st
 
 /// Opens the viewer over two running agents, Alpha and Beta.
 fn viewer_over_two_agents(app: &mut TestApp) -> String {
+    let parent = two_running_agents(app);
+    open_viewer(app);
+    parent
+}
+
+fn open_viewer(app: &mut TestApp) {
+    app.run_lua_result("require('smelt.plugins.subagents').open()")
+        .unwrap();
+    drive_lua_tasks(app);
+}
+
+/// Two running agents, Alpha and Beta, that have each said something.
+fn two_running_agents(app: &mut TestApp) -> String {
     app.animate_with_virtual_clock();
     app.set_terminal_size(110, 30);
     let parent = app.session_snapshot().id;
@@ -983,9 +1000,6 @@ fn viewer_over_two_agents(app: &mut TestApp) -> String {
     }
     agent_says(app, &parent, "a", 0, "ALPHA_TEXT");
     agent_says(app, &parent, "b", 0, "BETA_TEXT");
-    app.run_lua_result("require('smelt.plugins.agent_view').open()")
-        .unwrap();
-    drive_lua_tasks(app);
     parent
 }
 
@@ -1000,7 +1014,37 @@ fn click(app: &mut TestApp, text: &str) {
 }
 
 fn viewer_visible(app: &mut TestApp) -> bool {
-    app.render_to_frame().text().contains("┌ agents")
+    app.render_to_frame().text().contains("─ subagents ─")
+}
+
+#[test]
+fn agent_viewer_composes_the_live_preview_beside_the_list() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.configure('subagents', {width = 90})
+        ui.source('subagents', 'root', function(ctx)
+            return ui.hbox({{ctx.parts.list, width = 32}, {ctx.parts.preview, width = 'fill'}})
+        end)
+    "#,
+    )
+    .unwrap();
+    viewer_over_two_agents(&mut app);
+    let (x, _) = app.screen_position("ALPHA_TEXT").unwrap();
+    assert!(x >= 42, "{}", app.render_to_frame().text());
+    let probe = app.ui_probe();
+    let rect = probe
+        .win(probe.focus().unwrap())
+        .unwrap()
+        .viewport
+        .unwrap()
+        .rect;
+    assert_eq!((rect.x, rect.width), (10, 32));
+    app.press(KeyCode::Char('j'));
+    assert!(app.render_to_frame().text().contains("BETA_TEXT"));
+    app.press(KeyCode::Esc);
+    app.assert_invariants();
 }
 
 #[test]
@@ -1027,15 +1071,18 @@ fn the_viewer_stays_closed_however_it_closes() {
     let close_with: [fn(&mut TestApp); 3] = [
         |app| app.press(KeyCode::Esc),
         |app| assert!(app.tui.close_active_modal()),
+        // Ctrl+C in a run's transcript closes the whole viewer.
         |app| {
             app.press(KeyCode::Enter);
+            drive_lua_tasks(app);
             app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
         },
     ];
-    for close in close_with {
+    for (case, close) in close_with.into_iter().enumerate() {
         let mut app = TestApp::builder().build();
-        let parent = viewer_over_two_agents(&mut app);
+        let parent = two_running_agents(&mut app);
         let windows = app.ui_probe().iter_wins().count();
+        open_viewer(&mut app);
         close(&mut app);
         drive_lua_tasks(&mut app);
         assert!(!viewer_visible(&mut app));
@@ -1050,17 +1097,17 @@ fn the_viewer_stays_closed_however_it_closes() {
         agent_says(&mut app, &parent, "b", 1, "MORE");
         app.advance_animation(300);
         assert!(!viewer_visible(&mut app));
-        assert!(app.state().focused_overlay.is_none());
+        assert!(app.state().focused_overlay.is_none(), "case {case}");
         assert_eq!(
             app.ui_probe().iter_wins().count(),
-            windows - 3,
-            "viewer windows remain"
+            windows,
+            "case {case}: viewer windows remain"
         );
     }
 }
 
 #[test]
-fn a_permission_prompt_closes_the_viewer() {
+fn a_permission_prompt_waits_for_the_viewer_to_close() {
     let mut app = TestApp::builder().build();
     viewer_over_two_agents(&mut app);
     app.start_submitted_turn("delegate");
@@ -1080,9 +1127,17 @@ fn a_permission_prompt_closes_the_viewer() {
         access: protocol::Access::Write,
     }));
     drive_lua_tasks(&mut app);
+    app.tui.open_deferred_dialogs();
     let frame = app.render_to_frame().text();
-    assert!(!frame.contains("┌ agents"), "{frame}");
-    assert!(frame.contains("Run claude-code/ToolSearch?"), "{frame}");
+    assert!(frame.contains("─ subagents ─"), "{frame}");
+    assert!(!frame.contains("claude-code/ToolSearch: x"), "{frame}");
+
+    app.press(KeyCode::Esc);
+    app.tui.open_deferred_dialogs();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("─ subagents ─"), "{frame}");
+    assert!(frame.contains("claude-code/ToolSearch: x"), "{frame}");
 }
 
 #[test]
@@ -1094,7 +1149,7 @@ fn reopening_the_viewer_starts_at_the_run_list() {
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
     drive_lua_tasks(&mut app);
 
-    app.run_lua_result("require('smelt.plugins.agent_view').open()")
+    app.run_lua_result("require('smelt.plugins.subagents').open()")
         .unwrap();
     drive_lua_tasks(&mut app);
     assert!(viewer_visible(&mut app));

@@ -14,7 +14,7 @@ Persistent message log with full bodies and tracebacks.
 ## `smelt.messages.append`
 
 ```lua
-fun(kind: "info"|"warn"|"error", source: string, msg: string): nil
+fun(kind: "info"|"success"|"warn"|"error", source: string, msg: string): nil
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.

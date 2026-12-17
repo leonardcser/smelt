@@ -114,7 +114,7 @@ function M.range(v, files)
   end
   if not first then return end
   local section = files.diff:file(first).section
-  if files.diff:file(last).section ~= section then return nil, nil, nil, "Select files of one section" end
+  if files.diff:file(last).section ~= section then return nil, nil, nil, "select files of one section" end
   return first, last, section
 end
 

@@ -528,7 +528,7 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) {
             let Some(buf) = ui.buf_mut(id) else {
                 return;
             };
-            let mut sink = LineBuilder::replacing(buf, &theme_snap, width);
+            let mut sink = LineBuilder::replacing(buf, &theme_snap, width).logical_rows();
             for spans in lines {
                 for span in spans {
                     sink.push(None, span.style);

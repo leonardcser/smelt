@@ -1,8 +1,12 @@
 -- Built-in tool-approval dialog. Override `smelt.confirm.open` in init.lua to
 -- swap the default UI. Tool `preview` callbacks live in each tool's Lua definition.
 
+local frame = require("smelt.chrome.frame")
+local glyphs = require("smelt.chrome.glyphs")
+local hints = require("smelt.chrome.hints")
+local kit = require("smelt.widgets.choices")
+
 local TARGET = smelt.ui.declare("confirm")
-local label_value = smelt.label_value or require("smelt.label_value")
 
 smelt.keymap.scope("confirm", {
   desc = "Tool approval dialog",
@@ -11,11 +15,14 @@ smelt.keymap.scope("confirm", {
   keys = { { "", "<S-Tab>", "cycle_mode" } },
 })
 
--- Build option labels and decision strings from the request payload.
+local DENY = 2
+
+-- Option labels and decision strings from the request payload. "deny" is
+-- always option 2.
 local function build_options(req)
-  local labels, decisions = {}, {}
+  local items, decisions = {}, {}
   local function push(label, decision)
-    labels[#labels + 1] = label
+    items[#items + 1] = { label = label }
     decisions[#decisions + 1] = decision
   end
 
@@ -26,43 +33,31 @@ local function build_options(req)
   -- Approves calls beneath this path up to the same access.
   if req.scope then push("allow " .. req.scope .. " for this session", "session_path") end
 
-  return labels, decisions
+  return items, decisions
 end
 
--- The question above the options: what the call will do that the header
--- does not already show.
-local function question(req)
-  if req.tool_name == "bash" or (req.args and type(req.args.command) == "string") then
-    if req.access == "full" then return "Run without the sandbox?" end
-    return "Run this command?"
-  end
-  if req.intent == "read" then return "Read " .. req.path .. "?" end
-  local edits_file = req.args and (req.args.file_path or req.args.notebook_path)
-  if req.intent == "write" and edits_file then
-    local verb = smelt.fs.stat(edits_file) and "Edit" or "Create"
-    if req.protected then return verb .. " " .. req.path .. "?" end
-    if req.access == "full" then return verb .. " outside the project?" end
-    return verb .. " this file?"
-  end
-  return "Run " .. req.tool_name .. "?"
+local function runs_command(req)
+  return req.tool_name == "bash" or (req.args and type(req.args.command) == "string")
 end
 
-local NS_HEADER_TOOL = smelt.ns("smelt.confirm.header.tool")
-local NS_HEADER_DESC = smelt.ns("smelt.confirm.header.desc")
+local function edited_file(req)
+  return req.intent == "write" and req.args and (req.args.file_path or req.args.notebook_path)
+end
 
-local function render_bash_header(buf, tool_name, command, desc, width)
-  local plain = label_value.plain_lines(tool_name, command, width, { separator = ": " })
-  if type(desc) == "string" and desc ~= "" then
-    plain[#plain + 1] = desc
+-- A warning above the options when the request asks for more than the
+-- sandbox or the project allows.
+local function warning(req)
+  if runs_command(req) then
+    return req.access == "full" and "runs without the sandbox" or nil
   end
-
-  buf:set_lines(plain)
-     :clear_ns(NS_HEADER_TOOL)
-     :clear_ns(NS_HEADER_DESC)
-  buf:mark(NS_HEADER_TOOL, 1, 0, { end_col = #tool_name, style = "SmeltAccent" })
-  if type(desc) == "string" and desc ~= "" then
-    buf:mark(NS_HEADER_DESC, #plain, 0, { end_col = #desc, style = { dim = true } })
+  if req.intent == "read" then return req.protected and ("reads protected " .. req.path) or nil end
+  local file = edited_file(req)
+  if file then
+    if req.protected then return "writes protected " .. req.path end
+    if req.access == "full" then return "writes outside the project" end
+    return nil
   end
+  if req.access == "full" then return "works outside the project" end
 end
 
 local function summary_text(summary_lines)
@@ -70,65 +65,33 @@ local function summary_text(summary_lines)
   for _, line in ipairs(summary_lines or {}) do
     local parts = {}
     for _, span in ipairs(line) do
-      if not span.title_suffix then
-        parts[#parts + 1] = tostring(span.text or "")
-      end
+      if not span.title_suffix then parts[#parts + 1] = tostring(span.text or "") end
     end
     out[#out + 1] = table.concat(parts)
   end
   return table.concat(out, "\n")
 end
 
-local function render_label_value_header(buf, tool_name, summary_lines, desc, width)
-  local value = summary_text(summary_lines)
-  if value == "" then
-    local lines = { {
-      { text = tool_name, style = "SmeltAccent" },
-      { text = ":" },
-    } }
-    if type(desc) == "string" and desc ~= "" then
-      lines[#lines + 1] = { { text = desc, style = { dim = true } } }
-    end
-    buf:set_lines(lines)
-    return
-  end
-
+-- The subject of the call, first and prominent: the tool, then the command
+-- or the tool's summary, then the agent's description of it, muted. The
+-- sheet has no title: this line says what is decided.
+local function header_lines(req)
+  local args = req.args or {}
+  local subject = runs_command(req) and args.command or summary_text(req.summary)
   local lines = {}
-  for _, row in ipairs(label_value.rows(tool_name, value, width, { separator = ": " })) do
-    local spans
-    if row.is_first then
-      spans = {
-        { text = tool_name, style = "SmeltAccent" },
-        { text = ": " },
-      }
-    else
-      spans = { { text = row.label } }
-    end
-    spans[#spans + 1] = { text = row.value }
-    lines[#lines + 1] = spans
+  for line in (tostring(subject or "") .. "\n"):gmatch("([^\n]*)\n") do
+    lines[#lines + 1] = { { text = line, style = { fg = false, bold = true } } }
   end
-
+  if lines[1] then
+    table.insert(lines[1], 1, { text = req.tool_name .. ": ", style = kit.MUTED })
+  end
+  while #lines > 1 and lines[#lines][1].text == "" do lines[#lines] = nil end
+  if #lines == 1 and lines[1][1].text == "" then lines = {} end
+  local desc = args.description
   if type(desc) == "string" and desc ~= "" then
-    lines[#lines + 1] = { { text = desc, style = { dim = true } } }
+    lines[#lines + 1] = { { text = desc, style = kit.MUTED } }
   end
-
-  buf:set_lines(lines)
-end
-
--- Compose the body header: `tool_name: ` followed by the tool's
--- `summary(args)` output. Continuation lines are indented to align under the
--- first value column. Bash command text keeps a specialized renderer so it can
--- preserve command syntax highlighting and its timeout suffix.
-local function render_header(buf, req, width)
-  local tool_name = req.tool_name or ""
-  local command = req.args and req.args.command
-  local desc = req.args and req.args.description
-  if tool_name == "bash" and type(command) == "string" then
-    render_bash_header(buf, tool_name, command, desc, width)
-    return
-  end
-
-  render_label_value_header(buf, tool_name, req.summary or {}, desc, width)
+  return lines
 end
 
 -- Drive the bundled tool-permission confirm dialog for `handle_id`.
@@ -144,39 +107,26 @@ function smelt.confirm.open(handle_id)
   local req = smelt.signal.get("confirm_requested")
   if not req or req.handle_id ~= handle_id then return end
 
-  local header_buf  = smelt.buf.new()
   local preview_buf = smelt.buf.new({ readonly = true })
-  render_header(header_buf, req, label_value.initial_dialog_width())
-  __smelt_internal.confirm.__render_preview(preview_buf, handle_id)
+  __smelt_internal.confirm.__render_preview(preview_buf, handle_id, frame.body_width("sheet", { blocks_agent = true }))
   local first_preview = preview_buf:line(1)
   local has_preview = first_preview ~= nil and first_preview ~= ""
 
-  local labels, decisions = build_options(req)
+  local items, decisions = build_options(req)
+  local warn = warning(req)
 
-  local header_leaf = smelt.ui.text({ buf = header_buf })
-  header_leaf:on("resized", function(ctx)
-    render_header(header_buf, req, (ctx and ctx.content_width) or header_leaf:content_width())
-  end)
-  local preview_leaf = smelt.ui.text({
-    buf       = preview_buf,
-    wrap      = false,
-    pad_left  = 0,
-    pad_right = 0,
-  })
-  local allow_leaf = smelt.ui.text({
-    lines = { { { text = question(req), style = { dim = true } } } },
-    wrap  = false,
-  })
+  local header_leaf = kit.text(header_lines(req))
+  local preview_leaf = has_preview
+    and smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = 0, pad_right = 0 }) or nil
+  local warning_leaf = warn and kit.text({ { { text = glyphs.warn .. " " .. warn, style = { fg = "WarningMsg" } } } })
 
-  -- Reason input is built first so the options menu's on_submit can read
-  -- its text when the user dismisses with text already typed.
+  -- Reason input is built first so the options' on_submit can read its
+  -- text when the user decides with text already typed.
   local reason = smelt.input.new({
-    placeholder = "press tab to add a reason…",
-    pad_left = 2, pad_right = 1, scrollbar = false, wrap = true,
+    placeholder = "add a reason" .. glyphs.ell,
+    pad_left = 1, pad_right = 1, scrollbar = false, wrap = true,
   })
   local reason_leaf = reason:win()
-  local typed_reason = false
-  reason_leaf:on("text_changed", function() typed_reason = true end)
 
   local resolved = false
   local function close_with(idx, message)
@@ -186,69 +136,105 @@ function smelt.confirm.open(handle_id)
   end
 
   local function current_reason()
-    if not typed_reason then return nil end
-    local line = reason:text()
-    if line == "" then return nil end
-    return line
+    local text = reason:text()
+    return text ~= "" and text or nil
   end
 
-  local options = smelt.dialog.menu(labels, {
-    wrap = true,
-    on_submit = function(dialog, choice)
-      close_with(choice.index, current_reason())
-      dialog:close()
+  local options = kit.decision(items, {
+    subject = header_leaf,
+    preview = preview_leaf,
+    on_submit = function(index)
+      close_with(index, current_reason())
+      local dialog = smelt.dialog.current()
+      if dialog then dialog:close() end
     end,
   })
   local options_leaf = options:win()
 
-  -- Empty 1-row spacer panel that visually separates the options list from
-  -- the reason input.
-  local spacer_leaf = smelt.ui.text({ text = "", wrap = false })
-
-  local preview = smelt.ui.leaf(preview_leaf)
-  if has_preview then
-    preview = smelt.ui.frame(preview, { border = { style = "dashed", top = "Comment", bottom = "Comment" } })
+  -- A reason is most often why not, so starting one picks "deny". The choice
+  -- stays the user's: the arrows move it, and later typing leaves it alone.
+  local has_reason = false
+  local function sync_reason()
+    local had = has_reason
+    has_reason = current_reason() ~= nil
+    if has_reason and not had then options:set_cursor(DENY) end
+    hints.refresh()
   end
+  reason_leaf:on("text_changed", sync_reason)
+  local function current_hints()
+    if not reason_leaf:focused() then return { { "enter", "choose" }, { "tab", "reason" }, { "?", "keys" } } end
+    return { { "enter", items[options:cursor()].label }, { "esc", "options" } }
+  end
+
+  local panels = { { header_leaf } }
+  if preview_leaf then
+    panels[#panels + 1] = { smelt.ui.frame(smelt.ui.leaf(preview_leaf), { border = { style = "dashed", top = "SmeltSeparator", bottom = "SmeltSeparator" } }) }
+  end
+
+  -- Every row fits its content. When the sheet runs out of room the largest,
+  -- the preview, shrinks and scrolls first, and at one row each the last rows
+  -- go first. The dashed rule under a preview already sets the options apart.
+  local function under_preview(node)
+    return has_preview and { node, height = "fit" } or kit.spaced(node)
+  end
+  local rows = { { smelt.ui.slot(TARGET, { panels = panels }), height = "fit" } }
+  if warning_leaf then
+    rows[#rows + 1] = under_preview(smelt.ui.leaf(warning_leaf))
+    rows[#rows + 1] = { options:node(), height = "fit" }
+  else
+    rows[#rows + 1] = under_preview(options:node())
+  end
+  rows[#rows + 1] = kit.spaced(smelt.ui.leaf(reason_leaf))
 
   local resolved_reg
   local handle = smelt.dialog.new({
     name = TARGET,
+    kind = "sheet",
+    title = options:title(),
+    hints = current_hints,
     on_close = function()
       if resolved_reg then resolved_reg:remove() end
     end,
     blocks_agent = true,
     max_height   = "fill",
     min_height   = 0,
-    layout = smelt.ui.vbox({
-      { smelt.ui.slot(TARGET, { panels = { { header_leaf }, { preview } } }), height = "fit" },
-      { smelt.ui.vbox({
-        { smelt.ui.leaf(allow_leaf), height = "fit" },
-        { smelt.ui.leaf(options_leaf), height = "fit" },
-        { smelt.ui.leaf(spacer_leaf), height = "fit" },
-        { smelt.ui.leaf(reason_leaf), height = "fit" },
-      }), height = "fit" },
-    }, { justify = "space-between" }),
+    layout = smelt.ui.vbox(rows),
     focus = options_leaf,
     scope = "confirm",
     actions = {
       cycle_mode = function() smelt.mode.cycle() end,
     },
     on_dismiss = function(dialog)
-      close_with(2, nil) -- "no" is always option 2
+      close_with(DENY, nil)
       dialog:close()
     end,
   })
 
-  -- Tab from the options leaf jumps focus into the reason input; Esc inside
-  -- the reason input pops focus back to the options leaf (instead of
-  -- dismissing the dialog - that still works from the options leaf). Enter
-  -- in the reason input routes through the menu's submit path so the
-  -- highlighted option still drives the decision. Scoping all three
-  -- keymaps per-leaf means typing literal Tab/Esc/Enter characters in the
-  -- input would only ever do the configured action.
+  -- The preview is laid out at the terminal width and carries its own
+  -- gutter, so it takes the full sheet width. Its scrollbar column shows
+  -- only when the sheet cut it short.
+  if preview_leaf then
+    local function fit_preview()
+      local scroll = preview_leaf:scroll()
+      preview_leaf:configure({ pad_left = 0, pad_right = 0, scrollbar = scroll ~= nil and scroll.overflow == true })
+    end
+    fit_preview()
+    preview_leaf:on("resized", fit_preview)
+  end
+
+  -- Tab from the options jumps into the reason input; Esc inside the
+  -- input pops focus back to the options (instead of dismissing the
+  -- dialog - that still works from the options). Enter in the input
+  -- submits the highlighted option. Scoping all three per window means
+  -- typing in the input only ever does the configured action.
   options_leaf:key("tab", function() reason_leaf:focus() end)
+  for _, win in ipairs({ options_leaf, reason_leaf }) do win:on("focus", hints.refresh) end
   reason_leaf:key("esc", function() options_leaf:focus() end)
-  reason_leaf:key("enter", function() options:submit() end)
+  reason_leaf:key("enter", function()
+    if not options:can_submit(reason_leaf) then return end
+    sync_reason()
+    options:submit()
+  end)
 
   resolved_reg = smelt.events.on("confirm_resolved", function(event)
     if event.handle_id == handle_id then

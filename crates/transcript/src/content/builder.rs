@@ -142,6 +142,7 @@ pub struct LineBuilder<'a> {
     // Source-text plumbing
     pending_source_text: Option<String>,
     auto_soft_wrap_continuation: bool,
+    pre_formatted: bool,
 
     // Outcome flags
     was_wrapped: bool,
@@ -179,6 +180,7 @@ impl<'a> LineBuilder<'a> {
             style_stack: Vec::new(),
             pending_source_text: None,
             auto_soft_wrap_continuation: false,
+            pre_formatted: true,
             was_wrapped: false,
             max_line_width: 0,
         }
@@ -193,6 +195,13 @@ impl<'a> LineBuilder<'a> {
         builder.replacement = Some(replacement);
         builder.cur_text = builder.take_replacement_line(0);
         builder
+    }
+
+    /// Commit logical rows that the host window soft-wraps by its own
+    /// `wrap` setting, for styled text nobody has laid out at a width.
+    pub fn logical_rows(mut self) -> Self {
+        self.pre_formatted = false;
+        self
     }
 
     fn take_replacement_line(&mut self, row: usize) -> String {
@@ -764,11 +773,11 @@ impl<'a> LineBuilder<'a> {
     fn commit_line(&mut self) {
         let target_row = self.starting_line + self.lines_committed;
         let mut decoration = std::mem::take(&mut self.cur_decoration);
-        // LineBuilder output is intrinsically pre-formatted: callers (parsers,
-        // markdown, code, diff) have already laid this row out at the chosen
-        // width. The host window's `WrappedLayout` keys off this so it doesn't
-        // re-wrap parser-produced rows.
-        decoration.pre_formatted = true;
+        // LineBuilder output is pre-formatted unless built as logical rows:
+        // callers (parsers, markdown, code, diff) have already laid this row
+        // out at the chosen width. The host window's `WrappedLayout` keys off
+        // this so it doesn't re-wrap parser-produced rows.
+        decoration.pre_formatted = self.pre_formatted;
 
         if self.replacement.is_some() {
             let text = std::mem::take(&mut self.cur_text);

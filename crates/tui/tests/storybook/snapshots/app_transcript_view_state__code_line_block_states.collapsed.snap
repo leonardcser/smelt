@@ -7,7 +7,7 @@ fn parse(input: &str) -> Result<Ast>
 
 
 
-  tip ctrl+enter / ctrl+q, steer the current response without…
+ tip  ctrl+enter / ctrl+q  steer the current response without …
 ────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────

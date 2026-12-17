@@ -8,6 +8,8 @@ const MAX_ENTRIES: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageKind {
     Info,
+    /// An action finished. Logged and shown like info, with a success mark.
+    Success,
     Warning,
     Error,
 }
@@ -16,6 +18,7 @@ impl MessageKind {
     pub fn parse(kind: &str) -> Option<Self> {
         match kind {
             "info" => Some(MessageKind::Info),
+            "success" => Some(MessageKind::Success),
             "warn" => Some(MessageKind::Warning),
             "error" => Some(MessageKind::Error),
             _ => None,
@@ -25,6 +28,7 @@ impl MessageKind {
     pub fn as_str(self) -> &'static str {
         match self {
             MessageKind::Info => "info",
+            MessageKind::Success => "success",
             MessageKind::Warning => "warn",
             MessageKind::Error => "error",
         }

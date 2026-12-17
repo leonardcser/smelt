@@ -167,6 +167,14 @@ local function render_tool_error_summary(block, ctx, presentation)
   })
 end
 
+-- Says that a call was denied, what that left undone, and the user's reason.
+local function denial(block, presentation)
+  local text = "denied" .. (presentation.denied and ", " .. presentation.denied or "")
+  local reason = block.user_message
+  if reason and reason ~= "" then text = text .. ": " .. reason end
+  return layout.gutter(layout.text(text, { style = "ErrorMsg" }), { text = "  " })
+end
+
 --- Whether the call's work continues in the background. The header marks
 --- such calls and their launch note stays with the model.
 ---@type fun(block: smelt.transcript.Block): boolean
@@ -179,6 +187,9 @@ end
 function M.render_tool_summary(block, ctx, presentation)
   presentation = tool_presentation(block, presentation)
   if M.in_background(block) then return render_tool_header(block, ctx, presentation) end
+  if block.status == "denied" then
+    return layout.vbox({ render_tool_header(block, ctx, presentation), denial(block, presentation) })
+  end
   local detail = M.tool_collapsed_detail(block, ctx, presentation)
   local no_detail = detail == nil or detail == ""
   local output = block.output
@@ -219,7 +230,9 @@ function M.render_tool_full(block, ctx, presentation)
     return layout.vbox(items)
   end
 
-  if block.user_message and block.user_message ~= "" then
+  if block.status == "denied" then
+    items[#items + 1] = denial(block, presentation)
+  elseif block.user_message and block.user_message ~= "" then
     items[#items + 1] = layout.gutter(
       layout.text(block.user_message),
       { text = "  " }

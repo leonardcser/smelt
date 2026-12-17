@@ -963,6 +963,8 @@ pub(crate) struct Timers {
     /// When Ctrl+C last cleared the prompt.
     pub(crate) last_prompt_clear: Option<Instant>,
     pub(crate) last_keypress: Option<Instant>,
+    /// Keys are ignored until then: see [`DIALOG_KEY_GUARD_MS`].
+    pub(crate) dialog_key_guard: Option<Instant>,
     /// Last key, paste or mouse event, or the app's start.
     pub(crate) last_input: Instant,
     /// Pending `Ctrl-W` pane chord; next key navigates panes instead of flowing to input.
@@ -1007,36 +1009,79 @@ pub(crate) const CONFIRM_DEFER_MS: u64 = 1500;
 /// How long a timed notification toast stays visible without user interaction.
 pub(crate) const NOTIFICATION_TTL_MS: u64 = 5000;
 
+/// How long a dialog the agent opens ignores keys, so one typed as it appears
+/// cannot answer it.
+pub(crate) const DIALOG_KEY_GUARD_MS: u64 = 500;
+
+/// A dialog the agent wants to open, held back while the user is busy.
 pub(crate) enum DeferredDialog {
-    Confirm(Box<ConfirmRequest>),
+    Confirm {
+        request: Box<ConfirmRequest>,
+        origin: smelt_harness::session_host::dispatch::Origin,
+    },
+    /// A dialog of a Lua task. `open` resumes the task.
+    Lua { id: u64, open: mlua::Function },
+}
+
+impl DeferredDialog {
+    fn reason(&self) -> smelt_core::public_status::PublicReason {
+        use smelt_core::public_status::PublicReason;
+        match self {
+            Self::Confirm { .. } => PublicReason::Permission,
+            Self::Lua { .. } => PublicReason::Question,
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct DeferredDialogs {
     queue: VecDeque<DeferredDialog>,
+    next_lua_id: u64,
 }
 
 impl DeferredDialogs {
-    pub(crate) fn defer_confirm(&mut self, request: Box<ConfirmRequest>) {
-        self.queue.push_back(DeferredDialog::Confirm(request));
+    pub(crate) fn push_confirm(
+        &mut self,
+        request: Box<ConfirmRequest>,
+        origin: smelt_harness::session_host::dispatch::Origin,
+    ) {
+        self.queue
+            .push_back(DeferredDialog::Confirm { request, origin });
+    }
+
+    /// Queue a Lua dialog and return the id that [`Self::cancel_lua`] takes.
+    pub(crate) fn push_lua(&mut self, open: mlua::Function) -> u64 {
+        self.next_lua_id += 1;
+        let id = self.next_lua_id;
+        self.queue.push_back(DeferredDialog::Lua { id, open });
+        id
+    }
+
+    pub(crate) fn cancel_lua(&mut self, cancelled: u64) {
+        self.queue
+            .retain(|dialog| !matches!(dialog, DeferredDialog::Lua { id, .. } if *id == cancelled));
     }
 
     pub(crate) fn cancel_invocation(&mut self, invocation_id: protocol::InvocationId) {
-        self.queue.retain(|dialog| match dialog {
-            DeferredDialog::Confirm(request) => request.invocation_id != invocation_id,
+        self.queue.retain(|dialog| {
+            !matches!(dialog, DeferredDialog::Confirm { request, .. }
+                if request.invocation_id == invocation_id)
         });
+    }
+
+    /// Drop the approvals that `ended` asked for.
+    pub(crate) fn cancel_origin(&mut self, ended: smelt_harness::session_host::dispatch::Origin) {
+        self.queue.retain(
+            |dialog| !matches!(dialog, DeferredDialog::Confirm { origin, .. } if *origin == ended),
+        );
     }
 
     pub(crate) fn pop(&mut self) -> Option<DeferredDialog> {
         self.queue.pop_front()
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.queue.clear();
-    }
-
-    pub(crate) fn is_pending(&self) -> bool {
-        !self.queue.is_empty()
+    pub(crate) fn front(&self) -> Option<&DeferredDialog> {
+        self.queue.front()
     }
 
     #[cfg(any(test, feature = "harness"))]
@@ -1243,7 +1288,8 @@ impl TuiApp {
         self.has_visible_session_history()
     }
 
-    /// Explicit submissions authorize accepted queued work after cancellation, not error recovery.
+    /// Queue a message the user sent. Accepting it moves on from a cancelled
+    /// or failed turn, so the queue runs.
     pub(crate) fn queue_explicit_submission(
         &mut self,
         queued: QueuedInput,
@@ -1952,6 +1998,7 @@ impl TuiApp {
             timers: Timers {
                 last_prompt_clear: None,
                 last_keypress: None,
+                dialog_key_guard: None,
                 last_input: started_at,
                 pending_pane_chord: None,
                 pending_transcript_fold_chord: None,
@@ -2093,10 +2140,10 @@ impl TuiApp {
             .signals
             .publish_if_changed("running_agents", running_agents);
 
-        let permission_pending = self.overlays.has_deferred_dialog();
-        self.core
-            .signals
-            .publish_if_changed("permission_pending", permission_pending);
+        self.core.signals.publish_if_changed(
+            "pending_interaction",
+            self.overlays.deferred_dialog().map(DeferredDialog::reason),
+        );
 
         self.core.signals.publish_if_changed(
             "notification_visible",
@@ -2345,10 +2392,8 @@ impl TuiApp {
             Some(PublicReason::Permission)
         } else if self.modal_blocks_agent() {
             Some(PublicReason::Question)
-        } else if self.overlays.has_deferred_dialog() {
-            Some(PublicReason::Permission)
         } else {
-            None
+            self.overlays.deferred_dialog().map(DeferredDialog::reason)
         }
     }
 
@@ -2831,11 +2876,19 @@ impl TuiApp {
         lifetime: NotificationLifetime,
         scope: NotificationScope,
     ) {
+        let summary = body.lines().next().unwrap_or("");
+        // The view covers the toast's row, and what it just did is not worth
+        // telling once it closes.
+        if kind == smelt_core::messages::MessageKind::Success && self.has_docked_dialog() {
+            self.core
+                .signals
+                .emit_dyn("view_notice", std::rc::Rc::new(summary.to_string()));
+            return;
+        }
         if let Some(notification) = self.overlays.take_notification() {
             self.close_overlay_leaf(notification.win);
         }
 
-        let summary = body.lines().next().unwrap_or("");
         if self.has_docked_dialog() {
             let now = self.core.clock.instant_now();
             let lifetime = match lifetime {
@@ -2920,12 +2973,14 @@ impl TuiApp {
         use smelt_core::messages::MessageKind;
 
         let label = match kind {
-            MessageKind::Info => "info",
-            MessageKind::Warning => "warn",
-            MessageKind::Error => "error",
+            MessageKind::Info => "i",
+            MessageKind::Success => "\u{2713}",
+            MessageKind::Warning => "!",
+            MessageKind::Error => "\u{d7}",
         };
-        let indent = "  ";
-        let gap = "  ";
+        // The mark lines up with the tip under it, one cell in.
+        let indent = " ";
+        let gap = " ";
 
         // The toast is a single visible row and clamps to the current
         // viewport width.
@@ -2953,13 +3008,14 @@ impl TuiApp {
     ) {
         use smelt_core::messages::MessageKind;
 
-        let (line, label_start, label_end, msg_start, msg_end) =
-            Self::notification_parts(kind, summary, width);
-        let label_color = match kind {
-            MessageKind::Error => ui.theme().get("ErrorMsg").fg,
-            MessageKind::Warning => ui.theme().get("WarningMsg").fg,
-            MessageKind::Info => None,
+        let (line, label_start, label_end, ..) = Self::notification_parts(kind, summary, width);
+        let label_group = match kind {
+            MessageKind::Info => "SmeltHeading",
+            MessageKind::Success => "SmeltSuccess",
+            MessageKind::Warning => "WarningMsg",
+            MessageKind::Error => "ErrorMsg",
         };
+        let label_color = ui.theme().get(label_group).fg;
         if let Some(b) = ui.buf_mut(buf) {
             b.set_all_lines(vec![line]);
             b.add_highlight(
@@ -2969,15 +3025,6 @@ impl TuiApp {
                 crate::smelt_edit::SpanStyle {
                     fg: label_color,
                     bold: true,
-                    ..Default::default()
-                },
-            );
-            b.add_highlight(
-                0,
-                msg_start,
-                msg_end,
-                crate::smelt_edit::SpanStyle {
-                    dim: true,
                     ..Default::default()
                 },
             );
@@ -3478,34 +3525,7 @@ impl TuiApp {
 
             self.start_next_queued_input_if_idle();
 
-            if !self.conversation.is_active() && self.overlays.has_deferred_dialog() {
-                self.overlays.clear_deferred_dialogs();
-            }
-            if self.overlays.has_deferred_dialog()
-                && !self.modal_blocks_agent()
-                && self.conversation.is_active()
-            {
-                let idle = !self.typed_within_confirm_defer();
-                while idle
-                    && self.overlays.has_deferred_dialog()
-                    && !self.modal_blocks_agent()
-                    && self.conversation.is_active()
-                {
-                    let deferred = self
-                        .overlays
-                        .pop_deferred_dialog()
-                        .expect("pending deferred dialog");
-                    let ctrl = match deferred {
-                        DeferredDialog::Confirm(req) => SessionControl::NeedsConfirm(req),
-                    };
-                    let end = self
-                        .with_dispatched_turn(|app, turn| app.dispatch_control(ctrl, turn))
-                        .expect("deferred dialog requires active turn");
-                    if let SessionControl::End(end) = end {
-                        self.discard_turn(end);
-                    }
-                }
-            }
+            self.open_deferred_dialogs();
 
             self.render_scheduled_after_startup_work(
                 &mut pre_first_frame_startup,

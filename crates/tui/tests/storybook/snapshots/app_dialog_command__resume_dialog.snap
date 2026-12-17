@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-     ┌ sessions ─────────────────────────────────────────────────┐
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │    1.4M 5d   spike: notebook preview                      │
-     │   85.7K 1d   first pass at the resume picker              │
-     │    1.0M 7h   ├─ fix prompt keybindings                    │
-     │    4.0K 2h   └─ wire up the diff renderer                 │
-     │   12.1K 5m      └─ investigate parser regression          │
-     ├───────────────────────────────────────────────────────────┤
-  tip│ filter sessions…              ctrl+x: delete · workspace  │ing…
-─────└───────────────────────────────────────────────────────────┘──────
-
-────────────────────────────────────────────────────────────────────────
- ○ read                                                         1:1 100%
+─ sessions ──────────────────────────────────────────── this workspace ─
+                            │   (session missing)
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+  spike: notebook pr…    5d │
+  first pass at the …    1d │
+  ├─ fix prompt keyb…    7h │
+  └─ wire up the dif…    2h │
+     └─ investigate …    5m │
+────────────────────────────│
+› filter sessions           │
+ ○ read                 enter resume  ctrl+w all  ctrl+x delete  f1 keys

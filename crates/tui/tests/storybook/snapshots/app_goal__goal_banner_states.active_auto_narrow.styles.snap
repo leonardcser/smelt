@@ -4,8 +4,8 @@ expression: frame.styles_text()
 ---
 dim: 32 16
   0   0   6 fg=AnsiValue(0) bg=AnsiValue(39) attrs=bold
-  0   6  20 fg=AnsiValue(0) bg=AnsiValue(39)
-  0  26   6 fg=AnsiValue(0) bg=AnsiValue(39) attrs=bold
+  0   6  21 fg=AnsiValue(0) bg=AnsiValue(39)
+  0  27   5 fg=AnsiValue(0) bg=AnsiValue(39) attrs=bold
   1   0  23 bg=AnsiValue(236)
   1  23   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
   2   0   1 bg=AnsiValue(236)
@@ -15,10 +15,8 @@ dim: 32 16
   3   1  21 bg=AnsiValue(236) attrs=bold
   3  22   9 bg=AnsiValue(236)
   4   0  31 bg=AnsiValue(236)
- 11   2   4 fg=AnsiValue(208) attrs=bold
- 11   6  19 fg=AnsiValue(244)
- 11  25   2 fg=AnsiValue(244) attrs=dim
- 11  27   3 fg=AnsiValue(244)
+ 11   1   3 fg=AnsiValue(244) attrs=dim
+ 11  25   6 fg=AnsiValue(244)
  12   0  32 fg=AnsiValue(237)
  13   1   1 fg=Black bg=White
  14   0  32 fg=AnsiValue(237)

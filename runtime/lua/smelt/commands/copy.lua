@@ -95,7 +95,7 @@ local function copy_messages(_, args, flags)
   end
 
   local suffix = #rows == 1 and "message" or "messages"
-  smelt.notify.info("copied " .. tostring(#rows) .. " " .. suffix, "copy")
+  smelt.notify.success("copied " .. tostring(#rows) .. " " .. suffix, "copy")
 end
 
 smelt.cmd.register("copy", copy_messages, {

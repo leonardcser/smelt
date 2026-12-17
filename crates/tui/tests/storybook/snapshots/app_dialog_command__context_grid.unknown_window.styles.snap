@@ -3,35 +3,44 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 48 26
- 10   0   2 fg=AnsiValue(208)
- 10   2   7 fg=AnsiValue(208) attrs=dim
- 10   9  39 fg=AnsiValue(208)
- 11   1   1 fg=Black bg=White
- 13   1  18 fg=Rgb { r: 130, g: 158, b: 172 }
- 13  19   8 fg=Rgb { r: 99, g: 205, b: 99 }
- 13  27  18 fg=Rgb { r: 240, g: 169, b: 15 }
- 14   1  18 fg=Rgb { r: 240, g: 169, b: 15 }
- 14  19   8 fg=Rgb { r: 240, g: 99, b: 99 }
- 14  27  18 fg=Rgb { r: 185, g: 70, b: 185 }
- 15   1  44 fg=Rgb { r: 185, g: 70, b: 185 }
- 16   1   8 fg=Rgb { r: 185, g: 70, b: 185 }
- 16   9  36 fg=Rgb { r: 99, g: 169, b: 240 }
- 17   1  44 fg=Rgb { r: 99, g: 169, b: 240 }
- 18   1  44 fg=Rgb { r: 99, g: 169, b: 240 }
- 19   1  44 fg=Rgb { r: 99, g: 169, b: 240 }
- 20   1  44 fg=Rgb { r: 99, g: 169, b: 240 }
- 22   1   2 fg=Rgb { r: 130, g: 158, b: 172 }
- 22   3  20 fg=AnsiValue(244)
- 22  23   2 fg=Rgb { r: 99, g: 205, b: 99 }
- 22  25  20 fg=AnsiValue(244)
- 23   1   2 fg=Rgb { r: 240, g: 169, b: 15 }
- 23   3  20 fg=AnsiValue(244)
- 23  23   2 fg=Rgb { r: 240, g: 99, b: 99 }
- 23  25  20 fg=AnsiValue(244)
- 24   1   2 fg=Rgb { r: 185, g: 70, b: 185 }
- 24   3  20 fg=AnsiValue(244)
- 24  23   2 fg=Rgb { r: 99, g: 169, b: 240 }
- 24  25  20 fg=AnsiValue(244)
+ 15   0   2 fg=AnsiValue(237)
+ 15   9  13 fg=AnsiValue(237)
+ 15  23  23 fg=AnsiValue(244)
+ 15  46   2 fg=AnsiValue(237)
+ 16   2   2 fg=Rgb { r: 130, g: 150, b: 160 }
+ 16   4   1 fg=Rgb { r: 99, g: 205, b: 99 }
+ 16   5   4 fg=Rgb { r: 240, g: 169, b: 15 }
+ 16   9   1 fg=Rgb { r: 240, g: 99, b: 99 }
+ 16  10   9 fg=Rgb { r: 211, g: 45, b: 211 }
+ 16  19  27 fg=Rgb { r: 99, g: 169, b: 240 }
+ 17   2   2 fg=Rgb { r: 130, g: 150, b: 160 }
+ 17   4   1 fg=Rgb { r: 99, g: 205, b: 99 }
+ 17   5   4 fg=Rgb { r: 240, g: 169, b: 15 }
+ 17   9   1 fg=Rgb { r: 240, g: 99, b: 99 }
+ 17  10   9 fg=Rgb { r: 211, g: 45, b: 211 }
+ 17  19  27 fg=Rgb { r: 99, g: 169, b: 240 }
+ 19   2   1 fg=Rgb { r: 130, g: 150, b: 160 }
+ 19   5   6 fg=AnsiValue(244)
+ 19  30   2 fg=AnsiValue(244)
+ 20   2   1 fg=Rgb { r: 99, g: 205, b: 99 }
+ 20   5   6 fg=AnsiValue(244)
+ 20  30   2 fg=AnsiValue(244)
+ 21   2   1 fg=Rgb { r: 240, g: 169, b: 15 }
+ 21   5  12 fg=AnsiValue(244)
+ 21  29   3 fg=AnsiValue(244)
+ 22   2   1 fg=Rgb { r: 240, g: 99, b: 99 }
+ 22   5   7 fg=AnsiValue(244)
+ 22  30   2 fg=AnsiValue(244)
+ 23   2   1 fg=Rgb { r: 211, g: 45, b: 211 }
+ 23   5   5 fg=AnsiValue(244)
+ 23  29   3 fg=AnsiValue(244)
+ 24   2   1 fg=Rgb { r: 99, g: 169, b: 240 }
+ 24   5   7 fg=AnsiValue(244)
+ 24  29   3 fg=AnsiValue(244)
  25   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
- 25   8  34 bg=AnsiValue(233)
- 25  42   6 fg=AnsiValue(244) bg=AnsiValue(233)
+ 25   8  24 bg=AnsiValue(233)
+ 25  32   1 fg=Reset bg=AnsiValue(233) attrs=bold
+ 25  33   6 fg=AnsiValue(244) bg=AnsiValue(233)
+ 25  39   2 bg=AnsiValue(233) attrs=dim
+ 25  41   2 fg=Reset bg=AnsiValue(233) attrs=bold
+ 25  43   5 fg=AnsiValue(244) bg=AnsiValue(233)

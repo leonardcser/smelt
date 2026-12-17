@@ -1,21 +1,28 @@
--- The /diff viewer's header line: view tabs on the left, a caption on the
--- right. The caption shows, in order, a pending question, a timed message,
--- or what the viewer reports. Filling the terminal, the line is a status
--- line; in an overlay it is the frame's top edge.
+-- The /diff viewer's chrome. The view tabs are the title, followed by the
+-- shown project when the session spans several; the context names what the
+-- viewer shows. A pending question with its keys takes over the title, and a
+-- timed message takes over the context. The surface draws all three in
+-- the style's header.
+
+local glyphs = require("smelt.chrome.glyphs")
+local spans = require("smelt.widgets.spans")
 
 local MESSAGE_MS = 5000
+local MUTED = { fg = "Comment" }
 
 local Header = {}
 Header.__index = Header
 
--- `o.win`, `o.buf`: the header window and its buffer.
--- `o.standalone`: whether the viewer fills the terminal.
 -- `o.tabs`: `{ { name, title }, ... }`; `o.current()` names the shown one.
+-- `o.project()` returns the shown project's label, position and count when
+-- there are several, else nil.
 -- `o.caption()` returns the viewer's caption text and style, or nil.
+-- `o.hints()` returns the viewer's hints.
 -- `o.message_prefix()` returns text that leads every message, or nil.
--- `o.divider()` returns the header column of the split divider, or nil.
+-- `o.width()` returns the header width.
+-- `o.changed()` repaints the chrome.
 function Header.new(o)
-  return setmetatable({ o = o, tab_ranges = {} }, Header)
+  return setmetatable({ o = o, ranges = {} }, Header)
 end
 
 function Header:close()
@@ -24,54 +31,106 @@ function Header:close()
   self:dismiss()
 end
 
-function Header:caption()
-  local question = self.question
-  if question then return question.text .. "  " .. question.hint, "SmeltAccent" end
-  local message = self.message
-  if message then return (self.o.message_prefix() or "") .. message.text, message.style end
-  return self.o.caption()
-end
-
 function Header:render()
-  if self.closed then return end
-  local o = self.o
-  local width = o.win:content_width() or smelt.terminal.size().width or 80
-  local tail = o.standalone and " " or "─┐"
-  local spans = { { text = o.standalone and "" or "┌", style = "Comment" } }
-  local x = o.standalone and 0 or 1
-  local compact = width < 44
-  local current = o.current()
-  self.tab_ranges = {}
-  for _, tab in ipairs(o.tabs) do
-    local title = tab.title
-    if compact and tab.name ~= current then title = title:sub(1, 1) end
-    local text = " " .. title .. " "
-    spans[#spans + 1] = { text = text, style = tab.name == current
-      and { fg = false, bg = "CursorLine", bold = true } or { dim = true } }
-    self.tab_ranges[#self.tab_ranges + 1] = { first = x, last = x + #text - 1, name = tab.name }
-    x = x + #text
-  end
-  local text, style = self:caption()
-  -- The caption stays right of the divider joint, with a fill cell on
-  -- each side of its padding.
-  local divider = o.divider()
-  local start = math.max(x, divider and divider + 1 or x)
-  local room = width - start - smelt.text.width(tail) - 3
-  text = text and room > 3 and (" " .. smelt.text.fit(text, room, { pad = false }) .. " ") or ""
-  local fill = math.max(0, width - x - smelt.text.width(text) - smelt.text.width(tail))
-  local line = {}
-  for column = x, x + fill - 1 do
-    line[#line + 1] = o.standalone and " " or (column == divider and "┬" or "─")
-  end
-  spans[#spans + 1] = { text = table.concat(line), style = "Comment" }
-  if text ~= "" then spans[#spans + 1] = { text = text, style = style } end
-  spans[#spans + 1] = { text = tail, style = "Comment" }
-  o.buf:set_lines({ spans })
+  if not self.closed then self.o.changed() end
 end
 
--- The tab at header column `x`, if any.
+-- The tabs as pills, the shown one raised, cut to `room` cells: other tabs
+-- shrink to their first letter, then drop.
+local CURRENT = { bg = "SmeltRaisedBg", bold = true }
+
+local function tab_spans(o, room)
+  local current = o.current()
+  for _, mode in ipairs({ "full", "letters", "current" }) do
+    local parts, ranges, x = {}, {}, 0
+    for _, tab in ipairs(o.tabs) do
+      local is_current = tab.name == current
+      if mode ~= "current" or is_current then
+        local label = (mode == "letters" and not is_current) and tab.title:sub(1, 1) or tab.title
+        local text = " " .. label .. " "
+        parts[#parts + 1] = { text = text, style = is_current and CURRENT or MUTED }
+        ranges[#ranges + 1] = { first = x, last = x + #text - 1, name = tab.name }
+        x = x + #text
+      end
+    end
+    if x <= room or mode == "current" then return parts, ranges, x end
+  end
+end
+
+-- The question and the keys that answer it. A choice without a label answers
+-- as the question reads: `discard changes? y/n`. The question is cut before
+-- its keys.
+local KEY = { fg = false, bold = true }
+
+local function question_spans(question, room)
+  local keys = {}
+  if #question.choices == 1 and not question.choices[1].label then
+    keys = { { text = " " .. question.choices[1].key .. "/n", style = KEY } }
+  else
+    for _, choice in ipairs(question.choices) do
+      keys[#keys + 1] = { text = "  " .. choice.key, style = KEY }
+      keys[#keys + 1] = { text = " " .. choice.label, style = MUTED }
+    end
+    keys[#keys + 1] = { text = "  n", style = KEY }
+    keys[#keys + 1] = { text = " cancel", style = MUTED }
+  end
+  local text = { { text = question.text, style = { fg = "SmeltAccent", bold = true } } }
+  local out = spans.cut(text, room - spans.width(keys))
+  for _, key in ipairs(keys) do out[#out + 1] = key end
+  return out
+end
+
+-- The title spans: the question, or the tabs and the project.
+function Header:title()
+  local question = self.question
+  if question then
+    self.ranges = {}
+    -- The rule keeps a cell and a space on each side of the title.
+    return question_spans(question, (self.o.width() or 80) - 4)
+  end
+  local o = self.o
+  local project = o.project()
+  local tail = {}
+  if project then
+    tail = {
+      { text = "  " .. glyphs.sep .. "  ", style = MUTED },
+      { text = project.label, style = { fg = false } },
+      { text = " " .. project.index .. "/" .. project.count, style = MUTED },
+    }
+  end
+  local tail_width = spans.width(tail)
+  -- The tabs shrink before the context drops.
+  local right = self:context() or {}
+  local room = (o.width() or 80) - tail_width - spans.width(right) - 14
+  local parts, ranges, x = tab_spans(o, room)
+  if project then
+    ranges[#ranges + 1] = { first = x, last = x + tail_width - 1, name = "project" }
+    for _, s in ipairs(tail) do parts[#parts + 1] = s end
+  end
+  self.ranges = ranges
+  return parts
+end
+
+-- The context spans: a timed message, or the viewer's caption.
+function Header:context()
+  if self.question then return nil end
+  local message = self.message
+  if message then
+    return { { text = (self.o.message_prefix() or "") .. message.text, style = message.style } }
+  end
+  local text, caption_style = self.o.caption()
+  if not text then return nil end
+  return { { text = text, style = { fg = caption_style or "Comment" } } }
+end
+
+-- The viewer's hints, or none while a question shows its own keys.
+function Header:hints()
+  return self.question and {} or self.o.hints()
+end
+
+-- What title cell `x` shows: a tab name, "project", or nil.
 function Header:tab_at(x)
-  for _, range in ipairs(self.tab_ranges) do
+  for _, range in ipairs(self.ranges) do
     if x >= range.first and x <= range.last then return range.name end
   end
 end
@@ -103,12 +162,12 @@ function Header:dismiss()
   self:render()
 end
 
--- Ask `text` in the header, listing each choice's key. Each window of `wins`
--- takes the choice keys; n, Esc or q cancels.
+-- Ask `text` in the title, followed by the keys of `choices`, each
+-- `{ key, label?, run }`. Each window of `wins` takes the choice keys; n, Esc
+-- or q cancels.
 function Header:ask(text, choices, wins)
   self:dismiss()
-  local hints = {}
-  local question = { text = text, regs = {} }
+  local question = { text = text, choices = choices, regs = {} }
   self.question = question
   for _, win in ipairs(wins) do
     for _, choice in ipairs(choices) do
@@ -121,8 +180,6 @@ function Header:ask(text, choices, wins)
       question.regs[#question.regs + 1] = win:key(key, function() self:dismiss() end)
     end
   end
-  for _, choice in ipairs(choices) do hints[#hints + 1] = choice.key .. " " .. choice.label end
-  question.hint = table.concat(hints, " · ")
   self:render()
 end
 

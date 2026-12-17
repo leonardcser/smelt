@@ -13,6 +13,9 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// Outlasts the moment in which a dialog the agent opened ignores keys.
+const DIALOG_KEY_GUARD: Duration = Duration::from_millis(600);
+
 struct ChildProcessGroup {
     child: Child,
     id: i32,
@@ -482,8 +485,9 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
         let screen = terminal.screen().contents();
         if let Some(approve) = approve {
             if !decision_sent && screen.contains("allow once") && screen.contains("deny") {
-                assert!(screen.contains("Run without the sandbox?"), "{screen}");
+                assert!(screen.contains("runs without the sandbox"), "{screen}");
                 assert!(screen.contains("fixture-native-tool"), "{screen}");
+                std::thread::sleep(DIALOG_KEY_GUARD);
                 master
                     .write_all(if approve { b"\r" } else { b"\x1b[B\r" })
                     .unwrap();
@@ -500,7 +504,7 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
             let keys: &[u8] = match scenario {
                 "question-multi" => {
                     assert!(
-                        screen.contains("[ ] Alpha") && screen.contains("Done"),
+                        screen.contains("[ ] Alpha") && screen.contains("done"),
                         "{screen}"
                     );
                     b"\r\x1b[B\r\x1b[B\r"
@@ -509,6 +513,7 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
                 "question-cancel" => b"\x1b",
                 _ => b"1",
             };
+            std::thread::sleep(DIALOG_KEY_GUARD);
             master.write_all(keys).unwrap();
             decision_sent = true;
         }
@@ -522,6 +527,7 @@ smelt.tools.register({ name = "fixture_dialog_state", access = "read", execute =
                 screen.contains("Implement the selected fixture features"),
                 "{screen}"
             );
+            std::thread::sleep(DIALOG_KEY_GUARD);
             master
                 .write_all(match scenario {
                     "plan-draft" => b"1",
@@ -888,7 +894,7 @@ smelt.provider.register("probe", {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
         terminal.process(&captured[previous_len..]);
-        if terminal.screen().contents().contains("performance") {
+        if terminal.screen().contents().contains("─ inspector ") {
             break;
         }
         assert!(
@@ -904,7 +910,11 @@ smelt.provider.register("probe", {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
         terminal.process(&captured[previous_len..]);
-        if terminal.screen().contents().contains("(current)") {
+        if terminal
+            .screen()
+            .contents()
+            .contains("now · keep every turn")
+        {
             break;
         }
         assert!(
@@ -924,7 +934,7 @@ smelt.provider.register("probe", {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
         terminal.process(&captured[previous_len..]);
-        if terminal.screen().contents().contains("(newer turns)") {
+        if terminal.screen().contents().contains("newer turns") {
             break;
         }
         assert!(
@@ -941,7 +951,7 @@ smelt.provider.register("probe", {
         let previous_len = captured.len();
         drain_pty(&mut master, &mut captured);
         terminal.process(&captured[previous_len..]);
-        if terminal.screen().contents().contains("performance") {
+        if terminal.screen().contents().contains("─ inspector ") {
             break;
         }
         assert!(
@@ -1293,6 +1303,7 @@ smelt.provider.register("probe", {{ type = "anthropic", api_base = "{}", api_key
             && terminal.screen().contents().contains("PROBE_NEW")
             && terminal.screen().contents().contains("allow once")
         {
+            tokio::time::sleep(DIALOG_KEY_GUARD).await;
             master.write_all(b"\x1b[B\r").unwrap();
             denied = true;
         }
@@ -2562,15 +2573,15 @@ fn interactive_config_error_is_evaluated_once() {
             master.write_all(b"/messages\r").unwrap();
             messages_requested = true;
         }
-        if messages_requested && screen.contains("messages (") && screen.contains(TOKEN) {
+        if messages_requested && screen.contains("─ messages ") && screen.contains(TOKEN) {
             let text: String = screen.split_whitespace().collect();
+            // A row cut to its width ends the token with an ellipsis.
             let tokens: std::collections::BTreeSet<String> = text
                 .match_indices(TOKEN)
-                .map(|(start, _)| {
-                    text[start + TOKEN.len()..]
-                        .chars()
-                        .take_while(char::is_ascii_digit)
-                        .collect()
+                .filter_map(|(start, _)| {
+                    let rest = &text[start + TOKEN.len()..];
+                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+                    (!rest[digits.len()..].starts_with('…')).then_some(digits)
                 })
                 .collect();
             break tokens;
@@ -2635,7 +2646,7 @@ end)
 
     loop {
         drain_pty(&mut master, &mut captured);
-        if contains(&captured, b"\x1b[?1049h") && contains(&captured, b"f1 help") {
+        if contains(&captured, b"\x1b[?1049h") && contains(&captured, b"commands") {
             break;
         }
         if let Some(status) = process.child.try_wait().expect("inspect smelt process") {

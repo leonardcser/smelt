@@ -411,10 +411,12 @@ app_story!(context_limit_recovery_dialog, |ctx| {
         kind: protocol::ModelErrorKind::ContextWindow,
         message: "maximum context length exceeded".into(),
     });
-    assert!(ctx.frame_text().contains("Archive and continue"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("archive and continue"), "{frame}");
     ctx.assert_snapshot();
     ctx.set_viewport(80, 14);
-    assert!(ctx.frame_text().contains("Archive and continue"));
+    let frame = ctx.frame_text();
+    assert!(frame.contains("archive and continue"), "{frame}");
     ctx.assert_snapshot();
 });
 

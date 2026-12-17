@@ -1133,5 +1133,8 @@ fn ps_opens_while_the_agent_is_working() {
         app.state().active_modal.is_some(),
         "/ps must open during a turn"
     );
-    assert!(app.render_to_frame().text().contains("(no jobs)"));
+    assert!(app
+        .render_to_frame()
+        .text()
+        .contains("no background processes"));
 }

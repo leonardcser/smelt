@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
- write the parser
+ ↑ write the parser
 
 
                                                    14:37:03
@@ -12,9 +12,9 @@ expression: frame.text()
                                                    14:37:03
  wire up the CLI flag
 
-─ rewind ───────────────────────────────────────────────────
+─ rewind ───────────────────────────────────────── 3 turns ─
   1. write the parser
   2. add the renderer
   3. wire up the CLI flag
-  4. (current)
- ○ read                                             4:1 100%
+  4. now · keep every turn
+ ○ read                                 enter rewind  ? keys

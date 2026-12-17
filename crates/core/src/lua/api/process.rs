@@ -1,5 +1,6 @@
 //! `smelt.process` - process helpers backed by the shell job supervisor.
 
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,14 @@ use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use smelt_tools::process;
 use smelt_tools::workspace::{ProcessKind, ProcessSpec};
+
+/// Options accepted by `smelt.process.list`.
+#[derive(Default, Debug, LuaOpts)]
+#[lua(name = "smelt.process.ListOpts")]
+pub struct LuaListOpts {
+    /// Include stopping jobs and retained background results, newest results first.
+    pub finished: Option<bool>,
+}
 
 /// The sandbox for a command: the one of the tool call that starts it (see
 /// `smelt.sandbox`), unless `opts.sandbox` is false.
@@ -67,19 +76,21 @@ fn current_shell_spec(
     })
 }
 
-fn output_table(lua: &Lua, out: process::JobOutput) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
+fn process_table(lua: &Lua, id: &str, running: bool) -> LuaResult<mlua::Table> {
+    let row = lua.create_table()?;
+    row.set("running", running)?;
+    let stopping =
+        running && crate::host::try_with_core(|core| core.process_stopping(id)).unwrap_or(false);
+    row.set("stopping", stopping)?;
+    Ok(row)
+}
+
+fn output_table(lua: &Lua, id: &str, out: process::JobOutput) -> LuaResult<mlua::Table> {
+    let t = process_table(lua, id, out.running)?;
     t.set("text", out.text)?;
-    t.set("running", out.running)?;
-    if let Some(code) = out.exit_code {
-        t.set("exit_code", code)?;
-    }
-    if let Some(termination) = out.termination {
-        t.set("termination", termination.as_str())?;
-    }
-    if let Some(pid) = out.pid {
-        t.set("pid", pid)?;
-    }
+    t.set("exit_code", out.exit_code)?;
+    t.set("termination", out.termination.map(|end| end.as_str()))?;
+    t.set("pid", out.pid)?;
     t.set("elapsed_ms", out.elapsed_ms)?;
     Ok(t)
 }
@@ -94,19 +105,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "list",
-        "Return running shell jobs as rows of `{ id, pid?, command, elapsed_ms }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let procs = crate::host::try_with_core(|core| core.processes()).unwrap_or_default();
+        "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, exit_code?, termination? }`. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
+        &["opts"],
+        |lua, opts: Option<LuaListOpts>| -> LuaResult<mlua::Table> {
+            let finished = opts.is_some_and(|opts| opts.finished.unwrap_or(false));
+            let procs = crate::host::try_with_core(|core| core.processes(finished))
+            .unwrap_or_default();
             let out = lua.create_table()?;
             for (i, p) in procs.into_iter().enumerate() {
-                let row = lua.create_table()?;
+                let row = process_table(lua, &p.id, p.running)?;
                 row.set("id", p.id)?;
-                if let Some(pid) = p.pid {
-                    row.set("pid", pid)?;
-                }
+                row.set("pid", p.pid)?;
                 row.set("command", p.command)?;
                 row.set("elapsed_ms", p.elapsed_ms)?;
+                row.set("exit_code", p.exit_code)?;
+                row.set("termination", p.termination.map(|end| end.as_str()))?;
                 out.set(i + 1, row)?;
             }
             Ok(out)
@@ -114,7 +127,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.live_only_fn(
         "stop",
-        "Stop the shell job `id`, or ask the native agent to stop its shell command `id`. Returns at once: `list` leaves the process out, and an error notification reports a stop that fails or gets no answer. No-op when no host is installed.",
+        "Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.",
         &["id"],
         |_, id: String| -> LuaResult<()> {
             crate::host::with_core(|core| core.stop_process(id));
@@ -123,7 +136,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.live_only_fn(
         "detach_foreground",
-        "Stop following the most recently started detachable foreground job and leave the same supervisor-owned job running in the background. Without one, moves the native agent's foreground shell commands and agents to the background, where their transcript blocks show them at once; they return, with an error notification, when the agent refuses or does not answer. Returns true when a detach request was sent.",
+        "Move the latest detachable foreground job to the background. If none qualifies, ask the native agent to background its commands and agents. They return to the foreground on refusal or timeout. Returns `true` if a request was sent.",
         &[],
         |_, ()| -> LuaResult<bool> {
             Ok(crate::host::try_with_core(|core| core.detach_foreground_process()).unwrap_or(false))
@@ -131,13 +144,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "output",
-        "Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.",
+        "Read the latest output without draining it: `{ text, running, stopping, exit_code?, termination?, elapsed_ms, pid? }`. Output is bounded. Native commands show only the tail while running. Unknown or evicted jobs return `nil, err`.",
         &["id"],
         |lua, id: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
             let output = crate::host::try_with_core(|core| core.process_output(&id))
                 .ok_or_else(|| mlua::Error::external("process.output: app unavailable"))?;
             match output {
-                Ok(out) => Ok((Some(output_table(lua, out)?), None)),
+                Ok(out) => Ok((Some(output_table(lua, &id, out)?), None)),
                 Err(error) => Ok((None, Some(error))),
             }
         },

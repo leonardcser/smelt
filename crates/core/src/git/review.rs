@@ -507,7 +507,7 @@ mod tests {
             0..tree.snapshot().total_rows,
             &crate::theme::Theme::default(),
         );
-        assert!(rows[0].text.contains("changes (1)"));
+        assert!(rows[0].text.contains("changes 1"));
         assert!(!rows.iter().any(|row| row.text.contains("staged")));
         let root_commit = comparison(
             root.into(),

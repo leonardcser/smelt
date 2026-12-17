@@ -6230,10 +6230,10 @@ const SCALING_OPS: [&str; 14] = [
     "resize_width",
     "search_key",
     "append_block",
-    "debug_panel_toggle",
-    "debug_panel_tick",
-    "perf_panel_toggle",
-    "perf_panel_tick",
+    "inspector_session_toggle",
+    "inspector_session_tick",
+    "inspector_timing_toggle",
+    "inspector_timing_tick",
     "stream_delta",
     "spinner_frame",
 ];
@@ -6378,8 +6378,8 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         app.press(key);
         app.render_silent();
         assert!(
-            app.ui_probe().focused_overlay().is_some(),
-            "{key:?} should open its panel"
+            app.ui_probe().named_overlay("inspector").is_some(),
+            "{key:?} should open the inspector"
         );
         samples.push(scaling_measure(&mut app, reps, |app, _| {
             app.feed_one(SourceEvent::Tick(repaint_ms));

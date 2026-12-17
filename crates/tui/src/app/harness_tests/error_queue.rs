@@ -177,13 +177,38 @@ fn paused_commands_run_like_interrupted_commands() {
 }
 
 #[test]
-fn paused_prompt_still_queues_messages_and_resumes_on_empty_enter() {
+fn a_message_after_a_failed_turn_starts_the_next_one() {
+    for modifiers in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+        let mut app = TestApp::builder().build();
+        start_canonical_turn(&mut app);
+        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+            TurnEvent::TurnError {
+                message: "connection failed".to_string(),
+                kind: Some(protocol::ModelErrorKind::Network),
+                retry_at_ms: None,
+            },
+        )));
+        app.wait_for_turn_dispatch();
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("enter retry"), "{frame}");
+
+        app.type_text("another approach");
+        app.press_mod(KeyCode::Enter, modifiers);
+        app.start_next_queued_input_if_idle();
+        app.wait_for_turn_dispatch();
+        assert!(app.agent_running());
+        assert!(app.state().queued_inputs.is_empty());
+    }
+}
+
+#[test]
+fn quota_pause_queues_messages_and_resumes_on_empty_enter() {
     let mut app = TestApp::builder().build();
     start_canonical_turn(&mut app);
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
         TurnEvent::TurnError {
-            message: "connection failed".to_string(),
-            kind: Some(protocol::ModelErrorKind::Network),
+            message: "quota exceeded".to_string(),
+            kind: Some(protocol::ModelErrorKind::Quota),
             retry_at_ms: None,
         },
     )));
@@ -1544,7 +1569,10 @@ fn quota_pause_status_redraws_on_deadline_and_cancellation() {
 
     assert!(app.run_lua("smelt.engine.cancel()"));
     let cancelled = app.render_to_frame().text();
-    assert!(cancelled.contains("quota exceeded · paused"), "{cancelled}");
+    assert!(
+        cancelled.contains("quota exceeded · enter retry"),
+        "{cancelled}"
+    );
     assert!(!cancelled.contains("resuming"), "{cancelled}");
     assert!(app.run_lua(
         r#"

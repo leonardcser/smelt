@@ -31,7 +31,7 @@ end
 ---@field parts? table<string, smelt.ui.Node> Borrowed nodes of a structural source, keyed by role.
 ---@field rows? table<string, integer> Precomputed heights for parts measured by the host.
 ---@field next fun(data?: any): smelt.ui.Node? Delegate to earlier sources and the default. The first call determines the data and result for this invocation.
----@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers pass their item, files.preview and search.preview pass a path record, and resume.preview passes the session.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers and browsers pass the selected item, files.preview and search.preview pass a path record, and resume.preview passes the session.
 
 local function register(target, name, fn, opts)
   check_name(target)
@@ -51,18 +51,16 @@ local function register(target, name, fn, opts)
   return groups[target]:add({ name = name, fn = fn, order = opts and opts.order, height = opts and opts.height })
 end
 
---- Add or replace a named panel. Smaller orders come first, with ties in
---- registration order. Built-ins have orders 10, 20, ...; wrappers inherit
---- order and height from `ctx.next()` unless overridden. New names default
---- to the end. For each name, nil or an error
---- falls through to the previous factory. Screen slots update on the next layout;
---- other hosts resolve slots when opened or given a new layout. `height` accepts
---- the same constraints as vbox items.
+--- Add or replace a panel. Panels sort by `order`, then registration time.
+--- Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
+--- order and height. `height` accepts `vbox` constraints. Returning `nil` or
+--- raising an error falls back to the previous factory.
 ---
---- On `screen`, wrap `root`, `body` or `center` with `ctx.next()` or return a
---- replacement node. `ctx.data` has `term_w`, `term_h`, `prompt_input_rows`
---- and the current `dialog` stage, which must appear exactly once when present.
---- Compose existing nodes here. Put fresh views, timers and subscriptions in slots.
+--- Screen slots update on the next layout. Other slots update when their host
+--- opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
+--- `center` using existing nodes. `ctx.data` gives `term_w`, `term_h`,
+--- `prompt_input_rows` and `dialog`. Include an active dialog exactly once.
+--- Create windows, timers and subscriptions in slots.
 ---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
 function smelt.ui.source(target, name, fn, opts)
   assert(type(fn) == "function", "smelt.ui.source: expected a function")
@@ -75,11 +73,19 @@ function smelt.ui.remove(target, name)
   return register(target, name, false)
 end
 
+--- Create a selection shared by panels. Pass the first result as `on_select`
+--- to a slot or dialog. Call the second with the selected item, or nil to
+--- clear it. A new subscriber receives the latest value immediately.
+---@type fun(): (fun(fn: fun(item: any)): smelt.Reg, fun(item: any))
+function smelt.ui.selection()
+  return require("smelt.ui.selection")()
+end
+
 --- A panel in a slot or dialog. Only named factories are replaceable.
 ---@class smelt.ui.Panel
 ---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node) Use a factory so skipped panels allocate no resources.
 ---@field name? string Source name. Leave required controls unnamed.
----@field height? any Integer cells, `"N%"`, `"fill"`, or `"fit"`. Defaults to `"fit"` except in fixed-height dialogs.
+---@field height? any A `ui.vbox` constraint such as `"fit"`, `"fill"` or `"grow"`. Defaults to `"fit"` except in fixed-height dialogs.
 
 --- Declare a vertical stack of contributions in a screen, overlay or dialog.
 --- An empty slot takes no space in a box. Optional host panels use the same

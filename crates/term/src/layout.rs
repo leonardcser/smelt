@@ -33,7 +33,7 @@ pub struct ContainerId(pub u64);
 /// 2. `Ratio` siblings split what remains proportionally.
 /// 3. `Fit` children take their natural size, leaving room for `Min`
 ///    floors. When their naturals overflow, the largest shrinks first.
-/// 4. `Fill`, `Min`, and `Max` share the rest evenly within their bounds.
+/// 4. `Fill`, `Grow`, `Min`, and `Max` share the rest evenly within their bounds.
 ///
 /// `Fit` reads the natural size from a leaf's `Natural` hook or the active
 /// `LeafSizer`. With the default `NoopSizer` and no hook it gets 0 cells.
@@ -56,6 +56,9 @@ pub enum Constraint {
     Fill,
     /// Size to the child's natural content (pass 3 above).
     Fit,
+    /// Ask for the child's natural size like `Fit`, then share the space
+    /// actually assigned to the box like `Fill`.
+    Grow,
 }
 
 /// A sizing `Constraint` paired with its subtree; used as `Vbox`/`Hbox` items.
@@ -673,26 +676,25 @@ fn natural_box(
         (primary_cap, secondary_cap)
     };
 
+    // Height depends on wrapping at the resolved column widths. Width-only
+    // probes (zero height) need no second pass through nested boxes.
+    let widths = (!vertical && secondary_cap > 0)
+        .then(|| box_sizes(items, primary_cap, secondary_cap, false, sizer));
     let mut primary = 0u16;
     let mut secondary = 0u16;
-    for (constraint, child) in items {
-        let (child_w, child_h) = child.natural_size_with(inner_cap, sizer);
+    for (i, (constraint, child)) in items.iter().enumerate() {
+        let child_cap = widths.as_ref().map_or(inner_cap, |w| (w[i], secondary_cap));
+        let (child_w, child_h) = child.natural_size_with(child_cap, sizer);
         let primary_size = match constraint {
             Constraint::Length(n) | Constraint::Max(n) | Constraint::Min(n) => *n,
             Constraint::Percentage(p) => {
                 ((primary_cap as u32 * *p as u32) / 100).min(primary_cap as u32) as u16
             }
-            Constraint::Ratio(num, denom) => {
-                if *denom == 0 {
-                    0
-                } else {
-                    ((primary_cap as u32 * *num as u32) / *denom as u32).min(primary_cap as u32)
-                        as u16
-                }
-            }
-            // `Fit` reports the leaf's natural size (via the sizer); `Fill`
-            // is elastic and contributes `0` to the parent's demand.
-            Constraint::Fit => {
+            Constraint::Ratio(num, denom) => (primary_cap as u32 * *num as u32)
+                .checked_div(*denom as u32)
+                .unwrap_or(0)
+                .min(primary_cap as u32) as u16,
+            Constraint::Fit | Constraint::Grow => {
                 if vertical {
                     child_h
                 } else {
@@ -1123,24 +1125,8 @@ pub(crate) fn layout_box_children(
     let primary_total = if vertical { inner.height } else { inner.width };
     let available = primary_total.saturating_sub(total_gap);
 
-    // Compute `Fit` children's natural caps along the primary axis.
-    let fit_caps: Vec<Option<u16>> = items
-        .iter()
-        .map(|(c, child)| match c {
-            Constraint::Fit => {
-                let leaf_cap = if vertical {
-                    (inner.width, available)
-                } else {
-                    (available, inner.height)
-                };
-                let (nw, nh) = child.natural_size_with(leaf_cap, sizer);
-                Some(if vertical { nh } else { nw })
-            }
-            _ => None,
-        })
-        .collect();
-
-    let sizes = resolve_constraints(items, available, &fit_caps);
+    let cross = if vertical { inner.width } else { inner.height };
+    let sizes = box_sizes(items, available, cross, vertical, sizer);
     let used_sizes = sizes
         .iter()
         .fold(0u16, |acc, size| acc.saturating_add(*size));
@@ -1175,6 +1161,31 @@ pub(crate) fn layout_box_children(
         }
     }
     (inner, rects)
+}
+
+/// Resolve the primary axis for both measurement and placement. Probe only
+/// intrinsic width for columns; their height is measured after allocation.
+fn box_sizes(
+    items: &[Item],
+    available: u16,
+    cross: u16,
+    vertical: bool,
+    sizer: &dyn LeafSizer,
+) -> Vec<u16> {
+    let fit_caps: Vec<_> = items
+        .iter()
+        .map(|(constraint, child)| {
+            if *constraint != Constraint::Fit {
+                return None;
+            }
+            Some(if vertical {
+                child.natural_size_with((cross, available), sizer).1
+            } else {
+                child.natural_size_with((available, 0), sizer).0
+            })
+        })
+        .collect();
+    resolve_constraints(items, available, &fit_caps)
 }
 
 /// Resolve item sizes given pre-computed natural-size caps for `Fit` children.
@@ -1356,7 +1367,7 @@ fn share_elastic(elastic: &[(usize, u16, u16)], remaining: u16) -> Vec<u16> {
 /// return `None` - they're hard claimants resolved in earlier passes.
 fn elastic_bounds(c: Constraint, fit_cap: Option<u16>) -> Option<(u16, u16)> {
     match c {
-        Constraint::Fill => Some((0, u16::MAX)),
+        Constraint::Fill | Constraint::Grow => Some((0, u16::MAX)),
         Constraint::Fit => Some((0, fit_cap.unwrap_or(u16::MAX))),
         Constraint::Min(n) => Some((n, u16::MAX)),
         Constraint::Max(n) => Some((0, n)),
@@ -1774,10 +1785,60 @@ mod tests {
     }
 
     #[test]
+    fn fit_height_wraps_at_the_width_each_column_receives() {
+        struct Wrapped;
+        impl LeafSizer for Wrapped {
+            fn leaf_natural_size(&self, _: PaintId, (width, height): (u16, u16)) -> (u16, u16) {
+                (width, 60u16.div_ceil(width.max(1)).min(height))
+            }
+        }
+
+        use Constraint::*;
+        for (left, right) in [
+            (Length(3), Fill),
+            (Fill, Fill),
+            (Fit, Fit),
+            (Min(4), Max(40)),
+            (Length(4), Ratio(1, 3)),
+        ] {
+            let row = LayoutTree::hbox(vec![
+                (left, LayoutTree::leaf(A)),
+                (right, LayoutTree::leaf(B)),
+            ])
+            .with_gap(1)
+            .with_border(Border::SINGLE);
+            let area = Rect::new(0, 0, 33, 30);
+            let columns = resolve_layout_with(&row, area, &Wrapped);
+            let narrowest = columns[&A].width.min(columns[&B].width);
+            assert_eq!(
+                row.natural_size_with((area.width, area.height), &Wrapped).1,
+                2 + 60u16.div_ceil(narrowest),
+                "{left:?} + {right:?}"
+            );
+        }
+    }
+
+    #[test]
     fn natural_size_with_sizer_reports_leaf_height() {
         let tree = LayoutTree::vbox(vec![(Constraint::Fit, LayoutTree::leaf(A))]);
         let sizer = FixedSizer(5);
         assert_eq!(tree.natural_size_with((80, 24), &sizer), (0, 5));
+    }
+
+    #[test]
+    fn grow_measures_the_body_then_shares_the_space_between_fixed_rows() {
+        let tree = LayoutTree::vbox(vec![
+            (Constraint::Length(1), LayoutTree::leaf(A)),
+            (Constraint::Grow, LayoutTree::leaf(B)),
+            (Constraint::Fit, LayoutTree::leaf(C).with_natural_size(1, 2)),
+        ]);
+        let sizer = FixedSizer(5);
+        assert_eq!(tree.natural_size_with((80, 24), &sizer).1, 8);
+        for height in [4, 8, 20] {
+            let rows = resolve_layout_with(&tree, Rect::new(0, 0, 80, height), &sizer);
+            assert_eq!(rows[&B].height, height - 3);
+            assert_eq!(rows[&C].height, 2);
+        }
     }
 
     #[test]

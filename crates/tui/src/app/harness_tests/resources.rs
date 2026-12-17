@@ -32,32 +32,51 @@ fn function_key_overlays_toggle_and_dismiss_without_mouse_focus() {
         "Esc should close help without a mouse click"
     );
 
-    for key in [KeyCode::F(3), KeyCode::F(11), KeyCode::F(12)] {
+    // The inspector is a live HUD: it leaves focus where it was, and its key
+    // closes it again.
+    for key in [KeyCode::F(3), KeyCode::F(12)] {
         app.press(key);
         assert!(
-            app.ui_probe().focused_overlay().is_some(),
-            "{key:?} should focus its overlay"
+            inspector_visible(&mut app),
+            "{key:?} should open the inspector"
         );
+        assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
         app.press(key);
         assert!(
-            app.ui_probe().focused_overlay().is_none(),
-            "pressing {key:?} again should close its overlay"
-        );
-
-        app.press(key);
-        app.type_char('q');
-        assert!(
-            app.ui_probe().focused_overlay().is_none(),
-            "q should close the {key:?} overlay without a mouse click"
-        );
-
-        app.press(key);
-        app.press(KeyCode::Esc);
-        assert!(
-            app.ui_probe().focused_overlay().is_none(),
-            "Esc should close the {key:?} overlay without a mouse click"
+            !inspector_visible(&mut app),
+            "pressing {key:?} again should close the inspector"
         );
     }
+
+    let key = KeyCode::F(11);
+    app.press(key);
+    assert!(
+        app.ui_probe().focused_overlay().is_some(),
+        "{key:?} should focus its overlay"
+    );
+    app.press(key);
+    assert!(
+        app.ui_probe().focused_overlay().is_none(),
+        "pressing {key:?} again should close its overlay"
+    );
+
+    app.press(key);
+    app.type_char('q');
+    assert!(
+        app.ui_probe().focused_overlay().is_none(),
+        "q should close the {key:?} overlay without a mouse click"
+    );
+
+    app.press(key);
+    app.press(KeyCode::Esc);
+    assert!(
+        app.ui_probe().focused_overlay().is_none(),
+        "Esc should close the {key:?} overlay without a mouse click"
+    );
+}
+
+fn inspector_visible(app: &mut TestApp) -> bool {
+    app.render_to_frame().text().contains("─ inspector ─")
 }
 
 #[test]
@@ -78,8 +97,14 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
     ));
 
     app.press(KeyCode::F(3));
-    assert!(app.render_to_frame().text().contains("debug"));
-    app.press(KeyCode::Esc);
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.contains(" name ") && line.contains(" none ")),
+        "the inspector shows no model:\n{frame}"
+    );
+    app.press(KeyCode::F(3));
 
     app.type_text("hello without a model");
     app.press(KeyCode::Enter);

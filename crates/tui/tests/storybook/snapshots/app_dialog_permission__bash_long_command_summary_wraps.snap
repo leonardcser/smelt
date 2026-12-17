@@ -11,16 +11,16 @@ expression: frame.text()
 
 
 
-──────────────────────────────────────────────────────────────────────
- bash: ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfiles
-       2>/dev/null || true; cd
-       /Users/leo/dev/rust/smelt/.worktrees/fix-path-parsing &&
-       cargo test -p smelt-core permissions::tests
 
- Run this command?
+──────────────────────────────────────────────────────────────────────
+  bash: ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfiles
+  2>/dev/null || true; cd
+  /Users/leo/dev/rust/smelt/.worktrees/fix-path-parsing && cargo
+  test -p smelt-core permissions::tests
+
   1. allow once
   2. deny
   3. allow bash for this session
 
-  press tab to add a reason…
- ○ read                                                         1:1 0%
+ add a reason…
+ ○ read                               enter choose  tab reason  ? keys

@@ -98,7 +98,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field elapsed_active? boolean True only while elapsed time can continue advancing.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Where the work a finished call left running in the background stands. `"stopped"` when it was killed or its session ended. `elapsed_ms` then measures from the call's start to the work's end, when that is known.
 ---@field thinking_summary? string Folded thinking summary text.
----@field user_message? string Tool user-facing status message.
+---@field user_message? string For a denied call, the user's reason without a label. Otherwise a tool status message.
 ---@field preview_output? smelt.transcript.ToolOutput Immutable pending output metadata for a promoted finished draft.
 ---@field background? boolean True when the call's work continues in the background: its result has `metadata.background = true`, or the user moved the running call there. Such a call shows status `"ok"` before its result arrives.
 ---@field output? smelt.transcript.ToolOutput Tool output metadata.
@@ -164,6 +164,7 @@ smelt.transcript = smelt.transcript or {}
 --- Registrations are copied and immutable.
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
+---@field denied? string What a denied call left undone, such as `"not written"`, for a tool whose body shows the proposed change. The block reads `denied, not written` above it.
 ---@field output_rows? integer Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
@@ -188,6 +189,7 @@ local tool_presentation_callbacks = { "render", "summary", "title", "body", "dra
 local function copy_tool_presentation(presentation)
   local copy = {}
   copy.background_hl = presentation.background_hl
+  copy.denied = presentation.denied
   copy.output_rows = presentation.output_rows
   for _, field in ipairs(tool_presentation_callbacks) do
     copy[field] = presentation[field]
@@ -321,8 +323,10 @@ function smelt.transcript.register_tool(name, presentation)
       error("smelt.transcript.register_tool: presentation." .. field .. " must be a function", 2)
     end
   end
-  if presentation.background_hl ~= nil and type(presentation.background_hl) ~= "string" then
-    error("smelt.transcript.register_tool: presentation.background_hl must be a string", 2)
+  for _, field in ipairs({ "background_hl", "denied" }) do
+    if presentation[field] ~= nil and type(presentation[field]) ~= "string" then
+      error("smelt.transcript.register_tool: presentation." .. field .. " must be a string", 2)
+    end
   end
 
   local rows = presentation.output_rows

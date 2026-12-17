@@ -7,9 +7,9 @@ expression: frame.text()
  /branch      fork current session
  /barrelroll  spin the screen one full turn
  /access      manage session directory access wit…
-  › first follow-up
-  › second follow-up
-  ◌ Stashed (ctrl+s to unstash)
+ › first follow-up
+ › second follow-up
+ ◌ stashed  ctrl+s restores
 ─ ● … ────────────────────────────────────────────
  /
 ──────────────────────────────────────────────────

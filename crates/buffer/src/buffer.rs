@@ -9,7 +9,7 @@ use crate::attachment::{Attachment, ATTACHMENT_MARKER};
 use crate::source_marks::{SourceMark, SourceMarks};
 use crate::undo::UndoHistory;
 use smelt_style::style::{Color, Style};
-use smelt_style::theme::{intern_anonymous_style, HlGroup};
+use smelt_style::theme::{intern_anonymous_style, HlGroup, Theme};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,9 +62,10 @@ pub trait BufferParser: Send + Sync {
         false
     }
 
-    /// Key for external inputs that affect this source's projection. A changed
-    /// key forces a full parse, including when the source itself is unchanged.
-    fn dependency_key(&self, _source: &str) -> u64 {
+    /// Key for external inputs that affect this source's projection, such as
+    /// the theme when rows keep its colors. A changed key forces a full parse,
+    /// including when the source itself is unchanged.
+    fn dependency_key(&self, _source: &str, _theme: &Theme) -> u64 {
         0
     }
 
@@ -911,6 +912,8 @@ pub struct Buffer {
     ns_virt_text: NsId,
     parser: Option<Arc<dyn BufferParser>>,
     copier: Option<Arc<dyn BufferCopy>>,
+    /// The theme of the UI showing this buffer, for parsers that resolve colors.
+    theme: Arc<Theme>,
     source: String,
     source_changes: crate::attached::SourceChanges,
     /// Marks a parser shows over the source; they follow its edits.
@@ -928,6 +931,12 @@ pub struct Buffer {
     /// Source↔display coord maps. Written by parsers in `parse()` when source
     /// bytes don't map 1:1 to display chars. `None` falls back to identity.
     projection_maps: Option<crate::coords::ProjectionMaps>,
+}
+
+/// The theme of a buffer no UI shows yet.
+fn unthemed() -> &'static Arc<Theme> {
+    static THEME: std::sync::OnceLock<Arc<Theme>> = std::sync::OnceLock::new();
+    THEME.get_or_init(Arc::default)
 }
 
 impl Buffer {
@@ -968,6 +977,7 @@ impl Buffer {
             ns_virt_text,
             parser: None,
             copier: None,
+            theme: unthemed().clone(),
             source: String::new(),
             source_changes: crate::attached::SourceChanges::default(),
             source_marks: SourceMarks::default(),
@@ -1264,7 +1274,7 @@ impl Buffer {
         let Some(parser) = self.parser.clone() else {
             return false;
         };
-        let dependency_key = parser.dependency_key(&self.source);
+        let dependency_key = parser.dependency_key(&self.source, &self.theme);
         if self.last_render == Some((self.source_changes.revision, width, dependency_key)) {
             return false;
         }
@@ -1290,6 +1300,15 @@ impl Buffer {
 
     pub fn id(&self) -> BufId {
         self.id
+    }
+
+    pub fn theme(&self) -> &Arc<Theme> {
+        &self.theme
+    }
+
+    /// Parsed rows that depend on the theme follow it on the next render.
+    pub fn set_theme(&mut self, theme: Arc<Theme>) {
+        self.theme = theme;
     }
 
     pub fn line_count(&self) -> usize {

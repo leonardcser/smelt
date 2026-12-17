@@ -22,6 +22,7 @@
 --   list:set_filter(function(it) ... end)        -- swaps the predicate + refresh
 --   list:set_items(items, { key = function(it) return it.id end })
 --   list:refresh()                               -- re-derive visible + re-render
+--   list:redraw()                                -- re-render rows, keep the cursor
 --   local item = list:selected()                 -- or nil
 --   list:move_cursor(1)
 --
@@ -154,6 +155,12 @@ local function render_visible(self)
   buf:clear_ns(NS)
   local visible = self._visible
   local width = self._win:content_width()
+  -- The empty-text row shows no selection.
+  local selectable = #visible > 0
+  if self._selectable ~= selectable then
+    self._selectable = selectable
+    self._win:configure({ cursor_line = selectable })
+  end
   if #visible == 0 then
     local pad = top_padding(self, 1)
     local lines = {}
@@ -175,7 +182,7 @@ local function render_visible(self)
   end
   for i, item in ipairs(visible) do
     local row = pad + i
-    local rendered = self._render(item) or {}
+    local rendered = self._render(item, width) or {}
     local text = rendered.text or span_text(rendered.spans)
     -- Truncate to the window's content width so long items don't trigger
     -- horizontal panning. `fit` pads to exact width - trailing whitespace
@@ -244,6 +251,12 @@ function List:set_items(items, opts)
   end
 end
 
+function List:set_empty_text(text)
+  if text == self._empty_text then return end
+  self._empty_text = text
+  if #self._visible == 0 then render_visible(self) end
+end
+
 function List:set_filter(fn)
   self._filter = fn
   self:refresh()
@@ -254,6 +267,10 @@ function List:set_render(fn)
     error("smelt.list: render must be a function", 2)
   end
   self._render = fn
+  self:redraw()
+end
+
+function List:redraw()
   render_visible(self)
 end
 
@@ -316,7 +333,9 @@ end
 ---@field refresh fun(self: smelt.list.List) Re-apply the filter, render visible rows, and move the cursor to the first item.
 ---@field set_items fun(self: smelt.list.List, items: any[]?, opts: smelt.list.SetItemsOpts?) Replace the source items and refresh the list. With `opts.key`, keep the selected item selected.
 ---@field set_filter fun(self: smelt.list.List, fn: (fun(item: any): boolean)?) Replace or clear the filter predicate and refresh the list.
----@field set_render fun(self: smelt.list.List, fn: fun(item: any): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer?): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field redraw fun(self: smelt.list.List) Render the visible rows again, keeping the cursor. Use it when state the renderer reads changes.
+---@field set_empty_text fun(self: smelt.list.List, text: string) Replace the placeholder and redraw it if the list is empty.
 ---@field visible fun(self: smelt.list.List): any[] Return the filtered items in display order.
 ---@field size fun(self: smelt.list.List): integer Return the number of visible items.
 ---@field cursor fun(self: smelt.list.List): integer? Return the selected visible-item index, or `nil` when empty.
@@ -327,7 +346,7 @@ end
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
----@field render fun(item: any): smelt.list.Row Returns `{ text, spans?, marks? }` per visible row.
+---@field render fun(item: any, width: integer?): smelt.list.Row Render a visible row. `width` is the available content width in cells, or nil before layout.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
 ---@field empty_text? string Placeholder line shown when no row passes the filter.
 ---@field anchor? "top"|"bottom" Render short lists at the top or bottom of the viewport. Defaults to "top".
@@ -337,7 +356,7 @@ end
 ---@field hide_cursor? boolean Hide the terminal cursor while the list has focus.
 
 -- Build a structured list with its own buffer and list window.
--- `opts.items` is the data source; `opts.render(item)` returns
+-- `opts.items` is the data source; `opts.render(item, width)` returns
 -- `{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
 -- whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
 -- row passes the filter. `opts.anchor = "bottom"` pads short result sets

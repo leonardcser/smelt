@@ -10,6 +10,7 @@ dim: 84 18
   3   0   1 fg=AnsiValue(9)
   3   1  10 attrs=dim
   3  73  10 attrs=dim
+  4   2  19 fg=AnsiValue(9)
  14   0   1 fg=AnsiValue(237)
  14   2   1 fg=Rgb { r: 43, g: 30, b: 27 } attrs=bold
  14   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold

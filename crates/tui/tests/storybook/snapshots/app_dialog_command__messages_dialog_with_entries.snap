@@ -2,6 +2,11 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
+─ messages ───────────────────────────────────── 1 error · 1 warning ─
+  !  renderer          second warning                             now
+  ×  parser            first error message                        now
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  second warning
 
 
 
@@ -9,10 +14,5 @@ expression: frame.text()
 
 
 
-─ messages (2) ───────────────────────────────────────────────────────
- [error] parser
-   first error message
 
- [warn] renderer
-   second warning
- ○ read                                                         1:1 0%
+ ○ read                                   enter open  c clear  f1 keys

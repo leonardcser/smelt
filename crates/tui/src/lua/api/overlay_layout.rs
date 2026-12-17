@@ -2,7 +2,7 @@
 //! main layout composer, overlays, dialogs and decorations.
 //!
 //! Constraint vocabulary on item slots matches `Constraint`:
-//! integer (cells), `"fit"`, `"fill"`, `"N%"` (shorthand for `"pct:N"`),
+//! integer (cells), `"fit"`, `"fill"`, `"grow"`, `"N%"` (shorthand for `"pct:N"`),
 //! `"min:N"`, `"max:N"`, `"pct:N"`, `"ratio:N/M"`, or the long table form
 //! `{ kind = "...", n = N }`.
 
@@ -681,7 +681,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
 
     m.fn_(
         "vbox",
-        "Vertical container. `items` is an array of `{ node, height = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
+        "Vertical container. `items` is an array of `{ node, height = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
         &["items", "opts"],
         |_, (items_tbl, opts): (mlua::Table, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
             let items = parse_items(&items_tbl, "height", "smelt.ui.vbox")?;
@@ -698,7 +698,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
 
     m.fn_(
         "hbox",
-        "Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
+        "Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
         &["items", "opts"],
         |_, (items_tbl, opts): (mlua::Table, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
             let items = parse_items(&items_tbl, "width", "smelt.ui.hbox")?;

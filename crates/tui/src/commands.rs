@@ -197,7 +197,7 @@ impl TuiApp {
         match effect {
             CommandEffect::Continue => CommandAction::Continue,
             CommandEffect::QuitApp => {
-                self.pending_quit = true;
+                self.pending_quit |= self.confirm_quit();
                 CommandAction::Continue
             }
             CommandEffect::CloseFocusedContext => {
@@ -277,7 +277,7 @@ impl TuiApp {
 
     pub(crate) fn quit_focused_context_or_app(&mut self) {
         if !self.close_focused_context() {
-            self.pending_quit = true;
+            self.pending_quit |= self.confirm_quit();
         }
     }
 

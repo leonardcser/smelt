@@ -2,27 +2,27 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-   ┌ Status  Branch  History ─────────────────┬─ stale · Refresh failed: repository temporari… ─┐
-   │ unstaged (1) +1 -1                       │             M  parser.rs  unstaged +1 -1        │
-   │ M parser.rs +1 -1                        │             @@ -1 +1 @@                         │
-   │                                          │    1        - let strict = false;               │
-   │ staged (0)                               │          1  + let strict = true;                │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-   │                                          │                                                 │
-  t│                                          │                                                 │
-───│                                          │                                                 │───
-   └──────────────────────────────────────────┴─────────────────────────────────────────────────┘
-────────────────────────────────────────────────────────────────────────────────────────────────────
- NORMAL  ○ read                                                                              2:1 33%
+─  status  branch  history  ─────────── stale · refresh failed: repository temporarily unavailable ─
+  unstaged 1 +1 -1                        │             M  parser.rs +1 -1
+  M parser.rs +1 -1                       │             @@ -1 +1 @@
+                                          │    1        - let strict = false;
+  staged none                             │          1  + let strict = true;
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+                                          │
+ NORMAL  ○ read                                                s stage  r refresh  tab view  f1 keys

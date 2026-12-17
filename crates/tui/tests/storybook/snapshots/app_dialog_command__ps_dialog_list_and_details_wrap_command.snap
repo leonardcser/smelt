@@ -10,8 +10,10 @@ expression: frame.text()
 
 
 
-─ ps · ctrl+x: kill ──────────────────────────────────────────────────
-   proc_123       2m 05s  ls -ld /Users/leo/.dotfiles; realpath /Use…
+─ processes ────────────────────────────────────────────── 1 running ─
+  ●  proc_123        ls -ld /Users/leo/.dotfiles; realpath …       2m
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  running tests...
 
 
 
@@ -21,6 +23,4 @@ expression: frame.text()
 
 
 
-
-
- ○ read                                                       1:1 100%
+ ○ read                                  enter output  x stop  f1 keys

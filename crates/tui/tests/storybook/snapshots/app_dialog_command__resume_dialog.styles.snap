@@ -3,45 +3,50 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 72 18
-  2   5   1 fg=AnsiValue(244)
-  2   6  10 fg=AnsiValue(244) attrs=dim
-  2  16  50 fg=AnsiValue(244)
-  3   5   1 fg=AnsiValue(244)
-  3  65   1 fg=AnsiValue(244)
-  4   5   1 fg=AnsiValue(244)
-  4  65   1 fg=AnsiValue(244)
-  5   5   1 fg=AnsiValue(244)
-  5  65   1 fg=AnsiValue(244)
-  6   5   1 fg=AnsiValue(244)
-  6  65   1 fg=AnsiValue(244)
-  7   5   1 fg=AnsiValue(244)
-  7   7  13 attrs=dim
-  7  65   1 fg=AnsiValue(244)
-  8   5   1 fg=AnsiValue(244)
-  8   7  13 attrs=dim
-  8  65   1 fg=AnsiValue(244)
-  9   5   1 fg=AnsiValue(244)
-  9   7  16 attrs=dim
-  9  65   1 fg=AnsiValue(244)
- 10   5   1 fg=AnsiValue(244)
- 10   7  16 attrs=dim
- 10  65   1 fg=AnsiValue(244)
- 11   5   1 fg=AnsiValue(244)
- 11   6   1 bg=AnsiValue(237)
- 11   7  19 bg=AnsiValue(237) attrs=dim
- 11  26  39 bg=AnsiValue(237)
- 11  65   1 fg=AnsiValue(244)
- 12   5  61 fg=AnsiValue(244)
- 13   2   3 fg=AnsiValue(208) attrs=bold
- 13   5   1 fg=AnsiValue(244)
- 13   7   1 fg=Black bg=White
- 13   8  15 attrs=dim
- 13  36  28 attrs=dim
- 13  65   5 fg=AnsiValue(244)
- 14   0   5 fg=AnsiValue(237)
- 14   5  61 fg=AnsiValue(244)
- 14  66   6 fg=AnsiValue(237)
- 16   0  72 fg=AnsiValue(237)
+  0   0   2 fg=AnsiValue(237)
+  0  10  45 fg=AnsiValue(237)
+  0  56  14 fg=AnsiValue(244)
+  0  70   2 fg=AnsiValue(237)
+  1  28   1 fg=AnsiValue(237)
+  2  28   1 fg=AnsiValue(237)
+  3  28   1 fg=AnsiValue(237)
+  4  28   1 fg=AnsiValue(237)
+  5  28   1 fg=AnsiValue(237)
+  6  28   1 fg=AnsiValue(237)
+  7  28   1 fg=AnsiValue(237)
+  8  28   1 fg=AnsiValue(237)
+  9  28   1 fg=AnsiValue(237)
+ 10  25   2 fg=AnsiValue(244)
+ 10  28   1 fg=AnsiValue(237)
+ 11  25   2 fg=AnsiValue(244)
+ 11  28   1 fg=AnsiValue(237)
+ 12   2   3 fg=AnsiValue(244)
+ 12  25   2 fg=AnsiValue(244)
+ 12  28   1 fg=AnsiValue(237)
+ 13   2   3 fg=AnsiValue(244)
+ 13  25   2 fg=AnsiValue(244)
+ 13  28   1 fg=AnsiValue(237)
+ 14   0   2 bg=AnsiValue(237)
+ 14   2   6 fg=AnsiValue(244) bg=AnsiValue(237)
+ 14   8  17 bg=AnsiValue(237)
+ 14  25   2 fg=AnsiValue(244) bg=AnsiValue(237)
+ 14  27   1 bg=AnsiValue(237)
+ 14  28   1 fg=AnsiValue(237)
+ 15   0  29 fg=AnsiValue(237)
+ 16   0   2 fg=AnsiValue(208) attrs=bold
+ 16   2   1 fg=Black bg=White
+ 16   3  14 attrs=dim
+ 16  28   1 fg=AnsiValue(237)
  17   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
- 17   8  56 bg=AnsiValue(233)
- 17  64   8 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17   8  16 bg=AnsiValue(233)
+ 17  24   5 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  29   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17  36   2 bg=AnsiValue(233) attrs=dim
+ 17  38   6 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  44   4 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17  48   2 bg=AnsiValue(233) attrs=dim
+ 17  50   6 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  56   7 fg=AnsiValue(244) bg=AnsiValue(233)
+ 17  63   2 bg=AnsiValue(233) attrs=dim
+ 17  65   2 fg=Reset bg=AnsiValue(233) attrs=bold
+ 17  67   5 fg=AnsiValue(244) bg=AnsiValue(233)

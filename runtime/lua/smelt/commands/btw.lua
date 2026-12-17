@@ -4,6 +4,8 @@
 -- backend continues its own copy of it. It defaults to the active model,
 -- since a cheaper model may not fit the whole history.
 
+local kit = require("smelt.widgets.choices")
+
 local TARGET = smelt.ui.declare("btw")
 
 local MAX_TOOL_CALL_RESTARTS = 2
@@ -149,14 +151,22 @@ smelt.cmd.register("btw", function(args)
 
     send(nil, false)
 
-    local leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
+    local question_leaf = kit.text({ { { text = question, style = { fg = false, bold = true } } } })
+    local answer_leaf = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
 
     smelt.dialog.new({
       name       = TARGET,
-      title      = question,
-      min_height = "50%",
+      kind       = "sheet",
+      title      = "btw",
+      context    = smelt.model.preferred("btw") or smelt.signal.get("model"),
+      hints      = { { "esc", "close" }, { "f1", "keys" } },
       max_height = "70%",
-      panels     = { { leaf, height = "fill" } },
+      focus      = answer_leaf,
+      panels     = {
+        { question_leaf },
+        { kit.gap(), height = 1 },
+        { answer_leaf },
+      },
       on_close   = function()
         closed = true
         stop_waiting()

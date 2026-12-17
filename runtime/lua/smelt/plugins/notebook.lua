@@ -63,6 +63,7 @@ local function retained_layout(block)
 end
 
 smelt.transcript.register_tool("edit_notebook", {
+  denied = "not written",
   draft_error = function(block)
     return transcript_defaults.unread_file_error(block, "notebook_path", "notebook")
   end,

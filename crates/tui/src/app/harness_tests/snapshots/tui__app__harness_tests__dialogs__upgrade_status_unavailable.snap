@@ -2,7 +2,9 @@
 source: crates/tui/src/app/harness_tests/dialogs.rs
 expression: upgrade_status_dialog(&mut app)
 ---
-─ upgrade status ───────────────────────────────────────────
- Could not read upgrade status
- status file unavailable
- ○ read                                               1:1 0%
+─ upgrade ───────────────────────────────────────── stable ─
+  running       v0.6.2
+
+  × status unavailable
+                status file unavailable
+ ○ read                               enter upgrade  f1 keys

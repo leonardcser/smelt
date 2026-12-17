@@ -5,9 +5,6 @@ description: "Run several smelt tasks side by side in managed git worktrees, kee
 
 # Parallel work
 
-Give each task its own checkout, keep long commands running in the background,
-and watch other agents while you keep working.
-
 ## Work in worktrees
 
 A managed worktree gives a task its own checkout and leaves your original one
@@ -29,10 +26,12 @@ You can also ask the agent: "create a worktree for the docs audit". It uses the
 [`enter_worktree`](../reference/tools.md#enter_worktree) tool to create the
 worktree and switch into it. Outside Yolo mode, it asks first.
 
-Names are normalized and deduplicated. Worktrees live in `<repo>/.worktrees/` by
-default. Change that with `smelt.settings.worktree_root`. Entering one switches
-smelt's working directory and reloads project instructions, skills, trusted
-`.smelt/` config and the folders the sandbox may write.
+smelt normalizes names and resolves duplicates. Worktrees go in
+`<repo>/.worktrees/`, even when created from another worktree. Set
+`smelt.settings.worktree_root` to change the location.
+
+Entering a worktree changes the working directory and reloads project
+instructions, skills, trusted `.smelt/` config and sandbox write permissions.
 
 An agent in a managed worktree does not push, open a pull request, merge into
 the base checkout or remove the worktree unless you ask. If you ask it to land
@@ -43,10 +42,9 @@ To run more than one agent from a script, use [headless mode](headless.md).
 
 ## Run commands in the background
 
-A long `bash` call can keep running as a supervised background job. Press
-`Ctrl+G` while it runs in the foreground to stop following it, then use `/ps` to
-see its output or stop it. The `bash` tool rejects a trailing `&`, so smelt keeps
-control of the whole process tree.
+Press `Ctrl+G` to move a running command to the background. The `bash` tool
+rejects a trailing `&`. Use `/ps` to read output, stop a command or check its
+exit status. Finished commands stay listed while smelt retains their output.
 
 ## Watch subagents
 
@@ -55,9 +53,9 @@ subagents show up in `/subagents`. The viewer lists them with their live,
 read-only transcripts and does not pause your conversation. smelt itself has no
 built-in subagents ([why](design.md#no-built-in-subagents)).
 
-| Key     | Action                                            |
-| ------- | ------------------------------------------------- |
-| `Tab`   | Switch between the run list and the transcript    |
-| `Enter` | Show the selected run's transcript                |
-| `Alt+S` | Stop the selected run, when its owner supports it |
-| `Esc`   | Leave the transcript, or close the viewer         |
+| Key      | Action                                         |
+| -------- | ---------------------------------------------- |
+| `Tab`    | Switch between the run list and the transcript |
+| `Enter`  | Show the selected run's transcript             |
+| `Ctrl+X` | Stop the selected run, if supported            |
+| `Esc`    | Leave the transcript, or close the viewer      |

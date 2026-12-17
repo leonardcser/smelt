@@ -215,7 +215,7 @@ impl<R: AsyncBufRead + Unpin> AcpClient<R> {
         if self.session_id.is_empty() {
             // Nothing is open to show it in: editors keep an agent's stderr in their logs.
             eprintln!("{}: {body}", kind.as_str());
-        } else if kind != MessageKind::Info {
+        } else if matches!(kind, MessageKind::Warning | MessageKind::Error) {
             self.chunk(
                 "agent_message_chunk",
                 &format!("\n{}: {body}\n", kind.as_str()),

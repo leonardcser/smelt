@@ -901,6 +901,58 @@ pub struct ToolInvocation {
     pub provider: Option<String>,
 }
 
+const TOOL_DENIED: &str =
+    "The user denied this tool call. Try a different approach or ask the user for guidance.";
+const TOOL_DENIED_REASON: &str = "The user denied this tool call with message: ";
+const TOOL_BLOCKED: &str = "The user's permission settings blocked this tool call. Try a different approach or ask the user for guidance.";
+
+impl ToolOutcome {
+    /// Keep the decision separate from the explanation sent to the model.
+    pub fn denied(reason: Option<String>) -> Self {
+        let content = match &reason {
+            Some(reason) => format!("{TOOL_DENIED_REASON}{reason}"),
+            None => TOOL_DENIED.to_owned(),
+        };
+        let metadata = serde_json::json!({"denied": true, "reason": reason});
+        // A pasted reason can exceed the metadata budget. Never replace the
+        // denial with a metadata validation error.
+        Self {
+            content,
+            metadata: crate::validate_tool_metadata(&metadata)
+                .ok()
+                .map(|_| metadata),
+            ..Self::default()
+        }
+    }
+
+    pub fn blocked() -> Self {
+        Self::new(
+            TOOL_BLOCKED.to_owned(),
+            false,
+            Some(serde_json::json!({"denied": true})),
+        )
+    }
+
+    pub fn is_denied(&self) -> bool {
+        match &self.metadata {
+            Some(meta) => meta["denied"] == true,
+            // Saved text-only results and reasons too large for metadata.
+            None => {
+                matches!(self.content.as_str(), TOOL_DENIED | TOOL_BLOCKED)
+                    || self.content.starts_with(TOOL_DENIED_REASON)
+            }
+        }
+    }
+
+    pub fn denial_reason(&self) -> Option<&str> {
+        match &self.metadata {
+            Some(meta) if meta["denied"] == true => meta["reason"].as_str(),
+            Some(_) => None,
+            None => self.content.strip_prefix(TOOL_DENIED_REASON),
+        }
+    }
+}
+
 /// The name a tool call is shown under: a provider's native tools are
 /// namespaced as `provider/Name`, which no smelt tool name can collide with.
 pub fn displayed_tool_name(provider: Option<&str>, name: &str) -> String {
@@ -1540,6 +1592,23 @@ mod tests {
         );
         assert!(!json["image_placement"].to_string().contains("base64"));
         assert_eq!(serde_json::from_value::<HistoryItem>(json).unwrap(), item);
+    }
+
+    #[test]
+    fn denial_reason_is_independent_of_model_wording() {
+        let mut result = ToolOutcome::denied(Some("use nextest".into()));
+        result.content = "try another command".into();
+        let result: ToolOutcome =
+            serde_json::from_value(serde_json::to_value(result).unwrap()).unwrap();
+        assert!(result.is_denied());
+        assert_eq!(result.denial_reason(), Some("use nextest"));
+        for old in [ToolOutcome::blocked(), ToolOutcome::denied(None)] {
+            assert!(ToolOutcome::ok(old.content).is_denied());
+        }
+        assert!(!ToolOutcome::ok("The user denied this tool call yesterday").is_denied());
+        let long = "界".repeat(30_000);
+        let result = ToolOutcome::denied(Some(long.clone()));
+        assert_eq!(result.denial_reason(), Some(long.as_str()));
     }
 
     fn tc(id: &str, name: &str) -> ToolCall {

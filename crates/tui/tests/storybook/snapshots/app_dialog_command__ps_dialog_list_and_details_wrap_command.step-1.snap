@@ -5,22 +5,22 @@ expression: frame.text()
 
 
 
+─ processes › proc_123 ─────────────────────── running 2m · pid 4242 ─
+  running tests...
 
 
 
 
 
-─ ps proc_123 ────────────────────────────────────────────────────────
- pid       4242
- status    running
- duration  2m 05s
- command   ls -ld /Users/leo/.dotfiles; realpath
-           /Users/leo/.dotfiles 2>/dev/null || true; cd
-           /Users/leo/dev/rust/smelt && cargo test -p smelt-tui
-
- running tests...
 
 
 
 
- ○ read                                                         1:1 0%
+
+
+
+
+
+
+
+ ○ read                                      esc back  x stop  f1 keys

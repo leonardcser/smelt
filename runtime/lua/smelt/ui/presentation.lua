@@ -6,9 +6,9 @@ local catalog = Registry.slots
 local presentation = Registry.new()
 
 function internal.check_placement(name, value)
-  if value == "docked" or value == "center" then return end
+  if value == "docked" or value == "center" or value == "page" then return end
   assert(name ~= value and catalog[value] and catalog[value].destination,
-    "expected docked, center or a viewer destination: " .. tostring(value))
+    "expected docked, center, page or a viewer destination: " .. tostring(value))
 end
 
 -- Window properties compose independently. Values such as a style or prefix
@@ -24,7 +24,7 @@ end
 
 --- Configure the next open of a named host. See `ui.slots()` for supported
 --- options. `"*"` defaults apply only to hosts supporting each option.
---- `placement` accepts `docked`, `center` or a declared destination such as
+--- `placement` accepts `docked`, `center`, `page` or a destination such as
 --- `screen.right`. Picker `window` options merge by property, not by style
 --- attribute. Removing the registration restores earlier preferences.
 ---@type fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg

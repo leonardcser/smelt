@@ -39,13 +39,13 @@ pub(super) fn register(
 
     // Calls the tool's `preview(args) -> smelt.layout` callback if registered, extracts
     // any buffer leaves from `app.ui`, then renders the layout into the dialog's
-    // preview buffer at `term_width` cells. Returns false if the tool registered no
-    // preview or the callback returned nil / an invalid value.
+    // preview buffer at `width` cells (default: the terminal width). Returns false if
+    // the tool registered no preview or the callback returned nil / an invalid value.
     let preview_shared = std::sync::Arc::clone(shared);
     m.private_fn(
         "__render_preview",
-        &["buf", "handle_id"],
-        move |lua, (buf, handle_id): (LuaBuf, u64)| -> LuaResult<bool> {
+        &["buf", "handle_id", "width"],
+        move |lua, (buf, handle_id, width): (LuaBuf, u64, Option<u16>)| -> LuaResult<bool> {
             let request =
                 match crate::lua::with_agent_host(|host| host.confirm_preview_request(handle_id)) {
                     Some(request) => request,
@@ -80,7 +80,9 @@ pub(super) fn register(
                     return Ok(false);
                 }
             };
-            let width = smelt_view::term_width() as u16;
+            let width = width
+                .filter(|width| *width > 0)
+                .unwrap_or_else(|| smelt_view::term_width() as u16);
             Ok(crate::lua::try_with_ui_host(|host| {
                 host.with_ui(|ui| {
                     let theme = ui.theme().clone();

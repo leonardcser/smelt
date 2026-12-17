@@ -409,16 +409,26 @@ end
 local function ensure_label_window(lines, width)
 	local buf = smelt.buf.new({ name = "smelt.banner.label.buf" })
 	local rendered = {}
-	for _, entry in ipairs(lines) do
-		local text = smelt.text.fit(entry.text, width, { pad = false })
-		local pad = math.max(0, math.floor((width - smelt.text.width(text)) / 2))
-		rendered[#rendered + 1] = string.rep(" ", pad) .. text
+	local pads = {}
+	for i, entry in ipairs(lines) do
+		local text = smelt.text.fit(banner.entry_text(entry), width, { pad = false })
+		pads[i] = math.max(0, math.floor((width - smelt.text.width(text)) / 2))
+		rendered[i] = string.rep(" ", pads[i]) .. text
 	end
 	buf:set_lines(rendered)
 	local ns = smelt.ns("smelt.banner.label")
 	buf:clear_ns(ns)
 	for i, entry in ipairs(lines) do
-		if entry.style then
+		if entry.spans then
+			local col = pads[i]
+			for _, span in ipairs(entry.spans) do
+				local stop = math.min(col + #span.text, #rendered[i])
+				if span.style and stop > col then
+					buf:mark(ns, i, col, { end_col = stop, style = span.style })
+				end
+				col = stop
+			end
+		elseif entry.style then
 			buf:mark(ns, i, 0, { end_col = #rendered[i], style = entry.style })
 		end
 	end
@@ -451,15 +461,13 @@ local function open_splash()
 	state.paint:on("release", on_release)
 	local logo_w, logo_h = banner.logo_mark_size()
 	local subtitles, version_suffix = banner.collect_subtitles()
-	local version = smelt.build.display or ""
-	if version_suffix ~= "" then version = version .. " " .. version_suffix end
-	local label_lines = { { text = version, style = { dim = true } } }
+	local label_lines = { banner.version_entry(smelt.build.display or "", version_suffix) }
 	for _, sub in ipairs(subtitles) do
 		label_lines[#label_lines + 1] = sub
 	end
 	local max_label_w = 0
 	for _, entry in ipairs(label_lines) do
-		max_label_w = math.max(max_label_w, smelt.text.width(entry.text))
+		max_label_w = math.max(max_label_w, smelt.text.width(banner.entry_text(entry)))
 	end
 	local rect = transcript_rect()
 	local w = math.min(math.max(logo_w, max_label_w) + 2, MAX_LABEL_WIDTH, rect.width)

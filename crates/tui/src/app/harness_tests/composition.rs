@@ -338,6 +338,113 @@ fn dialog_composition_changes_chrome_without_replacing_behavior() {
 }
 
 #[test]
+fn page_dialog_keeps_custom_padding_and_remapped_hints() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 24);
+    app.run_lua_result(r#"
+        local ui = smelt.ui
+        smelt.keymap.set('n', 'z', 'close', {scope = 'dialog.view'})
+        ui.source('dialog', 'frame', function(ctx)
+            local p = ctx.parts
+            return ui.vbox({{p.body, height = 'fill'}, {p.header, height = 1}, {p.footer, height = 'fit'}})
+        end)
+        ui.show({name = 'my.reader', placement = 'page', scope = 'dialog.view',
+            title = 'reading', hints = {{action = 'close', label = 'finish'}, {'drag', 'pan'}},
+            panels = {{function() return ui.text({text = 'content', pad_left = 5, interactive = true}) end}},
+        })
+    "#).unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.lines().any(|line| line.starts_with("     content")),
+        "{frame}"
+    );
+    assert!(
+        frame.contains("reading") && frame.contains("z finish  drag pan"),
+        "{frame}"
+    );
+    app.press(KeyCode::Char('z'));
+    app.run_lua_result("assert(smelt.dialog.current() == nil)")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn narrow_statusline_drops_middle_hints_before_mode() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(34, 12);
+    app.run_lua_result(
+        r#"
+        smelt.ui.show({name = 'my.reader', placement = 'page', title = 'reading',
+            hints = {{'enter', 'open'}, {'ctrl+w', 'all'}, {'ctrl+x', 'delete'}, {'f1', 'keys'}},
+            panels = {{function() return smelt.ui.text({text = 'content'}) end}},
+        })
+    "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    let statusline = frame.lines().last().unwrap();
+    assert!(statusline.contains(" read "), "{frame}");
+    assert!(statusline.ends_with("enter open  f1 keys"), "{frame}");
+    app.assert_invariants();
+}
+
+#[test]
+fn browser_preview_tracks_selection_and_releases_its_subscription() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        smelt.messages.clear()
+        smelt.messages.append('info', 'first', 'first body')
+        smelt.messages.append('info', 'second', 'second body')
+        smelt.ui.source('messages', 'preview', function(ctx)
+            local buf = smelt.buf.new({readonly = true})
+            ctx.on_select(function(item) buf:set_source('selected ' .. item.source) end)
+            smelt.reg.new(function() released = true end)
+            return smelt.ui.text({buf = buf})
+        end)
+        smelt.cmd.run('messages')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("selected second"), "{frame}");
+    app.press(KeyCode::Down);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("selected first"), "{frame}");
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("assert(released and smelt.dialog.current() == nil)")
+        .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
+fn inspector_override_restores_the_active_tab() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local inspector = require('smelt.inspector')
+        local function tab(label)
+            return inspector.tab({id = 'mine', label = label, lines = function() return {label} end,
+                on_show = function() assert(not visible); visible = label end,
+                on_hide = function() assert(visible == label); visible = nil end})
+        end
+        local base = tab('base')
+        inspector.toggle('mine')
+        local override = tab('override')
+        assert(visible == 'override')
+        override:remove()
+        assert(visible == 'base')
+        base:remove()
+        assert(not visible)
+    "#,
+    )
+    .unwrap();
+    app.assert_invariants();
+}
+
+#[test]
 fn picker_presentation_keeps_navigation_and_original_items() {
     for placement in ["center", "prompt_docked"] {
         let mut app = TestApp::builder().with_vim(false).build();
@@ -456,7 +563,10 @@ fn ui_inspector_lists_borrowed_parts_without_running_factories() {
     drive_lua_tasks(&mut app);
     let frame = app.render_to_frame().text();
     assert!(
-        frame.contains("aaa  layout") && frame.contains("content"),
+        frame
+            .lines()
+            .any(|line| line.split_whitespace().eq(["aaa", "layout"]))
+            && frame.contains("content"),
         "{frame}"
     );
     app.run_lua_result("assert(not ran)").unwrap();
@@ -503,6 +613,33 @@ fn slot_discovery_includes_lazy_features_before_open() {
         hide:remove()
         assert(not ui.sources('usage')[1].hidden)
     "#).unwrap();
+}
+
+#[test]
+fn overlay_dismissal_skips_decorations_and_notifies_once() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        local body = ui.text({text = 'body', interactive = true})
+        local other = ui.text({text = 'other', interactive = true})
+        dismissed = 0
+        local function dismiss() dismissed = dismissed + 1 end
+        body:on('dismiss', dismiss)
+        other:on('dismiss', dismiss)
+        decorated = smelt.overlay.new({modal = true, layout = ui.vbox({
+            {ui.leaf(ui.text({text = 'header'})), height = 1},
+            {ui.leaf(body), height = 1}, {ui.leaf(other), height = 1},
+        })})
+        body:focus()
+    "#,
+    )
+    .unwrap();
+    let overlay = app.tui.ui.focused_overlay().expect("overlay is focused");
+    app.tui.dismiss_overlay(overlay);
+    app.run_lua_result("assert(dismissed == 1); decorated:close()")
+        .unwrap();
+    app.assert_invariants();
 }
 
 #[test]
@@ -815,7 +952,7 @@ fn async_text_renders_errors_and_cancels_when_its_panel_is_removed() {
     app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(
-        frame.contains("report failed") && frame.contains("Loading…"),
+        frame.contains("report failed") && frame.contains("loading…"),
         "{frame}"
     );
     app.run_lua_result("assert(not released); pending:remove()")
@@ -882,6 +1019,46 @@ fn screen_slots_retain_siblings_across_resize_and_release_on_removal() {
 }
 
 #[test]
+fn process_list_opens_live_output_and_returns_to_the_list() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(100, 28);
+    app.run_lua_result(
+        r#"
+        smelt.process.list = function()
+            return {
+                {id = 'job42', command = 'run sample', pid = 491, running = true, elapsed_ms = 2000},
+                {id = 'job43', command = 'finished', running = false, exit_code = 7},
+            }
+        end
+        smelt.process.output = function(id)
+            assert(id == 'job42', 'only the previewed job needs output')
+            return {running = true, text = 'live output', elapsed_ms = 2000, pid = 491}
+        end
+        smelt.cmd.run('ps')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    let list = app.render_to_frame().text();
+    assert!(
+        list.contains("run sample") && list.contains("live output") && list.contains("exit 7"),
+        "{list}"
+    );
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    let logs = app.render_to_frame().text();
+    for text in ["job42", "running 2s", "pid 491", "live output"] {
+        assert!(logs.contains(text), "{logs}");
+    }
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.render_to_frame().text(), list);
+    app.press(KeyCode::Esc);
+    drive_lua_tasks(&mut app);
+    app.assert_invariants();
+}
+
+#[test]
 fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(85, 32);
@@ -903,8 +1080,9 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
     app.run_lua_result(
         r#"
         smelt.model.capabilities = function()
-            return {provider = 'local', provider_type = 'openai-compatible', model = 'sample-model'}
+            return {provider = 'local', provider_type = 'codex', model = 'sample-model'}
         end
+        smelt.auth.managed_usage = function() default_fetch = true end
         smelt.ui.remove('usage', 'pricing')
         smelt.ui.source('usage', 'provider', function(ctx)
             if ctx.provider ~= 'local' then return end
@@ -941,6 +1119,7 @@ fn usage_and_cost_use_matching_provider_panel_with_its_own_actions() {
         app.drive_lua_tasks();
         let frame = app.render_to_frame().text();
         assert!(frame.contains("sample-model: 2 calls"), "{frame}");
+        app.run_lua_result("assert(not default_fetch)").unwrap();
         assert!(!frame.contains("cost $"), "{frame}");
         app.press(KeyCode::Esc);
         drive_lua_tasks(&mut app);

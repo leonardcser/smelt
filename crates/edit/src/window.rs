@@ -3518,6 +3518,19 @@ impl Window {
         self.update_tail_state(buf, viewport_rows);
     }
 
+    /// Move the cursor to the last row when following the tail left it behind,
+    /// out of view, so that the next key starts from what the view shows.
+    pub fn catch_up_with_tail(&mut self, buf: &Buffer, viewport_rows: u16) {
+        if self.is_following_tail()
+            && !self.selection_active()
+            && self.cursor_screen_row(viewport_rows).is_none()
+        {
+            let last = self.scroll_row_total(buf).saturating_sub(1);
+            self.jump_to_row(buf, last, viewport_rows);
+            self.follow_tail();
+        }
+    }
+
     /// Cursor-led vertical motion: move `cpos` by `delta` rows; viewport pans only
     /// when the cursor would otherwise leave it. Used by j/k, arrow keys, Ctrl-U/D.
     pub fn move_cursor_by_lines(&mut self, buf: &Buffer, delta: isize, viewport_rows: u16) {
@@ -4985,6 +4998,24 @@ mod tests {
         assert_eq!(w.scroll_top(), 153);
         assert!(!w.is_following_tail());
         assert_eq!(w.cursor_screen_row(viewport), Some(3));
+    }
+
+    #[test]
+    fn cursor_catches_up_with_the_tail_only_from_outside_the_view() {
+        let mut w = make_win();
+        let buf = make_buf(sample_rows(200));
+        let viewport = 10;
+        w.ensure_layout(&buf, 80);
+        w.resolve_tail_scroll(190);
+
+        w.catch_up_with_tail(&buf, viewport);
+        assert_eq!((w.cursor_row(), w.scroll_top()), (199, 190));
+        assert!(w.is_following_tail());
+
+        w.move_cursor_by_lines(&buf, -3, viewport);
+        w.follow_tail();
+        w.catch_up_with_tail(&buf, viewport);
+        assert_eq!(w.cursor_row(), 196);
     }
 
     #[test]

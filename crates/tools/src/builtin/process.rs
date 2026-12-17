@@ -61,11 +61,7 @@ impl Tool for StopProcess {
             let result = ToolOutcome::ok(content);
             if let Some(log) = log {
                 if let Some(path) = log.finished_path() {
-                    let result = preview_result(result, path);
-                    if before.running {
-                        cx.env.jobs.retain_log(log);
-                    }
-                    return result;
+                    return preview_result(result, path);
                 }
             }
             shell_result(cx, result).await

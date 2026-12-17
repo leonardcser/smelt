@@ -291,6 +291,12 @@ fn collect_provider(tmpl: &ProviderTemplate) -> ProviderOutcome {
 
         match outcome.unwrap_or(TextOutcome::Cancel) {
             TextOutcome::Value(value) => {
+                if fields[idx] == ProviderField::ApiKeyEnv && !is_env_var_name(&value) {
+                    eprintln!(
+                        "  enter the variable's name, not the key itself, such as OPENAI_API_KEY"
+                    );
+                    continue;
+                }
                 match fields[idx] {
                     ProviderField::ApiBase => api_base = value,
                     ProviderField::ApiKeyEnv => api_key_env = Some(value),
@@ -321,6 +327,17 @@ fn collect_provider(tmpl: &ProviderTemplate) -> ProviderOutcome {
         api_key_env,
         models: vec![model],
     })
+}
+
+/// Whether `value` can name an environment variable. A long mix of digits and
+/// lowercase letters is refused too: it is a pasted key.
+fn is_env_var_name(value: &str) -> bool {
+    let valid = !value.starts_with(|c: char| c.is_ascii_digit())
+        && value.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
+    let looks_like_key = value.len() >= 20
+        && value.contains(|c: char| c.is_ascii_digit())
+        && value.contains(|c: char| c.is_ascii_lowercase());
+    valid && !looks_like_key
 }
 
 fn non_empty(value: &str) -> Option<&str> {
@@ -870,6 +887,16 @@ mod tests {
             api_base: "https://api.openai.com/v1".to_string(),
             api_key_env: Some("OPENAI_API_KEY".to_string()),
             models: vec![model.to_string()],
+        }
+    }
+
+    #[test]
+    fn api_key_variable_must_be_a_name_rather_than_a_key() {
+        for name in ["OPENAI_API_KEY", "my_key2", "_K"] {
+            assert!(is_env_var_name(name), "{name}");
+        }
+        for key in ["sk-proj-abc", "gsk_4f9aB0c1D2e3F4a5b6C7", "2KEY", "MY KEY"] {
+            assert!(!is_env_var_name(key), "{key}");
         }
     }
 

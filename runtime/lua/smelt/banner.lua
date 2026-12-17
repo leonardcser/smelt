@@ -138,8 +138,9 @@ end
 -- registration order. Each source returns one of:
 --   * nil                                - contribute nothing
 --   * string                             - one dim line
---   * { text?, style?, suffix? }         - one styled entry; `suffix` is
---                                          appended to the version row
+--   * { text?, style?, suffix? }         - one styled entry; `suffix`, a
+--                                          string or spans, is appended to
+--                                          the version row
 --   * { entry, entry, ... }              - multiple styled entries
 -- Returns a `Reg` whose `:remove()` drops the source.
 
@@ -151,18 +152,22 @@ function M.on_subtitles_changed(fn)
 	subtitles_changed = fn
 end
 
---- Returns the subtitle lines and the text that follows the version on the
---- first row, joined from every source's `suffix` in source order.
+--- Returns the subtitle lines and the spans of each source's `suffix`, in
+--- source order, which follow the version on the first row.
 function M.collect_subtitles()
 	local sources = { table.unpack(banner_sources) }
 	local lines, suffixes = {}, {}
 	local function add(entry)
-		if entry.suffix and entry.suffix ~= "" then
-			suffixes[#suffixes + 1] = tostring(entry.suffix)
+		local suffix = entry.suffix
+		if type(suffix) == "table" and #suffix > 0 then
+			suffixes[#suffixes + 1] = suffix
+		elseif suffix and suffix ~= "" then
+			suffixes[#suffixes + 1] = { { text = tostring(suffix), style = { dim = true } } }
 		end
-		if entry.text then
+		if entry.text or entry.spans then
 			lines[#lines + 1] = {
-				text = tostring(entry.text),
+				text = entry.text and tostring(entry.text),
+				spans = entry.spans,
 				style = entry.style or { dim = true },
 			}
 		end
@@ -174,7 +179,7 @@ function M.collect_subtitles()
 		elseif type(result) == "string" then
 			if result ~= "" then add({ text = result }) end
 		elseif type(result) == "table" then
-			if result.text or result.suffix then
+			if result.text or result.spans or result.suffix then
 				add(result)
 			else
 				for _, entry in ipairs(result) do
@@ -183,7 +188,35 @@ function M.collect_subtitles()
 			end
 		end
 	end
-	return lines, table.concat(suffixes, " ")
+	return lines, suffixes
+end
+
+--- The text of a subtitle entry: its `text`, or its spans joined.
+function M.entry_text(entry)
+	if not entry.spans then
+		return entry.text or ""
+	end
+	local parts = {}
+	for _, span in ipairs(entry.spans) do
+		parts[#parts + 1] = span.text
+	end
+	return table.concat(parts)
+end
+
+--- The version row: the build label, then each source's suffix spans.
+function M.version_entry(version, suffixes)
+	local muted = { fg = "Comment" }
+	if #suffixes == 0 then
+		return { text = version, style = muted }
+	end
+	local spans = { { text = version, style = muted } }
+	for _, suffix in ipairs(suffixes) do
+		spans[#spans + 1] = { text = " " }
+		for _, span in ipairs(suffix) do
+			spans[#spans + 1] = span
+		end
+	end
+	return { spans = spans }
 end
 
 smelt.banner = smelt.banner or {}
@@ -192,7 +225,8 @@ smelt.banner = smelt.banner or {}
 ---@class smelt.banner.Subtitle
 ---@field text? string Line text. Omit it to contribute only a `suffix`.
 ---@field style? smelt.Style|string Style of the line. Defaults to dim.
----@field suffix? string Text appended to the version row, e.g. `"→ v0.7.0 · /upgrade"`. Suffixes from several sources join in source order.
+---@field spans? { text: string, style: smelt.Style|string? }[] Styled runs that make up the line, in place of `text`.
+---@field suffix? string|{ text: string, style: smelt.Style|string? }[] Text or styled runs appended to the version row, e.g. `"→ v0.7.0  /upgrade"`. A string suffix is dim. Suffixes from several sources join in source order.
 
 --- Add a named source of banner subtitle lines. `fn` runs whenever the banner is
 --- built and returns nil, a string (one dim line), a `smelt.banner.Subtitle`, or

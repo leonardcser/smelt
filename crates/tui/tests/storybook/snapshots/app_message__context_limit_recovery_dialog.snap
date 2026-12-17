@@ -17,12 +17,12 @@ expression: frame.text()
 
 
 
-─ context limit ────────────────────────────────────────────────────────────────
- This model cannot compact the current history.
 
- Archive and continue saves the full history locally and starts a fresh
- session on the selected model. The old session stays available.
-  1. Keep session
-  2. Retry compaction
-  3. Archive and continue
- ○ read                                                                   1:1 0%
+
+─ context full ─────────────────────────────────────────────── test/test-model ─
+  this model cannot compact the history
+
+  1. keep session          nothing changes
+  2. retry compaction      summarize older turns again
+  3. archive and continue  save the history, start fresh
+ ○ read                                                     enter choose  ? keys

@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
- GOAL Step 123/456, valid… auto
+ GOAL  · Step 123/456, val…auto
                        14:37:03
  Please keep working toward
  the parser migration.
@@ -13,7 +13,7 @@ expression: frame.text()
 
 
 
-  tip ctrl+enter / ctrl+q, st…
+ tip  ctrl+enter / ctrl+q  ste…
 ────────────────────────────────
 
 ────────────────────────────────

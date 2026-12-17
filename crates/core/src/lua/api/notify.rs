@@ -33,6 +33,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             MessageKind::Info,
             "Show an informational notice and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `\"lua\"`.",
         ),
+        (
+            "success",
+            MessageKind::Success,
+            "Show a notice that an action finished, with a success mark, and append the body to the message log. Pass `source` to tag the `/messages` entry; defaults to `\"lua\"`.",
+        ),
     ] {
         let shared = Arc::clone(shared);
         m.fn_(

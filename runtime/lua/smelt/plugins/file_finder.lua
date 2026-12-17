@@ -1,9 +1,14 @@
 -- /files and /search: find workspace or Git-tracked files by name, or search
 -- their contents, with a source preview beside the results.
 local finder = require("smelt.widgets.finder")
+local files = require("smelt.widgets.file_row")
 local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
+local kit = require("smelt.widgets.panes")
+local glyphs = require("smelt.chrome.glyphs")
+local spans = require("smelt.widgets.spans")
 local nearby = require("smelt.nearby")
 local provider_rows = require("smelt.widgets.provider_rows")
+local Surface = require("smelt.surface")
 
 local active = false
 local FILE_LIMIT = 500
@@ -46,7 +51,7 @@ local function previewer(preview, preview_buf)
   local function notice(text)
     shown = nil
     preview:document(nil)
-    preview_buf:set_lines({ "  " .. text })
+    preview_buf:set_lines(text == "" and {} or { { { text = text, style = { fg = "Comment" } } } })
   end
   local function show(targets)
     local target = targets[1]
@@ -56,7 +61,7 @@ local function previewer(preview, preview_buf)
     key = next_key
     if not target then
       files:clear()
-      return notice("(no file selected)")
+      return notice("")
     end
     local file, err = files:get(target.path)
     if not file then file, err = smelt.document.file(target.path) end
@@ -69,8 +74,8 @@ local function previewer(preview, preview_buf)
     end
     files:keep(kept)
     if not file then
-      return notice(err == "binary" and "(binary file)" or err == "not a file" and "(not a file)"
-        or ("(file unavailable: " .. (err or "cannot read file") .. ")"))
+      return notice(err == "binary" and "binary file" or err == "not a file" and "not a file"
+        or ("file unavailable: " .. (err or "cannot read file")))
     end
     file:mark({ query = target.query, regex = target.regex, line = target.line })
     if file ~= shown then
@@ -85,6 +90,22 @@ local function previewer(preview, preview_buf)
   end
 end
 
+-- A /files result: the directory muted, the name in the normal color, cut
+-- from the left so the name stays in view. Keep the optional icon visible.
+local function file_row(item, width)
+  item = files.picker(item)
+  local spec = { { text = item.label, flex = true, cut = "left" } }
+  if item.description then spec[2] = { text = item.description, min = 60, style = { fg = "Comment" } } end
+  local cells = spans.cells(math.max(1, (width or 80) - smelt.text.width(item.prefix or "")), spec)
+  local text = cells[1].text
+  local dir, name = text:match("^(.*/)([^/]+/?)$")
+  local row = dir and { { text = dir, style = { fg = "Comment" } }, { text = name, style = item.label_style } }
+    or { { text = text, style = item.label_style } }
+  if item.prefix then table.insert(row, 1, { text = item.prefix, style = item.prefix_style }) end
+  for i = 2, #cells do row[#row + 1] = cells[i] end
+  return { spans = row }
+end
+
 -- `first`, the target of result `index`, then the targets `target_at`
 -- gives for the results up to `NEAR` away, nearest first.
 local function around(first, index, target_at)
@@ -96,30 +117,35 @@ local function around(first, index, target_at)
   return targets
 end
 
--- The overlay both pickers share: results above a query input, and a preview
--- pane on terminals wide enough for one. `spec` supplies the behaviour:
--- `query(text)`, `move(delta)`, `selected()`, `submit()`, `close()` and an
--- optional `layout()` run before the list paints at a new height, plus the
--- results window `list_win`, the `list_width` beside the preview, the
--- `surface` it shows on and the initial query `text`.
+-- The overlay both pickers share: results above a query input, and a
+-- preview of the selected file (see `smelt.widgets.finder`). `spec` supplies
+-- the behaviour: `query(text)`, `move(delta)`, `selected()`, `submit()`,
+-- `close()` and an optional `layout()` run before the list paints at a new
+-- height, plus the results window `list_win`, the `list_width` beside the
+-- preview, the `title`, whether it is `standalone` and the initial query
+-- `text`. `ui.count(text)` sets the count right of the query.
 local function shell(spec)
   local ui = { closed = false }
 
-  local input = smelt.input.new({
-    text = spec.text, placeholder = spec.placeholder, pad_left = 1, pad_right = 1,
-  }):win()
+  local input = smelt.input.new({ text = spec.text, placeholder = spec.placeholder }):win()
   local count_buf = smelt.buf.new({ readonly = true })
   count_buf:set_lines({ "" })
   local count_win = smelt.win.new(count_buf, {
     surface = "inert", wrap = false, scrollbar = false,
     pad_right = 1, style = "Comment", focus_on_click = input,
   })
-  local count_size = smelt.ui.sizer(6, 1)
+  local count_size = smelt.ui.sizer(1, 1)
   function ui.count(label)
     if count_buf:line(1) == label then return end
     count_buf:set_lines({ label })
-    count_size:set_size(#label + 1, 1)
+    count_size:set_size(smelt.text.width(label) + 1, 1)
   end
+  -- The previewed target first, then its neighbors (see `ui.preview`).
+  local shown = {}
+  local surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {
+    title = spec.title,
+    hints = function() return shown[1] and { { action = "open" }, kit.KEYS } or { kit.KEYS } end,
+  })
 
   ui.list_win = spec.list_win
   local preview_buf = smelt.buf.new({ readonly = true })
@@ -127,11 +153,12 @@ local function shell(spec)
     name = spec.name .. ".preview", surface = "selectable_text", wrap = false, scrollbar = true, gutter = "line_numbers",
   })
   local show, forget = previewer(preview, preview_buf)
-  local shown = {}
-  local on_select, selected = require("smelt.ui.selection")()
+  local on_select, selected = smelt.ui.selection()
   -- Show `targets[1]` and keep the others ready (see `previewer`).
   function ui.preview(targets)
+    local changed = (shown[1] == nil) ~= (targets[1] == nil)
     shown = targets
+    if changed then surface:invalidate() end
     selected(targets[1])
     if preview:rect() then show(targets) end
   end
@@ -140,7 +167,7 @@ local function shell(spec)
   -- file and shows what the editor saved; an overlay hands back to the
   -- session.
   function ui.edit(path, line)
-    if not spec.surface.standalone then ui.close() end
+    if not surface.standalone then ui.close() end
     local ok, err = smelt.terminal.open_editor(path, { line = line })
     if not ok then smelt.notify.error(err or "could not open editor") end
     if ui.closed then return end
@@ -162,7 +189,7 @@ local function shell(spec)
 
   -- End the picker because it cannot run, saying why.
   function ui.fail(reason)
-    spec.surface:fail(reason)
+    surface:fail(reason)
     ui.close()
   end
 
@@ -178,7 +205,7 @@ local function shell(spec)
     list = ui.list_win, input = input, preview = preview, on_select = on_select,
     count = smelt.ui.leaf(count_win, { size = count_size }),
     key = "file_finder", size = spec.list_width, name = spec.name,
-    surface = spec.surface, actions = actions,
+    surface = surface, actions = actions,
     on_resize = function()
       if preview:rect() then show(shown) else forget() end
     end,
@@ -190,7 +217,7 @@ local function shell(spec)
 end
 
 -- `opts.tracked` lists Git-tracked files only, `opts.query` starts the
--- search and `opts.surface` is where the picker shows.
+-- search and `opts.standalone` fills the terminal.
 local function open_files(opts)
   local tracked = opts.tracked
   local source = tracked and "git" or "workspace"
@@ -248,7 +275,8 @@ local function open_files(opts)
       item.root = item.root or result.root or smelt.os.cwd()
       item.id = item.id or smelt.path.join(item.root, item.path)
     end
-    ui.count(string.format("%d / %d", result.total_matched, result.total_files))
+    ui.count(result.total_matched == result.total_files and string.format("%d files", result.total_files)
+      or string.format("%d of %d", result.total_matched, result.total_files))
     show(result.items, reset or displayed_query ~= query)
     displayed_query = query
   end
@@ -256,14 +284,16 @@ local function open_files(opts)
   list = smelt.list.new({
     surface = "list_inert",
     items = {},
-    render = require("smelt.widgets.file_row").render,
+    render = file_row,
     anchor = "bottom",
-    empty_text = "  (no matching files)",
+    empty_text = "no matching files",
+    hide_cursor = true,
   })
   ui = shell({
     name = "smelt.files",
-    placeholder = tracked and "find tracked files…" or "find files…",
-    surface = opts.surface,
+    title = tracked and "tracked files" or "files",
+    placeholder = tracked and "find tracked files" or "find files",
+    standalone = opts.standalone,
     list_win = list:win(),
     text = query,
     query = function(text) query = text; refilter(true) end,
@@ -290,7 +320,7 @@ local function open_search(opts)
   local ui, poll
   local list_buf = smelt.buf.new()
   local list_win = smelt.win.new(list_buf, {
-    surface = "list_inert", kind = "list",
+    surface = "list_inert", kind = "list", hide_cursor = true,
     pad_left = 1, pad_right = 1, scrollbar = false,
   })
 
@@ -344,7 +374,7 @@ local function open_search(opts)
     search, version = nil, nil
     if query == "" then
       ui.count("")
-      return notice("  (type to search)")
+      return notice("type to search")
     end
     local err
     search, err = smelt.files.grep(query, {
@@ -354,7 +384,7 @@ local function open_search(opts)
     })
     if not search then
       ui.count("")
-      return notice("  " .. (err or "cannot search"))
+      return notice(err or "cannot search")
     end
     search:fill(height())
   end
@@ -373,7 +403,7 @@ local function open_search(opts)
     version = progress.version
     local label = string.format("%d %s", progress.total, progress.total == 1 and "match" or "matches")
     if not progress.done and progress.files_total > 0 then
-      label = string.format("%s · %d%%", label, math.floor(100 * progress.files_searched / progress.files_total))
+      label = string.format("%s %s %d%%", label, glyphs.sep, math.floor(100 * progress.files_searched / progress.files_total))
     end
     ui.count(label)
     if shown == search then
@@ -389,7 +419,7 @@ local function open_search(opts)
       if row then ui.list_win:set_cursor(row) end
       show_selected()
     elseif progress.done then
-      notice("  (no matches)")
+      notice("no matches")
     end
     -- A search started while the file index was still building covers only
     -- part of the workspace; run it again once that one is done.
@@ -412,8 +442,9 @@ local function open_search(opts)
 
   ui = shell({
     name = "smelt.search",
-    placeholder = (opts.regex and "regex search " or "search ") .. (opts.tracked and "tracked files…" or "files…"),
-    surface = opts.surface,
+    title = opts.regex and "regex search" or "search",
+    placeholder = (opts.regex and "regex search " or "search ") .. (opts.tracked and "tracked files" or "files"),
+    standalone = opts.standalone,
     list_win = list_win,
     text = query,
     list_width = "55%",
@@ -444,15 +475,15 @@ local function options(query, flags)
   return { tracked = flags.git, regex = flags.regex, query = query }
 end
 
-local function opener(name, open)
+local function opener(open)
   return function(opts, standalone)
     if active then return end
     active = true
-    opts.surface = require("smelt.surface").new(name, standalone)
+    opts.standalone = standalone
     open(opts)
   end
 end
-local files, search = opener("files", open_files), opener("search", open_search)
+local files, search = opener(open_files), opener(open_search)
 
 smelt.cmd.register("files", function(_, args, flags) files(options(args[1], flags)) end,
   { desc = "find workspace or Git-tracked files", spec = require("smelt.subcommands.files"), busy = "run" })

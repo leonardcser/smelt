@@ -744,7 +744,7 @@ struct Job {
 }
 
 enum StopDisposition {
-    AwaitRemoval,
+    AwaitFinish,
     RemoveOnFinish,
 }
 
@@ -787,6 +787,9 @@ pub struct JobInfo {
     pub pid: Option<u32>,
     pub command: String,
     pub elapsed_ms: u64,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub termination: Option<JobTermination>,
 }
 
 #[derive(Clone, Debug)]
@@ -949,7 +952,7 @@ impl Job {
 
     fn request_stop(&mut self, disposition: StopDisposition) -> JobStopRequest {
         let restore_notification = match disposition {
-            StopDisposition::AwaitRemoval => match &mut self.visibility {
+            StopDisposition::AwaitFinish => match &mut self.visibility {
                 JobVisibility::Background { notification }
                     if matches!(notification, NotificationState::Pending) =>
                 {
@@ -972,6 +975,18 @@ impl Job {
             finished_rx: self.finished_rx.clone(),
             terminator: self.terminator.clone(),
             restore_notification,
+        }
+    }
+
+    fn info(&self, id: &str) -> JobInfo {
+        JobInfo {
+            id: id.to_owned(),
+            pid: self.pid,
+            command: self.command.clone(),
+            elapsed_ms: self.elapsed_ms(),
+            running: !self.is_finished(),
+            exit_code: self.exit_code(),
+            termination: self.termination(),
         }
     }
 
@@ -1434,17 +1449,12 @@ impl JobSupervisor {
     pub(crate) fn save_output(&self, text: &str) -> io::Result<PathBuf> {
         let log = OutputLog::create(Some(text))?;
         let path = log.path.to_path_buf();
-        self.retain_log(log);
-        Ok(path)
-    }
-
-    /// Keep logs readable after foreground and stopped jobs leave the registry.
-    pub(crate) fn retain_log(&self, log: Arc<OutputLog>) {
         let mut saved = self.0.saved_outputs.lock().unwrap();
         saved.push_back(log);
         if saved.len() > MAX_COMPLETED_JOBS {
             saved.pop_front();
         }
+        Ok(path)
     }
 
     /// Returns bounded output without draining or removing the job.
@@ -1456,12 +1466,14 @@ impl JobSupervisor {
         Ok(job.snapshot_output())
     }
 
+    /// Stops job `id` and waits for it. A background job stays listed among
+    /// the finished ones; a foreground job belongs to its runner.
     pub async fn stop(&self, id: &str) -> Result<JobOutput, String> {
         let mut request = {
             let mut jobs = self.0.jobs.lock().unwrap();
             jobs.get_mut(id)
                 .ok_or_else(|| format!("no process with id '{id}'"))?
-                .request_stop(StopDisposition::AwaitRemoval)
+                .request_stop(StopDisposition::AwaitFinish)
         };
         request.signal();
         if request.finished_rx.borrow().is_none() {
@@ -1494,7 +1506,9 @@ impl JobSupervisor {
                 "job '{id}' did not stop after containment termination"
             ));
         };
-        self.remove(id);
+        self.0.jobs.lock().unwrap().retain(|job_id, job| {
+            job_id != id || matches!(job.visibility, JobVisibility::Background { .. })
+        });
         Ok(output)
     }
 
@@ -1530,22 +1544,32 @@ impl JobSupervisor {
             .count()
     }
 
+    /// The running jobs, by ID.
     pub fn list(&self) -> Vec<JobInfo> {
+        self.snapshot_jobs(false).0
+    }
+
+    /// Read both groups under one lock so a job finishing during refresh
+    /// cannot appear twice. Finished background jobs are newest first.
+    pub fn snapshot_jobs(&self, include_finished: bool) -> (Vec<JobInfo>, Vec<JobInfo>) {
         let jobs = self.0.jobs.lock().unwrap();
-        let mut infos: Vec<JobInfo> = jobs
-            .iter()
-            .filter(|(_, job)| {
-                !job.is_finished() && !matches!(job.visibility, JobVisibility::RemoveOnFinish)
-            })
-            .map(|(id, job)| JobInfo {
-                id: id.clone(),
-                pid: job.pid,
-                command: job.command.clone(),
-                elapsed_ms: job.elapsed_ms(),
-            })
-            .collect();
-        infos.sort_by(|a, b| a.id.cmp(&b.id));
-        infos
+        let mut running = Vec::new();
+        let mut finished = Vec::new();
+        for (id, job) in jobs.iter() {
+            if matches!(job.visibility, JobVisibility::RemoveOnFinish) {
+                continue;
+            }
+            if !job.is_finished() {
+                running.push(job.info(id));
+            } else if include_finished && matches!(job.visibility, JobVisibility::Background { .. })
+            {
+                finished.push((job.finished_at(), job.info(id)));
+            }
+        }
+        drop(jobs);
+        running.sort_by(|a, b| a.id.cmp(&b.id));
+        finished.sort_by_key(|(time, _)| std::cmp::Reverse(*time));
+        (running, finished.into_iter().map(|(_, job)| job).collect())
     }
 
     pub fn clear(&self) {
@@ -2399,7 +2423,10 @@ mod tests {
         let path = supervisor.output_path(&id).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "start\n");
         supervisor.stop(&id).await.unwrap();
-        assert!(!path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "start\n\nprocess was stopped\n"
+        );
     }
 
     #[tokio::test]
@@ -2950,8 +2977,14 @@ mod tests {
             .unwrap();
         assert!(output.text.contains("started"));
         assert_eq!(output.termination, Some(JobTermination::Stopped));
-        assert!(supervisor.snapshot_output(&id).is_err());
         assert_eq!(supervisor.running_count(), 0);
+        let (running, finished) = supervisor.snapshot_jobs(true);
+        assert!(running.is_empty());
+        assert_eq!(finished.len(), 1);
+        assert_eq!(finished[0].termination, output.termination);
+        assert_eq!(finished[0].exit_code, output.exit_code);
+        assert_eq!(finished[0].id, id);
+        assert!(!finished[0].running);
     }
 
     #[cfg(target_os = "linux")]

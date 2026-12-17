@@ -461,6 +461,12 @@ impl TestApp {
         }
     }
 
+    /// Let the moment pass in which a dialog the agent opened ignores keys.
+    pub fn pass_dialog_key_guard(&mut self) {
+        self.clock
+            .advance(Duration::from_millis(crate::app::DIALOG_KEY_GUARD_MS));
+    }
+
     pub fn press(&mut self, code: KeyCode) {
         self.press_mod(code, KeyModifiers::NONE);
     }

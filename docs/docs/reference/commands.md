@@ -32,7 +32,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/usage`, `/cost`                                                      | Show session cost and active-provider usage limits                                                           |
 | `/thinking [mode]`                                                     | Set thinking block presentation: `open`, `close`, `peek`, `toggle`                                           |
 | `/reasoning [level]`                                                   | Pick a model-supported reasoning effort, or set one explicitly                                               |
-| `/ps`                                                                  | Manage background processes                                                                                  |
+| `/ps`                                                                  | Show running and finished background commands, read their output, stop them                                  |
 | `/notify [once|on|off|clear|status]`                                   | Override turn-end terminal notifications for this session                                                    |
 | `/history`                                                             | Fuzzy-search prompt history (also `Ctrl+R`)                                                                  |
 | `/nohl`                                                                | Clear active search highlights                                                                               |
@@ -55,7 +55,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/version`                                                             | Show the running build identity as a notification                                                            |
 | `/changelog`                                                           | Open the release notes of recent smelt releases                                                              |
 | `/upgrade [check\|status]`                                             | Update smelt, check for updates, or view installation progress                                               |
-| `/exit`, `/quit`                                                       | Exit (also `:q`, `:qa`, `:wq`, `:wqa`)                                                                       |
+| `/exit`, `/quit`                                                       | Exit (also `:q`, `:qa`, `:wq`, `:wqa`); asks again over a running command or a stashed prompt                |
 
 ### Context size
 
@@ -115,9 +115,9 @@ narrow pane, the other views shorten to their initials.
   reviews another branch or ref instead of `HEAD`, with no checkout; either side
   may be left out, and `...` works the same. The upstream/push target
   is not used. No fetch runs in the background. With no such commits, Branch
-  shows **Up to date with &lt;base&gt;**.
+  shows **up to date with &lt;base&gt;**.
 - **History** lists commits reachable from `HEAD` (`/diff --history`). Select
-  **Load older commits** and press `Enter` to load another page. Pages stay
+  **load older commits** and press `Enter` to load another page. Pages stay
   pinned to the loaded HEAD until refresh.
 
 Selecting a commit previews its patch, subject, author, and date. Commit rows

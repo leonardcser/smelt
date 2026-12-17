@@ -1,5 +1,9 @@
 -- Enter on a show_image block: inspect its saved snapshot full screen.
+local surface = require("smelt.surface")
+local glyphs = require("smelt.chrome.glyphs")
+
 local M = {}
+local IMAGE = smelt.ui.declare("image", { host = "overlay" })
 local viewer
 
 smelt.keymap.scope("image_viewer", {
@@ -27,11 +31,15 @@ function M.open(row)
   local paint = smelt.paint.new(function(slice)
     width, height = slice:width(), slice:height()
     fit = slice:image(data, zoom, x, y)
-    if not fit then slice:put_str(0, 0, "Image unavailable") end
+    if not fit then slice:put_str(0, 0, "image unavailable") end
   end)
-  local footer = smelt.paint.new(function(slice)
-    slice:put_str(0, 0, (" %d%% of fit   Ctrl+wheel or +/- Zoom   Scroll or drag Pan   f Fit   Esc Close"):format(zoom))
-  end)
+  local output = smelt.transcript.output_at_row(row) or {}
+  local name = (output.title or ""):match("[^/%s]+$") or "image"
+  local view = surface.new(IMAGE, false, {
+    title = "image",
+    context = function() return ("%s %s %d%%"):format(name, glyphs.sep, zoom) end,
+    hints = { { "+ -", "zoom" }, { action = "fit" }, { "drag", "pan" }, { "f1", "keys" } },
+  })
   -- Position is a percentage of overflow. Preserve the image point beneath
   -- the anchor as the overflow changes, clamping at the edges.
   local function axis(pos, size, view, z, anchor, delta)
@@ -50,7 +58,7 @@ function M.open(row)
     if zoom == z and x == px and y == py then return end
     zoom, x, y = z, px, py
     paint:invalidate()
-    footer:invalidate()
+    view:invalidate()
   end
   local function pan(dx, dy) update(zoom, nil, dx, dy) end
   paint:on("wheel", function(ev)
@@ -74,16 +82,13 @@ function M.open(row)
   paint:on("release", function() drag = nil end)
   win:on("close", function()
     paint:remove()
-    footer:remove()
     viewer = nil
   end)
-  viewer = smelt.overlay.new({
-    anchor = "center", width = "100%", height = "100%", blocks_agent = false,
-    border = { all = "Comment" }, draggable = false, resizable = false,
+  viewer = view:overlay({
+    blocks_agent = false, draggable = false, resizable = false,
     layout = smelt.ui.vbox({
       { smelt.ui.leaf(win), height = 0 },
       { smelt.ui.leaf(paint), height = "fill" },
-      { smelt.ui.leaf(footer), height = 1 },
     }),
     scope = "image_viewer",
     actions = {

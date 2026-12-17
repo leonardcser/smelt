@@ -117,17 +117,10 @@ private key. Other processes with access to that agent can request signatures to
 
 ## The permission prompt
 
-The dialog shows the call, a preview (a diff for edits) and a question. A write
-to a file that does not exist yet says **Create** instead of **Edit**.
-
-| Call                   | Question                        |
-| ---------------------- | ------------------------------- |
-| An edit in the project | Edit this file?                 |
-| An edit outside it     | Edit outside the project?       |
-| An `"ask"` path        | Read `<path>`? / Edit `<path>`? |
-| `bash` in the sandbox  | Run this command?               |
-| `bash` at `full`       | Run without the sandbox?        |
-| Any other tool         | Run `<tool>`?                   |
+The dialog shows the tool call and a preview when available, such as a diff
+for edits. Warnings flag commands that run without a sandbox and writes outside
+the project. While you type or use another view, smelt shows `waiting for you`
+instead of opening the dialog.
 
 | Option                              | Effect                                                    |
 | ----------------------------------- | --------------------------------------------------------- |
@@ -136,9 +129,13 @@ to a file that does not exist yet says **Create** instead of **Edit**.
 | **allow `<tool>` for this session** | Run this tool up to this call's access.                   |
 | **allow `<path>` for this session** | Run calls beneath this path up to this call's access.     |
 
-The path is what the `"ask"` rule names (`~/.aws`, a `.env` file), or else the
-file's directory. `Tab` adds a reason for the model. Approvals end with the
-session (`/clear`, `/new`, exit):
+The path is the one named by the `"ask"` rule or, otherwise, the file's directory.
+Approvals expire on `/clear`, `/new` or exit.
+
+Press `Tab` to enter a reason for the model. Typing selects **deny**. To send
+the text with an approval instead, press `Esc` and choose an allow option.
+
+To manage session approvals from Lua:
 
 ```lua
 smelt.permissions.allow({ tool = "bash" }, "write")           -- approve bash up to write

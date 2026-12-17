@@ -75,6 +75,7 @@ local function replacement_line_detail(block)
 end
 
 smelt.transcript.register_tool("edit_file", {
+  denied = "not written",
   draft_error = function(block)
     return transcript_defaults.unread_file_error(block, "file_path", "file")
   end,

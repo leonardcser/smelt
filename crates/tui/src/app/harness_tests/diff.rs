@@ -122,28 +122,27 @@ async fn git_tabs_switch_by_title_click_and_tab_and_branch_is_up_to_date_on_main
     wait_for_diff(&mut app, |app| {
         app.render_to_frame()
             .text()
-            .contains("Up to date with main")
+            .contains("up to date with main")
     })
     .await;
-    click_title(&mut app, "History");
+    click_title(&mut app, "history");
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains("initial version")
     })
     .await;
     app.press(KeyCode::Tab);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame()
-            .text()
-            .contains("Working tree clean  r refresh")
+        let frame = app.render_to_frame().text();
+        frame.contains("working tree clean") && frame.contains("r refresh")
     })
     .await;
     app.press_mod(KeyCode::BackTab, KeyModifiers::SHIFT);
     paint_diff(&mut app);
     assert!(app.render_to_frame().text().contains("initial version"));
-    click_title(&mut app, "Branch");
+    click_title(&mut app, "branch");
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("Up to date with main"), "{frame}");
+    assert!(frame.contains("up to date with main"), "{frame}");
     assert!(!frame.contains("initial version"), "{frame}");
 }
 
@@ -160,7 +159,7 @@ async fn esc_from_vim_insert_prompt_closes_the_viewer_for_a_clean_reopen() {
     app.type_text("/diff");
     app.press(KeyCode::Enter);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains("Working tree clean")
+        app.render_to_frame().text().contains("working tree clean")
     })
     .await;
     app.press(KeyCode::Esc);
@@ -170,14 +169,14 @@ async fn esc_from_vim_insert_prompt_closes_the_viewer_for_a_clean_reopen() {
     app.type_text("/diff");
     app.press(KeyCode::Enter);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains("Working tree clean")
+        app.render_to_frame().text().contains("working tree clean")
     })
     .await;
     app.press(KeyCode::Tab);
     wait_for_diff(&mut app, |app| {
         app.render_to_frame()
             .text()
-            .contains("Up to date with main")
+            .contains("up to date with main")
     })
     .await;
 }
@@ -197,7 +196,7 @@ async fn refresh_reloads_lists_loaded_before_it() {
     .await;
     app.press(KeyCode::Tab);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains("Working tree clean")
+        app.render_to_frame().text().contains("working tree clean")
     })
     .await;
 
@@ -281,7 +280,7 @@ async fn diff_switches_repositories_and_stages_only_in_the_selected_checkout() {
     .await;
     app.type_char('s');
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains(" staged (1)")
+        app.render_to_frame().text().contains(" staged 1")
     })
     .await;
     let index = |root: &std::path::Path| {
@@ -321,9 +320,8 @@ async fn diff_range_reviews_a_branch_against_a_base_without_checkout() {
     })
     .await;
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("Combined changes vs main"), "{frame}");
+    assert!(frame.contains("commits 1"), "{frame}");
     assert!(frame.contains("feature work"), "{frame}");
-    assert!(frame.contains("feature changes vs main"), "{frame}");
     assert!(!frame.contains("initial version"), "{frame}");
 }
 
@@ -333,7 +331,7 @@ fn click_title(app: &mut TestApp, label: &str) {
     let (row, line) = frame
         .lines()
         .enumerate()
-        .find(|(_, line)| line.contains(" Status  Branch  History "))
+        .find(|(_, line)| line.contains(" status  branch  history "))
         .expect("view switcher");
     let column = line[..line.find(label).unwrap()].chars().count();
     let at = (column as u16 + 1, row as u16);
@@ -394,16 +392,15 @@ async fn diff_rejected_push_rebases_onto_remote_commits_before_pushing() {
     app.set_terminal_size(140, 40);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unpushed to origin/main (1)").await;
+    wait_for_diff_section(&mut app, "unpushed to origin/main 1").await;
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains("our commit +1 -1")
     })
     .await;
     app.type_char('p');
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains(
-            "Push rejected: remote has commits you lack.  r rebase, push · f force, drop them",
-        )
+        let frame = app.render_to_frame().text();
+        frame.contains("push rejected, remote has new commits  r rebase + push  f force  n cancel")
     })
     .await;
     app.type_char('r');
@@ -465,13 +462,13 @@ async fn git_workspace_reviews_branch_history_and_preserves_changes() {
     app.press_mod(KeyCode::Char('2'), KeyModifiers::ALT);
     wait_for_diff(&mut app, |app| {
         let frame = app.render_to_frame().text();
-        frame.contains("Combined changes vs main")
+        frame.contains("commits 1")
             && frame.contains("committed version")
             && frame.contains("feature revision +2 -1")
     })
     .await;
     let frame = app.render_to_frame().text();
-    assert!(frame.contains(" Status  Branch  History "), "{frame}");
+    assert!(frame.contains(" status  branch  history "), "{frame}");
     assert!(!frame.contains("working version"), "{frame}");
     let id = git(&["rev-parse", "HEAD"]);
     assert!(
@@ -502,7 +499,7 @@ async fn git_workspace_reviews_branch_history_and_preserves_changes() {
     app.press(KeyCode::Enter);
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("changes (1)"), "{frame}");
+    assert!(frame.contains("changes 1"), "{frame}");
     assert!(!frame.contains("unstaged"), "{frame}");
     app.type_char('s');
     assert!(git(&[
@@ -578,9 +575,7 @@ async fn git_workspace_reviews_branch_history_and_preserves_changes() {
     assert_eq!(app.ui_probe().focus(), Some(input));
     app.press(KeyCode::Enter);
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame()
-            .text()
-            .contains("Combined changes vs main")
+        app.render_to_frame().text().contains("commits 1")
             && app.render_to_frame().text().contains("committed version")
     })
     .await;
@@ -680,7 +675,7 @@ fn drag_diff_divider(app: &mut TestApp, delta: i16) {
 #[test]
 fn diff_split_drag_preserves_selection_and_scroll() {
     let mut app = TestApp::builder().build();
-    app.set_terminal_size(140, 32);
+    app.set_terminal_size(110, 32);
     open_fixture(&mut app, 1000);
     let win = preview(&app);
     let sidebar = sidebar(&app);
@@ -789,11 +784,7 @@ fn diff_sidebar_counts_follow_labels_when_resized() {
     for delta in [0, 12, -12] {
         drag_diff_divider(&mut app, delta);
         let frame = app.render_to_frame().text();
-        for label in [
-            "unstaged (2) +1001 -1",
-            "M first.rs +1000",
-            "M last.rs +1 -1",
-        ] {
+        for label in ["unstaged 2 +1001 -1", "M first.rs +1000", "M last.rs +1 -1"] {
             assert!(frame.contains(label), "missing {label:?}:\n{frame}");
         }
     }
@@ -817,14 +808,14 @@ fn diff_narrow_terminal_shows_one_pane_at_a_time() {
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("abcdefghijklmnopqrstuvwxyz"), "{frame}");
-    for label in ["unstaged (2) +2 -1", "M first.rs +1", "M last.rs +1 -1"] {
+    for label in ["unstaged 2 +2 -1", "M first.rs +1", "M last.rs +1 -1"] {
         assert!(frame.contains(label), "missing {label:?}:\n{frame}");
     }
     app.press_mod(KeyCode::Char('w'), KeyModifiers::ALT);
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("abcdefghijklmnopqrstuvwxyz"), "{frame}");
-    assert!(!frame.contains("unstaged (2)"), "{frame}");
+    assert!(!frame.contains("unstaged 2"), "{frame}");
     app.run_lua_result("assert(compact == 'preview')").unwrap();
 }
 
@@ -1195,7 +1186,7 @@ async fn diff_groups_show_distinct_partial_patches_totals_and_file_dividers() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     let frame = app.render_to_frame();
-    for (section, counts) in [("unstaged (2)", "+3 -1"), ("staged (2)", "+2 -2")] {
+    for (section, counts) in [("unstaged 2", "+3 -1"), ("staged 2", "+2 -2")] {
         assert!(
             frame
                 .rows
@@ -1336,17 +1327,17 @@ async fn diff_snapshot_updates_only_on_explicit_refresh() {
 
     assert!(git(&["add", "a.rs"]).status.success());
     app.type_char('r');
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
     assert!(git(&["commit", "-qm", "external change"]).status.success());
     app.type_char('r');
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert!(!app.render_to_frame().text().contains("a.rs"));
 
     // Whole-file staging uses current contents of snapshot paths, not old patch bytes.
     std::fs::write(dir.path().join("src/new.rs"), "latest contents\n").unwrap();
     std::fs::write(dir.path().join("src/extra.rs"), "not in snapshot\n").unwrap();
     app.type_char('s');
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
     assert_eq!(git(&["show", ":src/new.rs"]).stdout, b"latest contents\n");
     assert!(git(&["ls-files", "src/extra.rs"]).stdout.is_empty());
     assert!(app.render_to_frame().text().contains("extra.rs"));
@@ -1408,7 +1399,7 @@ async fn diff_merge_conflict_remains_visible_with_untracked_files() {
         "{text}"
     );
     assert!(
-        text.contains("unstaged (2)") && text.contains("staged (0)"),
+        text.contains("unstaged 2") && text.contains("staged none"),
         "{text}"
     );
     assert_eq!(
@@ -1446,7 +1437,7 @@ async fn diff_merge_conflict_remains_visible_with_untracked_files() {
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         paint_diff(&mut app);
-        if app.render_to_frame().text().contains("unstaged (1)") {
+        if app.render_to_frame().text().contains("unstaged 1") {
             break;
         }
         assert!(
@@ -1481,7 +1472,7 @@ fn diff_sidebar_has_neutral_names_colored_status_and_green_red_counts() {
         .lines()
         .to_vec();
     assert!(!lines.join("\n").contains('['));
-    assert!(lines[0].contains("unstaged (3)"));
+    assert!(lines[0].contains("unstaged 3"));
     assert_eq!(lines[1].trim_end(), "▼ src/");
     assert!(!lines
         .iter()
@@ -1559,14 +1550,14 @@ fn diff_sidebar_keeps_tree_layout_and_ctrl_w_switches_panes() {
             assert!(app
                 .render_to_frame()
                 .text()
-                .contains(" Status  Branch  History "));
+                .contains(" status  branch  history "));
         }
     }
     let staged = rows
         .iter()
-        .position(|row| row.text.starts_with("staged (0)"))
+        .position(|row| row.text.starts_with("staged none"))
         .unwrap();
-    assert!(rows[0].text.starts_with("unstaged (2)"));
+    assert!(rows[0].text.starts_with("unstaged 2"));
     assert!(rows[1].text.starts_with("▼ crates/"));
     assert!(rows[staged - 1].text.trim().is_empty());
     assert_eq!(
@@ -1649,7 +1640,7 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     app.set_terminal_size(120, 30);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (2)").await;
+    wait_for_diff_section(&mut app, "unstaged 2").await;
     let win = preview(&app);
     let sidebar = sidebar(&app);
     let source = Arc::clone(app.ui_probe().win(win).unwrap().row_source().unwrap());
@@ -1669,7 +1660,7 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     let left = app.ui_probe().win(win).unwrap().scroll_left;
     assert!(left > 0);
     app.type_char('-');
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     assert_eq!(git(&["show", ":a.rs"]), "working\n");
     assert_eq!(git(&["show", ":b.rs"]), "other staged\n");
     assert!(selected_header(&app).contains("c.rs"));
@@ -1690,12 +1681,12 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
 
     switch_pane(&mut app);
     app.type_char('s');
-    wait_for_diff_section(&mut app, "unstaged (0)").await;
+    wait_for_diff_section(&mut app, "unstaged none").await;
     assert_eq!(git(&["show", ":c.rs"]), NEW);
     assert!(app
         .render_to_frame()
         .text()
-        .contains("Everything is staged"));
+        .contains("everything is staged"));
     assert!(app.ui_probe().win(win).unwrap().row_source().is_none());
     let index = git(&["diff", "--cached"]);
     app.type_text("--s");
@@ -1712,19 +1703,18 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
     paint_diff(&mut app);
     assert_eq!(app.ui_probe().focus(), Some(sidebar));
     assert!(selected_header(&app).contains("a.rs"));
-    assert!(selected_header(&app).contains("staged"));
     app.type_char('u');
-    wait_for_diff_section(&mut app, "staged (2)").await;
+    wait_for_diff_section(&mut app, "staged 2").await;
     assert_eq!(git(&["show", ":a.rs"]), "base\n");
     assert!(selected_header(&app).contains("b.rs"));
     app.type_char('-');
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
     assert_eq!(git(&["show", ":b.rs"]), "base\n");
     assert!(selected_header(&app).contains("c.rs"));
     app.type_char('-');
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
-    assert!(app.render_to_frame().text().contains("Nothing staged"));
+    assert!(app.render_to_frame().text().contains("nothing staged"));
     app.type_char('-');
     drive_lua_tasks(&mut app);
     assert!(git(&["diff", "--cached", "--name-only"]).is_empty());
@@ -1739,7 +1729,7 @@ async fn diff_fugitive_keys_move_entries_advance_in_section_and_preserve_worktre
         "u on unstaged is inert"
     );
     app.type_char('s');
-    wait_for_diff_section(&mut app, "unstaged (2)").await;
+    wait_for_diff_section(&mut app, "unstaged 2").await;
     assert!(
         selected_header(&app).contains("b.rs"),
         "last entry falls back to previous file"
@@ -1783,7 +1773,7 @@ async fn diff_refresh_preserves_folder_and_section_stage_targets() {
     app.set_terminal_size(120, 35);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (3)").await;
+    wait_for_diff_section(&mut app, "unstaged 3").await;
     let sidebar = sidebar(&app);
     focus_pane(&mut app, sidebar);
     app.type_text("ggjh");
@@ -1803,34 +1793,34 @@ async fn diff_refresh_preserves_folder_and_section_stage_targets() {
     std::fs::create_dir(dir.path().join("a")).unwrap();
     std::fs::write(dir.path().join("a/new.rs"), "new\n").unwrap();
     app.type_char('r');
-    wait_for_diff_section(&mut app, "unstaged (4)").await;
+    wait_for_diff_section(&mut app, "unstaged 4").await;
     assert_eq!(
         selected_label(&app),
         "▶ b/",
         "refresh changed the staging target"
     );
     app.type_char('-');
-    wait_for_diff_section(&mut app, "staged (2)").await;
+    wait_for_diff_section(&mut app, "staged 2").await;
     assert_eq!(git(&["ls-files"]), "b/nested/two.rs\nb/one.rs\n");
 
     let source = app.ui_probe().win(sidebar).unwrap().row_source().unwrap();
     let staged_row = source
         .rows(0..source.snapshot().total_rows, app.ui_probe().theme())
         .iter()
-        .position(|row| row.text.starts_with("staged ("))
+        .position(|row| row.text.starts_with("staged "))
         .unwrap();
     click_diff_row(&mut app, sidebar, staged_row as u16);
-    assert!(selected_label(&app).starts_with("staged (2)"));
+    assert!(selected_label(&app).starts_with("staged 2"));
     std::fs::write(dir.path().join("a/extra.rs"), "new\n").unwrap();
     app.type_char('r');
-    wait_for_diff_section(&mut app, "unstaged (3)").await;
+    wait_for_diff_section(&mut app, "unstaged 3").await;
     assert!(
-        selected_label(&app).starts_with("staged (2)"),
+        selected_label(&app).starts_with("staged 2"),
         "{}",
         selected_label(&app)
     );
     app.type_char('u');
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert!(git(&["ls-files"]).is_empty());
     app.press(KeyCode::Esc);
 }
@@ -1870,12 +1860,12 @@ async fn diff_tree_groups_toggle_index_entries() {
     app.set_terminal_size(120, 30);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (4)").await;
+    wait_for_diff_section(&mut app, "unstaged 4").await;
     let sidebar = sidebar(&app);
     focus_pane(&mut app, sidebar);
     // Select and collapse src, then stage all descendants, not outside.rs.
     app.type_text("ggjh-");
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     assert_eq!(
         git(&["diff", "--cached", "--name-only"]),
         "src/a.rs\nsrc/nested/b.rs\nsrc/new.rs\n"
@@ -1884,11 +1874,11 @@ async fn diff_tree_groups_toggle_index_entries() {
 
     // Stage the entire unstaged section, then unstage the staged section.
     app.type_text("gg-");
-    wait_for_diff_section(&mut app, "unstaged (0)").await;
+    wait_for_diff_section(&mut app, "unstaged none").await;
     assert_eq!(git(&["diff", "--cached", "--name-only"]).lines().count(), 4);
     // One row down: the cursor steps over the blank row between sections.
     app.type_text("ggj-");
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert!(git(&["diff", "--cached"]).is_empty());
     assert_eq!(
         std::fs::read_to_string(dir.path().join("src/a.rs")).unwrap(),
@@ -1897,9 +1887,9 @@ async fn diff_tree_groups_toggle_index_entries() {
 
     // Explicit stage/unstage also work on section and folder selections.
     app.type_text("ggs");
-    wait_for_diff_section(&mut app, "unstaged (0)").await;
+    wait_for_diff_section(&mut app, "unstaged none").await;
     app.type_text("ggjju");
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
     assert_eq!(git(&["diff", "--cached", "--name-only"]), "outside.rs\n");
     app.press(KeyCode::Esc);
 }
@@ -1935,7 +1925,7 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
     loop {
         app.feed_one(SourceEvent::LuaWakeup);
         paint_diff(&mut app);
-        if app.render_to_frame().text().contains("unstaged (80)") {
+        if app.render_to_frame().text().contains("unstaged 80") {
             break;
         }
         assert!(
@@ -1977,7 +1967,7 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
                 let source = window.row_source().unwrap();
                 let refreshed = source.rows(0..1, app.ui_probe().theme())[0]
                     .text
-                    .contains(&format!("unstaged ({remaining})"));
+                    .contains(&format!("unstaged {remaining}"));
                 // Unstaging inserts a row above the staged section.
                 let shift = u64::from(key == 'u' && refreshed);
                 assert_eq!(window.viewport.unwrap().rect, rect);
@@ -3533,7 +3523,10 @@ fn diff_empty_error_and_close_while_loading() {
     let frame = app.render_to_frame().text();
     assert!(frame.contains("clean"), "{frame}");
     assert!(!frame.contains("empty"), "{frame}");
-    assert_eq!(frame.matches("(0)").count(), 2, "{frame}");
+    assert!(
+        frame.contains("unstaged none") && frame.contains(" staged none"),
+        "{frame}"
+    );
     assert!(frame.contains("r refresh"), "{frame}");
     app.type_char('q');
     assert!(app.run_lua(
@@ -3764,7 +3757,11 @@ async fn diff_loading_benchmark() {
             }
             // Both sections keep their header, so the row count never changes;
             // the staged header's file count is what shows the index moved.
-            let staged_header = format!("staged ({})", usize::from(key == 's'));
+            let staged_header = if key == 's' {
+                "staged 1"
+            } else {
+                "staged none"
+            };
             let start = std::time::Instant::now();
             app.type_char(key);
             let mut frames = Vec::new();
@@ -3783,7 +3780,7 @@ async fn diff_loading_benchmark() {
                 let sidebar = sidebar(&app);
                 let tree = app.ui_probe().win(sidebar).unwrap().row_source().unwrap();
                 let rows = tree.rows(0..tree.snapshot().total_rows, app.ui_probe().theme());
-                if rows.iter().any(|row| row.text.starts_with(&staged_header)) {
+                if rows.iter().any(|row| row.text.starts_with(staged_header)) {
                     break;
                 }
                 assert!(
@@ -4470,35 +4467,30 @@ fn native_document_scroll_writes_use_rows_added_since_the_last_paint() {
 }
 
 #[test]
-fn diff_header_spans_the_frame_border_or_is_a_full_screen_status_line() {
-    let cells = |line: &str| line.chars().collect::<Vec<_>>();
+fn diff_header_spans_configured_width_and_standalone_fills_screen() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(100, 24);
+    app.run_lua_result("smelt.ui.configure('diff', {width = 80})")
+        .unwrap();
     open_fixture(&mut app, 10);
     let frame = app.render_to_frame().text();
-    let lines: Vec<_> = frame.lines().collect();
-    let top = lines.iter().position(|line| line.contains('┌')).unwrap();
-    let corner = cells(lines[top]).iter().position(|c| *c == '┐');
-    let side = cells(lines[top + 1]).iter().rposition(|c| *c == '│');
-    assert!(corner.is_some() && corner == side, "{frame}");
+    let line = frame.lines().next().unwrap();
+    assert!(line.starts_with("          ─  status"), "{frame}");
+    assert_eq!(line.trim().chars().count(), 80, "{frame}");
 
     app.type_char('q');
     assert!(app.run_lua("require('smelt.plugins.diff').open({ standalone = true })"));
     drive_lua_tasks(&mut app);
     let snapshot = app.render_to_frame();
     let frame = snapshot.text();
-    let row = frame
-        .lines()
-        .position(|line| line.contains("History"))
-        .unwrap();
-    let line = cells(frame.lines().nth(row).unwrap());
-    assert!(!line.contains(&'─') && !line.contains(&'┬'), "{frame}");
-    assert_eq!(snapshot.styles[row].len(), 100, "{frame}");
-    let status_bg = app.ui_probe().theme().get("SmeltStatusBg").bg;
-    assert!(status_bg.is_some());
-    assert_eq!(snapshot.styles[row][99].bg, status_bg, "{frame}");
-    let current_tab_bg = app.ui_probe().theme().get("CursorLine").bg;
-    assert_eq!(snapshot.styles[row][1].bg, current_tab_bg, "{frame}");
+    assert!(
+        snapshot.rows[0].starts_with("─  status  branch  history"),
+        "{frame}"
+    );
+    assert!(snapshot.rows[0].ends_with('─'), "{frame}");
+    let current_tab_bg = app.ui_probe().theme().get("SmeltRaisedBg").bg;
+    assert!(current_tab_bg.is_some());
+    assert_eq!(snapshot.styles[0][3].bg, current_tab_bg, "{frame}");
 }
 
 #[test]
@@ -4517,11 +4509,11 @@ fn diff_full_screen_esc_quits_only_when_nothing_is_pending() {
 
     app.type_char('X');
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("Discard changes"), "{frame}");
+    assert!(frame.contains("discard changes"), "{frame}");
     app.press(KeyCode::Esc);
     let frame = app.render_to_frame().text();
     assert!(
-        !diff_closed(&app) && !frame.contains("Discard changes"),
+        !diff_closed(&app) && !frame.contains("discard changes"),
         "{frame}"
     );
 
@@ -4542,11 +4534,11 @@ fn diff_discard_question_ends_when_the_cursor_moves() {
         "_G.discarded = 0; smelt.git.discard = function() _G.discarded = _G.discarded + 1; return true end"
     ));
     app.type_char('X');
-    assert!(app.render_to_frame().text().contains("Discard changes"));
+    assert!(app.render_to_frame().text().contains("discard changes"));
     app.type_char('j');
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
-    assert!(!frame.contains("Discard changes"), "{frame}");
+    assert!(!frame.contains("discard changes"), "{frame}");
     app.type_char('y');
     drive_lua_tasks(&mut app);
     assert!(app.run_lua("assert(_G.discarded == 0)"));
@@ -4635,7 +4627,7 @@ async fn diff_opens_with_the_file_list_focused() {
     app.set_terminal_size(120, 40);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     assert_eq!(app.ui_probe().focus(), Some(sidebar(&app)));
 }
 
@@ -4646,13 +4638,13 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     app.set_terminal_size(120, 40);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     let win = preview(&app);
     focus_pane(&mut app, win);
 
     preview_cursor_to(&mut app, "first change");
     app.type_char('s');
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
     let staged = git(&["diff", "--cached"]);
     assert!(staged.contains("+first change"), "{staged}");
     assert!(!staged.contains("second change"), "{staged}");
@@ -4666,9 +4658,9 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     // The staged copy of the hunk comes last, in the staged section.
     preview_cursor_to(&mut app, "first change");
     app.type_char('u');
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert!(git(&["diff", "--cached"]).is_empty());
-    assert!(app.render_to_frame().text().contains("Nothing staged"));
+    assert!(app.render_to_frame().text().contains("nothing staged"));
     let files = sidebar(&app);
     focus_pane(&mut app, files);
     app.type_text("ggj");
@@ -4680,21 +4672,21 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     app.type_char('V');
     preview_cursor_to(&mut app, "second change");
     app.type_char('s');
-    wait_for_diff_section(&mut app, "unstaged (0)").await;
+    wait_for_diff_section(&mut app, "unstaged none").await;
     assert_eq!(app.ui_probe().win(win).unwrap().vim_mode(), VimMode::Normal);
     assert!(git(&["diff"]).is_empty());
     git(&["reset", "-q"]);
 
     // Discard asks first, then drops only the hunk under the cursor.
     app.type_char('r');
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     focus_pane(&mut app, win);
     preview_cursor_to(&mut app, "second change");
     app.type_char('X');
     assert!(app
         .render_to_frame()
         .text()
-        .contains("Discard changes to the selected hunks?"));
+        .contains("discard changes to the selected hunks?"));
     app.type_char('y');
     wait_for_diff(&mut app, |_| {
         std::fs::read_to_string(dir.path().join("file.rs"))
@@ -4719,7 +4711,7 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
     preview_cursor_to(&mut app, "first change");
     app.type_char('s');
     wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains("Stage failed")
+        app.render_to_frame().text().contains("stage failed")
     })
     .await;
     assert_eq!(git(&["diff", "--cached"]), index);
@@ -4732,7 +4724,7 @@ async fn diff_hunk_key_between_hunks_says_nothing_changed() {
     app.set_terminal_size(120, 40);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     let win = preview(&app);
     focus_pane(&mut app, win);
     preview_cursor_to(&mut app, "unchanged lines");
@@ -4740,7 +4732,7 @@ async fn diff_hunk_key_between_hunks_says_nothing_changed() {
     wait_for_diff(&mut app, |app| {
         app.render_to_frame()
             .text()
-            .contains("Stage failed: no changes selected")
+            .contains("stage failed: no changes selected")
     })
     .await;
     let frame = app.render_to_frame().text();
@@ -4780,7 +4772,7 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
     .unwrap();
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (5)").await;
+    wait_for_diff_section(&mut app, "unstaged 5").await;
     // Each key acts on the file the previous one moved to, before any of
     // them finished. The keys queued behind the first join into one job.
     app.type_text("ssss");
@@ -4790,7 +4782,7 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
     app.settle_lua();
     app.feed_one(SourceEvent::Tick(200));
     app.tick_timers();
-    wait_for_diff_section(&mut app, "unstaged (1)").await;
+    wait_for_diff_section(&mut app, "unstaged 1").await;
     assert_eq!(
         git(&["diff", "--cached", "--name-only"]),
         "a.rs\nb.rs\nc.rs\nd.rs\n"
@@ -4841,7 +4833,7 @@ async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     .unwrap();
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    wait_for_diff_section(&mut app, "unstaged (4)").await;
+    wait_for_diff_section(&mut app, "unstaged 4").await;
     // `s` on d.rs does not join the queued job for b.rs: c.rs lies between.
     app.type_text("ssjs");
     paint_diff(&mut app);
@@ -4855,7 +4847,7 @@ async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(
-        frame.contains("Stage failed, 2 queued dropped: index.lock exists"),
+        frame.contains("stage failed, 2 queued dropped: index.lock exists"),
         "{frame}"
     );
     assert_eq!(
@@ -4883,7 +4875,7 @@ async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
         if !standalone {
             assert!(app.run_lua("require('smelt.plugins.diff').open()"));
         }
-        wait_for_diff_section(&mut app, "unstaged (1)").await;
+        wait_for_diff_section(&mut app, "unstaged 1").await;
         app.type_char('q');
         drive_lua_tasks(&mut app);
         app.settle_frame();
@@ -4913,7 +4905,7 @@ async fn diff_commit_runs_git_commit_on_the_terminal() {
         smelt.cmd.run("diff")
         "#
     ));
-    wait_for_diff_section(&mut app, "staged (1)").await;
+    wait_for_diff_section(&mut app, "staged 1").await;
 
     app.type_char('c');
     wait_for_diff(&mut app, |app| {
@@ -4921,7 +4913,7 @@ async fn diff_commit_runs_git_commit_on_the_terminal() {
     })
     .await;
     assert!(app.run_lua("assert(ran[1] == 'git commit' and ran[2] == smelt.os.cwd())"));
-    wait_for_diff_section(&mut app, "staged (0)").await;
+    wait_for_diff_section(&mut app, "staged none").await;
     assert_eq!(git(&["log", "-1", "--format=%s"]), "from editor\n");
 
     app.type_char('C');
@@ -5070,7 +5062,7 @@ fn diff_history_enter_opens_the_commit_under_the_cursor() {
     paint_diff(&mut app);
     let frame = app.render_to_frame().text();
     assert!(frame.contains("patch 2"), "{frame}");
-    assert!(frame.contains("22222222 - first parent"), "{frame}");
+    assert!(frame.contains("22222222 · first parent"), "{frame}");
     assert!(!frame.contains("1111111 commit 1"), "{frame}");
 
     // The old file tree remains active until the refreshed commit list arrives.
@@ -5140,5 +5132,5 @@ fn diff_list_move_while_totals_load_shows_the_new_commit() {
         frame.contains("file2.rs"),
         "the moved-to commit shows:\n{frame}"
     );
-    assert!(frame.contains("22222222 - first parent"), "{frame}");
+    assert!(frame.contains("22222222 · first parent"), "{frame}");
 }

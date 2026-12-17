@@ -9,7 +9,7 @@ local messages = {}
 
 --- Append a message of `kind` attributed to `source` with body `msg`. Raises on any other kind.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(kind: "info"|"warn"|"error", source: string, msg: string): nil
+---@type fun(kind: "info"|"success"|"warn"|"error", source: string, msg: string): nil
 messages.append = nil
 
 --- Drop every message from the log.

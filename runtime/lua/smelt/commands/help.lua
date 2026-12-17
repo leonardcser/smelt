@@ -1,332 +1,286 @@
--- Built-in /help command. Responsive info viewer of all keybindings.
+-- Built-in /help command, F1 and `?` in dialogs: the keys of the focused
+-- surface, innermost keymap scope first. `tab` switches to every key smelt
+-- knows; `/help all` opens there.
 
-local NS_HELP = smelt.ns("smelt.help")
+local placement = require("smelt.chrome.placement")
+local spans = require("smelt.widgets.spans")
+local hints = require("smelt.chrome.hints")
+local kit = require("smelt.widgets.hud")
+
+local M = {}
+
 local declare = smelt.ui.declare
 local FOOTER = declare("help.footer")
 declare("help", { host = "viewer", panels = { "body" } })
 
-local GAP = "    "
-local SECTION_INDENT = "  "
-local MIN_WIDTH = 24
+smelt.keymap.scope("help", {
+  desc = "Keys",
+  extends = "dialog.viewer",
+  actions = { toggle_all = "Switch between the focused surface's keys and all keys" },
+  keys = { { "n", "<Tab>", "toggle_all" } },
+})
 
-local function lower_title(title)
-  return tostring(title or "keybindings"):lower()
-end
-
--- The leaf's text width before its first layout: 85% of the terminal, less
--- the border and the scrollbar column.
-local function overlay_content_width(term_w)
-  local term = math.max(math.floor(term_w or 80), MIN_WIDTH)
-  return math.max(MIN_WIDTH, math.floor(term * 0.85) - 3)
-end
-
-local function column_count(width)
-  if width >= 88 then return 2 end
-  return 1
-end
-
-local function entry_label_width(entries, col_w)
-  local max_label = 0
-  for _, entry in ipairs(entries) do
-    max_label = math.max(max_label, smelt.text.width(entry.label or ""))
-  end
-  return math.min(max_label + 2, math.max(12, math.floor(col_w * 0.55)))
-end
-
-local function add_mark(marks, row, col, end_col, opts)
-  if end_col > col then
-    marks[#marks + 1] = { row = row, col = col, end_col = end_col, opts = opts }
-  end
-end
-
-local function spaces(width)
-  return string.rep(" ", math.max(width, 0))
-end
-
-local function pad_to_width(s, width)
-  return s .. spaces(width - smelt.text.width(s))
-end
-
-local function split_word(word, width)
-  local lines = {}
-  local line = ""
-  local line_w = 0
-  for _, codepoint in utf8.codes(word) do
-    local ch = utf8.char(codepoint)
-    local ch_w = smelt.text.width(ch)
-    if line ~= "" and line_w + ch_w > width then
-      lines[#lines + 1] = line
-      line = ""
-      line_w = 0
-    end
-    line = line .. ch
-    line_w = line_w + ch_w
-  end
-  if line ~= "" then lines[#lines + 1] = line end
-  return lines
-end
-
-local function wrap_text(s, width)
-  if width <= 0 then return { "" } end
-
-  local lines = {}
-  local line = ""
-  local line_w = 0
-  for word in tostring(s or ""):gmatch("%S+") do
-    local word_w = smelt.text.width(word)
-    if word_w > width then
-      if line ~= "" then
-        lines[#lines + 1] = line
-        line = ""
-        line_w = 0
-      end
-      for _, part in ipairs(split_word(word, width)) do
-        lines[#lines + 1] = part
-      end
-    elseif line == "" then
-      line = word
-      line_w = word_w
-    elseif line_w + 1 + word_w <= width then
-      line = line .. " " .. word
-      line_w = line_w + 1 + word_w
-    else
-      lines[#lines + 1] = line
-      line = word
-      line_w = word_w
-    end
-  end
-  if line ~= "" then lines[#lines + 1] = line end
-  if #lines == 0 then lines[1] = "" end
-  return lines
-end
-
-local function render_entry(entry, col_w, label_cap)
-  local label = tostring(entry.label or "")
-  local detail = tostring(entry.detail or "")
-  local label_w = math.min(smelt.text.width(label) + 2, label_cap)
-  local detail_w = math.max(col_w - label_w, 0)
-  local detail_lines = wrap_text(detail, detail_w)
-  local lines = {}
-
-  if smelt.text.width(label) <= label_w then
-    lines[1] = pad_to_width(label, label_w) .. detail_lines[1]
-    for i = 2, #detail_lines do
-      lines[#lines + 1] = spaces(label_w) .. detail_lines[i]
-    end
-    return lines, #label
-  end
-
-  local label_lines = wrap_text(label, col_w)
-  for _, line in ipairs(label_lines) do
-    lines[#lines + 1] = line
-  end
-  for _, line in ipairs(detail_lines) do
-    lines[#lines + 1] = spaces(label_w) .. line
-  end
-  return lines, #label_lines[1]
-end
-
-local function build_layout(sections, width)
-  local lines = {}
-  local marks = {}
-  local entry_width = math.max(width - smelt.text.width(SECTION_INDENT), 1)
-  for section_idx, section in ipairs(sections) do
-    local title = lower_title(section.title)
-    lines[#lines + 1] = title
-    add_mark(marks, #lines, 0, #title, { fg = "SmeltHeading", bold = true })
-
-    local entries = section.entries or {}
-    local cols = math.min(column_count(entry_width), math.max(#entries, 1))
-    local gap_w = smelt.text.width(GAP)
-    local col_w = math.floor((entry_width - gap_w * (cols - 1)) / cols)
-    local label_w = entry_label_width(entries, col_w)
-    local rows = math.ceil(#entries / cols)
-
-    for row = 1, rows do
-      local cells = {}
-      local row_height = 1
-      for col = 1, cols do
-        local idx = row + (col - 1) * rows
-        if entries[idx] then
-          local cell_lines, label_end = render_entry(entries[idx], col_w, label_w)
-          cells[col] = { lines = cell_lines, label_end = label_end }
-          row_height = math.max(row_height, #cell_lines)
-        else
-          cells[col] = { lines = { "" }, label_end = 0 }
-        end
-      end
-
-      for visual_row = 1, row_height do
-        local line = SECTION_INDENT
-        local row_marks = {}
-        for col = 1, cols do
-          local cell = cells[col]
-          local cell_line = cell.lines[visual_row] or ""
-          local start = #line
-          line = line .. pad_to_width(cell_line, col_w)
-          if visual_row == 1 and cell.label_end > 0 then
-            row_marks[#row_marks + 1] = {
-              start = start,
-              label_end = start + cell.label_end,
-            }
-          end
-          if col < cols then
-            line = line .. GAP
-          end
-        end
-
-        lines[#lines + 1] = line:gsub("%s+$", "")
-        for _, mark in ipairs(row_marks) do
-          add_mark(marks, #lines, mark.start, mark.label_end, {
-            fg = "SmeltAccent",
-            bold = true,
-          })
-        end
-      end
-    end
-
-    if section_idx < #sections then
-      lines[#lines + 1] = ""
-    end
-  end
-  return lines, marks
-end
-
-local active
-
-local function close()
-  if active then active:close() end
-end
-
--- What the prompt does with typed text, beyond its keys.
-local PROMPT_INPUT = {
-  title = "prompt input",
-  entries = {
-    { label = "/command", detail = "Run a command (try /resume, /compact, /fork, /ps, /color\u{2026})" },
-    { label = "@<path>",  detail = "Attach a file or URL" },
-    { label = "!<cmd>",   detail = "Run a shell command" },
-    { label = "tab",      detail = "Autocomplete, or accept the ghost text" },
-    { label = "esc",      detail = "Dismiss, or unqueue messages" },
-  },
-}
+-- Motion and editing scopes every text surface shares. The focused view
+-- leaves them to the full list.
+local SHARED = { editor = true, viewer = true, input = true }
 
 local MODE_NAMES = { n = "normal", i = "insert", v = "visual" }
 
--- One entry per action of `scope`, or per described global binding, with all
--- its keys. With Vim, keys of one mode note it; without, only the keys of the
--- focused surface's mode show.
--- `ranks` orders entries by action; without it they keep the list order.
-local function binding_entries(scope, mode, ranks)
-  local vim = smelt.settings.vim
-  local entries, by_target = {}, {}
-  for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
-    if row.desc and (vim or row.mode == "" or row.mode == mode) then
-      local target = row.action or row.chord
-      local entry = by_target[target]
-      if not entry then
-        -- Plugin descriptions are often lowercase; show them as the rest.
-        local detail = row.desc:gsub("^%l", string.upper)
-        entry = { detail = detail, keys = {}, modes = {}, rank = ranks and ranks[row.action] or math.huge, seq = #entries + 1 }
-        by_target[target] = entry
-        entries[#entries + 1] = entry
-      end
-      local label = smelt.keymap.label(row.chord)
-      if not entry.modes[label] then
-        entry.keys[#entry.keys + 1] = label
-        entry.modes[label] = {}
-      end
-      if row.mode ~= "" then table.insert(entry.modes[label], MODE_NAMES[row.mode]) end
-    end
-  end
-  for _, entry in ipairs(entries) do
-    local keys = {}
-    for i, label in ipairs(entry.keys) do
-      local modes = entry.modes[label]
-      keys[i] = (vim and #modes > 0) and (label .. " (" .. table.concat(modes, ", ") .. ")") or label
-    end
-    entry.label = table.concat(keys, " / ")
-    entry.keys, entry.modes = nil, nil
-  end
-  table.sort(entries, function(a, b)
-    if a.rank ~= b.rank then return a.rank < b.rank end
-    return a.seq < b.seq
-  end)
-  return entries
+-- What the prompt does with typed text, beyond its keys.
+local TYPING = {
+  title = "typing",
+  entries = {
+    { keys = { "/" }, desc = "run a command" },
+    { keys = { "@" }, desc = "attach a file or URL" },
+    { keys = { "!" }, desc = "run a shell command" },
+  },
+}
+
+-- `Editable text: plugin editor windows, and the prompt` reads `editable text`.
+local function short_desc(scope)
+  local desc = scope and scope.desc or ""
+  desc = desc:gsub(":.*$", ""):gsub("^The ", ""):gsub("^/", "/")
+  return kit.lower_first(desc)
 end
 
--- The rank of each action `name` can run, in the order the scope and then
--- the scopes it extends declare them.
-local function action_ranks(by_name, name)
-  local ranks, n = {}, 0
+local function index()
+  local by_name = {}
+  for _, scope in ipairs(smelt.keymap.scopes()) do by_name[scope.name] = scope end
+  return by_name
+end
+
+-- Each action `name` can run, mapped to its rank (declaration order, own
+-- actions first) and to the scope that declares it.
+local function actions_of(by_name, name)
+  local ranks, owners, n = {}, {}, 0
   local scope = by_name[name]
   while scope do
     for _, action in ipairs(scope.actions) do
       if not ranks[action.name] then
         n = n + 1
-        ranks[action.name] = n
+        ranks[action.name], owners[action.name] = n, scope.name
       end
     end
     scope = scope.extends and by_name[scope.extends]
   end
-  return ranks
+  return ranks, owners
 end
 
--- Sections for the keymap scopes around focus, innermost first.
-local function scope_sections()
-  local by_name = {}
-  for _, scope in ipairs(smelt.keymap.scopes()) do by_name[scope.name] = scope end
-  local sections = {}
-  local mode = smelt.keymap.mode()
-  for _, scope in ipairs(smelt.keymap.active()) do
-    local entries = binding_entries(scope, mode, action_ranks(by_name, scope))
-    if #entries > 0 then
-      local title = by_name[scope] and by_name[scope].desc or scope
-      sections[#sections + 1] = { title = title, entries = entries }
-    end
+-- Text scopes take keys in Insert mode, everything else in Normal mode.
+local function natural_mode(by_name, name)
+  local scope = by_name[name]
+  while scope do
+    if scope.name == "editor" or scope.name == "input" then return "i" end
+    scope = scope.extends and by_name[scope.extends]
   end
-  return sections, mode
+  return "n"
 end
 
-local function toggle()
-  if active then
-    close()
-    return
-  end
-
-  local sections, mode = scope_sections()
-  if smelt.prompt.win:focused() then table.insert(sections, 1, PROMPT_INPUT) end
-  local global = binding_entries("", mode)
-  if #global > 0 then sections[#sections + 1] = { title = "more keys", entries = global } end
-
-  local function body(ctx)
-    local buf = smelt.buf.new({ readonly = true })
-    local leaf = smelt.win.new(buf, {
-      surface     = "readonly_text",
-      wrap        = false,
-      hide_cursor = true,
-      vim_enabled = smelt.settings.vim and true or false,
-    })
-    local function paint()
-      local width = leaf:content_width() or overlay_content_width(smelt.terminal.size().width)
-      local lines, marks = build_layout(ctx.data, width)
-      buf:set_lines(lines):clear_ns(NS_HELP)
-      for _, mark in ipairs(marks) do
-        local opts = { style = mark.opts, end_col = mark.end_col }
-        buf:mark(NS_HELP, mark.row, mark.col, opts)
+-- One entry per action of `scope` (or described global binding) with all
+-- its keys. With Vim, keys of one mode note it; without, only the keys of
+-- `mode` show. `skip(action)` leaves actions out.
+local function entries_for(by_name, scope, mode, skip)
+  local vim = smelt.settings.vim
+  local ranks = scope ~= "" and actions_of(by_name, scope) or {}
+  local entries, by_target = {}, {}
+  for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
+    local wanted = row.desc and (vim or row.mode == "" or row.mode == mode)
+    if wanted and not (row.action and skip and skip(row.action)) then
+      local target = row.action or row.chord
+      local entry = by_target[target]
+      if not entry then
+        entry = { desc = kit.lower_first(row.desc), keys = {}, seen = {}, rank = ranks[row.action] or math.huge, seq = #entries + 1 }
+        by_target[target] = entry
+        entries[#entries + 1] = entry
+      end
+      local label = smelt.keymap.label(row.chord) or row.chord
+      if vim and row.mode ~= "" then label = label .. " " .. MODE_NAMES[row.mode] end
+      if not entry.seen[label] then
+        entry.seen[label] = true
+        entry.keys[#entry.keys + 1] = label
       end
     end
+  end
+  table.sort(entries, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    return a.seq < b.seq
+  end)
+  -- Plain keys before modified ones, short before long.
+  for _, entry in ipairs(entries) do
+    local order = {}
+    for i, key in ipairs(entry.keys) do order[key] = i end
+    table.sort(entry.keys, function(a, b)
+      local ma, mb = a:find("+", 2, true) ~= nil, b:find("+", 2, true) ~= nil
+      if ma ~= mb then return mb end
+      if #a ~= #b then return #a < #b end
+      return order[a] < order[b]
+    end)
+  end
+  return entries
+end
 
+-- Where help opened: the scopes around focus, innermost first, and the mode.
+local function focus()
+  return { active = smelt.keymap.active(), mode = smelt.keymap.mode(), prompt = smelt.prompt.win:focused() }
+end
+
+-- Sections for the scopes around `at`. The focused view leaves out shared
+-- motion keys; `all` adds them, global keys and every other scope.
+local function sections(at, all)
+  local by_name = index()
+  local mode, active, at_prompt = at.mode, at.active, at.prompt
+  local out, listed = {}, {}
+  if at_prompt then out[#out + 1] = TYPING end
+  for _, name in ipairs(active) do
+    listed[name] = true
+    local _, owners = actions_of(by_name, name)
+    local skip = not all and function(action) return SHARED[owners[action]] and owners[action] ~= name end or nil
+    local entries = entries_for(by_name, name, mode, skip)
+    if #entries > 0 then out[#out + 1] = { title = short_desc(by_name[name]), entries = entries } end
+  end
+  if all or at_prompt then
+    local global = entries_for(by_name, "", mode)
+    if #global > 0 then out[#out + 1] = { title = "anywhere", entries = global } end
+  end
+  if all then
+    local rest = {}
+    for name in pairs(by_name) do if not listed[name] then rest[#rest + 1] = name end end
+    table.sort(rest)
+    for _, name in ipairs(rest) do
+      local entries = entries_for(by_name, name, natural_mode(by_name, name))
+      if #entries > 0 then out[#out + 1] = { title = short_desc(by_name[name]), entries = entries } end
+    end
+  end
+  return out, short_desc(by_name[active[1]] or { desc = "prompt" })
+end
+
+-- ── Layout ───────────────────────────────────────────────────────────
+
+local MIN_COL = 64
+local KEY_SEP = " / "
+
+-- Keys wrapped onto lines no wider than `w`, each line a list of keys.
+-- A line that continues on the next ends with the separator.
+local function key_lines(keys, w)
+  local lines, i = {}, 1
+  repeat
+    local line, line_w = {}, 0
+    local rest = smelt.text.width(table.concat(keys, KEY_SEP, i))
+    local room = rest <= w and w or w - 2
+    while i <= #keys do
+      local next_w = line_w + (#line > 0 and #KEY_SEP or 0) + smelt.text.width(keys[i])
+      if #line > 0 and next_w > room then break end
+      line[#line + 1], line_w, i = keys[i], next_w, i + 1
+    end
+    line.more = i <= #keys
+    lines[#lines + 1] = line
+  until i > #keys
+  return lines
+end
+
+local function key_spans(line)
+  local out = {}
+  for i, key in ipairs(line) do
+    if i > 1 then out[#out + 1] = { text = KEY_SEP, style = { fg = "Comment" } } end
+    out[#out + 1] = { text = key, style = { fg = false, bold = true } }
+  end
+  if line.more then out[#out + 1] = { text = " /", style = { fg = "Comment" } } end
+  return out
+end
+
+-- Words of `text` wrapped onto lines no wider than `w`.
+local function wrap(text, w)
+  local lines, line = {}, nil
+  for word in text:gmatch("%S+") do
+    if line and smelt.text.width(line .. " " .. word) > w then
+      lines[#lines + 1] = line
+      line = nil
+    end
+    line = line and (line .. " " .. word) or word
+  end
+  lines[#lines + 1] = line or ""
+  return lines
+end
+
+-- An entry's rows: keys in the key column, the description beside them,
+-- each wrapping onto the rows below. With `brief`, only the keys that fit
+-- on the first row show; the full list has the rest.
+local function entry_rows(entry, key_w, desc_w, rows, brief)
+  local keys = key_lines(entry.keys, key_w - 2)
+  if brief then keys = { { table.unpack(keys[1]) } } end
+  local desc = wrap(entry.desc, math.max(8, desc_w))
+  for i = 1, math.max(#keys, #desc) do
+    local k, d = keys[i] or {}, desc[i] or ""
+    rows[#rows + 1] = { spans = function()
+      local out = key_spans(k)
+      out[#out + 1] = { text = string.rep(" ", math.max(1, key_w - spans.width(out))) }
+      out[#out + 1] = { text = d }
+      return out
+    end }
+  end
+end
+
+local function render(list, width, all)
+  local ncols = math.max(1, math.min(#list, (width + 3) // (MIN_COL + 3)))
+  local col_w = (width - 3 * (ncols - 1)) // ncols
+  local widest = 0
+  for _, section in ipairs(list) do
+    for _, entry in ipairs(section.entries) do
+      widest = math.max(widest, smelt.text.width(table.concat(entry.keys, KEY_SEP)))
+    end
+  end
+  local key_w = math.min(widest, math.max(8, col_w < 70 and col_w // 3 or col_w * 2 // 5)) + 2
+  local blocks = {}
+  for _, section in ipairs(list) do
+    local rows = {}
+    for _, entry in ipairs(section.entries) do entry_rows(entry, key_w, col_w - key_w, rows, not all) end
+    blocks[#blocks + 1] = { title = section.title, rows = rows }
+  end
+  return kit.layout(blocks, width, nil, { min_col = MIN_COL })
+end
+
+-- ── View ─────────────────────────────────────────────────────────────
+
+local active
+
+function M.toggle(all)
+  if active then
+    active:close()
+    return
+  end
+  local view = { all = all == true, at = focus() }
+  view.sections, view.surface = sections(view.at, view.all)
+  local buf = smelt.buf.new({ readonly = true })
+  local win
+
+  local function paint()
+    local width = win and win:content_width() or (placement.term() - 8)
+    buf:set_lines(render(view.sections, width, view.all))
+  end
+
+  local function body()
+    win = smelt.ui.text({ buf = buf, interactive = true, wrap = false })
+    win:configure({ hide_cursor = true })
+    win:on("resized", paint)
     paint()
-    leaf:on("resized", paint)
-
-    return leaf
+    return win
   end
 
   active = smelt.ui.show({
-    name = "help", data = sections, placement = "center", scope = "dialog.viewer",
-    title = {
-      { text = "help ", style = { bold = true } },
-      { text = "(F1 to close)", style = { fg = "grey" } },
+    name = "help",
+    kind = "view", placement = "page",
+    title = "keys",
+    context = function() return view.all and "all" or view.surface end,
+    hints = function() return { { action = "toggle_all", label = view.all and "this surface" or "all keys" }, { "esc", "close" } } end,
+    scope = "help",
+    actions = {
+      toggle_all = function()
+        view.all = not view.all
+        view.sections = sections(view.at, view.all)
+        paint()
+        if win then win:set_scroll(1) end
+        hints.refresh()
+      end,
     },
     panels = {
       { body, name = "body", height = "fill" },
@@ -336,5 +290,9 @@ local function toggle()
   })
 end
 
-smelt.cmd.register("help", toggle, { desc = "show keybindings" })
-smelt.keymap.set("", "<F1>", toggle)
+smelt.cmd.register("help", function(text)
+  M.toggle(tostring(text or ""):match("^%s*all%s*$") ~= nil)
+end, { desc = "show keybindings", args = { "[all]" } })
+smelt.keymap.set("", "<F1>", function() M.toggle() end, { desc = "Show keys" })
+
+return M

@@ -7,16 +7,16 @@
 ---@class smelt.process
 local process = {}
 
---- Stop following the most recently started detachable foreground job and leave the same supervisor-owned job running in the background. Without one, moves the native agent's foreground shell commands and agents to the background, where their transcript blocks show them at once; they return, with an error notification, when the agent refuses or does not answer. Returns true when a detach request was sent.
+--- Move the latest detachable foreground job to the background. If none qualifies, ask the native agent to background its commands and agents. They return to the foreground on refusal or timeout. Returns `true` if a request was sent.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 process.detach_foreground = nil
 
---- Return running shell jobs as rows of `{ id, pid?, command, elapsed_ms }`, followed by the shell commands a native agent such as Claude Code runs inside its own process. `id` is an opaque stable job ID; `pid` is present when the OS exposes the top-level child PID.
----@type fun(): table
+--- List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, exit_code?, termination? }`. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
+---@type fun(opts: smelt.process.ListOpts?): table
 process.list = nil
 
---- Return the bounded output snapshot for supervised job `id` without draining it. Returns `{ text, running, exit_code?, termination?, elapsed_ms, pid? }`, or `nil, err` when the job does not exist or its completed snapshot has been evicted. A native agent's shell command shows the end of its output while it runs.
+--- Read the latest output without draining it: `{ text, running, stopping, exit_code?, termination?, elapsed_ms, pid? }`. Output is bounded. Native commands show only the tail while running. Unknown or evicted jobs return `nil, err`.
 ---@type fun(id: string): table?, string?
 process.output = nil
 
@@ -57,7 +57,7 @@ process.spawn = nil
 ---@type fun(command: string, opts?: { notify_on_completion?: boolean, sandbox?: boolean }): string
 process.spawn_bg = nil
 
---- Stop the shell job `id`, or ask the native agent to stop its shell command `id`. Returns at once: `list` leaves the process out, and an error notification reports a stop that fails or gets no answer. No-op when no host is installed.
+--- Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(id: string): nil
 process.stop = nil

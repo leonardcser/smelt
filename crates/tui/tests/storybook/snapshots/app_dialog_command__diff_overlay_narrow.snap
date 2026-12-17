@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
+─  status  branch  history  ───────────────────────── main ─
+  unstaged 1 +1 -1
+  M 界 .lua +1 -1
 
-  ┌ Status  Branch  History ────────────────────── main ─┐
-  │ unstaged (1) +1 -1                                   │
-  │ M 界 .lua +1 -1                                       │
-  │                                                      │
-  │ staged (0)                                           │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-  │                                                      │
-──│                                                      │──
-  └──────────────────────────────────────────────────────┘
-────────────────────────────────────────────────────────────
- NORMAL  ○ read                                      2:1 33%
+  staged none
+
+
+
+
+
+
+
+
+
+
+
+
+ NORMAL  ○ read         s stage  c commit  tab view  f1 keys

@@ -2485,9 +2485,8 @@ fn context_command_opens_local_breakdown_without_changing_history() {
     assert!(app.run_lua("smelt.cmd.run('context')"));
     app.settle_lua();
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("■"), "{frame}");
-    assert!(frame.contains("System"), "{frame}");
-    assert!(frame.contains("Tools"), "{frame}");
+    assert!(frame.contains("█  system"), "{frame}");
+    assert!(frame.contains("█  tools"), "{frame}");
     assert!(frame.contains("window unknown"), "{frame}");
     assert_eq!(app.model_history_messages(), before);
     app.press(KeyCode::Esc);
@@ -3133,6 +3132,19 @@ fn rewind_restores_session_title_snapshot() {
     assert_eq!(app.session_snapshot().title.as_deref(), Some("First task"));
     assert_eq!(app.session_snapshot().slug.as_deref(), Some("first-task"));
     assert_eq!(app.task_label(), Some("first-task"));
+}
+
+#[test]
+fn loading_a_session_shows_its_label() {
+    let mut app = TestApp::builder().build();
+    app.set_session_title("First task".into(), "first-task".into(), Some(1));
+    let mut session =
+        smelt_session::Session::new(app.core_probe().env.pid(), app.core_probe().env.cwd());
+    session.title = Some("Second task".into());
+    session.slug = Some("second-task".into());
+
+    app.load_session(session);
+    assert_eq!(app.task_label(), Some("second-task"));
 }
 
 #[test]
@@ -9110,8 +9122,8 @@ fn user_message_jump_lands_on_the_text_below_the_pill_row() {
                 .named_buf("smelt.scroll_pills.top.buf")
                 .filter(|_| pill_open)
                 .and_then(|buf| app.ui_probe().buf(buf))
-                .and_then(|buf| buf.get_line(0).map(str::to_owned));
-            assert_eq!(label.as_deref().map(str::trim), pill, "{context}");
+                .and_then(|buf| buf.get_line(0).map(top_scroll_pill_text));
+            assert_eq!(label.as_deref(), pill, "{context}");
         }
     }
 }
@@ -9216,8 +9228,7 @@ fn transcript_cursor_at(app: &TestApp) -> (crate::smelt_edit::DocPosition, Optio
 fn top_pill_label(app: &TestApp) -> Option<String> {
     app.ui_probe().named_win("smelt.scroll_pills.top.win")?;
     let buf = app.ui_probe().named_buf("smelt.scroll_pills.top.buf")?;
-    let line = app.ui_probe().buf(buf)?.get_line(0)?.trim().to_owned();
-    Some(line)
+    Some(top_scroll_pill_text(app.ui_probe().buf(buf)?.get_line(0)?))
 }
 
 /// Walks every user message with `keys` from the end the walk starts at and
@@ -9896,7 +9907,7 @@ fn image_viewer_uses_kitty_for_large_viewports() {
     set_kitty_cell_pixels(None);
     set_kitty_detected(false);
     for frame in [expanded, zoomed] {
-        assert!(frame.contains("% of fit"));
+        assert!(frame.contains(".png · "), "{frame}");
         assert!(frame.contains('\u{10eeee}'));
         assert_eq!(half_block_rows(&frame), 0);
     }
@@ -9926,9 +9937,9 @@ fn image_viewer_ctrl_wheel_keeps_off_center_marker_under_pointer() {
     let marker = before.style_at(column, row).unwrap();
     assert_ne!(marker.fg, before.style_at(40, 15).unwrap().fg);
     for (kind, expected) in [
-        (MouseEventKind::ScrollUp, "125% of fit"),
-        (MouseEventKind::ScrollUp, "156% of fit"),
-        (MouseEventKind::ScrollDown, "125% of fit"),
+        (MouseEventKind::ScrollUp, "· 125% ─"),
+        (MouseEventKind::ScrollUp, "· 156% ─"),
+        (MouseEventKind::ScrollDown, "· 125% ─"),
     ] {
         app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
             kind,
@@ -9956,24 +9967,24 @@ fn image_viewer_expands_saved_snapshot_and_restores_transcript() {
     move_transcript_cursor_to_row(&mut app, inside as _);
     app.press(KeyCode::Enter);
     let expanded = app.render_to_frame().text();
-    assert!(expanded.contains("100% of fit"), "{expanded}");
+    assert!(expanded.contains("· 100% ─"), "{expanded}");
     assert!(
         half_block_rows(&expanded) > half_block_rows(&frame),
         "{expanded}"
     );
     app.press(KeyCode::Char('+'));
     let zoomed = app.render_to_frame().text();
-    assert!(zoomed.contains("125% of fit"), "{zoomed}");
+    assert!(zoomed.contains("· 125% ─"), "{zoomed}");
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind::*};
     for (kind, modifiers, expected) in [
-        (ScrollDown, KeyModifiers::NONE, "125% of fit"),
-        (ScrollLeft, KeyModifiers::NONE, "125% of fit"),
-        (ScrollDown, KeyModifiers::CONTROL, "100% of fit"),
-        (ScrollUp, KeyModifiers::CONTROL, "125% of fit"),
-        (Down(MouseButton::Left), KeyModifiers::NONE, "125% of fit"),
-        (Up(MouseButton::Left), KeyModifiers::NONE, "125% of fit"),
-        (Down(MouseButton::Left), KeyModifiers::NONE, "100% of fit"),
-        (Up(MouseButton::Left), KeyModifiers::NONE, "100% of fit"),
+        (ScrollDown, KeyModifiers::NONE, "· 125% ─"),
+        (ScrollLeft, KeyModifiers::NONE, "· 125% ─"),
+        (ScrollDown, KeyModifiers::CONTROL, "· 100% ─"),
+        (ScrollUp, KeyModifiers::CONTROL, "· 125% ─"),
+        (Down(MouseButton::Left), KeyModifiers::NONE, "· 125% ─"),
+        (Up(MouseButton::Left), KeyModifiers::NONE, "· 125% ─"),
+        (Down(MouseButton::Left), KeyModifiers::NONE, "· 100% ─"),
+        (Up(MouseButton::Left), KeyModifiers::NONE, "· 100% ─"),
     ] {
         app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
             kind,
@@ -9997,7 +10008,7 @@ fn image_viewer_expands_saved_snapshot_and_restores_transcript() {
     move_transcript_cursor_to_row(&mut app, inside as _);
     app.press(KeyCode::Enter);
     let reopened = app.render_to_frame().text();
-    assert!(reopened.contains("100% of fit"), "{reopened}");
+    assert!(reopened.contains("· 100% ─"), "{reopened}");
 }
 
 #[test]

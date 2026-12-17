@@ -74,6 +74,9 @@ impl TuiApp {
         }
         if matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.ui.finish_pointer_interaction_for_keyboard();
+            if self.dialog_keys_guarded() {
+                return false;
+            }
         }
 
         // A pending pane chord owns its follow-up before local shortcuts or Vim.
@@ -184,6 +187,10 @@ impl TuiApp {
             return false;
         }
 
+        // Background tasks can ask questions even between turns.
+        if matches!(ev, Event::Key(_) | Event::Paste(_)) {
+            self.timers.last_keypress = Some(self.core.clock.instant_now());
+        }
         let outcome = if self.prompt_work_state().is_busy() {
             self.handle_event_running(ev)
         } else {
@@ -720,6 +727,9 @@ impl TuiApp {
                     crate::app::AppFocus::Content => self.handle_event_app_history(&Event::Key(k)),
                 });
             }
+            if let Some(outcome) = self.return_to_prompt_for(ev, running) {
+                return Some(outcome);
+            }
             if self.handle_focused_search_key(k) {
                 return Some(EventOutcome::Noop);
             }
@@ -730,6 +740,11 @@ impl TuiApp {
                 return Some(outcome);
             }
             if let Some(outcome) = self.dispatch_lua_keymap(k, KeymapReach::All) {
+                return Some(outcome);
+            }
+        }
+        if matches!(ev, Event::Paste(_)) {
+            if let Some(outcome) = self.return_to_prompt_for(ev, running) {
                 return Some(outcome);
             }
         }
@@ -765,6 +780,50 @@ impl TuiApp {
         None
     }
 
+    /// Without Vim, plain keys mean nothing on the focused transcript, so text
+    /// goes to the prompt and Esc just returns there. Search keys, `:` and
+    /// the user's own bindings still act on the transcript.
+    fn return_to_prompt_for(&mut self, ev: &Event, running: bool) -> Option<EventOutcome> {
+        if self.focused_pane() != Some(crate::app::AppFocus::Content)
+            || self.transcript_win().vim_enabled()
+            || self.timers.pending_chord.is_some()
+        {
+            return None;
+        }
+        let mut types = true;
+        if let Event::Key(key) = ev {
+            let searching = self
+                .overlays
+                .search_session()
+                .is_some_and(|session| session.target == self.well_known.transcript);
+            types = match key.code {
+                KeyCode::Esc if key.modifiers == KeyModifiers::NONE && !searching => false,
+                KeyCode::Char('/' | '?' | ':') => return None,
+                KeyCode::Char('n' | 'N' | '*' | '#') if searching => return None,
+                KeyCode::Char(_)
+                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
+                {
+                    true
+                }
+                _ => return None,
+            };
+            let token = crate::lua::chord_string(*key)?;
+            let chain = self.keymap_chain().reach(KeymapReach::All);
+            let frames = chain.frames();
+            let bound = self.lua.chord_has_binding(&frames, &token)
+                || (types && self.lua.chord_has_longer(&frames, &token));
+            if bound {
+                return None;
+            }
+        }
+        self.focus_window(crate::app::PROMPT_WIN);
+        Some(if types {
+            self.dispatch_prompt_event_to_input(ev.clone(), running)
+        } else {
+            EventOutcome::Redraw
+        })
+    }
+
     fn handle_event_idle(&mut self, ev: Event) -> EventOutcome {
         if let Some(outcome) = self.dispatch_common(&ev, false) {
             return outcome;
@@ -792,11 +851,6 @@ impl TuiApp {
     // ── Running event handler ────────────────────────────────────────────
 
     fn handle_event_running(&mut self, ev: Event) -> EventOutcome {
-        // Record last keypress for deferred permission dialogs.
-        if matches!(ev, Event::Key(_)) {
-            self.timers.last_keypress = Some(self.core.clock.instant_now());
-        }
-
         if let Some(outcome) = self.dispatch_common(&ev, true) {
             return outcome;
         }
@@ -891,7 +945,7 @@ impl TuiApp {
 
     fn handle_empty_submit(&mut self) -> EventOutcome {
         if !self.prompt.queue_is_empty() {
-            self.conversation.runtime.turns.submitted();
+            self.conversation.runtime.turns.queue_released();
         }
         match self.prompt_work_state() {
             PromptWorkState::TurnActive => {
@@ -1174,24 +1228,20 @@ impl TuiApp {
         self.release_lua_callbacks(released);
     }
 
-    /// Close the focused overlay if it doesn't block the agent.
-    /// Fires `WinEvent::Dismiss` so callbacks can flush pending state before close.
-    pub(crate) fn close_focused_non_blocking_overlay(&mut self) {
-        let Some(overlay_id) = self.ui.focused_overlay() else {
-            return;
-        };
+    /// Tell an overlay that the user dismissed it, once, through the first
+    /// listener. A layout can put arbitrary decorations before the window that
+    /// owns the overlay's lifecycle.
+    pub(crate) fn dismiss_overlay(&mut self, overlay_id: crate::smelt_edit::OverlayId) {
         let Some(overlay) = self.ui.overlay(overlay_id) else {
             return;
         };
-        if overlay.blocks_agent {
-            return;
-        }
-        let Some(root) = overlay
+        let event = crate::smelt_edit::WinEvent::Dismiss;
+        let Some(target) = overlay
             .layout
             .leaves_in_order()
             .into_iter()
-            .next()
             .map(|p| crate::smelt_edit::WinId(p.0))
+            .find(|win| self.ui.has_win_event(*win, event))
         else {
             return;
         };
@@ -1202,8 +1252,8 @@ impl TuiApp {
             lua.queue_invocation(handle, win, payload);
         };
         self.ui.fire_win_event(
-            root,
-            crate::smelt_edit::WinEvent::Dismiss,
+            target,
+            event,
             crate::smelt_edit::Payload::None,
             &mut lua_invoke,
         );
@@ -1495,13 +1545,29 @@ impl TuiApp {
         ))
     }
 
+    /// [`Self::viewer_key_context`] for a key that acts on the cursor, which
+    /// first catches up with a tail the window follows. The transcript places
+    /// its own cursor.
+    fn viewer_cursor_context(
+        &mut self,
+        win_id: crate::smelt_edit::WinId,
+    ) -> Option<(crate::smelt_edit::BufId, u16, bool)> {
+        let context = self.viewer_key_context(win_id)?;
+        if win_id != crate::app::TRANSCRIPT_WIN {
+            if let (Some(win), Some(buf)) = self.ui.win_and_buf_mut(win_id, context.0) {
+                win.catch_up_with_tail(buf, context.1);
+            }
+        }
+        Some(context)
+    }
+
     fn dispatch_viewer_vim_key(
         &mut self,
         win_id: crate::smelt_edit::WinId,
         k: KeyEvent,
     ) -> crate::smelt_edit::Status {
         use crate::smelt_edit::Status;
-        let Some((buf_id, viewport_rows, uses_vim)) = self.viewer_key_context(win_id) else {
+        let Some((buf_id, viewport_rows, uses_vim)) = self.viewer_cursor_context(win_id) else {
             return Status::Ignored;
         };
         if !uses_vim {
@@ -1558,7 +1624,7 @@ impl TuiApp {
     ) -> bool {
         use crate::smelt_edit::DocumentCommand;
 
-        let Some((buf_id, viewport_rows, _)) = self.viewer_key_context(win_id) else {
+        let Some((buf_id, viewport_rows, _)) = self.viewer_cursor_context(win_id) else {
             return false;
         };
         let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
@@ -1602,7 +1668,7 @@ impl TuiApp {
         if self.app_focus != crate::app::AppFocus::Content {
             return false;
         }
-        let Some((buf_id, viewport_rows, _)) = self.viewer_key_context(win_id) else {
+        let Some((buf_id, viewport_rows, _)) = self.viewer_cursor_context(win_id) else {
             return false;
         };
         self.execute_viewer_command(
@@ -1789,7 +1855,7 @@ impl TuiApp {
         use crate::keymap::TextAction;
         use crate::smelt_edit::Status;
 
-        let Some((buf_id, viewport_rows, uses_vim)) = self.viewer_key_context(win_id) else {
+        let Some((buf_id, viewport_rows, uses_vim)) = self.viewer_cursor_context(win_id) else {
             return Status::Ignored;
         };
         let (readonly, readonly_text) = match (self.ui.win(win_id), self.ui.buf(buf_id)) {
@@ -2534,8 +2600,8 @@ mod tests {
         let _ = app.flush_persist();
         app.feed_one(crate::app::test_harness::SourceEvent::engine(
             protocol::EngineEvent::Turn(protocol::TurnEvent::TurnError {
-                message: "connection failed".into(),
-                kind: Some(protocol::ModelErrorKind::Network),
+                message: "quota exceeded".into(),
+                kind: Some(protocol::ModelErrorKind::Quota),
                 retry_at_ms: None,
             }),
         ));
@@ -2893,7 +2959,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_queue_acceptance_only_clears_cancelled_pauses() {
+    fn explicit_queue_acceptance_waits_only_for_provider_limits() {
         use crate::app::agent::TurnPause;
         use crate::app::{QueueStage, QueuedInput};
         use protocol::ModelErrorKind;
@@ -2905,6 +2971,10 @@ mod tests {
             Some(ModelErrorKind::Network),
             None,
         ] {
+            let waits = matches!(
+                kind,
+                Some(ModelErrorKind::Quota | ModelErrorKind::RateLimited)
+            );
             for target in [QueueStage::Turn, QueueStage::Request] {
                 for full in [false, true] {
                     let mut app = TestApp::builder().build();
@@ -2935,18 +3005,10 @@ mod tests {
                     );
                     assert_eq!(
                         app.tui.conversation.turn_pause(),
-                        if !full && kind == Some(ModelErrorKind::Cancelled) {
-                            None
-                        } else {
-                            Some(pause)
-                        },
+                        if !full && !waits { None } else { Some(pause) },
                     );
                     if !full {
-                        let expected = if kind == Some(ModelErrorKind::Cancelled) {
-                            QueueStage::Turn
-                        } else {
-                            target
-                        };
+                        let expected = if waits { target } else { QueueStage::Turn };
                         assert_eq!(queue_stages(&app), vec![expected.as_str()]);
                     }
                 }

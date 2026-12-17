@@ -1,5 +1,5 @@
 -- Ctrl+R reverse history search. Filterable picker over past prompts;
--- Enter commits to prompt, Esc restores previous text.
+-- Enter or Tab puts the match in the prompt, Esc restores the previous text.
 
 -- Rows requested per keystroke. Ranking runs over the whole history in Rust;
 -- only the best matches cross into Lua and the picker.
@@ -32,7 +32,6 @@ local function rank_history(_, query)
   return smelt.history.search(query or "", RESULT_LIMIT)
 end
 
-local saved_text
 local is_open = false
 
 local function open()
@@ -40,7 +39,6 @@ local function open()
   local count = __smelt_internal.history.count()
   if count == 0 then return end
   is_open = true
-  saved_text = smelt.prompt.text()
   smelt.spawn(function()
     local ok, r = pcall(function()
       return smelt.picker.new({
@@ -50,11 +48,7 @@ local function open()
         rank = rank_history,
       }):wait()
     end)
-    if ok and r and r.action == "enter" then
-      smelt.prompt.set_text(r.item._entry or "")
-    else
-      smelt.prompt.set_text(saved_text or "")
-    end
+    if ok and r then smelt.prompt.set_text(r.item._entry or "") end
     is_open = false
   end)
 end

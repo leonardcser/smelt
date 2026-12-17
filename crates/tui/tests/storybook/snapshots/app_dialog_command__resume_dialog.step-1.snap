@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-
-
-     ┌ sessions ─────────────────────────────────────────────────┐
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │                                                           │
-     │   85.7K 1d   first pass at the resume picker              │
-     │   12.1K 5m   investigate parser regression                │
-     ├───────────────────────────────────────────────────────────┤
-  tip│ parser                        ctrl+x: delete · workspace  │ing…
-─────└───────────────────────────────────────────────────────────┘──────
-
-────────────────────────────────────────────────────────────────────────
- ○ read                                                         1:7 100%
+─ sessions ──────────────────────────────────────────── this workspace ─
+                            │   (session missing)
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+                            │
+  first pass at the …    1d │
+  investigate parser…    5m │
+────────────────────────────│
+› parser                    │
+ ○ read                 enter resume  ctrl+w all  ctrl+x delete  f1 keys

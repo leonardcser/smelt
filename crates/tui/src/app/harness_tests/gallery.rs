@@ -182,11 +182,11 @@ fn dashboard_groups_the_same_model_by_configured_provider() {
         (
             "/stats",
             &[
-                "400 standard",
-                "avg/call",
+                "input              400",
+                "per call",
                 "last 24 hours",
                 "$0.500",
-                "50 read",
+                "cached              50",
                 "█",
             ],
         ),
@@ -388,10 +388,13 @@ fn mono_recolors_visible_scroll_pill_without_scrolling() {
                     .unwrap();
                 let rect = app.ui_probe().win(win).unwrap().viewport.unwrap().rect;
                 let expected = app.tui.ui.theme().get("Comment");
-                let background = app.tui.ui.theme().get("SmeltScrollPillBg");
                 let style = frame.styles[rect.y as usize][rect.x as usize + 1];
                 assert_eq!(style.fg, expected.fg, "{tint} {pill} pill foreground");
-                assert_eq!(style.bg, background.bg, "{tint} {pill} pill background");
+                // The bottom pill is raised; the top one sits on the transcript.
+                if *pill == "bottom" {
+                    let background = app.tui.ui.theme().get("SmeltScrollPillBg");
+                    assert_eq!(style.bg, background.bg, "{tint} {pill} pill background");
+                }
             }
         }
     }

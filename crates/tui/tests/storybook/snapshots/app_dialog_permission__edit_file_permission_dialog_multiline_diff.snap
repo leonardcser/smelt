@@ -13,8 +13,9 @@ expression: frame.text()
 
 
 
+
 ────────────────────────────────────────────────────────────────────────────────
- edit_file: src/lib.rs
+  edit_file: src/lib.rs
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     1 - fn add(a: i32, b: i32) -> i32 {
     2 -     a + b
@@ -22,11 +23,10 @@ expression: frame.text()
     2 +     a.checked_add(b).expect("overflow")
     3   }
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
- Edit this file?
   1. allow once
   2. deny
   3. allow edit_file for this session
   4. allow src/ for this session
 
-  press tab to add a reason…
- ○ read                                                                   1:1 0%
+ add a reason…
+ ○ read                                         enter choose  tab reason  ? keys

@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
- PAUSED Parser migration · Step 2/5, wiring parser state
+ PAUSED  Parser migration · Step 2/5, wiring parser state
                                                        14:37:03
  Please keep working toward the parser migration.
 
@@ -13,7 +13,7 @@ expression: frame.text()
 
 
 
-  tip ctrl+enter / ctrl+q, steer the current response without…
+ tip  ctrl+enter / ctrl+q  steer the current response without …
 ────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────
