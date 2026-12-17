@@ -95,6 +95,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             }))
         },
     )?;
+    m.private_live_only_fn(
+        "__prepare_command",
+        &["display"],
+        |lua, display: String| -> LuaResult<mlua::Function> {
+            let preparation = crate::lua::with_agent_host(|host| host.prepare_command(display))
+                .ok_or_else(|| mlua::Error::external("cannot queue command"))?;
+            lua.create_function(move |_, spec: Option<LuaCommandSpec>| {
+                crate::lua::with_agent_host(|host| {
+                    host.finish_command_preparation(&preparation, spec.map(custom_command))
+                });
+                Ok(())
+            })
+        },
+    )?;
     m.live_only_fn(
         "submit_command",
         "Start an agent turn from a Lua-defined custom command (`/name`). Queues behind the active turn when the agent is already running and returns `true`. With `spec.continuation_token`, starts only while idle and when the token matches the most recent completed turn, and returns `false` otherwise instead of queuing. See `smelt.engine.CommandSpec`.",

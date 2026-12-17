@@ -997,11 +997,9 @@ impl TuiApp {
         // The cancel ends every steer of the turn, which the next turns take up.
         let interrupted = self.prompt.suspend_for_interrupt();
         self.discard_turn(crate::app::TurnEnd::Cancelled);
-        if let Some(queued) = self.prompt.restore_after_interrupt(interrupted) {
+        if self.prompt.restore_after_interrupt(interrupted) {
             self.conversation.set_turn_pause(None);
-            if let Err(queued) = self.start_queued_input(queued) {
-                self.prompt.queue_front(QueueStage::Turn, queued);
-            }
+            self.start_next_queued_input();
         }
     }
 

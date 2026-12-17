@@ -6,7 +6,8 @@ use super::{PlaceholderState, PromptHeightState, PromptResizeDrag};
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
 use crate::text_edit::{EditCtx, EditCtxRef};
-use smelt_harness::queue::{InputQueue, InterruptedQueue};
+use smelt_harness::queue::{InputQueue, InterruptedQueue, QueueFront};
+use tokio_util::sync::CancellationToken;
 
 /// Owns prompt editing sidecars, history, queues, placeholders, and height state.
 ///
@@ -295,6 +296,49 @@ impl PromptRuntime {
         queued
     }
 
+    pub(super) fn next_input(&self) -> QueueFront {
+        self.queues.front()
+    }
+
+    pub(crate) fn finish_command_preparation(
+        &mut self,
+        preparation: &CancellationToken,
+        mut command: Option<super::custom_commands::CustomCommand>,
+    ) -> bool {
+        let mut found = false;
+        self.queues.update_preparing(|queued| {
+            let QueuedInput::PreparingCommand {
+                preparation: slot,
+                sent_at_ms,
+                ..
+            } = queued
+            else {
+                return true;
+            };
+            if slot != preparation {
+                return true;
+            }
+            found = true;
+            let Some(command) = command.take() else {
+                return false;
+            };
+            *queued = QueuedInput::custom_command_request(command, *sent_at_ms);
+            true
+        });
+        if found {
+            self.bump_queue_revision();
+        }
+        found
+    }
+
+    pub(crate) fn cancel_command_preparations(&mut self) {
+        let before = self.queues.len();
+        self.queues.update_preparing(|_| false);
+        if self.queues.len() != before {
+            self.bump_queue_revision();
+        }
+    }
+
     pub(crate) fn queue_front(&mut self, stage: QueueStage, queued: QueuedInput) {
         self.queues.push_front(stage, queued);
         self.bump_queue_revision();
@@ -332,14 +376,22 @@ impl PromptRuntime {
     pub(super) fn restore_after_interrupt(
         &mut self,
         interrupted: InterruptedQueue<QueuedInput>,
-    ) -> Option<QueuedInput> {
-        self.bump_queue_revision();
-        self.queues.restore_interrupted(interrupted)
+    ) -> bool {
+        let restored = self.queues.restore_interrupted(interrupted);
+        if restored {
+            self.bump_queue_revision();
+        }
+        restored
     }
 
     /// Sends every queued input back toward the prompt. Returns the steers to
     /// withdraw from the engine.
     pub(crate) fn return_to_prompt(&mut self) -> Vec<protocol::SteerId> {
+        for (_, queued) in self.queues.pending() {
+            if let QueuedInput::PreparingCommand { preparation, .. } = queued {
+                preparation.cancel();
+            }
+        }
         let withdraw = self.queues.withdraw_all();
         self.bump_queue_revision();
         withdraw

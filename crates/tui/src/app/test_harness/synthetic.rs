@@ -91,16 +91,19 @@ impl TestApp {
         start: crate::app::CommandTurnStart,
     ) -> bool {
         self.ensure_writer_ready();
-        let turn = self.tui.begin_command_request_turn(
-            display,
-            evaluated,
-            crate::app::CommandScope {
-                name: None,
-                overrides,
-            },
-            start,
-            protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
-        );
+        let turn = self
+            .tui
+            .begin_command_request_turn(
+                display,
+                evaluated,
+                crate::app::CommandScope {
+                    name: None,
+                    overrides,
+                },
+                start,
+                protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
+            )
+            .unwrap_or_default();
         self.tui.conversation.set_active(turn);
         self.wait_for_turn_dispatch();
         self.agent_running()

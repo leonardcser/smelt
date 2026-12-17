@@ -1332,6 +1332,130 @@ fn custom_command_with_non_scalar_description_still_registers() {
     assert!(command_registered, "security-audit command should register");
 }
 
+fn register_gated_command(app: &mut TestApp) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("probe.md"), "Context: !`probe`").unwrap();
+    assert!(app.run_lua(&format!(
+        r#"
+        require('smelt.commands.custom_commands').register_dir({:?})
+        smelt.process.run = function()
+          smelt.task.external(function(id) _G.probe_wait = id end)
+          return {{ stdout = 'result', exit_code = 0 }}
+        end
+        "#,
+        dir.path().display().to_string()
+    )));
+    dir
+}
+
+#[test]
+fn rejected_custom_command_returns_to_prompt_without_blocking_the_queue() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    add_restricted_reasoning_model(&mut app);
+    let dir = register_gated_command(&mut app);
+    std::fs::write(
+        dir.path().join("probe.md"),
+        "---\nmodel: codex/restricted-model\nreasoning_effort: ultra\n---\n!`probe`",
+    )
+    .unwrap();
+    app.type_text("/probe arg");
+    app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
+    app.type_text("next message");
+    app.press(KeyCode::Enter);
+    app.type_text("draft");
+    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.drive_lua_tasks();
+    assert_eq!(app.state().prompt_text, "/probe arg\ndraft");
+    assert_eq!(app.state().queued_inputs, ["next message"]);
+    assert!(app.start_next_queued_input_if_idle());
+    app.wait_for_turn_dispatch();
+    assert!(app.queue_is_empty());
+    assert!(app.agent_running());
+}
+
+#[test]
+fn custom_command_unqueued_during_expansion_stays_in_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let _dir = register_gated_command(&mut app);
+    app.type_text("/probe arg");
+    app.press(KeyCode::Enter);
+    assert!(app
+        .render_unsettled_silent()
+        .text()
+        .contains("› /probe arg"));
+    app.drive_lua_tasks();
+    assert!(app.lua_int_global("probe_wait").is_some());
+    app.press(KeyCode::Esc);
+    app.press(KeyCode::Esc);
+    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.drive_lua_tasks();
+    assert_eq!(app.state().prompt_text, "/probe arg");
+    assert!(app.queue_is_empty());
+    assert!(!app.agent_running());
+}
+
+#[test]
+fn interrupted_turn_hands_off_to_custom_command_when_expansion_finishes() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let _dir = register_gated_command(&mut app);
+    app.start_turn(1);
+    app.type_text("/probe");
+    app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
+    app.press(KeyCode::Enter); // Promote to a request.
+    app.press(KeyCode::Enter); // Interrupt and start it next.
+    assert!(!app.agent_running());
+    assert_eq!(app.state().queued_inputs, ["/probe"]);
+    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.drive_lua_tasks();
+    app.wait_for_turn_dispatch();
+    assert!(app.drain_engine_sends().iter().any(|cmd| matches!(cmd,
+        protocol::UiCommand::StartTurn(turn) if turn.input.provider_content().text_content().contains("result\n</command_output>")
+    )));
+}
+
+#[test]
+fn custom_command_holds_its_request_slot_during_shell_expansion() {
+    const SENT_AT_MS: u64 = 1_742_567_823_000;
+    let mut app = TestApp::builder()
+        .with_vim(false)
+        .with_wall_time(std::time::UNIX_EPOCH + Duration::from_millis(SENT_AT_MS))
+        .build();
+    let _dir = register_gated_command(&mut app);
+    app.start_turn(1);
+    app.type_text("/probe arg");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    assert_eq!(app.state().queued_inputs, ["/probe arg"]);
+    assert_eq!(app.queued_request_count(), 1);
+    app.drive_lua_tasks();
+    assert!(app.lua_int_global("probe_wait").is_some());
+    app.feed_one(SourceEvent::Tick(60_000));
+    app.type_text("after");
+    app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
+    let steers = |app: &mut TestApp| {
+        app.drain_engine_sends()
+            .into_iter()
+            .filter_map(|cmd| match cmd {
+                protocol::UiCommand::Steer { input, .. } => Some(input),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(steers(&mut app).is_empty());
+    assert!(app.render_to_frame().text().contains("» /probe arg"));
+    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.drive_lua_tasks();
+    let inputs = steers(&mut app);
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].sent_at_ms(), Some(SENT_AT_MS));
+    assert!(inputs[0]
+        .provider_content()
+        .text_content()
+        .ends_with("result\n</command_output>\n\narg"));
+    assert_eq!(inputs[1].provider_content().text_content(), "after");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn custom_command_shell_output_is_marked_as_smelt_context() {
     let dir = tempfile::tempdir().unwrap();

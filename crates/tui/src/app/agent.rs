@@ -25,6 +25,14 @@ pub(crate) struct CommandScope {
     pub(crate) overrides: crate::app::custom_commands::CommandOverrides,
 }
 
+/// A missing model or credential can become available while the input waits.
+/// Invalid command settings must instead go back to the user for correction.
+#[derive(Debug)]
+pub(super) enum CommandStartError {
+    Unavailable,
+    Rejected,
+}
+
 pub(crate) use smelt_harness::session_host::turn::{is_resumable_turn_error, TurnPause};
 
 impl TurnLifecycle {
@@ -663,14 +671,21 @@ impl TuiApp {
         }
     }
 
+    pub(super) fn restore_rejected_input(
+        &mut self,
+        recovery: super::prompt_runtime::PendingPromptRecovery,
+    ) {
+        let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
+        self.prompt.restore_failed_submission(&mut pctx, recovery);
+        let _ = self.queue_prompt_text_changed_if_dirty();
+    }
+
     fn fail_prepared_turn_dispatch(&mut self, dispatch: PreparedTurnDispatch, message: String) {
         if let Some(rollback) = dispatch.turn.rollback.as_ref() {
             self.rollback_staged_turn(rollback);
         }
         if let Some(recovery) = dispatch.restore_prompt {
-            let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
-            self.prompt.restore_failed_submission(&mut pctx, recovery);
-            let _ = self.queue_prompt_text_changed_if_dirty();
+            self.restore_rejected_input(recovery);
         }
         self.platform.set_sleep_inhibited(false);
         self.working.finish(TurnOutcome::Errored);
@@ -860,23 +875,12 @@ impl TuiApp {
         )
     }
 
-    fn custom_command_parts(
-        &self,
-        cmd: crate::app::custom_commands::CustomCommand,
-    ) -> (String, String, CommandScope) {
-        let scope = CommandScope {
-            name: Some(cmd.name),
-            overrides: cmd.overrides,
-        };
-        (format!("/{}", cmd.display), cmd.body, scope)
-    }
-
     pub(crate) fn begin_custom_command_turn(
         &mut self,
         cmd: crate::app::custom_commands::CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
-        let (display, evaluated, scope) = self.custom_command_parts(cmd);
+        let (display, evaluated, scope) = cmd.into_turn_parts();
         self.begin_command_request_turn(
             display,
             evaluated,
@@ -884,6 +888,7 @@ impl TuiApp {
             CommandTurnStart::Fresh,
             sent_at_ms,
         )
+        .unwrap_or_default()
     }
 
     pub(crate) fn begin_custom_command_continuation(
@@ -891,7 +896,7 @@ impl TuiApp {
         cmd: crate::app::custom_commands::CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
-        let (display, evaluated, scope) = self.custom_command_parts(cmd);
+        let (display, evaluated, scope) = cmd.into_turn_parts();
         self.begin_command_request_turn(
             display,
             evaluated,
@@ -899,12 +904,13 @@ impl TuiApp {
             CommandTurnStart::ContinueFromLast,
             sent_at_ms,
         )
+        .unwrap_or_default()
     }
 
     fn resolve_command_model_target(
         &mut self,
         overrides: &crate::app::custom_commands::CommandOverrides,
-    ) -> Option<(protocol::ModelTarget, protocol::ModelCatalogMetadata)> {
+    ) -> Result<(protocol::ModelTarget, protocol::ModelCatalogMetadata), CommandStartError> {
         let target_model = overrides.model.as_deref();
         let target_provider = overrides.provider.as_deref();
         let resolved = match (target_model, target_provider) {
@@ -924,7 +930,10 @@ impl TuiApp {
                     .active_model()
                     .map(|model| model.reasoning_catalog())
                     .unwrap_or_default();
-                return self.resolve_model_target().map(|target| (target, catalog));
+                return self
+                    .resolve_model_target()
+                    .map(|target| (target, catalog))
+                    .ok_or(CommandStartError::Unavailable);
             }
         };
         let resolved = match resolved {
@@ -934,25 +943,26 @@ impl TuiApp {
                     NotificationOperation::TurnStart,
                     error.to_string(),
                 );
-                return None;
+                return Err(CommandStartError::Rejected);
             }
         };
-        let api_key =
-            self.resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)?;
-        Some((resolved.target(api_key), resolved.reasoning_catalog()))
+        let api_key = self
+            .resolve_api_key_for_env(&resolved.api_key_env, NotificationOperation::TurnStart)
+            .ok_or(CommandStartError::Unavailable)?;
+        Ok((resolved.target(api_key), resolved.reasoning_catalog()))
     }
 
-    pub(crate) fn begin_command_request_turn(
+    pub(super) fn begin_command_request_turn(
         &mut self,
         display: String,
         evaluated: String,
         scope: CommandScope,
         start: CommandTurnStart,
         sent_at_ms: u64,
-    ) -> Option<TurnState> {
+    ) -> Result<Option<TurnState>, CommandStartError> {
         let CommandScope { name, overrides } = scope;
         if self.block_read_only_mutation("submit a turn to this read-only session") {
-            return None;
+            return Err(CommandStartError::Rejected);
         }
         let submitted = match smelt_buffer::text::trim_whitespace(&evaluated) {
             "" => None,
@@ -965,7 +975,7 @@ impl TuiApp {
                     NotificationOperation::TurnStart,
                     "reasoning effort must not be empty".into(),
                 );
-                return None;
+                return Err(CommandStartError::Rejected);
             };
             if !model_catalog.supports_reasoning_effort(&effort) {
                 self.notify_operation_error_sticky(
@@ -976,17 +986,17 @@ impl TuiApp {
                         model_target.model
                     ),
                 );
-                return None;
+                return Err(CommandStartError::Rejected);
             }
             effort
         } else {
             model_catalog.reconcile_reasoning_effort(self.core.config.reasoning_effort.clone())
         };
         if matches!(start, CommandTurnStart::ContinueFromLast) && !self.has_continuation_target() {
-            return None;
+            return Err(CommandStartError::Rejected);
         }
         if evaluated.is_empty() && self.session_history_len() == 0 {
-            return None;
+            return Err(CommandStartError::Rejected);
         }
         self.prepare_user_visible_turn();
         let rollback = StagedTurnRollback {
@@ -1054,10 +1064,13 @@ impl TuiApp {
             self.working.continue_from_last(TurnPhase::Working);
         }
 
-        let submitted_history_idx = self.session_history_len().checked_sub(1)?;
+        let submitted_history_idx = self
+            .session_history_len()
+            .checked_sub(1)
+            .ok_or(CommandStartError::Rejected)?;
         let rewind_history_idx = (!evaluated.is_empty()).then_some(submitted_history_idx);
         let request_config = self.core.config.request_runtime_config();
-        self.dispatch_prepared_turn(
+        Ok(self.dispatch_prepared_turn(
             PreparedTurn {
                 input: protocol::StartTurnInput::user_command(Content::text(evaluated), display)
                     .with_sent_at_ms(sent_at_ms),
@@ -1070,7 +1083,7 @@ impl TuiApp {
                 rollback: Some(rollback),
             },
             history,
-        )
+        ))
     }
 
     fn record_finished_turn_state(&mut self, mut ui_meta: protocol::TurnMeta) {
@@ -1141,13 +1154,15 @@ impl TuiApp {
         }
         let scope = self.conversation.turn_command().clone();
         let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        let turn = self.begin_command_request_turn(
-            String::new(),
-            String::new(),
-            scope,
-            CommandTurnStart::ContinueFromLast,
-            sent_at_ms,
-        );
+        let turn = self
+            .begin_command_request_turn(
+                String::new(),
+                String::new(),
+                scope,
+                CommandTurnStart::ContinueFromLast,
+                sent_at_ms,
+            )
+            .unwrap_or_default();
         let started = turn.is_some() || self.turn_submission_is_pending();
         self.conversation.set_active(turn);
         if !started {
@@ -1232,7 +1247,9 @@ impl TuiApp {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:working_finish");
             match end {
                 TurnEnd::Complete => {
-                    let start_queued = !self.prompt.queue_is_empty() && !self.busy_stack.is_busy();
+                    let start_queued = self.prompt.next_input()
+                        == smelt_harness::queue::QueueFront::Ready
+                        && !self.busy_stack.is_busy();
                     let meta = if start_queued {
                         self.working
                             .finish_and_continue(TurnOutcome::Done, TurnPhase::Working)
@@ -2880,13 +2897,16 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
 
         app.ensure_writer_ready();
-        let turn = app.tui.begin_command_request_turn(
-            "/fix".into(),
-            "fix it".into(),
-            crate::app::CommandScope::default(),
-            crate::app::CommandTurnStart::Fresh,
-            0,
-        );
+        let turn = app
+            .tui
+            .begin_command_request_turn(
+                "/fix".into(),
+                "fix it".into(),
+                crate::app::CommandScope::default(),
+                crate::app::CommandTurnStart::Fresh,
+                0,
+            )
+            .unwrap();
         app.tui.conversation.set_active(turn);
         app.wait_for_turn_dispatch();
         assert!(app.agent_running(), "test app has a usable model");

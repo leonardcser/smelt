@@ -1223,7 +1223,9 @@ impl TuiApp {
         let turn_active = self.turn_lifecycle_is_active() || self.working.is_compacting();
         if turn_active {
             PromptWorkState::TurnActive
-        } else if self.busy_stack.is_busy() {
+        } else if self.busy_stack.is_busy()
+            || self.prompt.next_input() == smelt_harness::queue::QueueFront::Preparing
+        {
             PromptWorkState::BackgroundBusy
         } else if self
             .conversation
@@ -1364,7 +1366,7 @@ impl TuiApp {
             if index > 0 {
                 text.push_str("\n");
             }
-            text.push(&input.prompt_replay().into_attached());
+            text.push(&input.into_prompt_replay().into_attached());
         }
         let cpos = text.text().len();
         self.prompt.restore_attached(&mut pctx, text, cpos);
@@ -1548,66 +1550,55 @@ impl TuiApp {
 
     pub(crate) fn start_queued_input(&mut self, queued: QueuedInput) -> Result<(), QueuedInput> {
         self.clear_prompt_prediction();
-        let retry = queued.clone();
-        let recovery = matches!(queued, QueuedInput::Request(_)).then(|| {
-            crate::app::prompt_runtime::PendingPromptRecovery::for_queued_request(
-                queued.prompt_replay(),
-            )
-        });
-        let started = match queued {
+        match &queued {
             QueuedInput::Request(req) => {
-                let req = *req;
-                match req.turn_options {
-                    QueuedTurnOptions::CustomCommand { scope } => {
-                        let text = req.content.text_content().into_owned();
-                        let turn = self.begin_command_request_turn(
-                            req.display,
-                            text,
-                            *scope,
-                            CommandTurnStart::Fresh,
-                            req.sent_at_ms,
-                        );
-                        let started = turn.is_some() || self.turn_submission_is_pending();
-                        self.conversation.set_active(turn);
-                        started
-                    }
-                    QueuedTurnOptions::Default if !req.content.is_empty() => {
-                        let placement = req.image_placement();
-                        let turn = self.begin_agent_turn_with_placement(
+                use agent::CommandStartError;
+                use prompt_runtime::PendingPromptRecovery;
+                let outcome = match &req.turn_options {
+                    QueuedTurnOptions::CustomCommand { scope } => self.begin_command_request_turn(
+                        req.display.clone(),
+                        req.content.text_content().into_owned(),
+                        scope.as_ref().clone(),
+                        CommandTurnStart::Fresh,
+                        req.sent_at_ms,
+                    ),
+                    QueuedTurnOptions::Default if !req.content.is_empty() => Ok(self
+                        .begin_agent_turn_with_placement(
                             &req.display,
-                            req.content,
+                            req.content.clone(),
                             req.sent_at_ms,
-                            placement,
-                        );
-                        let started = turn.is_some() || self.turn_submission_is_pending();
-                        self.conversation.set_active(turn);
-                        started
-                    }
-                    QueuedTurnOptions::Default => true,
+                            req.image_placement(),
+                        )),
+                    QueuedTurnOptions::Default => return Ok(()),
+                };
+                match outcome {
+                    Ok(Some(turn)) => self.conversation.set_active(Some(turn)),
+                    Ok(None) if self.turn_submission_is_pending() => self
+                        .preserve_pending_prompt_submission(
+                            PendingPromptRecovery::for_queued_request(queued.into_prompt_replay()),
+                        ),
+                    Err(CommandStartError::Rejected) => self.restore_rejected_input(
+                        PendingPromptRecovery::for_queued_request(queued.into_prompt_replay()),
+                    ),
+                    Ok(None) | Err(CommandStartError::Unavailable) => return Err(queued),
                 }
             }
+            QueuedInput::PreparingCommand { .. } => return Err(queued),
             QueuedInput::Command {
                 line, sent_at_ms, ..
             } => {
-                self.run_queued_command_line(&line, sent_at_ms);
-                true
+                self.run_queued_command_line(line, *sent_at_ms);
             }
             QueuedInput::Delivery(note) if !note.text().is_empty() => {
-                let turn = self.begin_delivery_turn(note);
-                let started = turn.is_some() || self.turn_submission_is_pending();
+                let turn = self.begin_delivery_turn(note.clone());
+                if turn.is_none() && !self.turn_submission_is_pending() {
+                    return Err(queued);
+                }
                 self.conversation.set_active(turn);
-                started
             }
-            QueuedInput::Delivery(_) => true,
-        };
-        if started {
-            if let Some(recovery) = recovery {
-                self.preserve_pending_prompt_submission(recovery);
-            }
-            Ok(())
-        } else {
-            Err(retry)
+            QueuedInput::Delivery(_) => {}
         }
+        Ok(())
     }
 
     pub(crate) fn start_next_queued_input_if_idle(&mut self) -> bool {
@@ -1619,7 +1610,7 @@ impl TuiApp {
 
     /// Starts the next queued input, even while background work is busy.
     pub(crate) fn start_next_queued_input(&mut self) -> bool {
-        if self.conversation.turn_pause().is_some() || self.prompt.queue_is_empty() {
+        if self.conversation.turn_pause().is_some() {
             return false;
         }
         let Some((stage, queued)) = self.prompt.pop_next_for_turn() else {

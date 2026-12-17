@@ -1,5 +1,4 @@
-//! Custom-command turn data. Lua populates these structs via
-//! `smelt.engine.submit_command`; `TuiApp::begin_custom_command_turn` consumes them.
+//! Custom-command data shared by queued and immediately submitted turns.
 
 #[derive(Debug, Clone, Default)]
 pub struct CommandOverrides {
@@ -19,4 +18,14 @@ pub struct CustomCommand {
     pub display: String,
     pub body: String,
     pub overrides: CommandOverrides,
+}
+
+impl CustomCommand {
+    pub(super) fn into_turn_parts(self) -> (String, String, super::CommandScope) {
+        let scope = super::CommandScope {
+            name: Some(self.name),
+            overrides: self.overrides,
+        };
+        (format!("/{}", self.display), self.body, scope)
+    }
 }

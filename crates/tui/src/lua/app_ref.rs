@@ -301,13 +301,8 @@ impl ConversationLuaHost<'_> {
             .clear_source_marks(ns);
     }
 
-    pub(crate) fn queued_prompt_rows(&self) -> Vec<(String, &'static str)> {
-        self.app
-            .prompt
-            .queued_rows()
-            .into_iter()
-            .map(|row| (row.text, row.stage.as_str()))
-            .collect()
+    pub(crate) fn queued_prompt_rows(&self) -> Vec<crate::app::queue::QueuedRow> {
+        self.app.prompt.queued_rows()
     }
 
     pub(crate) fn prompt_is_empty(&self) -> bool {
@@ -594,32 +589,62 @@ impl AgentLuaHost<'_> {
         self.app.schedule_lua_reload()
     }
 
+    fn command_sent_at_ms(&self) -> u64 {
+        smelt_core::lua::current_command_sent_at_ms()
+            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()))
+    }
+
     pub(crate) fn submit_custom_command(
         &mut self,
         command: crate::app::custom_commands::CustomCommand,
     ) {
-        let sent_at_ms = smelt_core::lua::current_command_sent_at_ms()
-            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()));
-        if self.app.prompt_input_is_busy()
-            || self.app.prompt_work_state() == crate::app::PromptWorkState::Paused
-        {
-            let queued = crate::app::QueuedInput::custom_command_request(
-                format!("/{}", command.display),
-                command.body.clone(),
-                crate::app::CommandScope {
-                    name: Some(command.name),
-                    overrides: command.overrides,
-                },
-                sent_at_ms,
-            );
-            let target = smelt_core::lua::current_command_queue_target()
-                .map(crate::app::QueueStage::from_command_target)
-                .unwrap_or(crate::app::QueueStage::Turn);
-            self.app.queue_explicit_submission(queued, target);
-            return;
+        let sent_at_ms = self.command_sent_at_ms();
+        if self.app.prompt_work_state() == crate::app::PromptWorkState::Idle {
+            let turn = self.app.begin_custom_command_turn(command, sent_at_ms);
+            self.app.conversation.set_active(turn);
+        } else {
+            self.queue_command_input(crate::app::QueuedInput::custom_command_request(
+                command, sent_at_ms,
+            ));
         }
-        let turn = self.app.begin_custom_command_turn(command, sent_at_ms);
-        self.app.conversation.set_active(turn);
+    }
+
+    pub(crate) fn prepare_command(
+        &mut self,
+        display: String,
+    ) -> Option<tokio_util::sync::CancellationToken> {
+        let preparation = smelt_core::lua::current_task_cancel()?;
+        self.queue_command_input(crate::app::QueuedInput::PreparingCommand {
+            display: format!("/{display}"),
+            sent_at_ms: self.command_sent_at_ms(),
+            preparation: preparation.clone(),
+        })
+        .then_some(preparation)
+    }
+
+    fn queue_command_input(&mut self, queued: crate::app::QueuedInput) -> bool {
+        let target = smelt_core::lua::current_command_queue_target()
+            .map(crate::app::QueueStage::from_command_target)
+            .unwrap_or(crate::app::QueueStage::Turn);
+        self.app.queue_explicit_submission(queued, target)
+    }
+
+    pub(crate) fn finish_command_preparation(
+        &mut self,
+        preparation: &tokio_util::sync::CancellationToken,
+        result: Option<crate::app::custom_commands::CustomCommand>,
+    ) {
+        if self
+            .app
+            .prompt
+            .finish_command_preparation(preparation, result)
+        {
+            if self.app.turn_input_is_active() {
+                self.app.steer_queued_requests();
+            } else {
+                self.app.start_next_queued_input_if_idle();
+            }
+        }
     }
 
     pub(crate) fn resume_paused_turn(&mut self, token: u64) -> bool {
@@ -642,8 +667,7 @@ impl AgentLuaHost<'_> {
         {
             return false;
         }
-        let sent_at_ms = smelt_core::lua::current_command_sent_at_ms()
-            .unwrap_or_else(|| protocol::clock::unix_time_ms(self.app.core.clock.as_ref()));
+        let sent_at_ms = self.command_sent_at_ms();
         let turn = self
             .app
             .begin_custom_command_continuation(command, sent_at_ms);

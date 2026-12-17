@@ -44,8 +44,18 @@ impl From<QueueStage> for smelt_core::lua::CommandQueueTarget {
     }
 }
 
+/// Only the first input in dispatch order can start a turn.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum QueueFront {
+    Empty,
+    Preparing,
+    Ready,
+}
+
 /// A client may queue an input that can start a turn but cannot join one.
 pub trait QueueInput {
+    /// An input still being prepared holds its position without being sent.
+    fn is_ready(&self) -> bool;
     fn can_queue_for_request(&self) -> bool;
     fn steer_input(&self) -> Option<StartTurnInput>;
 }
@@ -82,12 +92,9 @@ impl<T> Default for InputQueue<T> {
     }
 }
 
-/// The first input starts a new turn. Remaining requests become turns too.
+/// All requests become turns, keeping their order ahead of later turns.
 #[must_use = "an interrupted queue must be restored"]
-pub struct InterruptedQueue<T> {
-    next: Option<T>,
-    turns: VecDeque<T>,
-}
+pub struct InterruptedQueue<T>(VecDeque<T>);
 
 /// Keep both the queue's order and its allocation.
 fn take_matching<T>(
@@ -113,7 +120,7 @@ impl<T: QueueInput> InputQueue<T> {
 
     /// Whether no input waits for the agent. Withdrawals wait for the client.
     pub fn is_empty(&self) -> bool {
-        self.requests.is_empty() && self.turns.is_empty()
+        self.front() == QueueFront::Empty
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (QueueStage, &T)> {
@@ -126,6 +133,28 @@ impl<T: QueueInput> InputQueue<T> {
                     .map(|entry| (QueueStage::Request, &entry.input)),
             )
             .chain(self.turns.iter().map(|input| (QueueStage::Turn, input)))
+    }
+
+    pub fn front(&self) -> QueueFront {
+        let next = self
+            .requests
+            .front()
+            .map(|entry| &entry.input)
+            .or_else(|| self.turns.front());
+        match next {
+            None => QueueFront::Empty,
+            Some(input) if input.is_ready() => QueueFront::Ready,
+            Some(_) => QueueFront::Preparing,
+        }
+    }
+
+    /// Finish or discard preparations in place. Never touch an input already
+    /// handed to the engine or withdrawn by the user.
+    pub fn update_preparing(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
+        self.requests
+            .retain_mut(|entry| entry.input.is_ready() || keep(&mut entry.input));
+        self.turns
+            .retain_mut(|input| input.is_ready() || keep(input));
     }
 
     pub fn request_ids(&self) -> impl ExactSizeIterator<Item = SteerId> + '_ {
@@ -190,6 +219,7 @@ impl<T: QueueInput> InputQueue<T> {
     pub fn steer_requests(&mut self) -> Vec<(SteerId, StartTurnInput)> {
         self.requests
             .iter_mut()
+            .take_while(|entry| entry.input.is_ready())
             .filter(|entry| !entry.steered)
             .filter_map(|entry| {
                 let input = entry.input.steer_input()?;
@@ -200,6 +230,9 @@ impl<T: QueueInput> InputQueue<T> {
     }
 
     pub fn pop_next_for_turn(&mut self) -> Option<(QueueStage, T)> {
+        if self.front() != QueueFront::Ready {
+            return None;
+        }
         self.requests
             .pop_front()
             .map(|entry| (QueueStage::Request, entry.input))
@@ -285,16 +318,18 @@ impl<T: QueueInput> InputQueue<T> {
     }
 
     pub fn take_for_interrupt(&mut self) -> InterruptedQueue<T> {
-        let next = self.pop_next_for_turn().map(|(_, input)| input);
         let mut turns: VecDeque<_> = self.requests.drain(..).map(|entry| entry.input).collect();
         turns.append(&mut self.turns);
-        InterruptedQueue { next, turns }
+        InterruptedQueue(turns)
     }
 
-    pub fn restore_interrupted(&mut self, interrupted: InterruptedQueue<T>) -> Option<T> {
-        let InterruptedQueue { next, mut turns } = interrupted;
+    pub fn restore_interrupted(&mut self, interrupted: InterruptedQueue<T>) -> bool {
+        let InterruptedQueue(mut turns) = interrupted;
+        if turns.is_empty() {
+            return false;
+        }
         turns.append(&mut self.turns);
         self.turns = turns;
-        next
+        true
     }
 }

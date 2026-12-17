@@ -258,8 +258,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             rows.into_iter()
                 .map(|row| {
                     let t = lua.create_table()?;
-                    t.set("text", row.0)?;
-                    t.set("kind", row.1)?;
+                    t.set("text", row.text)?;
+                    t.set("kind", row.stage.as_str())?;
                     Ok(t)
                 })
                 .collect()

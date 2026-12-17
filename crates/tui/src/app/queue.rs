@@ -3,6 +3,7 @@ use protocol::Content;
 pub(crate) use smelt_harness::queue::QueueStage;
 #[cfg(any(test, feature = "harness"))]
 pub(crate) use smelt_harness::queue::MAX_QUEUED_MESSAGES;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) struct QueuedRow {
     pub(crate) stage: QueueStage,
@@ -12,9 +13,7 @@ pub(crate) struct QueuedRow {
 #[derive(Clone)]
 pub(crate) enum QueuedTurnOptions {
     Default,
-    CustomCommand {
-        scope: Box<super::agent::CommandScope>,
-    },
+    CustomCommand { scope: Box<super::CommandScope> },
 }
 
 #[derive(Clone)]
@@ -45,28 +44,16 @@ impl QueuedRequest {
             replay: None,
         }
     }
-
-    pub(crate) fn custom_command(
-        display: impl Into<String>,
-        text: impl Into<String>,
-        scope: super::agent::CommandScope,
-        sent_at_ms: u64,
-    ) -> Self {
-        Self {
-            display: display.into(),
-            content: Content::text(text.into()),
-            sent_at_ms,
-            turn_options: QueuedTurnOptions::CustomCommand {
-                scope: Box::new(scope),
-            },
-            replay: None,
-        }
-    }
 }
 
 #[derive(Clone)]
 pub(crate) enum QueuedInput {
     Request(Box<QueuedRequest>),
+    PreparingCommand {
+        display: String,
+        sent_at_ms: u64,
+        preparation: CancellationToken,
+    },
     Command {
         display: String,
         line: String,
@@ -121,14 +108,19 @@ impl QueuedInput {
     }
 
     pub(crate) fn custom_command_request(
-        display: impl Into<String>,
-        text: impl Into<String>,
-        scope: super::agent::CommandScope,
+        command: super::custom_commands::CustomCommand,
         sent_at_ms: u64,
     ) -> Self {
-        QueuedInput::Request(Box::new(QueuedRequest::custom_command(
-            display, text, scope, sent_at_ms,
-        )))
+        let (display, body, scope) = command.into_turn_parts();
+        QueuedInput::Request(Box::new(QueuedRequest {
+            display,
+            content: Content::text(body),
+            sent_at_ms,
+            turn_options: QueuedTurnOptions::CustomCommand {
+                scope: Box::new(scope),
+            },
+            replay: None,
+        }))
     }
 
     pub(crate) fn command(line: impl Into<String>, sent_at_ms: u64) -> Self {
@@ -148,7 +140,9 @@ impl QueuedInput {
     pub(crate) fn display(&self) -> String {
         match self {
             QueuedInput::Request(req) => req.display.clone(),
-            QueuedInput::Command { display, .. } => display.clone(),
+            Self::Command { display, .. } | Self::PreparingCommand { display, .. } => {
+                display.clone()
+            }
             QueuedInput::Delivery(note) => note.text().to_string(),
         }
     }
@@ -156,15 +150,21 @@ impl QueuedInput {
     pub(crate) fn sent_at_ms(&self) -> Option<u64> {
         match self {
             Self::Request(req) => Some(req.sent_at_ms),
-            Self::Command { sent_at_ms, .. } => Some(*sent_at_ms),
+            Self::Command { sent_at_ms, .. } | Self::PreparingCommand { sent_at_ms, .. } => {
+                Some(*sent_at_ms)
+            }
             Self::Delivery(_) => None,
         }
     }
 }
 
 impl smelt_harness::queue::QueueInput for QueuedInput {
+    fn is_ready(&self) -> bool {
+        !matches!(self, Self::PreparingCommand { .. })
+    }
+
     fn can_queue_for_request(&self) -> bool {
-        matches!(self, QueuedInput::Request(_) | QueuedInput::Command { .. })
+        !matches!(self, Self::Delivery(_))
     }
 
     fn steer_input(&self) -> Option<protocol::StartTurnInput> {
@@ -183,7 +183,7 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
             QueuedInput::Command { display, line, .. } => {
                 protocol::StartTurnInput::user_command(Content::text(line.clone()), display.clone())
             }
-            QueuedInput::Delivery(_) => return None,
+            Self::PreparingCommand { .. } | Self::Delivery(_) => return None,
         };
         if input.provider_content().is_empty() {
             return None;
@@ -194,7 +194,7 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
 
 impl QueuedInput {
     pub(crate) fn is_command(&self) -> bool {
-        matches!(self, QueuedInput::Command { .. })
+        matches!(self, Self::Command { .. } | Self::PreparingCommand { .. })
             || matches!(
                 self,
                 QueuedInput::Request(req)
@@ -202,16 +202,18 @@ impl QueuedInput {
             )
     }
 
-    pub(crate) fn prompt_replay(&self) -> PromptReplay {
-        if let Self::Request(req) = self {
-            if let Some(replay) = &req.replay {
-                return replay.clone();
-            }
+    pub(crate) fn into_prompt_replay(self) -> PromptReplay {
+        match self {
+            Self::Request(req) => req.replay.unwrap_or_else(|| display_replay(&req.display)),
+            _ => display_replay(&self.display()),
         }
-        PromptReplay {
-            source: PromptState::strip_attachment_markers(&self.display()),
-            attachments: Vec::new(),
-            image_indices: Vec::new(),
-        }
+    }
+}
+
+fn display_replay(display: &str) -> PromptReplay {
+    PromptReplay {
+        source: PromptState::strip_attachment_markers(display),
+        attachments: Vec::new(),
+        image_indices: Vec::new(),
     }
 }

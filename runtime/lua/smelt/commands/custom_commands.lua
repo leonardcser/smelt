@@ -213,22 +213,22 @@ local function command_display(name, arg)
 end
 
 local function run_custom(name, path, arg)
-  local content = read_file(path)
-  if not content then
-    smelt.notify.error("/" .. name .. ": cannot read " .. path)
-    return
+  -- File reads and shell markers both yield. Reserve the user's place in the
+  -- queue in the command coroutine, before either can suspend it.
+  local display = command_display(name, arg)
+  local finish = __smelt_internal.engine.__prepare_command(display)
+  local ok, err = pcall(function()
+    local content = read_file(path)
+    if not content then error("/" .. name .. ": cannot read " .. path, 0) end
+    local fm, body = smelt.text.frontmatter(content)
+    body = evaluate(body or "")
+    if arg and arg ~= "" then body = body .. "\n\n" .. arg end
+    finish({ name = name, display = display, body = body, overrides = build_overrides(fm) })
+  end)
+  if not ok then
+    finish(nil)
+    error(err, 0)
   end
-  local fm, body = smelt.text.frontmatter(content)
-  body = evaluate(body or "")
-  if arg and arg ~= "" then
-    body = body .. "\n\n" .. arg
-  end
-  smelt.engine.submit_command({
-    name = name,
-    body = body,
-    overrides = build_overrides(fm),
-    display = command_display(name, arg),
-  })
 end
 
 local M = {}
@@ -250,7 +250,7 @@ local function register_dir(dir)
   for _, f in ipairs(files) do
     local stem, path = f.stem, f.path
     local ok, err = pcall(smelt.cmd.register, stem, function(arg)
-      smelt.spawn(function() run_custom(stem, path, arg) end)
+      run_custom(stem, path, arg)
     end, {
       desc            = file_desc(path),
       args            = { "<arg>" },
