@@ -220,7 +220,7 @@ pub(super) fn prepare(
 }
 
 /// Replay limit that grows with the corpus by the per-input allowance.
-fn replay_timeout(floor: Duration, inputs: usize) -> Duration {
+pub(super) fn replay_timeout(floor: Duration, inputs: usize) -> Duration {
     let inputs = u32::try_from(inputs).unwrap_or(u32::MAX);
     floor.max(super::REPLAY_PER_INPUT.saturating_mul(inputs))
 }

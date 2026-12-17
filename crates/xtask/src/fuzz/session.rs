@@ -3,8 +3,8 @@
 
 use super::build::Project;
 use super::process::{OutputMode, Termination};
-use super::run::{prepare, prepare_replay, workers};
-use super::{FuzzData, INPUT_TIMEOUT};
+use super::run::{prepare, prepare_replay, replay_timeout, workers};
+use super::{input_files, FuzzData, INPUT_TIMEOUT};
 use anyhow::{bail, Context, Result};
 use smelt_cli::{Flag, Matches};
 use std::collections::VecDeque;
@@ -206,13 +206,16 @@ impl Session<'_> {
             .command
             .arg(format!("-fork={forks}"))
             .arg(format!("-max_total_time={seconds}"));
+        // Fork mode replays the whole corpus before it fuzzes, and the replay
+        // counts toward -max_total_time, so a large corpus overruns the turn.
         // libFuzzer checks for a hung input every half limit, so it reports
         // one within one and a half limits of the input starting.
+        let replay = replay_timeout(Duration::ZERO, input_files(&worker.corpus)?.len());
         self.execute(
             name,
             "fuzz",
             worker.command,
-            Duration::from_secs(seconds) + 2 * INPUT_TIMEOUT,
+            Duration::from_secs(seconds) + replay + 2 * INPUT_TIMEOUT,
         )
     }
 
