@@ -265,6 +265,7 @@ fn run_preflights_then_fuzzes_with_a_private_tmpdir_and_dictionary() {
     for expected in [
         "-fork=1",
         "-ignore_crashes=0",
+        "-timeout=30",
         "-max_total_time=1",
         "/fuzz/dicts/text_ops.dict",
     ] {

@@ -4,7 +4,7 @@
 use super::build::Project;
 use super::process::{OutputMode, Termination};
 use super::run::{prepare, prepare_replay, workers};
-use super::FuzzData;
+use super::{FuzzData, INPUT_TIMEOUT};
 use anyhow::{bail, Context, Result};
 use smelt_cli::{Flag, Matches};
 use std::collections::VecDeque;
@@ -206,11 +206,13 @@ impl Session<'_> {
             .command
             .arg(format!("-fork={forks}"))
             .arg(format!("-max_total_time={seconds}"));
+        // libFuzzer checks for a hung input every half limit, so it reports
+        // one within one and a half limits of the input starting.
         self.execute(
             name,
             "fuzz",
             worker.command,
-            Duration::from_secs(seconds + 60),
+            Duration::from_secs(seconds) + 2 * INPUT_TIMEOUT,
         )
     }
 

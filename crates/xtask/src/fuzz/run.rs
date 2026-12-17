@@ -193,7 +193,9 @@ pub(super) fn prepare(
     let corpus = worker_data.corpus(target);
     let fuzzer = || -> Result<Command> {
         let mut command = project.target_command(target, sanitizer, &worker_data, &binary)?;
-        command.env("TMPDIR", scratch.path());
+        command
+            .env("TMPDIR", scratch.path())
+            .arg(format!("-timeout={}", super::INPUT_TIMEOUT.as_secs()));
         Ok(command)
     };
     if cmin {

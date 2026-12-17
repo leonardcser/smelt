@@ -344,6 +344,11 @@ fn git_text(project: &build::Project, args: &[&str]) -> Result<String> {
 /// build a whole app per input, so the allowance covers the slowest target.
 pub(super) const REPLAY_PER_INPUT: Duration = Duration::from_secs(6);
 
+/// Longest one input may run before libFuzzer fails it as a timeout and saves
+/// it. Far above the slowest normal input, and short enough that a session
+/// turn's watchdog never stops a worker before it reports a hang.
+pub(super) const INPUT_TIMEOUT: Duration = Duration::from_secs(30);
+
 fn metadata_target_is_fuzz_bin(target: &serde_json::Value) -> bool {
     let is_bin = target
         .get("kind")

@@ -92,7 +92,8 @@ session runs, and use a separate checkout for fixes.
 
 `run` builds the target with AddressSanitizer, replays the whole corpus once
 without forking (fork mode would silently skip inputs that now crash), then
-fuzzes with `-fork=N` and stops at the first crash, timeout or OOM. It passes
+fuzzes with `-fork=N` and stops at the first crash, timeout or OOM. An input
+that runs longer than 30 seconds fails as a timeout and is saved. It passes
 `fuzz/dicts/<target>.dict` when present. `--cmin` minimizes the corpus first,
 `--sanitizer none` trades checks for speed, and trailing `-flag=value` options
 accept numeric tuning options (for example `-max_total_time=3600`, `-seed=42`
