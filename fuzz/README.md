@@ -70,9 +70,11 @@ fork budget. This limits fuzz workers, not build jobs or memory usage.
 `--duration SECONDS` starts after the build and includes corpus replay.
 Without a duration the command runs until interrupted or all targets fail.
 
-Each target replays its corpus before its first turn. Healthy targets return
-to the end of the queue after at most five minutes of requested fuzz time,
-with shorter turns for short sessions. Spare forks are shared among the
+Each target replays its corpus before its first turn. libFuzzer replays it
+again at the start of every turn, so a turn lasts five minutes or ten times
+that replay, whichever is longer. Slow targets with large corpora still spend
+most of a turn fuzzing. Short sessions use shorter turns. Healthy targets
+then return to the end of the queue. Spare forks are shared among the
 remaining targets. A preflight or fuzz failure parks that target for the
 rest of this invocation. Other targets keep running. The session exits
 nonzero if any target failed. A short budget may expire before all targets

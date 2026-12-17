@@ -15,6 +15,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const SLICE_SECONDS: u64 = 300;
+/// A turn lasts this many times its corpus replay, which libFuzzer repeats at
+/// the start of every turn, so replay stays near a tenth of the turn.
+const TURN_PER_STARTUP: u64 = 10;
 
 pub(super) struct Options {
     targets: Vec<String>,
@@ -60,6 +63,8 @@ pub(super) fn command() -> smelt_cli::Command {
 struct Target {
     name: String,
     first: bool,
+    /// Seconds the target last took to replay its corpus.
+    startup: u64,
 }
 
 struct Queue {
@@ -116,7 +121,11 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
     let queue = Mutex::new(Queue {
         pending: targets
             .into_iter()
-            .map(|name| Target { name, first: true })
+            .map(|name| Target {
+                name,
+                first: true,
+                startup: 0,
+            })
             .collect(),
         free: options.cpus,
         failed: Vec::new(),
@@ -193,14 +202,19 @@ impl Session<'_> {
         let mut worker = prepare(self.project, &self.data, name, &self.sanitizer, false)?;
         if target.first {
             let timeout = prepare_replay(&mut worker.replay, &worker.corpus)?;
+            let started = Instant::now();
             self.execute(name, "preflight", worker.replay, timeout)?;
+            target.startup = started.elapsed().as_secs();
         }
         let remaining = self.remaining();
         if remaining.is_zero() {
             return Ok(());
         }
         target.first = false;
-        let seconds = self.seconds.min(remaining.as_secs().max(1));
+        let seconds = self
+            .seconds
+            .max(TURN_PER_STARTUP * target.startup)
+            .min(remaining.as_secs().max(1));
         println!(">>> fuzz {name} (fork={forks}, {seconds}s)");
         worker
             .command
@@ -211,18 +225,29 @@ impl Session<'_> {
         // libFuzzer checks for a hung input every half limit, so it reports
         // one within one and a half limits of the input starting.
         let replay = replay_timeout(Duration::ZERO, input_files(&worker.corpus)?.len());
-        self.execute(
+        let log = self.execute(
             name,
             "fuzz",
             worker.command,
             Duration::from_secs(seconds) + replay + 2 * INPUT_TIMEOUT,
-        )
+        )?;
+        if let Some(startup) = first_job_seconds(&log) {
+            target.startup = startup;
+        }
+        Ok(())
     }
 
-    fn execute(&self, name: &str, phase: &str, command: Command, watchdog: Duration) -> Result<()> {
+    /// Runs a worker and returns its libFuzzer log.
+    fn execute(
+        &self,
+        name: &str,
+        phase: &str,
+        command: Command,
+        watchdog: Duration,
+    ) -> Result<String> {
         let remaining = self.remaining();
         if remaining.is_zero() {
-            return Ok(());
+            return Ok(String::new());
         }
         let output =
             self.project
@@ -234,7 +259,7 @@ impl Session<'_> {
         if output.termination.success()
             || (matches!(output.termination, Termination::TimedOut) && remaining <= watchdog)
         {
-            return Ok(());
+            return Ok(output.stderr.text());
         }
         let log = self.logs.join(format!("{name}.log"));
         std::fs::write(
@@ -253,5 +278,43 @@ impl Session<'_> {
             log.display(),
             self.data.artifacts(name).display()
         )
+    }
+}
+
+/// Seconds from start until fork mode finished its first job, which is how
+/// long the corpus replay took before fuzzing began. Each job reports
+/// `... time: 339s job: 1 ...`.
+fn first_job_seconds(log: &str) -> Option<u64> {
+    log.lines().find_map(|line| {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let field = |name: &str| {
+            let at = tokens.iter().position(|token| *token == name)?;
+            tokens.get(at + 1).copied()
+        };
+        if field("job:")? != "1" {
+            return None;
+        }
+        field("time:")?.strip_suffix('s')?.parse().ok()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_job_seconds;
+
+    #[test]
+    fn startup_is_the_time_fork_mode_finished_its_first_job() {
+        let log = concat!(
+            "INFO: -fork=1: 315 seed inputs, starting to fuzz in /dev/shm/x\n",
+            "#27: cov: 57129 ft: 94664 corp: 315 exec/s: 2 oom/timeout/crash: 0/0/0 time: 339s job: 1 dft_time: 0\n",
+            "#61: cov: 57130 ft: 94670 corp: 316 exec/s: 3 oom/timeout/crash: 0/0/0 time: 352s job: 2 dft_time: 0\n",
+        );
+        assert_eq!(first_job_seconds(log), Some(339));
+        let later = "#90: cov: 1 ft: 1 corp: 1 exec/s: 1 oom/timeout/crash: 0/0/0 time: 400s job: 10 dft_time: 0";
+        assert_eq!(first_job_seconds(later), None);
+        assert_eq!(
+            first_job_seconds("INFO: -fork=1: fuzzing in separate process(s)"),
+            None
+        );
     }
 }
