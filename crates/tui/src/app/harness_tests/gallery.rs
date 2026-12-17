@@ -390,11 +390,8 @@ fn mono_recolors_visible_scroll_pill_without_scrolling() {
                 let expected = app.tui.ui.theme().get("Comment");
                 let style = frame.styles[rect.y as usize][rect.x as usize + 1];
                 assert_eq!(style.fg, expected.fg, "{tint} {pill} pill foreground");
-                // The bottom pill is raised; the top one sits on the transcript.
-                if *pill == "bottom" {
-                    let background = app.tui.ui.theme().get("SmeltScrollPillBg");
-                    assert_eq!(style.bg, background.bg, "{tint} {pill} pill background");
-                }
+                let background = app.tui.ui.theme().get("SmeltScrollPillBg");
+                assert_eq!(style.bg, background.bg, "{tint} {pill} pill background");
             }
         }
     }

@@ -2,17 +2,10 @@
 local bars = require("smelt._bar")
 local glyphs = require("smelt.chrome.glyphs")
 
--- The top bar names the user message above the view on the transcript's own
--- background; the bottom pill, raised, jumps back to the newest output.
-local STYLES = {
-  top = { fg = "Comment" },
-  bottom = { fg = "Comment", bg = "SmeltScrollPillBg" },
-}
-
 local function new(kind)
   return bars.overlay({
     name = "smelt.scroll_pills." .. kind,
-    style = STYLES[kind],
+    style = { fg = "Comment", bg = "SmeltScrollPillBg" },
     win_opts = { surface = "inert" },
     on_press = function(ctx)
       if kind == "bottom" then smelt.transcript.follow_tail()

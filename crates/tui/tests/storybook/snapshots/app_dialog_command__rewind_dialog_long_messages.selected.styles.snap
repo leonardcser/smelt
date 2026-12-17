@@ -3,7 +3,7 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 60 20
-  0   0  59 fg=AnsiValue(244)
+  0   0  59 fg=AnsiValue(244) bg=AnsiValue(234)
   0  59   1 bg=AnsiValue(235)
   1  59   1 bg=AnsiValue(235)
   2   0  51 bg=AnsiValue(236)
