@@ -93,7 +93,7 @@ smelt.prompt.queue = bar.new({
     { "stash", { render = stash_source, signals = { "prompt_stashed", "vim_mode" } } },
     { "queued", { render = queued_source, signals = { "input_epoch", "prompt_queue_revision" } } },
   },
-  win_opts = { pad_left = 2, pad_right = 1, focus_on_click = smelt.prompt.win },
+  win_opts = { pad_left = 2, pad_right = 2, focus_on_click = smelt.prompt.win },
 })
 
 -- ── auxiliary bar ───────────────────────────────────────────────────
@@ -122,7 +122,7 @@ end
 smelt.prompt.aux = bar.new({
   name = "smelt.prompt.aux",
   sources = { { "tip", { render = tip_source, signals = tip_signals } } },
-  win_opts = { pad_left = 2, pad_right = 1, focus_on_click = smelt.prompt.win },
+  win_opts = { pad_left = 2, pad_right = 2, focus_on_click = smelt.prompt.win },
 })
 
 -- ── built-in sources of the top bar ─────────────────────────────────

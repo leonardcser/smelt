@@ -13,7 +13,7 @@ dim: 64 16
   2  49  14 bg=AnsiValue(236)
   3   0  63 bg=AnsiValue(236)
  11   2   3 fg=AnsiValue(244) attrs=dim
- 11  26  37 fg=AnsiValue(244)
+ 11  26  36 fg=AnsiValue(244)
  12   0  64 fg=AnsiValue(237)
  13   1   1 fg=Black bg=White
  14   0  64 fg=AnsiValue(237)

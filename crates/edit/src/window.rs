@@ -57,11 +57,13 @@ impl Gutters {
         total.saturating_sub(self.pad_left)
     }
 
-    /// Inner content width once `pad_left`, `pad_right`, and the scrollbar column are subtracted.
+    /// The scrollbar occupies the outermost cell of the right padding.
+    pub(crate) fn right_inset(&self) -> u16 {
+        self.pad_right.max(self.scrollbar_width())
+    }
+
     pub fn content_width(&self, total: u16) -> u16 {
-        self.layer_width(total)
-            .saturating_sub(self.pad_right)
-            .saturating_sub(self.scrollbar_width())
+        self.layer_width(total).saturating_sub(self.right_inset())
     }
 
     /// Inner content width after a data-driven gutter column has been reserved.

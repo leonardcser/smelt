@@ -18,18 +18,17 @@ dim: 72 18
   9  28   1 fg=AnsiValue(237)
  10  28   1 fg=AnsiValue(237)
  11  28   1 fg=AnsiValue(237)
+ 12  25   2 fg=AnsiValue(244)
  12  28   1 fg=AnsiValue(237)
- 13  25   2 fg=AnsiValue(244)
+ 13   0   1 bg=AnsiValue(237)
+ 13   1  25 fg=AnsiValue(9) bg=AnsiValue(237)
+ 13  26   2 bg=AnsiValue(237)
  13  28   1 fg=AnsiValue(237)
- 14   0   2 bg=AnsiValue(237)
- 14   2  25 fg=AnsiValue(9) bg=AnsiValue(237)
- 14  27   1 bg=AnsiValue(237)
- 14  28   1 fg=AnsiValue(237)
- 15   0  29 fg=AnsiValue(237)
- 16   0   2 fg=AnsiValue(208) attrs=bold
- 16   2   1 fg=Black bg=White
- 16   3  14 attrs=dim
- 16  28   1 fg=AnsiValue(237)
+ 14   0  29 fg=AnsiValue(237)
+ 15   1   1 fg=Black bg=White
+ 15   2  14 attrs=dim
+ 15  28   1 fg=AnsiValue(237)
+ 16   0  29 fg=AnsiValue(237)
  17   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
  17   8  41 bg=AnsiValue(233)
  17  49   6 fg=Reset bg=AnsiValue(233) attrs=bold

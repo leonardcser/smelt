@@ -14,9 +14,9 @@ expression: frame.text()
                             │
                             │
                             │
-                            │
-  keep this session      0s │
-  delete drop this session? │
+ keep this session       0s │
+ delete drop this session?  │
 ────────────────────────────│
-› filter sessions           │
+ filter sessions            │
+────────────────────────────│
  ○ read                                          ctrl+x delete  esc keep

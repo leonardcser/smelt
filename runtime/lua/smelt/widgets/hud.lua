@@ -121,8 +121,12 @@ function M.layout(blocks, w, max_rows, opts)
     end
     if pref and pref < even and ncols > 1 then widths[i] = pref; fixed = fixed + pref else flexible = flexible + 1 end
   end
+  local remaining = w - GAP * (ncols - 1) - fixed
   for i = 1, #groups do
-    if not widths[i] then widths[i] = (w - GAP * (ncols - 1) - fixed) // math.max(1, flexible) end
+    if not widths[i] then
+      widths[i] = remaining // flexible
+      remaining, flexible = remaining - widths[i], flexible - 1
+    end
   end
   local columns = {}
   for i, group in ipairs(groups) do
@@ -172,7 +176,7 @@ local function budget(place, node, kind)
   local nw, nh = ui.measure(node, w, th)
   local chrome_rows = math.max(0, nh - 1)
   local sides = place.box and 2 or 0
-  return math.max(8, w - sides - frame.pad(kind) - 1), math.max(3, rows - chrome_rows)
+  return math.max(8, w - sides - 2 * frame.pad(kind)), math.max(3, rows - chrome_rows)
 end
 
 -- `spec`: name, title, context (fn), lines(width, max_rows) -> span lines,
@@ -218,7 +222,7 @@ function M.host(spec)
     local frame_spec = { name = spec.name, kind = kind, title = spec.title, context = spec.context, fit = true }
     -- Slots own the windows their factory creates, so build the view there.
     local function view()
-      local win = smelt.ui.text({ buf = state.buf, wrap = false, pad_left = frame.pad(kind) })
+      local win = smelt.ui.text({ buf = state.buf, wrap = false, pad_left = frame.pad(kind), pad_right = frame.pad(kind) })
       win:configure({ scrollbar = false })
       win:on("resized", render)
       local node = frame.wrap(ui.leaf(win), frame_spec, place)

@@ -22,7 +22,7 @@ dim: 60 16
   9  59   1 fg=AnsiValue(237)
  10   0  60 fg=AnsiValue(237)
  11   2   3 fg=AnsiValue(244) attrs=dim
- 11  26  33 fg=AnsiValue(244)
+ 11  26  32 fg=AnsiValue(244)
  12   0  60 fg=AnsiValue(237)
  14   0  60 fg=AnsiValue(237)
  15   0   8 fg=AnsiValue(244) bg=AnsiValue(234)

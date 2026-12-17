@@ -30,10 +30,10 @@ return function(name)
   -- width beside the preview), `name`, `surface`, `actions` and `on_resize`.
   return function(opts)
     local selection = { on_select = opts.on_select }
-    local filter, filter_rows = kit.filter(opts.input, opts.count)
+    kit.body(opts.input)
     kit.body(opts.list)
     local p = {
-      list = ui.leaf(opts.list), input = filter, count = opts.count,
+      list = ui.leaf(opts.list), input = kit.filter(opts.input, opts.count), count = opts.count,
       preview = ui.leaf(opts.preview), extra = ui.slot(extra, selection),
       header = ui.slot(header, selection), footer = ui.slot(footer, selection),
     }
@@ -42,7 +42,7 @@ return function(name)
     local shown
     local function layout(width, height)
       shown = arrangement(width, height)
-      local results = ui.vbox({ { p.list, height = "fill" }, { p.input, height = filter_rows } })
+      local results = ui.vbox({ { p.list, height = "min:1" }, { p.input, height = "fit" } })
       local detail = ui.vbox({
         { p.preview, height = "fill" }, { p.extra, height = "fit" },
       })

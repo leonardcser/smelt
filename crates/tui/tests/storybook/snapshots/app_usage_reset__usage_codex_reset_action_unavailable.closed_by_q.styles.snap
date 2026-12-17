@@ -4,7 +4,7 @@ expression: frame.styles_text()
 ---
 dim: 76 28
  23   2   3 fg=AnsiValue(244) attrs=dim
- 23  26  49 fg=AnsiValue(244)
+ 23  26  48 fg=AnsiValue(244)
  24   0  76 fg=AnsiValue(237)
  25   1   1 fg=Black bg=White
  26   0  76 fg=AnsiValue(237)

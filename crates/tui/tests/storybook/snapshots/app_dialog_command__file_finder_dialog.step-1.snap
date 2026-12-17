@@ -27,8 +27,8 @@ expression: frame.text()
                                                │
                                                │
                                                │
-                                               │
-   src/config.rs                              │
+  src/config.rs                               │
 ───────────────────────────────────────────────│
-› config                                1 of 3 │
+ config                                 1 of 3 │
+───────────────────────────────────────────────│
  ○ read                                                                                              enter open  f1 keys

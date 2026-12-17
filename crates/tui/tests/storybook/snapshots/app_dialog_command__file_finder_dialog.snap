@@ -25,10 +25,10 @@ expression: frame.text()
                                                │
                                                │
                                                │
-                                               │
-  󰂺 README.md                                  │
-   src/config.rs                              │
-   src/main.rs                                │
+ 󰂺 README.md                                   │
+  src/config.rs                               │
+  src/main.rs                                 │
 ───────────────────────────────────────────────│
-› find files                           3 files │
+ find files                            3 files │
+───────────────────────────────────────────────│
  ○ read                                                                                              enter open  f1 keys

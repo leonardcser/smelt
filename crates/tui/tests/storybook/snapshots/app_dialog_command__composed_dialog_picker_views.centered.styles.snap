@@ -7,7 +7,7 @@ dim: 64 20
  10   2   5 fg=Reset attrs=bold|reverse
  10   9   8 fg=Reset bg=AnsiValue(236)
  15   2   3 fg=AnsiValue(244) attrs=dim
- 15  26  37 fg=AnsiValue(244)
+ 15  26  36 fg=AnsiValue(244)
  16   0  64 fg=AnsiValue(237)
  18   0  64 fg=AnsiValue(237)
  19   0   8 fg=AnsiValue(244) bg=AnsiValue(234)

@@ -38,8 +38,8 @@ dim: 60 20
  11  51   7 fg=AnsiValue(244)
  11  58   2 fg=AnsiValue(237)
  12   2   2 fg=AnsiValue(244)
- 12   5  54 fg=Reset
- 13   5  14 fg=Reset
+ 12   5  46 fg=Reset
+ 13   5  22 fg=Reset
  14   2   2 fg=AnsiValue(244)
  14   5  52 fg=Reset
  15   5  24 fg=Reset

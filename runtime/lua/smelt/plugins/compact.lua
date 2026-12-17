@@ -10,10 +10,11 @@ local function offer_context_recovery()
 	local guard = smelt.guard("session")
 	smelt.spawn(function()
 		local ok, picked = pcall(function()
+			local pad = require("smelt.chrome.frame").pad("sheet")
 			return require("smelt.widgets.choices").choose({
 				name = TARGET, title = "context full", context = smelt.signal.get("model"),
 				subject = {
-					pad_left = require("smelt.chrome.frame").pad("sheet"),
+					pad_left = pad, pad_right = pad,
 					lines = { { { text = "this model cannot compact the history", style = { fg = false, bold = true } } } },
 				},
 				items = {

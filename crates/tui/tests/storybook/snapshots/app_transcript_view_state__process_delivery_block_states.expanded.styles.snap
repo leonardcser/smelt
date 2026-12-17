@@ -10,7 +10,7 @@ dim: 64 10
   2   2  15 fg=DarkGreen attrs=dim
   3   2  21 attrs=dim
   5   2   3 fg=AnsiValue(244) attrs=dim
-  5  26  37 fg=AnsiValue(244)
+  5  26  36 fg=AnsiValue(244)
   6   0  64 fg=AnsiValue(237)
   7   1   1 fg=Black bg=White
   8   0  64 fg=AnsiValue(237)

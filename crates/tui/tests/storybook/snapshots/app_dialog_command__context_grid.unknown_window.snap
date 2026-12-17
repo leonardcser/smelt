@@ -18,13 +18,13 @@ expression: frame.text()
 
 
 ─ context ──────────── ~20.0k · window unknown ─
-  ████████████████████████████████████████████
-  ████████████████████████████████████████████
+ ██████████████████████████████████████████████
+ ██████████████████████████████████████████████
 
-  █  system           1.0k    5%
-  █  skills            500    3%
-  █  instructions     2.0k   10%
-  █  plugins           500    3%
-  █  tools            4.0k   20%
-  █  history         12.0k   60%
+ █  system           1.0k    5%
+ █  skills            500    3%
+ █  instructions     2.0k   10%
+ █  plugins           500    3%
+ █  tools            4.0k   20%
+ █  history         12.0k   60%
  ○ read                         q close  f1 keys

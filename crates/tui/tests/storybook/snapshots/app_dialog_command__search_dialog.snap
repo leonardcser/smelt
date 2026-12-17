@@ -25,10 +25,10 @@ expression: frame.text()
                                                                  │
                                                                  │
                                                                  │
-                                                                 │
-  src/main.rs:3:9: run(task);                                    │
-  src/main.rs:2:9: let task = spawn_task();                      │
-  notes.txt:2:1: Task list                                       │
+ src/main.rs:3:9: run(task);                                     │
+ src/main.rs:2:9: let task = spawn_task();                       │
+ notes.txt:2:1: Task list                                        │
 ─────────────────────────────────────────────────────────────────│
-› task                                                 3 matches │
+ task                                                  3 matches │
+─────────────────────────────────────────────────────────────────│
  ○ read                                                                                              enter open  f1 keys

@@ -9,7 +9,7 @@ dim: 60 16
   4   0  12 fg=AnsiValue(117) attrs=bold|dim
   5   0  37 attrs=dim
  11   2   3 fg=AnsiValue(244) attrs=dim
- 11  26  33 fg=AnsiValue(244)
+ 11  26  32 fg=AnsiValue(244)
  12   0  60 fg=AnsiValue(237)
  13   1   1 fg=Black bg=White
  14   0  60 fg=AnsiValue(237)

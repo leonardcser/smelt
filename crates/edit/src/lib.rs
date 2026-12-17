@@ -4818,12 +4818,10 @@ impl<'a> layout::LeafSizer for UiLeafSizer<'a> {
         let Some(buf) = self.bufs.get(&win.buf) else {
             return (0, 0);
         };
-        let chrome = win
-            .config()
-            .gutters
+        let gutters = win.config().gutters;
+        let chrome = gutters
             .pad_left
-            .saturating_add(win.config().gutters.pad_right)
-            .saturating_add(win.config().gutters.scrollbar_width())
+            .saturating_add(gutters.right_inset())
             .saturating_add(win.gutter_width(buf));
         let h = if cap.1 == 0 {
             // A fit-width probe does not need the wrapped row count.
@@ -5383,6 +5381,32 @@ mod tests {
         )])
         .with_border(layout::Border::SINGLE);
         Overlay::new(layout, anchor)
+    }
+
+    #[test]
+    fn scrollbar_shares_right_padding_in_fit_and_painted_widths() {
+        let mut ui = make_ui();
+        let buf = ui.buf_create(BufCreateOpts::default());
+        ui.buf_mut(buf).unwrap().set_all_lines(vec!["abc".into()]);
+        let win = WinId(200);
+        assert!(ui.win_open_split_at(win, buf, WindowConfig::default()));
+        let leaf = LayoutTree::leaf(win);
+        ui.set_layout(leaf.clone());
+        for (pad_right, scrollbar, inset) in
+            [(0, true, 1), (1, true, 1), (2, true, 2), (1, false, 1)]
+        {
+            ui.win_mut(win).unwrap().configure(|c| {
+                c.wrap = false;
+                c.gutters = Gutters {
+                    pad_left: 1,
+                    pad_right,
+                    scrollbar,
+                };
+            });
+            assert_eq!(ui.measure_layout(&leaf, (80, 24)), (4 + inset, 1));
+            ui.render(&mut std::io::sink()).unwrap();
+            assert_eq!(ui.win_content_width(win), Some(79 - inset));
+        }
     }
 
     #[test]

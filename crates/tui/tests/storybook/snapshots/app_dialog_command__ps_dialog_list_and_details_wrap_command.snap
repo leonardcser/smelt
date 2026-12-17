@@ -11,9 +11,9 @@ expression: frame.text()
 
 
 ─ processes ────────────────────────────────────────────── 1 running ─
-  ●  proc_123        ls -ld /Users/leo/.dotfiles; realpath …       2m
+ ●  proc_123        ls -ld /Users/leo/.dotfiles; realpath /…       2m
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  running tests...
+ running tests...
 
 
 

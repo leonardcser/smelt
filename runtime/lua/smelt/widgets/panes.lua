@@ -18,9 +18,10 @@ function M.split(key, opts)
   return ui.split("horizontal", opts)
 end
 
--- Give `win` the inset of a pane body; `pad` overrides it.
-function M.body(win, pad)
-  pcall(function() win:configure({ pad_left = pad or frame.pad("view"), pad_right = 1 }) end)
+-- Give `win` the inset of a pane body.
+function M.body(win)
+  local pad = frame.pad("view")
+  win:configure({ pad_left = pad, pad_right = pad })
 end
 
 -- A rule between stacked panes.
@@ -28,21 +29,16 @@ function M.rule()
   return frame.paint(function(slice) slice:fill(0, 0, slice:width(), 1, glyphs.h, EDGE) end, 1, 1)
 end
 
--- The filter input of a picker under its list: a rule, then the input
--- behind a pointer, with an optional `count` node at its right. Returns the
--- node and its height.
-function M.filter(input, count)
-  local pad = frame.pad("view")
-  local prefix = { first = string.rep(" ", math.max(0, pad - 2)) .. glyphs.ptr .. " ", style = { fg = "SmeltAccent", bold = true } }
-  pcall(function() input:configure({ pad_left = math.max(2, pad), pad_right = 1, prefix = prefix }) end)
+-- A bottom input with an optional count or heading. On short screens
+-- the rules give way before the editable row.
+function M.filter(input, count, label)
   local row = ui.leaf(input)
   if count then row = ui.hbox({ { row, width = "fill" }, { count, width = "fit" } }) end
-  return ui.vbox({ { M.rule(), height = 1 }, { row, height = 1 } }), 2
-end
-
--- A labeled row above a pane, such as the previewed file.
-function M.section(label)
-  return frame.section(label, "view")
+  return ui.vbox({
+    { label and frame.section(label, "view") or M.rule(), height = "fit" },
+    { row, height = 1 },
+    { M.rule(), height = "max:1" },
+  })
 end
 
 -- The keys help hint of a tool focused on an input or a text pane, where

@@ -8,7 +8,7 @@ dim: 60 18
   0  52   6 fg=AnsiValue(244)
   0  58   2 fg=AnsiValue(237)
   1   1   6 fg=AnsiValue(244)
-  1   7  51 fg=AnsiValue(237)
+  1   7  52 fg=AnsiValue(237)
   1  59   1 bg=AnsiValue(243)
   2   1   1 fg=Reset attrs=bold
   2  59   1 bg=AnsiValue(243)
@@ -17,7 +17,7 @@ dim: 60 18
   4   1   1 fg=Reset attrs=bold
   4  59   1 bg=AnsiValue(243)
   5   1   6 fg=AnsiValue(244)
-  5   7  51 fg=AnsiValue(237)
+  5   7  52 fg=AnsiValue(237)
   5  59   1 bg=AnsiValue(243)
   6   1   6 fg=Reset attrs=bold
   6  59   1 bg=AnsiValue(243)

@@ -3,13 +3,13 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─  status  branch  history  ───────────────────────────────────────────────────────────────── feature/parser ─
-  unstaged 2 +4 -1                        │             M  src/parser.rs +1 -1
-  ▼ src/                                  │             @@ -1,22 +1,22 @@
-    M parser.rs +1 -1                     │    1     1    unchanged context
-  ▼ tests/                                │    2     2    unchanged context
-    A parser.rs +3                        │    3     3    unchanged context
+ unstaged 2 +4 -1                         │             M  src/parser.rs +1 -1
+ ▼ src/                                   │             @@ -1,22 +1,22 @@
+   M parser.rs +1 -1                      │    1     1    unchanged context
+ ▼ tests/                                 │    2     2    unchanged context
+   A parser.rs +3                         │    3     3    unchanged context
                                           │             ▶ 14 unchanged lines
-  staged none                             │   18    18    unchanged context
+ staged none                              │   18    18    unchanged context
                                           │   19    19    unchanged context
                                           │   20    20    unchanged context
                                           │   21        - let value = parse(input);

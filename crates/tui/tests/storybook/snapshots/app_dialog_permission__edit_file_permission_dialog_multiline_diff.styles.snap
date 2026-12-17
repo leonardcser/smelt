@@ -30,13 +30,13 @@ dim: 80 28
  15  34   1 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 60, g: 20, b: 20 }
  15  35   2 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 110, g: 35, b: 35 }
  15  37   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 60, g: 20, b: 20 }
- 15  39  38 bg=Rgb { r: 60, g: 20, b: 20 }
+ 15  39  37 bg=Rgb { r: 60, g: 20, b: 20 }
  16   0   6 fg=AnsiValue(244) bg=Rgb { r: 60, g: 20, b: 20 }
  16   6   2 fg=Red bg=Rgb { r: 60, g: 20, b: 20 }
  16   8   6 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 110, g: 35, b: 35 }
  16  14   1 fg=Rgb { r: 249, g: 38, b: 114 } bg=Rgb { r: 110, g: 35, b: 35 }
  16  15   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 110, g: 35, b: 35 }
- 16  17  60 bg=Rgb { r: 60, g: 20, b: 20 }
+ 16  17  59 bg=Rgb { r: 60, g: 20, b: 20 }
  17   0   6 fg=AnsiValue(244) bg=Rgb { r: 20, g: 50, b: 20 }
  17   6   2 fg=Green bg=Rgb { r: 20, g: 50, b: 20 }
  17   8   2 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 20, g: 50, b: 20 }
@@ -56,7 +56,7 @@ dim: 80 28
  17  34   1 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 20, g: 50, b: 20 }
  17  35   2 fg=Rgb { r: 102, g: 217, b: 239 } bg=Rgb { r: 35, g: 95, b: 35 }
  17  37   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 20, g: 50, b: 20 }
- 17  39  38 bg=Rgb { r: 20, g: 50, b: 20 }
+ 17  39  37 bg=Rgb { r: 20, g: 50, b: 20 }
  18   0   6 fg=AnsiValue(244) bg=Rgb { r: 20, g: 50, b: 20 }
  18   6   2 fg=Green bg=Rgb { r: 20, g: 50, b: 20 }
  18   8   6 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 35, g: 95, b: 35 }
@@ -66,7 +66,7 @@ dim: 80 28
  18  35   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 35, g: 95, b: 35 }
  18  36  10 fg=Rgb { r: 230, g: 219, b: 116 } bg=Rgb { r: 35, g: 95, b: 35 }
  18  46   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 35, g: 95, b: 35 }
- 18  47  30 bg=Rgb { r: 20, g: 50, b: 20 }
+ 18  47  29 bg=Rgb { r: 20, g: 50, b: 20 }
  19   0   6 fg=AnsiValue(244)
  19   8   1 fg=Rgb { r: 248, g: 248, b: 242 }
  20   0  80 fg=AnsiValue(237)

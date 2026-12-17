@@ -94,6 +94,37 @@ fn file_finder_rearranges_live_controls_and_keeps_selection() {
 }
 
 #[test]
+fn file_finder_keeps_input_and_result_visible_on_short_screens() {
+    let (_dir, mut app) = fixture_app();
+    app.set_terminal_size(48, 4);
+    app.run_lua_result("smelt.cmd.run('files')").unwrap();
+    let frame = wait_for_frame(&mut app, "alpha.rs");
+    assert!(
+        frame.lines().any(|row| row.starts_with(" find files")),
+        "{frame}"
+    );
+    app.type_text("alp");
+    for (width, height) in [(48, 6), (48, 25), (120, 20)] {
+        app.set_terminal_size(width, height);
+        let frame = wait_for_frame(&mut app, "1 of ");
+        let rows: Vec<_> = frame.lines().collect();
+        let input = rows
+            .iter()
+            .position(|row| row.starts_with(" alp "))
+            .unwrap();
+        assert!(rows[input - 2].contains("alpha.rs"), "{frame}");
+        for row in [rows[input - 1], rows[input + 1]] {
+            let rule = row.split('│').next().unwrap();
+            assert!(
+                rule.starts_with('─') && rule.chars().all(|c| c == '─'),
+                "{frame}"
+            );
+            assert_eq!(row.contains('│'), width == 120, "{frame}");
+        }
+    }
+}
+
+#[test]
 fn file_finder_search_preview_accept_and_dismiss() {
     let (dir, mut app) = fixture_app();
     std::fs::write(dir.path().join("beta.txt"), "beta preview\n".repeat(318)).unwrap();
@@ -241,7 +272,7 @@ fn file_finder_counter_uses_total_matches_without_overlapping_query() {
     let row = frame.lines().find(|row| row.contains("0 of 2777")).unwrap();
     assert!(row.contains("query"), "{frame}");
     let input = row.split('│').next().unwrap();
-    assert!(input.trim_end().ends_with("quer 0 of 2777"), "{frame}");
+    assert!(input.ends_with("query 0 of 2777 "), "{frame}");
     assert!(frame.contains("no matching files"), "{frame}");
 }
 

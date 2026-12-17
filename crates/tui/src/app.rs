@@ -1834,13 +1834,8 @@ impl TuiApp {
                 input_display_buf,
                 crate::smelt_edit::WindowConfig {
                     gutters: crate::smelt_edit::Gutters {
-                        // The reserved scrollbar column doubles as the right gutter
-                        // when content fits, so `pad_right` stays 0 to avoid a
-                        // double-wide gap. When content overflows, the scrollbar
-                        // paints in that column and `pad_left` keeps the input
-                        // off the left edge.
                         pad_left: 1,
-                        pad_right: 0,
+                        pad_right: 1,
                         ..Default::default()
                     },
                     wrap: true,

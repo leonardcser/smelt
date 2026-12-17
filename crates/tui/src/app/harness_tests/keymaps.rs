@@ -38,6 +38,26 @@ fn user_bindings_override_and_hide_inherited_dialog_keys() {
 }
 
 #[test]
+fn help_sections_use_the_full_width_between_margins() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result("smelt.cmd.run('help')").unwrap();
+    // A single column and two columns with an odd cell left to share.
+    for width in [60, 140] {
+        app.set_terminal_size(width, 18);
+        app.render_silent();
+        app.dispatch_ui_window_events(false);
+        let frame = app.render_to_frame();
+        let heading = &frame.rows[1];
+        assert!(heading.starts_with(" typing "), "{heading}");
+        assert_eq!(
+            heading.trim_end().chars().count(),
+            usize::from(width) - 1,
+            "{heading}"
+        );
+    }
+}
+
+#[test]
 fn which_key_overlays_the_transcript_until_the_chord_completes() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(

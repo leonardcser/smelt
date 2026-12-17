@@ -20,9 +20,9 @@ expression: frame.text()
                                                │
                                                │
                                                │
-                                               │
-  backend/main.rs                              │
-  frontend/main.rs                             │
+ backend/main.rs                               │
+ frontend/main.rs                              │
 ───────────────────────────────────────────────│
-› find files                           2 files │
+ find files                            2 files │
+───────────────────────────────────────────────│
  ○ read                                                                                              enter open  f1 keys

@@ -3,7 +3,7 @@ source: crates/tui/src/app/harness_tests/dialogs.rs
 expression: upgrade_status_dialog(&mut app)
 ---
 ─ upgrade ───────────────────────────────────────── stable ─
-  running       v0.6.2
-  status        × failed
-  error         Checksum mismatch
+ running       v0.6.2
+ status        × failed
+ error         Checksum mismatch
  ○ read                                 enter retry  f1 keys

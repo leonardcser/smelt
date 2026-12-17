@@ -385,10 +385,10 @@ function Viewer:layout()
       width = self.surface:width(), compact = self.single_pane, focus = focus },
   })
   if not self.query then return body end
+  local label = self.query == "base" and "comparison base" or "revision"
   return ui.vbox({
-    { body, height = "fill" },
-    { kit.section(self.query == "base" and "comparison base" or "revision"), height = 1 },
-    { ui.leaf(self.input), height = 1 },
+    { body, height = "min:1" },
+    { kit.filter(self.input, nil, label), height = "fit" },
   })
 end
 
@@ -659,13 +659,13 @@ function Viewer:open(opts, repo)
     v.preview, v.preview_buf = pane(name .. ".preview", {
       surface = "readonly_text", vim_enabled = true, scrollbar = true, scroll_past_end = true,
     })
-    kit.body(v.preview, 1)
+    kit.body(v.preview)
     preview.attach(v)
     if name == "status" then
       Status.attach(self, v)
     else
       v.info, v.info_buf = pane(name .. ".commit", { surface = "readonly_text", scrollbar = true })
-      kit.body(v.info, 1)
+      kit.body(v.info)
       List.attach(self, v)
     end
     self.views[name] = v

@@ -267,7 +267,7 @@ local function open()
         local issue = problem(restore_error, run)
         if issue then return issue end
         return run and ("transcript " .. glyphs.sep .. " " .. (run.title or run.id)) or "transcript"
-      end)
+      end, "view")
       parts.preview = ui.vbox({ { heading, height = 1 }, { ui.leaf(pane.win), height = "fill" } })
       panels[2] = { parts.preview, height = "fill" }
     end

@@ -11,12 +11,12 @@ expression: frame.text()
                             │
                             │
                             │
-                            │
-  spike: notebook pr…    5d │
-  first pass at the …    1d │
-  ├─ fix prompt keyb…    7h │
-  └─ wire up the dif…    2h │
-     └─ investigate …    5m │
+ spike: notebook pre…    5d │
+ first pass at the r…    1d │
+ ├─ fix prompt keybi…    7h │
+ └─ wire up the diff…    2h │
+    └─ investigate p…    5m │
 ────────────────────────────│
-› filter sessions           │
+ filter sessions            │
+────────────────────────────│
  ○ read                 enter resume  ctrl+w all  ctrl+x delete  f1 keys

@@ -13,7 +13,7 @@ dim: 50 12
   4   0   9 attrs=dim
   5   0  11 attrs=dim
   7   2   3 fg=AnsiValue(244) attrs=dim
-  7  26  23 fg=AnsiValue(244)
+  7  26  22 fg=AnsiValue(244)
   8   0  50 fg=AnsiValue(237)
   9   1   1 fg=Black bg=White
  10   0  50 fg=AnsiValue(237)

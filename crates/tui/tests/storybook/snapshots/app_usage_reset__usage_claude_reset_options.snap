@@ -17,18 +17,18 @@ expression: frame.text()
 
 
 ─ usage ────────────────────────────────────────────────────── Claude Code ─
-  session ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  cost           $0.0000
-  input                0
-  output               0
+ session ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ cost           $0.0000
+ input                0
+ output               0
 
-  limits ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  5h    ████████████████████████████████  100%  resets Jan 01
-  7d    ████████████████████░░░░░░░░░░░░   64%  resets Jan 06
+ limits ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ 5h    ████████████████████████████████  100%  resets Jan 01
+ 7d    ████████████████████░░░░░░░░░░░░   64%  resets Jan 06
 
-  resets ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  full usage reset   2 left
-                    refills 5h + 7d limits
-  Fable reset        1 left  expires Jan 31
-                    refills Fable allowance
+ resets ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ full usage reset   2 left
+                   refills 5h + 7d limits
+ Fable reset        1 left  expires Jan 31
+                   refills Fable allowance
  ○ read                                      r refresh  u use reset  f1 keys

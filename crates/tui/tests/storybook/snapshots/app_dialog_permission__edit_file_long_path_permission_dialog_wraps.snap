@@ -20,9 +20,9 @@ expression: frame.text()
   2. deny
   3. allow edit_file for this session
   4. allow
-     smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a9
-     b326032e323d00a522764901/plans/20260618-083946-virtual-transcrip
-     t-performance/ for this session
+     smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a
+     9b326032e323d00a522764901/plans/20260618-083946-virtual-transcr
+     ipt-performance/ for this session
 
  add a reason…
  ○ read                               enter choose  tab reason  ? keys

@@ -20,7 +20,7 @@ dim: 70 22
  20   3   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
  20   4   4 fg=Rgb { r: 166, g: 226, b: 46 } bg=AnsiValue(233)
  20   8   4 fg=Rgb { r: 248, g: 248, b: 242 } bg=AnsiValue(233)
- 20  12  56 bg=AnsiValue(233)
+ 20  12  57 bg=AnsiValue(233)
  21   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
  21   8  44 bg=AnsiValue(233)
  21  52   3 fg=Reset bg=AnsiValue(233) attrs=bold

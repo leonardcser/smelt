@@ -38,7 +38,7 @@ function M.open(row)
     panels = { { function(ctx)
       local buf = smelt.buf.new({ readonly = true, mode = ctx.data.mode })
       buf:set_source(ctx.data.text)
-      return smelt.ui.text({ buf = buf, interactive = true, pad_left = 2 }):configure({ hide_cursor = true })
+      return smelt.ui.text({ buf = buf, interactive = true }):configure({ hide_cursor = true })
     end, name = "body" } },
     scope = "output",
     actions = {

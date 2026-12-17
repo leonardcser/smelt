@@ -9,27 +9,27 @@ dim: 110 34
   0  27  76 fg=AnsiValue(237)
   0 104   4 fg=AnsiValue(244)
   0 108   2 fg=AnsiValue(237)
-  1  11   1 fg=AnsiValue(244)
-  1  13   2 fg=Rgb { r: 113, g: 192, b: 117 }
-  1  16   2 fg=Rgb { r: 219, g: 104, b: 104 }
+  1  10   1 fg=AnsiValue(244)
+  1  12   2 fg=Rgb { r: 113, g: 192, b: 117 }
+  1  15   2 fg=Rgb { r: 219, g: 104, b: 104 }
   1  54   1 fg=AnsiValue(237)
   1  55  12 fg=AnsiValue(244)
   1  68   1 fg=AnsiValue(11)
   1  82   8 fg=AnsiValue(244)
   1  91   2 fg=Rgb { r: 113, g: 192, b: 117 }
   1  94   2 fg=Rgb { r: 219, g: 104, b: 104 }
-  2   0   2 bg=AnsiValue(237)
-  2   2   1 fg=AnsiValue(11) bg=AnsiValue(237)
-  2   3  11 bg=AnsiValue(237)
-  2  14   2 fg=Rgb { r: 113, g: 192, b: 117 } bg=AnsiValue(237)
-  2  16   1 bg=AnsiValue(237)
-  2  17   2 fg=Rgb { r: 219, g: 104, b: 104 } bg=AnsiValue(237)
-  2  19  35 bg=AnsiValue(237)
+  2   0   1 bg=AnsiValue(237)
+  2   1   1 fg=AnsiValue(11) bg=AnsiValue(237)
+  2   2  11 bg=AnsiValue(237)
+  2  13   2 fg=Rgb { r: 113, g: 192, b: 117 } bg=AnsiValue(237)
+  2  15   1 bg=AnsiValue(237)
+  2  16   2 fg=Rgb { r: 219, g: 104, b: 104 } bg=AnsiValue(237)
+  2  18  36 bg=AnsiValue(237)
   2  54   1 fg=AnsiValue(237)
   2  55  12 fg=AnsiValue(244)
-  2  68  40 fg=AnsiValue(244)
-  3   2   1 fg=AnsiValue(77)
-  3  12   2 fg=Rgb { r: 113, g: 192, b: 117 }
+  2  68  41 fg=AnsiValue(244)
+  3   1   1 fg=AnsiValue(77)
+  3  11   2 fg=Rgb { r: 113, g: 192, b: 117 }
   3  54   1 fg=AnsiValue(237)
   3  55  12 fg=AnsiValue(244) bg=Rgb { r: 60, g: 20, b: 20 }
   3  67   1 bg=Rgb { r: 60, g: 20, b: 20 }
@@ -54,14 +54,14 @@ dim: 110 34
   4  93   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 35, g: 95, b: 35 }
   4  95   1 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 20, g: 50, b: 20 }
   4  96  14 bg=Rgb { r: 20, g: 50, b: 20 }
-  5   9   1 fg=AnsiValue(244)
-  5  11   2 fg=Rgb { r: 113, g: 192, b: 117 }
-  5  14   2 fg=Rgb { r: 219, g: 104, b: 104 }
+  5   8   1 fg=AnsiValue(244)
+  5  10   2 fg=Rgb { r: 113, g: 192, b: 117 }
+  5  13   2 fg=Rgb { r: 219, g: 104, b: 104 }
   5  54   1 fg=AnsiValue(237)
   5  55  12 fg=AnsiValue(244)
-  6   2   1 fg=AnsiValue(11)
-  6  14   2 fg=Rgb { r: 113, g: 192, b: 117 }
-  6  17   2 fg=Rgb { r: 219, g: 104, b: 104 }
+  6   1   1 fg=AnsiValue(11)
+  6  13   2 fg=Rgb { r: 113, g: 192, b: 117 }
+  6  16   2 fg=Rgb { r: 219, g: 104, b: 104 }
   6  54   1 fg=AnsiValue(237)
   6  55  55 attrs=dim
   7  54   1 fg=AnsiValue(237)
@@ -71,10 +71,10 @@ dim: 110 34
   7  89   2 fg=Rgb { r: 113, g: 192, b: 117 }
   8  54   1 fg=AnsiValue(237)
   8  55  12 fg=AnsiValue(244)
-  8  68  40 fg=AnsiValue(244)
+  8  68  41 fg=AnsiValue(244)
   9  54   1 fg=AnsiValue(237)
   9  55  12 fg=AnsiValue(244)
-  9  68  40 fg=AnsiValue(244)
+  9  68  41 fg=AnsiValue(244)
  10  54   1 fg=AnsiValue(237)
  10  55  12 fg=AnsiValue(244) bg=Rgb { r: 20, g: 50, b: 20 }
  10  67   1 bg=Rgb { r: 20, g: 50, b: 20 }
@@ -93,7 +93,7 @@ dim: 110 34
  13  92   2 fg=Rgb { r: 219, g: 104, b: 104 }
  14  54   1 fg=AnsiValue(237)
  14  55  12 fg=AnsiValue(244)
- 14  68  40 fg=AnsiValue(244)
+ 14  68  41 fg=AnsiValue(244)
  15  54   1 fg=AnsiValue(237)
  15  55  12 fg=AnsiValue(244) bg=Rgb { r: 60, g: 20, b: 20 }
  15  67   1 bg=Rgb { r: 60, g: 20, b: 20 }

@@ -74,7 +74,7 @@ function K.choices(items, opts)
   local buf = smelt.buf.new()
   local win = smelt.win.new(buf, {
     surface = "list", kind = "list", wrap = false, scrollbar = false,
-    hide_cursor = true, pad_left = frame.pad("sheet"), pad_right = 1,
+    hide_cursor = true, pad_left = frame.pad("sheet"), pad_right = frame.pad("sheet"),
   })
 
   local self = { _items = {} }
@@ -306,7 +306,8 @@ end
 -- A read-only text window from styled lines.
 function K.text(lines, opts)
   opts = opts or {}
-  return smelt.ui.text({ lines = lines, wrap = opts.wrap ~= false, pad_left = frame.pad("sheet") })
+  local pad = frame.pad("sheet")
+  return smelt.ui.text({ lines = lines, wrap = opts.wrap ~= false, pad_left = pad, pad_right = pad })
 end
 
 -- One blank row.

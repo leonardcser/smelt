@@ -529,7 +529,14 @@ async fn git_workspace_reviews_branch_history_and_preserves_changes() {
         Some(input),
         "revision field must receive focus"
     );
-    assert!(app.render_to_frame().text().contains("revision"));
+    let frame = app.render_to_frame();
+    let input_row = frame
+        .rows
+        .iter()
+        .position(|row| row.starts_with(" commit id or revision"))
+        .unwrap();
+    assert!(frame.rows[input_row - 1].starts_with(" revision "));
+    assert!(frame.rows[input_row + 1].starts_with('─'));
     app.press(KeyCode::Esc);
     paint_diff(&mut app);
     assert!(!diff_closed(&app));

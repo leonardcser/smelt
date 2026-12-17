@@ -3,7 +3,7 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ stats ──────────────────────────────────────────────────────────────
-  no usage recorded yet
+ no usage recorded yet
 
 
 

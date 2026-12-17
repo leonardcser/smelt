@@ -14,9 +14,9 @@ expression: frame.text()
                             │
                             │
                             │
-                            │
-  first pass at the …    1d │
-  investigate parser…    5m │
+ first pass at the r…    1d │
+ investigate parser …    5m │
 ────────────────────────────│
-› parser                    │
+ parser                     │
+────────────────────────────│
  ○ read                 enter resume  ctrl+w all  ctrl+x delete  f1 keys

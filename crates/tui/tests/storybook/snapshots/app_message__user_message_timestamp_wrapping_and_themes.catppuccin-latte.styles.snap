@@ -29,8 +29,8 @@ dim: 44 16
  11   0   2 fg=Rgb { r: 76, g: 79, b: 105 }
  11   2   3 fg=Rgb { r: 124, g: 127, b: 147 } attrs=dim
  11   5  21 fg=Rgb { r: 76, g: 79, b: 105 }
- 11  26  17 fg=Rgb { r: 124, g: 127, b: 147 }
- 11  43   1 fg=Rgb { r: 76, g: 79, b: 105 }
+ 11  26  16 fg=Rgb { r: 124, g: 127, b: 147 }
+ 11  42   2 fg=Rgb { r: 76, g: 79, b: 105 }
  12   0  44 fg=Rgb { r: 193, g: 158, b: 242 }
  13   0   1 fg=Rgb { r: 76, g: 79, b: 105 }
  13   1   1 fg=White bg=Black

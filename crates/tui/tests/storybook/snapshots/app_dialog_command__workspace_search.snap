@@ -20,9 +20,9 @@ expression: frame.text()
                                                                  │
                                                                  │
                                                                  │
-                                                                 │
-  backend/main.rs:2:5: start_backend();                          │
-  frontend/main.rs:2:5: start_frontend();                        │
+ backend/main.rs:2:5: start_backend();                           │
+ frontend/main.rs:2:5: start_frontend();                         │
 ─────────────────────────────────────────────────────────────────│
-› start_                                               2 matches │
+ start_                                                2 matches │
+─────────────────────────────────────────────────────────────────│
  ○ read                                                                                              enter open  f1 keys

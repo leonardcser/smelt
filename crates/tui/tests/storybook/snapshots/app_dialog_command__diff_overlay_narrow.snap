@@ -3,10 +3,10 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─  status  branch  history  ───────────────────────── main ─
-  unstaged 1 +1 -1
-  M 界 .lua +1 -1
+ unstaged 1 +1 -1
+ M 界 .lua +1 -1
 
-  staged none
+ staged none
 
 
 

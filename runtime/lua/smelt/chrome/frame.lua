@@ -1,5 +1,5 @@
 -- The frame around a surface: its header rule, the rules and dividers inside
--- its body, and the padding that lines body text up under the title.
+-- its body, and the padding on either side of the body text.
 --
 --   drawer  ─ title ──────────────────── context ─   docked above the prompt,
 --                                                    or a page above the statusline
@@ -160,6 +160,7 @@ end
 function M.pad(kind)
   -- Picker rows carry their own leading cell, so they line up with the prompt.
   if kind == "picker" then return 0 end
+  if kind == "view" or kind == "list" then return 1 end
   return LEAD + 1
 end
 
@@ -173,7 +174,7 @@ function M.body_width(kind, spec)
     local pct = tonumber(host:match("^(%d+)%%$"))
     host = pct and math.floor(w * pct / 100) or w
   end
-  return math.max(1, math.min(host, w) - (place.box and 2 or 0) - M.pad(kind) - 1)
+  return math.max(1, math.min(host, w) - (place.box and 2 or 0) - 2 * M.pad(kind))
 end
 
 -- Return the layout and its borrowed parts. Body windows keep their own
@@ -233,7 +234,7 @@ function M.section(label, kind)
     local text = type(label) == "function" and label() or label or ""
     if text == "" then return end
     local pad = M.pad(kind)
-    spans.put(slice, pad, 0, M.section_line(text, math.max(0, slice:width() - pad - 1)))
+    spans.put(slice, pad, 0, M.section_line(text, math.max(0, slice:width() - 2 * pad)))
   end)
 end
 
