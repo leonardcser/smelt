@@ -118,15 +118,15 @@ local function picker_rows(query, worktrees, list_error)
         label = wt.name or wt.branch or wt.path,
         description = base .. display(wt.path),
         search_terms = table.concat({ wt.name or "", wt.branch or "", wt.path or "" }, " "),
-        prefix = "  ", action = "switch", name = wt.name, path = wt.path,
+        action = "switch", name = wt.name, path = wt.path,
       }
     end
   end
   rows[#rows + 1] = {
     label = current and (current.name or current.branch) or "main checkout",
-    description = "current  " .. display(current and current.path or cwd),
+    description = display(current and current.path or cwd),
     search_terms = "current " .. cwd,
-    prefix = glyphs.run .. " ", prefix_style = { fg = "SmeltSuccess" },
+    current = true,
     action = "status",
   }
   if not worktrees then

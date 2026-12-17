@@ -12,8 +12,8 @@ expression: frame.text()
 
  - remove a project
  + add project
-   backend           ~/backend
- ● cwd               current  ~/cwd
+ backend             ~/backend
+ cwd ✓               ~/cwd
 ────────────────────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────────────

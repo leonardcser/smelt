@@ -17,7 +17,7 @@
 --     stays on the same row. `wait()` returns nil when the user dismisses.
 --
 -- spec.items     = { entry, ... } | function() -> { entry, ... }
---   entry = { label, description?, prefix_style?, search_terms? }
+--   entry = { label, description?, current?, prefix_style?, search_terms? }
 -- spec.on_select = function(item)   -- fires on navigation
 -- spec.on_enter  = function(item, index)  -- persistent mode; see above
 -- spec.rank      = function(items, query) -> { index, ... }

@@ -9,6 +9,7 @@ return function(items, opts)
     assert(type(display) == "table", "render must return a picker row or string")
     local row = {
       label = display.label,
+      current = display.current,
       description = display.description,
       prefix = display.prefix,
       prefix_style = display.prefix_style,

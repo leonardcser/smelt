@@ -853,7 +853,8 @@ fn worktree_picker_marks_current_and_switches_to_existing_paths() {
         assert(other.action == "switch" and other.description == "/repo/.worktrees/feature")
         assert(switched[1] == other.path)
         assert(current.label == "worktree-command" and current.action == "status")
-        assert(current.description == "current  /repo/.worktrees/worktree-command")
+        assert(current.current and not other.current)
+        assert(current.description == "/repo/.worktrees/worktree-command")
         assert(create.action == "new")
     "#,
     )

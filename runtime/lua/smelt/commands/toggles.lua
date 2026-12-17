@@ -48,10 +48,11 @@ local function reasoning_items()
   local current = smelt.signal.get("reasoning")
   local items = {}
   for _, effort in ipairs(options.efforts) do
-    local notes = {}
-    if effort == current then notes[#notes + 1] = "current" end
-    if effort == options.default then notes[#notes + 1] = "default" end
-    items[#items + 1] = { label = effort, description = table.concat(notes, ", ") }
+    items[#items + 1] = {
+      label = effort, current = effort == current,
+      description = effort == options.default and "default" or nil,
+      search_terms = effort == current and "current" or nil,
+    }
   end
   return items
 end

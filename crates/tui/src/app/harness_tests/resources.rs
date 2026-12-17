@@ -555,7 +555,7 @@ fn reasoning_picker_selects_supported_levels_and_marks_the_default() {
 
     assert!(app.state().picker_count > 0);
     let frame = app.render_to_frame().text();
-    assert!(frame.contains("current, default"), "{frame}");
+    assert!(frame.contains("low ✓ default"), "{frame}");
     assert!(!frame.contains("ultra"), "{frame}");
     app.press(KeyCode::Up);
     app.press(KeyCode::Enter);

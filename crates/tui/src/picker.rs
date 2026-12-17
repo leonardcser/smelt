@@ -1,6 +1,6 @@
 //! Buffer-backed list overlay for selectable items.
 //!
-//! Each item occupies one buffer line: `{indent}{prefix}{label}{padding}{description}`.
+//! Each item occupies one buffer line: `{indent}{prefix}{label}{check}{padding}{description}`.
 //! `prefix_style` and `label_style` paint their cell, and the description column
 //! always renders dim. Rendering goes through `LineBuilder` so styled spans
 //! compose the same way as everywhere else in the TUI.
@@ -28,6 +28,7 @@ pub(crate) struct PickerItem {
     pub(crate) prefix_style: Style,
     pub(crate) label: String,
     pub(crate) label_style: Style,
+    pub(crate) current: bool,
     pub(crate) description: Option<String>,
 }
 
@@ -37,6 +38,10 @@ impl PickerItem {
             label: label.into(),
             ..Default::default()
         }
+    }
+
+    fn label_width(&self) -> usize {
+        smelt_buffer::cell_width::joined_text_width([self.prefix.as_str(), self.label.as_str()])
     }
 
     pub(crate) fn with_description(mut self, desc: impl Into<String>) -> Self {
@@ -491,13 +496,11 @@ fn anchor_for(ui: &crate::smelt_edit::Ui, placement: PickerPlacement, height: u1
     }
 }
 
-/// Longest `prefix + label` width across the item set, for description alignment.
+/// The current check sits between the two spaces of the description gap.
 fn max_label_width(items: &[PickerItem]) -> usize {
     items
         .iter()
-        .map(|item| {
-            smelt_buffer::cell_width::joined_text_width([item.prefix.as_str(), item.label.as_str()])
-        })
+        .map(|item| item.label_width() + usize::from(item.current))
         .max()
         .unwrap_or(0)
 }
@@ -540,11 +543,12 @@ fn write_buffer_range(
             };
             let item = &items[src_idx];
             let prefix_width = smelt_buffer::cell_width::text_width(&item.prefix);
-            let label_width = smelt_buffer::cell_width::joined_text_width([
-                item.prefix.as_str(),
-                item.label.as_str(),
-            ]);
-            let label_fits = label_width <= room;
+            let label_width = item.label_width();
+            // Leave at least one cell for the label, even on narrow screens.
+            let check = item.current && room > prefix_width + 2;
+            let check_width = if check { 2 } else { 0 };
+            let label_room = room - check_width;
+            let label_fits = label_width <= label_room;
 
             out.print(&" ".repeat(INDENT));
 
@@ -560,18 +564,23 @@ fn write_buffer_range(
                 } else {
                     out.print(&truncate_str(
                         &item.label,
-                        room.saturating_sub(prefix_width),
+                        label_room.saturating_sub(prefix_width),
                     ));
                 }
                 out.pop_style();
             }
-            let pad = max_label.saturating_sub(label_width) + DESC_GAP;
-            let desc_room = room.saturating_sub(label_width + pad);
+            if check {
+                out.push(None, theme.get("SmeltSuccess"));
+                out.print(" ✓");
+                out.pop_style();
+            }
+            let desc_room = room.saturating_sub(max_label + DESC_GAP);
             if let Some(desc) = item
                 .description
                 .as_deref()
                 .filter(|_| label_fits && desc_room > 0)
             {
+                let pad = (max_label + DESC_GAP).saturating_sub(label_width + check_width);
                 out.print(&" ".repeat(pad));
                 out.push(None, Style::new().dim());
                 out.print(&truncate_str(desc, desc_room));

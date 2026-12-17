@@ -1106,6 +1106,7 @@ Row accepted by pickers. A bare string is also accepted and is treated as `{ lab
 | --- | --- | --- | --- |
 | `label` | `string` | yes | Primary text shown for this row. |
 | `description` | `string` |  | Secondary text shown next to the label. |
+| `current` | `boolean` |  | Show a check after the label without moving the selection. |
 | `prefix` | `string` |  | Small prefix rendered before the label. |
 | `prefix_style` | `string \| smelt.Style` |  | Shared style for the prefix: a theme group or style table. |
 | `label_style` | `string \| smelt.Style` |  | Shared style for the label: a theme group or style table. |

@@ -6,7 +6,7 @@ expression: frame.text()
 
 
  max
- high    current, default
+ high ✓  default
  medium
  low
  off

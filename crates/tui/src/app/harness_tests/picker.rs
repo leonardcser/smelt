@@ -124,6 +124,26 @@ fn prompt_picker_esc_fires_on_dismiss() {
 }
 
 #[test]
+fn prompt_picker_keeps_current_check_visible_without_inserting_it() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(20, 12);
+    app.run_lua_result(
+        r#"
+        smelt.picker.new({
+            placement = "prompt_docked",
+            items = { { label = "other" }, { label = "a long current model name", current = true } },
+        })
+        "#,
+    )
+    .unwrap();
+    app.type_text("long");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("… ✓"), "{frame}");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.state().prompt_text, "a long current model name");
+}
+
+#[test]
 fn command_picker_ignores_leftover_prompt_text() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(

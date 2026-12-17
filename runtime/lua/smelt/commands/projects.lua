@@ -23,11 +23,10 @@ local function register(name, spec)
     local items, removable = {}, {}
     for _, entry in ipairs(spec.list()) do
       local row = {
-        prefix = entry.active and (glyphs.run .. " ") or "  ",
-        prefix_style = { fg = "SmeltSuccess" },
         label = spec.label and spec.label(entry) or entry.label or entry.access,
-        description = (entry.active and "current  " or (spec.detail and spec.detail(entry) or "")) .. spans.path(entry.root),
-        path = entry.root, active = entry.active,
+        description = (spec.detail and spec.detail(entry) or "") .. spans.path(entry.root),
+        current = entry.active, search_terms = entry.active and "current" or nil,
+        path = entry.root,
       }
       items[#items + 1] = row
       if not entry.active then removable[#removable + 1] = row end
@@ -36,7 +35,7 @@ local function register(name, spec)
       for _, row in ipairs(spec.prompts) do items[#items + 1] = row end
       if #removable > 0 then items[#items + 1] = { prefix = "- ", label = spec.remove_label, remove = true } end
       local item = choose(items)
-      if not item or item.active then return end
+      if not item or item.current then return end
       if item.prompt then
         smelt.prompt.set_text(item.prompt)
         return smelt.prompt.set_cursor(#item.prompt + 1)

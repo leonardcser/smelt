@@ -958,6 +958,10 @@ pub(crate) fn parse_picker_item(
                 .get("label")
                 .map_err(|e| format!("picker item.label: {e}"))?;
             let mut item = crate::picker::PickerItem::new(label);
+            item.current = matches!(
+                t.get::<mlua::Value>("current"),
+                Ok(mlua::Value::Boolean(true))
+            );
             if let Ok(desc) = t.get::<String>("description") {
                 item = item.with_description(desc);
             }

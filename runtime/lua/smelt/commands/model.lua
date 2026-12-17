@@ -4,22 +4,17 @@ local function models_list()
   return smelt.model.list() or {}
 end
 
-local glyphs = require("smelt.chrome.glyphs")
-
 local function current_key()
   local ok, status = pcall(smelt.model.status)
   return ok and type(status) == "table" and status.current or nil
 end
 
--- The current model carries a check; the rest line up behind a blank prefix.
 local function build_items()
   local out = {}
   local current = current_key()
   for _, m in ipairs(models_list()) do
-    local active = current ~= nil and (m.key == current or m.provider .. "/" .. m.name == current)
     out[#out + 1] = {
-      prefix       = active and (glyphs.ok .. " ") or "  ",
-      prefix_style = { fg = "SmeltSuccess" },
+      current      = current ~= nil and (m.key == current or m.provider .. "/" .. m.name == current),
       label        = m.display_name or m.name,
       description  = m.provider,
       search_terms = (m.key or "") .. " " .. (m.name or "") .. " " .. (m.provider or ""),

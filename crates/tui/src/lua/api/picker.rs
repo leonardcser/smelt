@@ -118,6 +118,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         fields: vec![
             LuaClassField { name: "label", ty: "string".into(), optional: false, doc: "Primary text shown for this row." },
             LuaClassField { name: "description", ty: "string".into(), optional: true, doc: "Secondary text shown next to the label." },
+            LuaClassField { name: "current", ty: "boolean".into(), optional: true, doc: "Show a check after the label without moving the selection." },
             LuaClassField { name: "prefix", ty: "string".into(), optional: true, doc: "Small prefix rendered before the label." },
             LuaClassField { name: "prefix_style", ty: "string | smelt.Style".into(), optional: true, doc: "Shared style for the prefix: a theme group or style table." },
             LuaClassField { name: "label_style", ty: "string | smelt.Style".into(), optional: true, doc: "Shared style for the label: a theme group or style table." },

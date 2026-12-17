@@ -770,6 +770,7 @@
 ---@class smelt.picker.Item
 ---@field label string Primary text shown for this row.
 ---@field description? string Secondary text shown next to the label.
+---@field current? boolean Show a check after the label without moving the selection.
 ---@field prefix? string Small prefix rendered before the label.
 ---@field prefix_style? string | smelt.Style Shared style for the prefix: a theme group or style table.
 ---@field label_style? string | smelt.Style Shared style for the label: a theme group or style table.

@@ -485,8 +485,9 @@ shows the full pattern with a file tree, folding and refresh.
 ## Pickers
 
 `smelt.picker.new(spec)` opens a picker of strings or
-`{ label, description, prefix_style, search_terms }` records. `picker:wait()`
-returns `{ index, item, action }` or `nil` on dismissal.
+`{ label, description, current, search_terms }` records. Set `current = true`
+to mark a value with a check without moving the cursor. `picker:wait()` returns
+`{ index, item, action }` or `nil` on dismissal.
 
 With `placement = "prompt_docked"`, typing filters items with `smelt.fuzzy.rank`.
 Dismissing the picker restores the draft, attachments, cursor and undo history.
