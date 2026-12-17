@@ -113,7 +113,8 @@ smelt --headless --mode yolo "fix the failing tests"
 smelt --headless "summarize this repo"
 ```
 
-- **stdout**: the final assistant message (printed once the turn completes)
+- **stdout**: only the final assistant answer on success. Failed or interrupted
+  turns leave stdout empty.
 - **stderr**: thinking, tool activity (one line per call:
   `✓ tool_name(args) (123ms)`), retries, token/cost summary, errors
 

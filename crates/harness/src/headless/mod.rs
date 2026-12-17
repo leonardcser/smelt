@@ -40,8 +40,7 @@ impl HeadlessExit {
 pub struct HeadlessClient {
     pub(crate) sink: HeadlessSink,
     cancel: Arc<tokio::sync::Notify>,
-    final_message: String,
-    draft_text_start: usize,
+    answer: Option<String>,
     total_usage: protocol::TokenUsage,
     last_tps: Option<f64>,
     total_cost: f64,
@@ -55,8 +54,7 @@ impl HeadlessClient {
         Self {
             sink,
             cancel,
-            final_message: String::new(),
-            draft_text_start: 0,
+            answer: None,
             total_usage: protocol::TokenUsage::default(),
             last_tps: None,
             total_cost: 0.0,
@@ -114,7 +112,7 @@ impl HeadlessClient {
             TurnEnd::Errored { .. } => HeadlessExit::TurnError,
         };
         let exit = self.close(handle, exit).await;
-        self.finish();
+        self.finish(exit);
         if exit == HeadlessExit::Interrupted {
             let _ = io::stderr().flush();
         }
@@ -187,26 +185,31 @@ impl HeadlessClient {
     }
 
     fn event(&mut self, event: &SessionOutput) {
-        let text = self.sink.format == OutputFormat::Text;
-        if !text {
+        if self.sink.format == OutputFormat::Json {
             self.sink.emit_json(event);
+            return;
         }
         match event {
-            SessionOutput::Turn(TurnEvent::Reasoning { content, .. }) if text => {
+            SessionOutput::Turn(TurnEvent::Reasoning { content, .. }) => {
                 self.sink.log_thinking(content);
             }
-            SessionOutput::Turn(TurnEvent::ResponseDraftAccepted) => {
-                self.draft_text_start = self.final_message.len();
-            }
-            SessionOutput::Turn(TurnEvent::ResponseDraftRejected) => {
-                let end = self.final_message.len();
-                smelt_text::replace_range(&mut self.final_message, self.draft_text_start..end, "");
-            }
-            SessionOutput::Turn(TurnEvent::TextDelta { delta }) => {
-                self.final_message.push_str(delta);
-            }
-            SessionOutput::Turn(TurnEvent::Text { content }) => {
-                self.final_message = content.clone();
+            SessionOutput::Turn(
+                TurnEvent::HistoryAppended { delta, .. }
+                | TurnEvent::HistoryUpdated { update: delta, .. }
+                | TurnEvent::TurnComplete {
+                    history: Some(delta),
+                    ..
+                },
+            ) => {
+                // Notes can arrive after the answer. Tool steps are progress only.
+                let Some(item) = delta.items.iter().rfind(|item| item.as_note().is_none()) else {
+                    return;
+                };
+                self.answer = item
+                    .as_assistant()
+                    .filter(|step| step.invocations.is_empty())
+                    .and_then(|step| step.content.as_ref())
+                    .map(|content| content.as_text().to_owned());
             }
             SessionOutput::Turn(TurnEvent::ToolStarted {
                 invocation_id,
@@ -224,7 +227,7 @@ impl HeadlessClient {
                 invocation_id,
                 line,
                 ..
-            }) if text && self.sink.verbose => {
+            }) if self.sink.verbose => {
                 if let Some((_, _, output)) = self.pending_tools.get_mut(invocation_id) {
                     output.push(line.clone());
                 }
@@ -237,36 +240,32 @@ impl HeadlessClient {
             }) => {
                 let (name, summary, output) =
                     self.pending_tools.remove(invocation_id).unwrap_or_default();
-                if text {
-                    let display_output = if !self.sink.verbose {
-                        String::new()
-                    } else if result.is_error {
-                        result.content.clone()
-                    } else {
-                        output.join("\n")
-                    };
-                    self.sink.log_tool(
-                        &name,
-                        &summary,
-                        &display_output,
-                        result.is_error,
-                        *elapsed_ms,
-                    );
-                }
+                let display_output = if !self.sink.verbose {
+                    String::new()
+                } else if result.is_error {
+                    result.content.clone()
+                } else {
+                    output.join("\n")
+                };
+                self.sink.log_tool(
+                    &name,
+                    &summary,
+                    &display_output,
+                    result.is_error,
+                    *elapsed_ms,
+                );
             }
             SessionOutput::Turn(TurnEvent::TokenUsage(call)) => {
                 self.total_cost += call.cost_usd.unwrap_or(0.0);
                 self.total_usage.accumulate(&call.usage);
                 self.last_tps = call.tokens_per_sec.or(self.last_tps);
             }
-            SessionOutput::Turn(TurnEvent::Retrying { delay_ms, attempt }) if text => {
+            SessionOutput::Turn(TurnEvent::Retrying { delay_ms, attempt }) => {
                 self.sink.log_retry(*attempt, *delay_ms);
             }
             SessionOutput::RequestAuditError { message }
             | SessionOutput::TurnPreparationError { message, .. }
-            | SessionOutput::Turn(TurnEvent::TurnError { message, .. })
-                if text =>
-            {
+            | SessionOutput::Turn(TurnEvent::TurnError { message, .. }) => {
                 self.sink.log_error(message);
             }
             _ => {}
@@ -288,13 +287,15 @@ impl HeadlessClient {
     }
 
     /// Prints the usage summary and the answer, in text mode.
-    fn finish(&mut self) {
+    fn finish(&self, exit: HeadlessExit) {
         if self.sink.format != OutputFormat::Text {
             return;
         }
         self.sink
             .log_token_usage(&self.total_usage, self.last_tps, self.total_cost);
-        let message = &self.final_message;
+        let (HeadlessExit::Success, Some(message)) = (exit, &self.answer) else {
+            return;
+        };
         if message.is_empty() {
             return;
         }

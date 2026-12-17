@@ -3302,6 +3302,8 @@ smelt.tools.register({{
         if !cancelled && {
             let events = std::fs::read_to_string(&stdout).unwrap();
             match ending {
+                // Text mode buffers stdout. The next request proves the tool step finished.
+                StreamEnding::Cancel if format == "text" => !held_streams.is_empty(),
                 StreamEnding::Cancel => {
                     events.contains("TextDelta") || events.contains("EngineAskDelta")
                 }
@@ -4297,10 +4299,10 @@ fn headless_cancellation_during_compaction_stops_requests() {
 }
 
 #[test]
-fn headless_text_output_resets_only_rejected_attempt() {
+fn headless_text_prints_only_the_final_answer_after_tools_and_retries() {
     let tool = format!(
         "{}{}{}",
-        stream_event(serde_json::json!({"choices": [{"delta": {"content": "kept 界\n"}}]})),
+        stream_event(serde_json::json!({"choices": [{"delta": {"content": "Checking 界\n"}}]})),
         stream_tool("{\"value\":\"recorded\"}", true),
         stream_finish_reason("tool_calls"),
     );
@@ -4324,7 +4326,7 @@ fn headless_text_output_resets_only_rejected_attempt() {
     );
     assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
     assert_eq!(trial.requests, 3);
-    assert_eq!(trial.stdout, "kept 界\nrecovered\n");
+    assert_eq!(trial.stdout, "recovered\n");
     assert_eq!(trial.request_bodies[1], trial.request_bodies[2]);
     assert_eq!(trial.tool_effect.as_deref(), Some("recorded"));
     assert!(!trial.stderr.contains("sensitive-fixture"));
@@ -4674,6 +4676,20 @@ fn headless_stream_unusable_response_after_tool_exhaustion_is_an_error() {
             .as_str()
             .unwrap()
             .contains("no answer or tool calls")));
+}
+
+#[test]
+fn headless_text_keeps_stdout_empty_on_output_limit() {
+    let body = format!("{}{}", stream_content(), stream_finish_reason("length"));
+    let trial = run_headless_stream_with_options(
+        &[body],
+        StreamEnding::Eof,
+        "\"test-model\"",
+        "text",
+        "openai-compatible",
+    );
+    assert_eq!(trial.status.code(), Some(3), "{}", trial.stderr);
+    assert!(trial.stdout.is_empty());
 }
 
 #[test]
@@ -5141,6 +5157,26 @@ fn headless_stream_cancellation_during_network_retry() {
         .events
         .iter()
         .any(|event| event.get("TurnError").is_some()));
+}
+
+#[test]
+fn headless_text_keeps_stdout_empty_when_cancelled_after_a_tool() {
+    let progress = format!(
+        "{}{}{}",
+        stream_content(),
+        stream_tool("{\"value\":\"recorded\"}", true),
+        stream_finish_reason("tool_calls"),
+    );
+    let trial = run_headless_stream_with_options(
+        &[progress, stream_content()],
+        StreamEnding::Cancel,
+        "\"test-model\"",
+        "text",
+        "openai-compatible",
+    );
+    assert_eq!(trial.status.code(), Some(130), "{}", trial.stderr);
+    assert_eq!(trial.tool_effect.as_deref(), Some("recorded"));
+    assert!(trial.stdout.is_empty());
 }
 
 #[test]
