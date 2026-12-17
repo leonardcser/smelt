@@ -15,7 +15,7 @@ Reading the session loader first.
 * read_file crates/core/src/session.rs
   3 lines
 ───────────────────────────────────────────────────────────
- tip  ctrl+enter / ctrl+q  steer the current response with…
+  tip  ctrl+enter / ctrl+q  steer the current response wit…
 ────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────

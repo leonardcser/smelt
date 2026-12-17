@@ -27,8 +27,8 @@ dim: 58 14
   7  57   1 bg=AnsiValue(243)
   8   0  57 bg=AnsiValue(236)
   8  57   1 bg=AnsiValue(243)
-  9   1   3 fg=AnsiValue(244) attrs=dim
-  9  25  32 fg=AnsiValue(244)
+  9   2   3 fg=AnsiValue(244) attrs=dim
+  9  26  31 fg=AnsiValue(244)
  10   0  58 fg=AnsiValue(237)
  12   0  58 fg=AnsiValue(237)
  13   0  15 bg=AnsiValue(233)

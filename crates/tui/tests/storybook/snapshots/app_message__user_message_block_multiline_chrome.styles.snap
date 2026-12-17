@@ -18,8 +18,8 @@ dim: 50 11
   4   1  12 bg=AnsiValue(236) attrs=bold
   4  13  36 bg=AnsiValue(236)
   5   0  49 bg=AnsiValue(236)
-  6   1   3 fg=AnsiValue(244) attrs=dim
-  6  25  24 fg=AnsiValue(244)
+  6   2   3 fg=AnsiValue(244) attrs=dim
+  6  26  23 fg=AnsiValue(244)
   7   0  50 fg=AnsiValue(237)
   8   1   1 fg=Black bg=White
   9   0  50 fg=AnsiValue(237)

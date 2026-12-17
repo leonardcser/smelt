@@ -2978,8 +2978,8 @@ impl TuiApp {
             MessageKind::Warning => "!",
             MessageKind::Error => "\u{d7}",
         };
-        // The mark lines up with the tip under it, one cell in.
-        let indent = " ";
+        // Align the mark with the tip, queue and working indicator.
+        let indent = "  ";
         let gap = " ";
 
         // The toast is a single visible row and clamps to the current
