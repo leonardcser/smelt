@@ -38,6 +38,30 @@ fn user_bindings_override_and_hide_inherited_dialog_keys() {
 }
 
 #[test]
+fn which_key_overlays_the_transcript_until_the_chord_completes() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        require("smelt.plugins.which_key")
+        smelt.keymap.set("", "<F8>x", function() _G.chord_hits = 1 end, { desc = "Finish chord" })
+        "#,
+    )
+    .unwrap();
+    app.render_silent();
+    let transcript = app.split_rect(crate::app::TRANSCRIPT_WIN).unwrap();
+
+    app.press(KeyCode::F(8));
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("finish chord"), "{frame}");
+    assert_eq!(app.split_rect(crate::app::TRANSCRIPT_WIN), Some(transcript));
+
+    app.type_char('x');
+    assert_eq!(count(&mut app, "chord_hits"), 1);
+    assert!(!app.render_to_frame().text().contains("finish chord"));
+    assert_eq!(app.split_rect(crate::app::TRANSCRIPT_WIN), Some(transcript));
+}
+
+#[test]
 fn overlay_scopes_run_chords_and_pass_declined_keys_outward() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(

@@ -1,8 +1,7 @@
 -- Show possible next keys in a chord, from local to global bindings. Opt in with
 -- `require("smelt.plugins.which_key")`.
 --
--- Longer chords group under their next key. Rules and Drawers dock it at
--- the prompt; the other styles show it where they put live panels.
+-- Longer chords group under their next key above the prompt.
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
@@ -88,7 +87,12 @@ local host = kit.host({
   title = "keys",
   context = function() return state.label end,
   kind = "sheet",
-  place = function() return { mode = "slot", slot = "prompt.before" } end,
+  place = function()
+    local target = smelt.transcript.win
+    local rect = target:rect()
+    return { mode = "overlay", anchor = "win", target = target, attach = "s",
+      width = rect and rect.width or "100%", height = "fit" }
+  end,
   lines = function(w, max_rows) return lines(state.list, w, max_rows) end,
 })
 

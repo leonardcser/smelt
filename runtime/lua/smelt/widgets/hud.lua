@@ -157,8 +157,7 @@ function M.layout(blocks, w, max_rows, opts)
 end
 
 -- ── Live host ────────────────────────────────────────────────────────
--- Mounts a text body where HUDs open: a screen band (slot) when narrow, a
--- floating box (overlay) otherwise.
+-- Mounts a text body in a screen slot or floating overlay.
 
 -- Room for the body as `width, rows`: the placement less the frame drawn
 -- around `node` (measured with a one-row body). Bands take at most 40% of
@@ -167,7 +166,7 @@ local function budget(place, node, kind)
   local tw, th = placement.term()
   local w = type(place.width) == "number" and place.width or tw
   local rows
-  if place.mode == "slot" then rows = th * 2 // 5
+  if not place.box then rows = th * 2 // 5
   elseif type(place.height) == "number" then rows = place.height
   else rows = th * 3 // 4 end
   local nw, nh = ui.measure(node, w, th)
@@ -235,7 +234,8 @@ function M.host(spec)
     if place.mode == "overlay" then
       state.overlay = smelt.overlay.new({
         layout = view(), modal = false, blocks_agent = false, border = "none", resizable = false,
-        anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
+        anchor = place.anchor, target = place.target, attach = place.attach,
+        corner = place.corner, row = place.row, col = place.col,
         width = place.width, height = place.height,
       })
     else

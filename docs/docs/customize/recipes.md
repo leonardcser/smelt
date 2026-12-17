@@ -93,16 +93,10 @@ smelt.settings.vim = true
 smelt.settings.file_icons = true
 ```
 
-To show the next keys of a chord as you type it:
+To show the next keys of a chord over the transcript as you type it:
 
 ```lua
 require("smelt.plugins.which_key")
-```
-
-Drag its edges to see more keys. To change its size:
-
-```lua
-require("smelt.plugins.which_key").setup({ width = 80, rows = 16 })
 ```
 
 ## Pick a theme
