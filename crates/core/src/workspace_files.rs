@@ -88,6 +88,9 @@ pub struct WorkspaceFiles {
     file_lists: HashMap<(PathBuf, SearchSource), GenerationFiles>,
     /// Directory watches each project may hold.
     watch_budget: usize,
+    /// How long an interactive search may block; `None` waits for indexing
+    /// and ranking to finish.
+    inline_budget: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -168,7 +171,7 @@ pub enum SearchSource {
 struct SearchWorker {
     tx: mpsc::Sender<SearchJob>,
     rx: mpsc::Receiver<SearchCompletion>,
-    inline_budget: Duration,
+    inline_budget: Option<Duration>,
     /// Set when the last search outran the budget, so waiting would only
     /// stall the caller.
     slow: bool,
@@ -421,7 +424,7 @@ impl ProjectState {
 }
 
 impl SearchWorker {
-    fn new(inline_budget: Duration) -> Self {
+    fn new(inline_budget: Option<Duration>) -> Self {
         let (tx, rx) = spawn_search_worker();
         Self {
             tx,
@@ -461,10 +464,14 @@ impl SearchWorker {
                     id,
                     key: key.clone(),
                 });
-                // A zero budget never waits: `recv_timeout(0)` would still
-                // take a result the worker finished in the meantime.
-                if !self.slow && !self.inline_budget.is_zero() {
-                    self.wait_pending(self.inline_budget);
+                match self.inline_budget {
+                    None => self.wait_pending(None),
+                    // A zero budget never waits: `recv_timeout(0)` would still
+                    // take a result the worker finished in the meantime.
+                    Some(budget) if !self.slow && !budget.is_zero() => {
+                        self.wait_pending(Some(budget));
+                    }
+                    Some(_) => {}
                 }
                 if let Some(completed) = &self.completed {
                     if completed.key == key {
@@ -497,15 +504,19 @@ impl SearchWorker {
         }
     }
 
-    fn wait_pending(&mut self, budget: Duration) {
-        let deadline = Instant::now() + budget;
+    fn wait_pending(&mut self, budget: Option<Duration>) {
+        let deadline = budget.map(|budget| Instant::now() + budget);
         while self.pending.is_some() {
-            match self
-                .rx
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            {
-                Ok(completed) => self.complete(completed),
-                Err(_) => break,
+            let received = match deadline {
+                Some(deadline) => self
+                    .rx
+                    .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                    .ok(),
+                None => self.rx.recv().ok(),
+            };
+            match received {
+                Some(completed) => self.complete(completed),
+                None => break,
             }
         }
     }
@@ -518,7 +529,9 @@ impl SearchWorker {
         {
             self.pending = None;
         }
-        self.slow = completed.elapsed > self.inline_budget;
+        self.slow = self
+            .inline_budget
+            .is_some_and(|budget| completed.elapsed > budget);
         self.completed = Some(completed);
     }
 }
@@ -540,6 +553,17 @@ impl WorkspaceFiles {
             filtered: HashMap::new(),
             file_lists: HashMap::new(),
             watch_budget: watch_budget(),
+            inline_budget: Some(INLINE_SEARCH_BUDGET),
+        }
+    }
+
+    /// Set how long an interactive search may block its caller. `None` waits
+    /// for indexing and ranking to finish, so results do not depend on
+    /// machine load.
+    pub fn set_inline_budget(&mut self, budget: Option<Duration>) {
+        self.inline_budget = budget;
+        for worker in self.search_workers.values_mut() {
+            worker.inline_budget = budget;
         }
     }
 
@@ -586,10 +610,11 @@ impl WorkspaceFiles {
 
     pub fn search_interactive(&mut self, request: SearchRequest) -> Result<SearchResponse, String> {
         self.search_with(request, |files, key, snapshot| {
+            let budget = files.inline_budget;
             files
                 .search_workers
                 .entry(key.root.clone())
-                .or_insert_with(|| SearchWorker::new(INLINE_SEARCH_BUDGET))
+                .or_insert_with(|| SearchWorker::new(budget))
                 .request(key, snapshot)
         })
     }
@@ -777,6 +802,9 @@ impl WorkspaceFiles {
         let key = (root.to_owned(), source);
         let project = &self.projects[&key];
         project.refresh_if_unwatched();
+        if self.inline_budget.is_none() {
+            project.wait_until_scanned()?;
+        }
         let mut snapshot = project.snapshot()?;
         let Some(children) = self.nested.get(root) else {
             return Ok(snapshot);
@@ -872,8 +900,16 @@ impl ProjectSearch {
                 .is_some_and(|at| at.elapsed() >= UNWATCHED_RESCAN_AFTER);
         if stale {
             state.scanned_at = None;
+            state.scanning = true;
             let _ = self.worker_tx.send(WorkerMsg::Changed);
         }
+    }
+
+    fn wait_until_scanned(&self) -> Result<(), String> {
+        while self.state.read().map_err(|e| e.to_string())?.scanning {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        Ok(())
     }
 
     fn snapshot(&self) -> Result<ProjectSnapshot, String> {
@@ -3013,7 +3049,7 @@ mod tests {
         wait_until_ready(&mut files, project.path());
         files.search_workers.insert(
             normalize_cwd(project.path()),
-            SearchWorker::new(Duration::from_secs(5)),
+            SearchWorker::new(Some(Duration::from_secs(5))),
         );
         let response = files
             .search_interactive(SearchRequest {
@@ -3043,7 +3079,7 @@ mod tests {
         wait_until_ready(&mut files, project.path());
         files.search_workers.insert(
             normalize_cwd(project.path()),
-            SearchWorker::new(Duration::ZERO),
+            SearchWorker::new(Some(Duration::ZERO)),
         );
 
         let request = SearchRequest {

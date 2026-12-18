@@ -689,6 +689,9 @@ impl TestAppBuilder {
         // harness that's a ring leak - corrupts test stdout, slows the fuzz
         // target, and has no semantic value. Swap to `NullSink` immediately.
         app.core.clipboard.swap_sink(Box::new(smelt_core::NullSink));
+        // File search answers inline within a wall-clock budget. Wait for it
+        // instead, so whether a completer opens does not depend on load.
+        app.core.workspace_files.set_inline_budget(None);
 
         // Turn on per-thread allocation counters so `feed_one` snapshots see
         // real numbers. Idempotent; cheap when re-called.
