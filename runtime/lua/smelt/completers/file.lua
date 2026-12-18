@@ -16,6 +16,8 @@ smelt.prompt.register_completer({
   _input = __smelt_internal.prompt.__token,
   name = "file",
   limit = 200,
+  loading_poll_ms = 16,
+  poll_ms = 16,
   render = function(item) return file_row.picker(item) end,
   detect = function(token)
     -- The token includes the character under the cursor, so a cursor

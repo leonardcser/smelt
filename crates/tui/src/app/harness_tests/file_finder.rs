@@ -334,13 +334,26 @@ fn file_finder_keeps_stale_results_until_search_completes() {
         assert!(!frame.contains("no matching files"), "{frame}");
         assert!(frame.contains("2 files"), "{frame}");
         app.run_lua_result("search_ready = true").unwrap();
-        let frame = wait_for_frame(&mut app, "beta preview");
+        let frame = app.advance_animation(16).text();
         assert!(!frame.contains("alpha.rs"), "{frame}");
+        wait_for_frame(&mut app, "beta preview");
         assert!(frame.contains("1 of 2"), "{frame}");
         app.type_text("!");
         let frame = wait_for_frame(&mut app, "no matching files");
         assert!(frame.contains("0 of 2"), "{frame}");
     }
+}
+
+#[test]
+fn file_completion_opens_on_the_first_frame_after_results_arrive() {
+    let (_dir, mut app) = fixture_app();
+    mock_pending_file_search(&mut app);
+    app.run_lua_result("smelt.prompt.set_text('@beta')")
+        .unwrap();
+    assert!(!app.has_pickers());
+    app.run_lua_result("search_ready = true").unwrap();
+    let frame = app.advance_animation(16).text();
+    assert!(frame.contains("beta.txt"), "{frame}");
 }
 
 #[test]
@@ -357,11 +370,37 @@ fn file_finder_at_completion_keeps_stale_results() {
     );
     assert!(!frame.contains("searching files"), "{frame}");
     app.run_lua_result("search_ready = true").unwrap();
-    app.advance_animation(200);
-    let frame = wait_for_frame(&mut app, "beta.txt");
-    assert!(!frame.contains("alpha.rs"), "{frame}");
+    let frame = app.advance_animation(16).text();
+    assert!(
+        frame.contains("beta.txt") && !frame.contains("alpha.rs"),
+        "{frame}"
+    );
     app.type_text("!");
     wait_for_frame(&mut app, "no matching files");
+}
+
+#[test]
+fn file_finder_refreshes_idle_results_without_polling_every_frame() {
+    let (_dir, mut app) = fixture_app();
+    app.run_lua_result(
+        r#"
+        calls = 0
+        smelt.files.search = function()
+            calls = calls + 1
+            local path = calls == 1 and 'alpha.rs' or 'beta.txt'
+            return { items = {{ label = path, path = path }}, total_matched = 1, total_files = 1 }
+        end
+        smelt.cmd.run('files')
+    "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("alpha.rs"));
+    app.advance_animation(500);
+    assert_eq!(app.lua_int_global("calls"), Some(1));
+    assert!(app.advance_animation(500).text().contains("beta.txt"));
+    app.press(KeyCode::Esc);
+    app.advance_animation(1000);
+    assert_eq!(app.lua_int_global("calls"), Some(2));
 }
 
 #[test]

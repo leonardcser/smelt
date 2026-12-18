@@ -243,16 +243,16 @@ local function open_files(opts)
   end
 
   local function show(ranked, reset)
+    local visible = list:visible()
+    if not reset and #ranked == #visible then
+      local same = true
+      for i, item in ipairs(ranked) do
+        if visible[#ranked - i + 1].id ~= item.id then same = false; break end
+      end
+      if same then return end
+    end
     local items = {}
     for i = #ranked, 1, -1 do items[#items + 1] = ranked[i] end
-    local visible = list:visible()
-    local same = #items == #visible
-    if same then
-      for i, item in ipairs(items) do
-        if visible[i].id ~= item.id then same = false; break end
-      end
-    end
-    if same and not reset then return end
     if reset or list:selected() == nil then
       list:set_items(items)
       list:set_cursor(#items)
@@ -269,6 +269,11 @@ local function open_files(opts)
       ui.fail(result.message or "cannot search files")
       return
     end
+    -- Check pending results next frame. Once settled, only refresh for
+    -- filesystem changes, including rescans of unwatched roots.
+    if poll then poll:remove() end
+    local delay = provider_rows.is_loading(result) and 16 or 1000
+    poll = smelt.timer.after(delay, function() if not ui.closed then refilter(false) end end)
     if provider_rows.should_keep_stale_rows(result, result.items, list:visible()) then return end
     -- Custom providers can supply a single root for the whole result.
     for _, item in ipairs(result.items) do
@@ -302,7 +307,6 @@ local function open_files(opts)
     submit = submit,
     close = function() if poll then poll:remove() end end,
   })
-  poll = smelt.timer.every(100, function() if not ui.closed then refilter(false) end end)
   refilter(true)
 end
 
