@@ -12,15 +12,15 @@ expression: frame.text()
 
 
 ────────────────────────────────────────────────────────────────────────────────
-  workspace: add ../backend
+ workspace: add ../backend
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
 Include this checkout in search and /diff. Workspace permissions also cover
 its linked worktrees.
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. allow once
-  2. deny
-  3. allow workspace for this session
-  4. allow ~/backend/ for this session
+ 1. allow once
+ 2. deny
+ 3. allow workspace for this session
+ 4. allow ~/backend/ for this session
 
  add a reason…
  ○ read                                         enter choose  tab reason  ? keys

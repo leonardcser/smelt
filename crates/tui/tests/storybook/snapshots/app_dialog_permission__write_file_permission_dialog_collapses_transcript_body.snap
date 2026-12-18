@@ -19,16 +19,16 @@ expression: frame.text()
 
 
 ────────────────────────────────────────────────────────────────────────────────
-  write_file: src/main.rs
+ write_file: src/main.rs
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     1   fn main() {
     2       println!("hello, world");
     3   }
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. allow once
-  2. deny
-  3. allow write_file for this session
-  4. allow src for this session
+ 1. allow once
+ 2. deny
+ 3. allow write_file for this session
+ 4. allow src for this session
 
  add a reason…
  ○ read                                         enter choose  tab reason  ? keys

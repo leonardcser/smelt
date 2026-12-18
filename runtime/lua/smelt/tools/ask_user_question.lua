@@ -9,8 +9,9 @@
 
 -- The question UI loads with the first call: headless hosts register this
 -- tool too, and have no UI to load it against.
-local glyphs, kit
+local frame, glyphs, kit
 local function load_ui()
+  frame = frame or require("smelt.chrome.frame")
   glyphs = glyphs or require("smelt.chrome.glyphs")
   kit = kit or require("smelt.widgets.choices")
 end
@@ -121,7 +122,7 @@ local function ask(show, questions, state, i, paged)
   local other = smelt.input.new({
     text = st.draft,
     placeholder = "your own answer" .. glyphs.ell,
-    pad_left = 1, pad_right = 1, scrollbar = false, wrap = true,
+    pad_left = frame.PAD, pad_right = frame.PAD, scrollbar = false, wrap = true,
   })
   local other_win = other:win()
 

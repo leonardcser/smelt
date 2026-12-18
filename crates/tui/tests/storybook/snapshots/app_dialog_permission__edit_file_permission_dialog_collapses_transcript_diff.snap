@@ -18,17 +18,17 @@ expression: frame.text()
 
 
 ────────────────────────────────────────────────────────────────────────────────
-  edit_file: src/main.rs
+ edit_file: src/main.rs
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     1   fn main() {
     2 -     println!("hello, world");
     2 +     println!("hello, smelt");
     3   }
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. allow once
-  2. deny
-  3. allow edit_file for this session
-  4. allow src/ for this session
+ 1. allow once
+ 2. deny
+ 3. allow edit_file for this session
+ 4. allow src/ for this session
 
  add a reason…
  ○ read                                         enter choose  tab reason  ? keys

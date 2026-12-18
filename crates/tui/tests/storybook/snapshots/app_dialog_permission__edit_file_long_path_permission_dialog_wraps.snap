@@ -8,21 +8,21 @@ expression: frame.text()
             /plan.md
   1 old line, 1 new line
 ──────────────────────────────────────────────────────────────────────
-  edit_file:
-  smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a9b3
-  26032e323d00a522764901/plans/20260618-083946-virtual-transcript-pe
-  rformance/plan.md
+ edit_file:
+ smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a9b326
+ 032e323d00a522764901/plans/20260618-083946-virtual-transcript-perfor
+ mance/plan.md
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
     1 - # Plan
     1 + # Updated plan
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
-  1. allow once
-  2. deny
-  3. allow edit_file for this session
-  4. allow
-     smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a
-     9b326032e323d00a522764901/plans/20260618-083946-virtual-transcr
-     ipt-performance/ for this session
+ 1. allow once
+ 2. deny
+ 3. allow edit_file for this session
+ 4. allow
+    smelt-storybook-session-93e4220e873c55398e6e22ff065d617e27efc1a9b
+    326032e323d00a522764901/plans/20260618-083946-virtual-transcript-
+    performance/ for this session
 
  add a reason…
  ○ read                               enter choose  tab reason  ? keys

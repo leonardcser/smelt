@@ -8,10 +8,10 @@ expression: frame.text()
 
 
 ┌─ modal buttons ──────────────────────────────────────────┐
-│  Selected actions invert their button background.        │
-│  Other buttons use a subtle background fill.             │
+│ Selected actions invert their button background.         │
+│ Other buttons use a subtle background fill.              │
 │                                                          │
-│ Back    Inverted    Next                                 │
+│  Back    Inverted    Next                                │
 └──────────────────────────────────────────────────────────┘
   tip  ctrl+enter / ctrl+q  steer the current response wi…
 ────────────────────────────────────────────────────────────

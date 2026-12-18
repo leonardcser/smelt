@@ -1,6 +1,7 @@
 -- /files and /search: find workspace or Git-tracked files by name, or search
 -- their contents, with a source preview beside the results.
 local finder = require("smelt.widgets.finder")
+local frame = require("smelt.chrome.frame")
 local files = require("smelt.widgets.file_row")
 local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
 local kit = require("smelt.widgets.panes")
@@ -325,7 +326,7 @@ local function open_search(opts)
   local list_buf = smelt.buf.new()
   local list_win = smelt.win.new(list_buf, {
     surface = "list_inert", kind = "list", hide_cursor = true,
-    pad_left = 1, pad_right = 1, scrollbar = false,
+    pad_left = frame.PAD, pad_right = frame.PAD,
   })
 
   local function height() return (ui.list_win:rect() or {}).height or 0 end

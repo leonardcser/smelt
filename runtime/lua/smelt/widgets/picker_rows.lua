@@ -66,6 +66,7 @@ return function(items, opts)
     reverse = opts.reverse, empty_text = " (no matches)",
   })
   local win = list:win()
+  win:configure({ scrollbar = false })
   local ok, overlay = pcall(function()
     local leaf = ui.leaf(win, { size = size })
     local place = {}

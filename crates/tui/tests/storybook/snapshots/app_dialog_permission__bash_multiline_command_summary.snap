@@ -14,13 +14,13 @@ expression: frame.text()
 
 
 ────────────────────────────────────────────────────────────────────────────────
-  bash: for f in *.rs; do
-    rustfmt "$f"
-  done
+ bash: for f in *.rs; do
+   rustfmt "$f"
+ done
 
-  1. allow once
-  2. deny
-  3. allow bash for this session
+ 1. allow once
+ 2. deny
+ 3. allow bash for this session
 
  add a reason…
  ○ read                                         enter choose  tab reason  ? keys

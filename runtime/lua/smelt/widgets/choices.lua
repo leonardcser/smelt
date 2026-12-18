@@ -73,8 +73,8 @@ function K.choices(items, opts)
 
   local buf = smelt.buf.new()
   local win = smelt.win.new(buf, {
-    surface = "list", kind = "list", wrap = false, scrollbar = false,
-    hide_cursor = true, pad_left = frame.pad("sheet"), pad_right = frame.pad("sheet"),
+    surface = "list", kind = "list", wrap = false,
+    hide_cursor = true, pad_left = frame.PAD, pad_right = frame.PAD,
   })
 
   local self = { _items = {} }
@@ -173,7 +173,13 @@ function K.choices(items, opts)
   -- them in view, also after the window shrinks.
   local function place()
     local row = label_row[selected]
-    if not row then return end
+    if not row then
+      if highlighted.first then
+        highlighted = {}
+        win:set_row_highlights({})
+      end
+      return
+    end
     local last = row
     while item_at[last + 1] == selected do last = last + 1 end
     win:reveal(row, { cursor = win:cursor() ~= row, bottom_padding = last - row })
@@ -311,8 +317,7 @@ end
 -- A read-only text window from styled lines.
 function K.text(lines, opts)
   opts = opts or {}
-  local pad = frame.pad("sheet")
-  return smelt.ui.text({ lines = lines, wrap = opts.wrap ~= false, pad_left = pad, pad_right = pad })
+  return smelt.ui.text({ lines = lines, wrap = opts.wrap ~= false })
 end
 
 -- One blank row.

@@ -15,12 +15,12 @@ expression: frame.text()
 
 
 ─ questions ─────────────────────────────────────────────────────────── 2 of 2 ─
-  ✓ Auth method   Storage   submit
+ ✓ Auth method   Storage   submit
 
-  Where should sessions live?
+ Where should sessions live?
 
-  1. Cookies   signed, http-only
-  2. Database  server-side rows
+ 1. Cookies   signed, http-only
+ 2. Database  server-side rows
 
  your own answer…
  ○ read                                     enter choose  tab own answer  ? keys

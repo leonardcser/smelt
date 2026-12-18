@@ -120,7 +120,6 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host_with_tier("widgets/completer.lua", crate::lua::doc::Tier::UiHost),
     BootstrapChunk::ui("widgets/prompt_picker.lua"),
     BootstrapChunk::host("cmd.lua"),
-    BootstrapChunk::ui("label_value.lua"),
     BootstrapChunk::ui("dialogs/confirm.lua"),
     BootstrapChunk::ui("_bar.lua"),
     BootstrapChunk::ui("banner.lua"),

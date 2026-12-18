@@ -423,6 +423,25 @@ app_story!(rewind_dialog_unicode_narrow, |ctx| {
     ctx.assert_snapshot();
 });
 
+app_story!(worktree_status_dialog, |ctx| {
+    ctx.set_viewport(70, 18);
+    ctx.run_lua(
+        r#"
+        local info = smelt.session.info()
+        info.worktree = { managed = true, name = "api-cleanup", branch = "api-cleanup", project = "acme",
+          path = "/work/acme/.worktrees/api-cleanup" }
+        smelt.session.info = function() return info end
+        smelt.os.cwd = function() return "/work/acme/.worktrees/api-cleanup" end
+        smelt.picker.new = function()
+          return { wait = function() return { action = "enter", item = { action = "status" } } end }
+        end
+        "#,
+    );
+    ctx.run_command("worktree");
+    ctx.wait_for_text("managed");
+    ctx.assert_snapshot();
+});
+
 app_story!(btw_dialog_with_answer, |ctx| {
     ctx.set_viewport(70, 16);
     ctx.use_test_model();

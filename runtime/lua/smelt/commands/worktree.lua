@@ -1,21 +1,20 @@
 -- Managed git worktree command. `/worktree <name> [--base <ref>]` creates or
 -- enters a smelt-managed worktree and switches the session into it.
 
+local glyphs = require("smelt.chrome.glyphs")
+local kit = require("smelt.widgets.rows")
+local spans = require("smelt.widgets.spans")
+
 local declare = smelt.ui.declare
-local TARGET = declare("worktree", { panels = { "status" } })
+local TARGET = declare("worktree", { host = "viewer", panels = { "status" } })
 local PICKER = declare("worktree.picker", { host = "picker" })
-local label_value = smelt.label_value
 
 smelt.keymap.scope("worktree.status", {
   desc = "/worktree viewer",
-  extends = "dialog.viewer",
+  extends = "dialog.view",
   actions = { copy = "Copy worktree status" },
   keys = { { "n", "y", "copy" } },
 })
-
-local DIM = { fg = "Comment" }
-local HEAD = { fg = "SmeltAccent", bold = true }
-local VALUE = { fg = "Normal" }
 
 local function trim(s)
   return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
@@ -41,67 +40,54 @@ local function enter(spec)
   notify_entered(info)
 end
 
-local function line(text, style)
-  return { { text = text, style = style or VALUE } }
+local USAGE = { "/worktree <name> [--base <ref>]", "/wt <name> [-b <ref>]" }
+
+local function status_lines(rows, width)
+  local lines = {}
+  for _, row in ipairs(rows) do kit.add(lines, kit.kv(width, row[1], row[2])) end
+  kit.add(lines, { kit.blank(), kit.section("usage", width) })
+  for _, text in ipairs(USAGE) do lines[#lines + 1] = { { text = text } } end
+  lines[#lines + 1] = kit.note("names may contain spaces and are normalized by smelt")
+  return lines
 end
 
-local function add_header(lines, text)
-  if #lines > 0 then lines[#lines + 1] = line("") end
-  lines[#lines + 1] = line(text, HEAD)
-end
-
-local function add_kv(lines, plain, label, value, width)
-  value = value == nil and "(none)" or tostring(value)
-  plain[#plain + 1] = label .. "  " .. value
-  for _, row in ipairs(label_value.styled_lines(label, value, width, {
-    label_width = 8,
-    label_style = DIM,
-    value_style = VALUE,
-  })) do
-    lines[#lines + 1] = row
-  end
+local function plain_text(rows)
+  local out = {}
+  for _, row in ipairs(rows) do out[#out + 1] = row[1] .. "  " .. row[2] end
+  for _, text in ipairs(USAGE) do out[#out + 1] = text end
+  return table.concat(out, "\n") .. "\n"
 end
 
 local function show_status()
-  local info = smelt.session.info()
-  local wt = info.worktree or {}
-  local width = label_value.initial_dialog_width(88)
-  local lines, plain = {}, {}
-
-  add_header(lines, "worktree")
-  add_kv(lines, plain, "managed", wt.managed and "true" or "false", width)
-  add_kv(lines, plain, "name", wt.name, width)
-  add_kv(lines, plain, "branch", wt.branch, width)
-  add_kv(lines, plain, "project", wt.project, width)
-  add_kv(lines, plain, "path", wt.path, width)
-  add_kv(lines, plain, "cwd", smelt.os.cwd(), width)
-
-  add_header(lines, "usage")
-  lines[#lines + 1] = line("/worktree <name> [--base <ref>]", VALUE)
-  lines[#lines + 1] = line("/wt <name> [-b <ref>]", VALUE)
-  lines[#lines + 1] = line("names may contain spaces and are normalized by smelt", DIM)
-  plain[#plain + 1] = usage()
-  plain[#plain + 1] = "/wt <name> [-b <ref>]"
-
-  smelt.dialog.new({
-    name = TARGET,
+  local wt = smelt.session.info().worktree or {}
+  local rows = {}
+  local function row(label, value)
+    if value and value ~= "" then rows[#rows + 1] = { label, value } end
+  end
+  row("managed", wt.managed and "yes" or "no")
+  row("name", wt.name)
+  row("branch", wt.branch)
+  row("project", wt.project)
+  row("path", wt.path)
+  row("cwd", smelt.os.cwd())
+  smelt.ui.show({
+    name = TARGET, data = wt,
+    kind = "view", height = "fit",
     title = "worktree",
-    max_height = "70%",
+    context = wt.name,
+    hints = { { action = "copy" }, { "f1", "keys" } },
     panels = { { function()
-      return smelt.ui.text({ lines = lines, interactive = true, wrap = false })
+      return (kit.body(function(width) return status_lines(rows, width) end))
     end, name = "status" } },
     scope = "worktree.status",
     actions = {
       copy = function()
-        smelt.clipboard.write(table.concat(plain, "\n") .. "\n")
+        smelt.clipboard.write(plain_text(rows))
         smelt.notify.success("worktree status copied")
       end,
     },
   })
 end
-
-local glyphs = require("smelt.chrome.glyphs")
-local spans = require("smelt.widgets.spans")
 
 local display = spans.path
 

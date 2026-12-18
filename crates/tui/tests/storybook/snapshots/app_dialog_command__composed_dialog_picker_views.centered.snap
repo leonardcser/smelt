@@ -10,9 +10,9 @@ expression: frame.text()
 
 ╭ run checks ──────────────────────────────────────────────────╮
 │                                                              │
-│   Use the same chrome around a centered action modal.        │
+│  Use the same chrome around a centered action modal.         │
 │                                                              │
-│  run    cancel                                               │
+│   run    cancel                                              │
 │                                                              │
 ╰──────────────────────────────────────────────────────────────╯
 

@@ -136,7 +136,7 @@ function M.body(build, opts)
   opts = opts or {}
   local buf = smelt.buf.new({ readonly = true })
   local win = smelt.ui.text({
-    buf = buf, interactive = opts.interactive ~= false, wrap = false, pad_left = opts.pad_left or frame.pad("view"),
+    buf = buf, interactive = opts.interactive ~= false, wrap = false,
   })
   win:configure({ hide_cursor = true })
   local function render()
@@ -161,7 +161,7 @@ function M.browser(name)
     local function entries()
       if empty then return (M.body(function() return M.empty(table.unpack(opts.empty)) end)) end
       local list = smelt.list.new({
-        items = opts.items, hide_cursor = true, pad_left = frame.pad("view"),
+        items = opts.items, hide_cursor = true,
         render = function(item, width) return { spans = opts.render(item, width or 60) } end,
       })
       if cursor then list:set_cursor(cursor) end

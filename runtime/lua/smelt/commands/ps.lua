@@ -98,7 +98,7 @@ end
 local function output(id)
   local job
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
-  local win = smelt.ui.text({ buf = buf, interactive = true, pad_left = frame.pad("view") })
+  local win = smelt.ui.text({ buf = buf, interactive = true })
   local function refresh()
     job = smelt.process.output(id) or { running = false }
     buf:set_source(table.concat(output_lines(job), "\n"))
@@ -132,10 +132,10 @@ local function open_ps()
   local rows = {}
   local list = smelt.list.new({
     items = rows, render = render, empty_text = "no background processes",
-    hide_cursor = true, pad_left = frame.pad("view"),
+    hide_cursor = true,
   })
   local preview_buf = smelt.buf.new({ readonly = true, mode = "ansi" })
-  local preview = smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = frame.pad("view") })
+  local preview = smelt.ui.text({ buf = preview_buf, wrap = false })
   local function show_preview()
     local job = list:selected()
     preview_buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")

@@ -349,7 +349,7 @@ and lifted into this shape automatically.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `label` | `string` | yes | Row text after the dim ` N. ` numbering. |
+| `label` | `string` | yes | Row text after the dim `N. ` numbering. |
 | `description` | `string` |  | Optional second row, rendered dim. |
 | `key` | `string` |  | Optional chord that triggers this item (defaults to its 1-based index for items 1..9). |
 | `disabled` | `boolean` |  | Render dimmed and skip selection/submission when true. |
@@ -362,7 +362,7 @@ Options accepted by `smelt.dialog.menu`.
 | --- | --- | --- | --- |
 | `selected` | `integer` |  | 1-based starting cursor (default 1). |
 | `shortcuts` | `"submit"\|"select"\|false` |  | Digit-key behavior. Default `"submit"`. |
-| `numbered` | `boolean` |  | Show the dim ` N. ` prefix (default true). |
+| `numbered` | `boolean` |  | Show the dim `N. ` prefix (default true). |
 | `wrap` | `boolean` |  | Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows. |
 | `wrap_width` | `integer` |  | Optional pre-layout width hint. Mounted menus use their resolved content width. |
 | `on_submit` | `fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any` |  | Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`. |

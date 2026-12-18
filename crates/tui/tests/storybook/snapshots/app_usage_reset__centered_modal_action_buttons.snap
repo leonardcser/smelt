@@ -7,11 +7,11 @@ expression: frame.text()
 
 
 ┌─ usage limit reset ──────────────────────────────────────┐
-│  Redeem one Codex usage limit reset credit?              │
-│  This spends one available reset credit.                 │
-│  Available resets: 2                                     │
+│ Redeem one Codex usage limit reset credit?               │
+│ This spends one available reset credit.                  │
+│ Available resets: 2                                      │
 │                                                          │
-│ Use a reset    Cancel                                    │
+│  Use a reset    Cancel                                   │
 └──────────────────────────────────────────────────────────┘
   tip  ctrl+enter / ctrl+q  steer the current response wi…
 ────────────────────────────────────────────────────────────

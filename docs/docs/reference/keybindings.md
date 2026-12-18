@@ -881,7 +881,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
 ??? note "`worktree.status` - /worktree viewer"
 
-    Extends `dialog.viewer`.
+    Extends `dialog.view`.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |

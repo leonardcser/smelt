@@ -12,11 +12,11 @@ expression: frame.text()
 
 
 ──────────────────────────────────────────────────────────────────────
-  smelt_reload: schedule end-of-turn reload
+ smelt_reload: schedule end-of-turn reload
 
-  1. allow once
-  2. deny
-  3. allow smelt_reload for this session
+ 1. allow once
+ 2. deny
+ 3. allow smelt_reload for this session
 
  add a reason…
  ○ read                               enter choose  tab reason  ? keys

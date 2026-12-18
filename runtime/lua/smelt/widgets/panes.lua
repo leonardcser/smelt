@@ -20,8 +20,7 @@ end
 
 -- Give `win` the inset of a pane body.
 function M.body(win)
-  local pad = frame.pad("view")
-  win:configure({ pad_left = pad, pad_right = pad })
+  win:configure({ pad_left = frame.PAD, pad_right = frame.PAD })
 end
 
 -- A rule between stacked panes.
@@ -35,7 +34,7 @@ function M.filter(input, count, label)
   local row = ui.leaf(input)
   if count then row = ui.hbox({ { row, width = "fill" }, { count, width = "fit" } }) end
   return ui.vbox({
-    { label and frame.section(label, "view") or M.rule(), height = "fit" },
+    { label and frame.section(label) or M.rule(), height = "fit" },
     { row, height = 1 },
     { M.rule(), height = "max:1" },
   })

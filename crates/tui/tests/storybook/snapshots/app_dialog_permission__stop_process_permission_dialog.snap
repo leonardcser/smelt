@@ -12,11 +12,11 @@ expression: frame.text()
 
 
 ──────────────────────────────────────────────────────────────────────
-  stop_process: 4242
+ stop_process: 4242
 
-  1. allow once
-  2. deny
-  3. allow stop_process for this session
+ 1. allow once
+ 2. deny
+ 3. allow stop_process for this session
 
  add a reason…
  ○ read                               enter choose  tab reason  ? keys

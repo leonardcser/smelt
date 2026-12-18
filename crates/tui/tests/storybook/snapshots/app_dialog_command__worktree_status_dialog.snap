@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+
+
+
+
+
+─ worktree ───────────────────────────────────────────── api-cleanup ─
+ managed       yes
+ name          api-cleanup
+ branch        api-cleanup
+ project       acme
+ path          /work/acme/.worktrees/api-cleanup
+ cwd           /work/acme/.worktrees/api-cleanup
+
+ usage ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ /worktree <name> [--base <ref>]
+ /wt <name> [-b <ref>]
+ names may contain spaces and are normalized by smelt
+ ○ read                                                y copy  f1 keys

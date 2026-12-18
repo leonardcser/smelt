@@ -10,6 +10,7 @@ local kit = require("smelt.widgets.rows")
 local cache = require("smelt.commands.usage.cache")
 local usage_provider = require("smelt.usage_provider").detect
 local modal = require("smelt.modal")
+local sheet = require("smelt.widgets.choices")
 
 local declare = smelt.ui.declare
 local TARGET = declare("usage", { host = "viewer", panels = { "pricing", "provider" } })
@@ -360,14 +361,16 @@ local function provider_panel(view)
     smelt.spawn(function()
       local items = {}
       for i, choice in ipairs(choices) do
-        items[i] = { label = choice.label .. "  " .. choice.count .. " left",
-          description = choice.refills and ("refills " .. choice.refills) or nil }
+        items[i] = { label = choice.label, mark = choice.count .. " left",
+          desc = choice.refills and ("refills " .. choice.refills) or nil }
       end
-      local menu = smelt.dialog.menu(items)
+      local options = sheet.choices(items, {
+        on_submit = function(index) smelt.dialog.current():resolve({ index = index }) end,
+      })
       local picked = smelt.dialog.new({
         name = RESET_PICK, kind = "sheet", title = "usage reset", context = title,
         hints = { { "enter", "use" }, { "esc", "cancel" }, { "?", "keys" } },
-        panels = { { menu:win() } }, focus = menu:win(),
+        panels = { { options:node() } }, focus = options:win(),
       }):wait()
       if picked then confirm_reset(choices[picked.index]) end
     end)

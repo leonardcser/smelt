@@ -842,6 +842,38 @@ fn search_fixture() -> (tempfile::TempDir, TestApp) {
 }
 
 #[test]
+fn search_shows_a_scrollbar_beside_overflowing_results() {
+    let (_dir, mut app) = search_fixture();
+    app.run_lua_result("smelt.cmd.run('search')").unwrap();
+    wait_for_frame(&mut app, "type to search");
+    app.type_text("filler");
+    wait_for_frame(&mut app, "60 matches");
+    let frame = app.render_to_frame();
+    let rows: Vec<usize> = (0..frame.rows.len())
+        .filter(|&row| frame.rows[row].contains("src/lib.rs:"))
+        .collect();
+    let edge = frame.rows[rows[0]]
+        .chars()
+        .position(|c| c == '│')
+        .expect("split divider")
+        - 1;
+    let probe = app.ui_probe();
+    let edge_bg = |row: usize| frame.styles[row][edge].bg;
+    assert_eq!(
+        edge_bg(rows[0]),
+        probe.theme().get("SmeltScrollbarTrack").bg,
+        "{}",
+        frame.text()
+    );
+    assert_eq!(
+        edge_bg(*rows.last().unwrap()),
+        probe.theme().get("SmeltScrollbarThumb").bg,
+        "{}",
+        frame.text()
+    );
+}
+
+#[test]
 fn search_lists_matching_lines_and_previews_each_at_its_line() {
     let (_dir, mut app) = search_fixture();
     app.run_lua_result(

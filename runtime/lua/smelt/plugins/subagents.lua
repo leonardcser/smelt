@@ -219,7 +219,6 @@ function M.open()
       render = render,
       empty_text = "no subagents in this session",
       hide_cursor = true,
-      pad_left = frame.pad("view"),
     })
     local pane
     local function load()
@@ -260,7 +259,7 @@ function M.open()
         local issue = problem(restore_error, run)
         if issue then return issue end
         return run and ("transcript " .. glyphs.sep .. " " .. (run.title or run.id)) or "transcript"
-      end, "view")
+      end)
       parts.preview = ui.vbox({ { heading, height = 1 }, { ui.leaf(pane.win), height = "fill" } })
       panels[2] = { parts.preview, height = "fill" }
     end

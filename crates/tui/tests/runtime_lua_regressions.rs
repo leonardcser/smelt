@@ -216,6 +216,12 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
     lua.load(format!(
         r#"
         package.loaded["smelt.modal"] = {{ open = function() end }}
+        package.loaded["smelt.widgets.choices"] = {{
+          choices = function(items)
+            smelt.__choices = items
+            return {{ win = function() return {{}} end, node = function() return {{}} end }}
+          end,
+        }}
 
         local stubs = {stubs}
         smelt = {{
@@ -268,10 +274,6 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
             end,
           }},
           dialog = {{
-            menu = function(items)
-              smelt.__choices = items
-              return {{ win = function() return {{}} end }}
-            end,
             new = function()
               return {{ wait = function() return {{ index = assert(smelt.__pick) }} end }}
             end,
@@ -591,8 +593,8 @@ fn usage_command_redeems_the_chosen_claude_code_reset() {
       end
       smelt.__pick = 2
       smelt.__view.actions.redeem()
-      assert(#smelt.__choices == 2 and smelt.__choices[1].label == '5h usage reset  2 left')
-      assert(smelt.__choices[2].label == 'Fable reset  1 left')
+      assert(#smelt.__choices == 2 and smelt.__choices[1].label == '5h usage reset' and smelt.__choices[1].mark == '2 left')
+      assert(smelt.__choices[2].label == 'Fable reset' and smelt.__choices[2].mark == '1 left')
       local text = {}
       for _, line in ipairs(modal.lines) do
         local row = ""

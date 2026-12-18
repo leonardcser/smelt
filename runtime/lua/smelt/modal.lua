@@ -14,6 +14,7 @@
 -- `selected` picks the default button (1). `name` adds a contribution slot
 -- between the text and the buttons. `hints` overrides the default hints.
 
+local frame = require("smelt.chrome.frame")
 local kit = require("smelt.widgets.choices")
 
 local M = {}
@@ -99,6 +100,7 @@ function M.open(opts)
   -- A focusable row without text search, so `?` reaches the dialog.
   local buttons = smelt.win.new(buttons_buf, {
     surface = "list", cursor_line = false, hide_cursor = true, scrollbar = false, wrap = true,
+    pad_left = frame.PAD, pad_right = frame.PAD,
   })
   local function render()
     buttons_buf:set_lines({ button_spans(actions, selected) })

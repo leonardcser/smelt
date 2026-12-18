@@ -178,7 +178,7 @@ smelt.cmd.register("resume", function()
     local input_leaf = input:win()
 
     local preview_buf = smelt.buf.new({ readonly = true })
-    local preview_leaf = smelt.ui.text({ buf = preview_buf, wrap = false, pad_left = 1, pad_right = 1 })
+    local preview_leaf = smelt.ui.text({ buf = preview_buf, wrap = false })
     local preview = require("smelt.session_preview").new(preview_buf, preview_leaf)
 
     -- The session a first delete press marked; a second press deletes it.

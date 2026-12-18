@@ -8,8 +8,8 @@ dim: 80 30
   0  69  10 attrs=dim
   1   2  22 attrs=dim
  15   0  80 fg=AnsiValue(208)
- 16   2  11 fg=AnsiValue(244)
- 16  13  11 fg=Reset attrs=bold
+ 16   1  11 fg=AnsiValue(244)
+ 16  12  11 fg=Reset attrs=bold
  17   0  80 fg=AnsiValue(237)
  18   0   6 fg=AnsiValue(244)
  18   8   2 fg=Rgb { r: 102, g: 217, b: 239 }
@@ -23,7 +23,7 @@ dim: 80 30
  19  29   5 fg=Rgb { r: 230, g: 219, b: 116 } bg=Rgb { r: 110, g: 35, b: 35 }
  19  34   1 fg=Rgb { r: 230, g: 219, b: 116 } bg=Rgb { r: 60, g: 20, b: 20 }
  19  35   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 60, g: 20, b: 20 }
- 19  37  39 bg=Rgb { r: 60, g: 20, b: 20 }
+ 19  37  41 bg=Rgb { r: 60, g: 20, b: 20 }
  20   0   6 fg=AnsiValue(244) bg=Rgb { r: 20, g: 50, b: 20 }
  20   6   2 fg=Green bg=Rgb { r: 20, g: 50, b: 20 }
  20   8  13 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 20, g: 50, b: 20 }
@@ -31,21 +31,21 @@ dim: 80 30
  20  29   5 fg=Rgb { r: 230, g: 219, b: 116 } bg=Rgb { r: 35, g: 95, b: 35 }
  20  34   1 fg=Rgb { r: 230, g: 219, b: 116 } bg=Rgb { r: 20, g: 50, b: 20 }
  20  35   2 fg=Rgb { r: 248, g: 248, b: 242 } bg=Rgb { r: 20, g: 50, b: 20 }
- 20  37  39 bg=Rgb { r: 20, g: 50, b: 20 }
+ 20  37  41 bg=Rgb { r: 20, g: 50, b: 20 }
  21   0   6 fg=AnsiValue(244)
  21   8   1 fg=Rgb { r: 248, g: 248, b: 242 }
  22   0  80 fg=AnsiValue(237)
- 23   0   2 bg=AnsiValue(237)
- 23   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
- 23   4   1 bg=AnsiValue(237)
- 23   5  10 fg=Reset bg=AnsiValue(237)
- 23  15  65 bg=AnsiValue(237)
- 24   2   2 fg=AnsiValue(244)
- 24   5   4 fg=Reset
- 25   2   2 fg=AnsiValue(244)
- 25   5  32 fg=Reset
- 26   2   2 fg=AnsiValue(244)
- 26   5  27 fg=Reset
+ 23   0   1 bg=AnsiValue(237)
+ 23   1   2 fg=AnsiValue(244) bg=AnsiValue(237)
+ 23   3   1 bg=AnsiValue(237)
+ 23   4  10 fg=Reset bg=AnsiValue(237)
+ 23  14  66 bg=AnsiValue(237)
+ 24   1   2 fg=AnsiValue(244)
+ 24   4   4 fg=Reset
+ 25   1   2 fg=AnsiValue(244)
+ 25   4  32 fg=Reset
+ 26   1   2 fg=AnsiValue(244)
+ 26   4  27 fg=Reset
  28   1  13 attrs=dim
  29   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
  29   8  40 bg=AnsiValue(233)

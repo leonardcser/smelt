@@ -372,7 +372,6 @@ function smelt.list.new(opts)
     surface     = opts.surface or "list",
     pad_left    = opts.pad_left or 1,
     pad_right   = opts.pad_right or 1,
-    scrollbar   = false,
     kind        = "list",
     wrap        = false,
     hide_cursor = opts.hide_cursor,

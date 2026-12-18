@@ -3,9 +3,9 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 64 20
-  8   4  51 fg=Reset attrs=bold
- 10   2   5 fg=Reset attrs=bold|reverse
- 10   9   8 fg=Reset bg=AnsiValue(236)
+  8   3  51 fg=Reset attrs=bold
+ 10   3   5 fg=Reset attrs=bold|reverse
+ 10  10   8 fg=Reset bg=AnsiValue(236)
  15   2   3 fg=AnsiValue(244) attrs=dim
  15  26  36 fg=AnsiValue(244)
  16   0  64 fg=AnsiValue(237)

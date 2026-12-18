@@ -14,12 +14,12 @@ expression: frame.text()
 
 
 ──────────────────────────────────────────────────────────
-  bash: ls -la /tmp/foo
-  List files in /tmp/foo
+ bash: ls -la /tmp/foo
+ List files in /tmp/foo
 
-  1. allow once
-  2. deny
-  3. allow bash for this session
+ 1. allow once
+ 2. deny
+ 3. allow bash for this session
 
  Needed to inspect the temporary directory before
  deciding whether the generated fixtures can be reused.

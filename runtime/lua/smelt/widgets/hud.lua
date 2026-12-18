@@ -166,7 +166,7 @@ end
 -- Room for the body as `width, rows`: the placement less the frame drawn
 -- around `node` (measured with a one-row body). Bands take at most 40% of
 -- the screen, boxes 75%.
-local function budget(place, node, kind)
+local function budget(place, node)
   local tw, th = placement.term()
   local w = type(place.width) == "number" and place.width or tw
   local rows
@@ -176,7 +176,7 @@ local function budget(place, node, kind)
   local nw, nh = ui.measure(node, w, th)
   local chrome_rows = math.max(0, nh - 1)
   local sides = place.box and 2 or 0
-  return math.max(8, w - sides - 2 * frame.pad(kind)), math.max(3, rows - chrome_rows)
+  return math.max(8, w - sides - 2 * frame.PAD), math.max(3, rows - chrome_rows)
 end
 
 -- `spec`: name, title, context (fn), lines(width, max_rows) -> span lines,
@@ -222,7 +222,7 @@ function M.host(spec)
     local frame_spec = { name = spec.name, kind = kind, title = spec.title, context = spec.context, fit = true }
     -- Slots own the windows their factory creates, so build the view there.
     local function view()
-      local win = smelt.ui.text({ buf = state.buf, wrap = false, pad_left = frame.pad(kind), pad_right = frame.pad(kind) })
+      local win = smelt.ui.text({ buf = state.buf, wrap = false, pad_left = frame.PAD, pad_right = frame.PAD })
       win:configure({ scrollbar = false })
       win:on("resized", render)
       local node = frame.wrap(ui.leaf(win), frame_spec, place)
@@ -231,7 +231,7 @@ function M.host(spec)
       frame.release(state.chrome, chrome)
       state.chrome = chrome
       state.win = win
-      state.width, state.rows = budget(place, node, kind)
+      state.width, state.rows = budget(place, node)
       render()
       return node
     end

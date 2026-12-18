@@ -49,12 +49,10 @@ function smelt.dialog.current(name)
   return panels[name]
 end
 
-local GUTTER = 1
-
 -- ── Menu ──────────────────────────────────────────────────────────────
 --
 -- `smelt.dialog.menu(items, opts)` builds a selectable list shaped for a
--- small, fixed set of choices: dim ` N. ` numbering, optional description
+-- small, fixed set of choices: dim `N. ` numbering, optional description
 -- row per item (rendered dim under the label), digit-key shortcuts
 -- (`1`..`9`), and 1-based item indices so callers never compute a row stride.
 --
@@ -91,10 +89,10 @@ end
 local function render_menu(buf, items, has_descriptions, numbered, width)
   local rendered = {}
   local meta = {}
-  local desc_indent = "    "
+  local desc_indent = "   "
 
   for i, it in ipairs(items) do
-    local prefix = numbered and string.format(" %d. ", i) or " "
+    local prefix = numbered and string.format("%d. ", i) or ""
     local cont_prefix = string.rep(" ", smelt.text.width(prefix))
     local label_lines = wrap_prefixed_text(prefix, it.label or "", cont_prefix, width)
     local label_row = #rendered + 1
@@ -179,7 +177,7 @@ end
 --- Each item displayed in `smelt.dialog.menu`. Strings are also accepted
 --- and lifted into this shape automatically.
 ---@class smelt.dialog.MenuItem
----@field label string Row text after the dim ` N. ` numbering.
+---@field label string Row text after the dim `N. ` numbering.
 ---@field description? string Optional second row, rendered dim.
 ---@field key? string Optional chord that triggers this item (defaults to its 1-based index for items 1..9).
 ---@field disabled? boolean Render dimmed and skip selection/submission when true.
@@ -193,7 +191,7 @@ end
 ---@class smelt.dialog.MenuOpts
 ---@field selected? integer 1-based starting cursor (default 1).
 ---@field shortcuts? "submit"|"select"|false Digit-key behavior. Default `"submit"`.
----@field numbered? boolean Show the dim ` N. ` prefix (default true).
+---@field numbered? boolean Show the dim `N. ` prefix (default true).
 ---@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows.
 ---@field wrap_width? integer Optional pre-layout width hint. Mounted menus use their resolved content width.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
@@ -274,9 +272,8 @@ function smelt.dialog.menu(items, opts)
 
   local win = smelt.win.new(buf, {
     surface   = "list",
-    pad_left  = GUTTER,
-    pad_right = GUTTER,
-    scrollbar = false,
+    pad_left  = frame.PAD,
+    pad_right = frame.PAD,
     kind      = "list",
     -- Menu metadata already accounts for every rendered row. Soft wrapping
     -- would introduce visual rows that selection and highlights cannot track.

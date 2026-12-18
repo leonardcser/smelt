@@ -186,7 +186,7 @@ fn wrapped_menu_uses_its_layout_width_before_first_paint() {
             }
             assert_eq!(
                 buf.get_line(win.cursor_row() as usize),
-                Some(" 2. (current)")
+                Some("2. (current)")
             );
             assert!(frame.contains("2. (current)"), "{frame}");
         }
@@ -261,7 +261,7 @@ fn menu_external_cursor_changes_keep_highlight_and_submission_in_sync() {
             ctrl:set_cursor(3)
             ctrl:set_cursor(1)
             for row, line in ipairs(menu:buf():lines()) do
-                if line:match("^ 2%. ") then menu:set_cursor(row + 1); break end
+                if line:match("^2%. ") then menu:set_cursor(row + 1); break end
             end
         end)
         smelt.dialog.new({panels = {{ menu}}})
@@ -546,6 +546,18 @@ fn rewind_long_messages_keep_selection_visible_across_navigation_and_resize() {
             app.set_terminal_size(width, height);
             assert_selection(&mut app, 12);
         }
+        let frame = app.render_to_frame();
+        let row = frame
+            .rows
+            .iter()
+            .position(|row| row.contains("12. "))
+            .unwrap();
+        assert_eq!(
+            frame.styles[row].last().unwrap().bg,
+            app.ui_probe().theme().get("SmeltScrollbarThumb").bg,
+            "{}",
+            frame.text()
+        );
 
         app.type_char('2');
         assert_selection(&mut app, 2);

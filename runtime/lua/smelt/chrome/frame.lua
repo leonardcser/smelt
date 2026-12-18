@@ -156,13 +156,9 @@ local function band_header(spec)
   end)
 end
 
--- Cells between a body's edge and its text in a surface of `kind`.
-function M.pad(kind)
-  -- Picker rows carry their own leading cell, so they line up with the prompt.
-  if kind == "picker" then return 0 end
-  if kind == "view" or kind == "list" then return 1 end
-  return LEAD + 1
-end
+-- Cells between a body's edge and its text, on both sides of every surface.
+-- A scrollbar paints in the right one.
+M.PAD = 1
 
 -- Cells left for body text in a surface of `kind`: the host width less the
 -- box sides and the body window's padding.
@@ -174,7 +170,7 @@ function M.body_width(kind, spec)
     local pct = tonumber(host:match("^(%d+)%%$"))
     host = pct and math.floor(w * pct / 100) or w
   end
-  return math.max(1, math.min(host, w) - (place.box and 2 or 0) - 2 * M.pad(kind))
+  return math.max(1, math.min(host, w) - (place.box and 2 or 0) - 2 * M.PAD)
 end
 
 -- Return the layout and its borrowed parts. Body windows keep their own
@@ -228,13 +224,12 @@ function M.section_line(label, width, right)
   return line
 end
 
--- A one-row section leaf, inset like the body text of `kind`.
-function M.section(label, kind)
+-- A one-row section leaf, inset like body text.
+function M.section(label)
   return M.paint(function(slice)
     local text = type(label) == "function" and label() or label or ""
     if text == "" then return end
-    local pad = M.pad(kind)
-    spans.put(slice, pad, 0, M.section_line(text, math.max(0, slice:width() - 2 * pad)))
+    spans.put(slice, M.PAD, 0, M.section_line(text, math.max(0, slice:width() - 2 * M.PAD)))
   end)
 end
 

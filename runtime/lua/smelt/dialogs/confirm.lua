@@ -118,7 +118,7 @@ function smelt.confirm.open(request)
   -- text when the user decides with text already typed.
   local reason = smelt.input.new({
     placeholder = "add a reason" .. glyphs.ell,
-    pad_left = 1, pad_right = 1, scrollbar = false, wrap = true,
+    pad_left = frame.PAD, pad_right = frame.PAD, scrollbar = false, wrap = true,
   })
   local reason_leaf = reason:win()
 

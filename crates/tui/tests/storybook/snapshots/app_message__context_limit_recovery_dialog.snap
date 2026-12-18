@@ -20,9 +20,9 @@ expression: frame.text()
 
 
 ─ context full ─────────────────────────────────────────────── test/test-model ─
-  this model cannot compact the history
+ this model cannot compact the history
 
-  1. keep session          nothing changes
-  2. retry compaction      summarize older turns again
-  3. archive and continue  save the history, start fresh
+ 1. keep session          nothing changes
+ 2. retry compaction      summarize older turns again
+ 3. archive and continue  save the history, start fresh
  ○ read                                                     enter choose  ? keys
