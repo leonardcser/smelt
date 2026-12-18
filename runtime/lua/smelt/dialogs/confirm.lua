@@ -73,8 +73,9 @@ local function summary_text(summary_lines)
 end
 
 -- The subject of the call, first and prominent: the tool, then the command
--- or the tool's summary, then the agent's description of it, muted. The
--- sheet has no title: this line says what is decided.
+-- or the tool's summary, then the agent's description of it, muted. A subject
+-- of several lines starts below the tool, so its indentation lines up. The
+-- sheet has no title: these lines say what is decided.
 local function header_lines(req)
   local args = req.args or {}
   local subject = runs_command(req) and args.command or summary_text(req.summary)
@@ -83,11 +84,12 @@ local function header_lines(req)
   for line in (tostring(subject or "") .. "\n"):gmatch("([^\n]*)\n") do
     lines[#lines + 1] = { { text = line, syntax = syntax, style = { fg = false, bold = true } } }
   end
-  if lines[1] then
+  while #lines > 0 and lines[#lines][1].text == "" do lines[#lines] = nil end
+  if #lines == 1 then
     table.insert(lines[1], 1, { text = req.tool_name .. ": ", style = kit.MUTED })
+  else
+    table.insert(lines, 1, { { text = req.tool_name, style = kit.MUTED } })
   end
-  while #lines > 1 and lines[#lines][1].text == "" do lines[#lines] = nil end
-  if #lines == 1 and lines[1][1].text == "" then lines = {} end
   local desc = args.description
   if type(desc) == "string" and desc ~= "" then
     lines[#lines + 1] = { { text = desc, style = kit.MUTED } }

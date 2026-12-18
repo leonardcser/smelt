@@ -12,9 +12,9 @@ expression: frame.text()
 
 
 
-
 ────────────────────────────────────────────────────────────────────────────────
- bash: for f in *.rs; do
+ bash
+ for f in *.rs; do
    rustfmt "$f"
  done
 
