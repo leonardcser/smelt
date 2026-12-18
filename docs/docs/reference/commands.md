@@ -17,6 +17,8 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/rewind`                                                              | Rewind to a previous turn (same as `Esc Esc`)                                                                |
 | `/resume`                                                              | Resume a saved session                                                                                       |
 | `/diff [--branch] [--base <base>] [--history] [revision] [-- path...]` | Review working changes, branch commits, history, or one revision                                             |
+| `/files [--git] [query]`                                               | Find files by name and open them in your editor                                                              |
+| `/search [--git] [--regex] [query]`                                    | Search file contents and open matches in your editor                                                         |
 | `/session`                                                             | Show session, worktree, model, usage, and history metadata                                                   |
 | `/compact [instructions]`                                              | Summarize older history now and choose what to keep (smelt also does this automatically)                     |
 | `/fork`, `/branch`                                                     | Fork the current session                                                                                     |
@@ -33,6 +35,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/thinking [mode]`                                                     | Set thinking block presentation: `open`, `close`, `peek`, `toggle`                                           |
 | `/reasoning [level]`                                                   | Pick a model-supported reasoning effort, or set one explicitly                                               |
 | `/ps`                                                                  | Show running and finished background commands, read their output, stop them                                  |
+| `/subagents`                                                           | Watch live transcripts of running agents and stop them                                                       |
 | `/notify [once|on|off|clear|status]`                                   | Override turn-end terminal notifications for this session                                                    |
 | `/history`                                                             | Fuzzy-search prompt history (also `Ctrl+R`)                                                                  |
 | `/nohl`                                                                | Clear active search highlights                                                                               |
@@ -42,6 +45,8 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/worktree [name] [--base ref]`                                        | Pick, create, or enter a managed git worktree                                                                |
 | `/wt [name] [-b ref]`                                                  | Alias for `/worktree`                                                                                        |
 | `/cwd [path]`                                                          | Show or switch the working directory                                                                         |
+| `/projects [add|remove] [path]`                                        | Switch between, add or remove projects in this session                                                       |
+| `/access [add|read|remove] [path]`                                     | Grant or revoke access to directories without adding projects                                                |
 | `/help`                                                                | Show keybindings (also `F1`)                                                                                 |
 | `/docs`                                                                | Open the smelt documentation in your browser                                                                 |
 | `/tip`                                                                 | Show a discovery tip, even when automatic tips are off                                                       |
@@ -55,6 +60,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/version`                                                             | Show the running build identity as a notification                                                            |
 | `/changelog`                                                           | Open the release notes of recent smelt releases                                                              |
 | `/upgrade [check\|status]`                                             | Update smelt, check for updates, or view installation progress                                               |
+| `/restart`                                                             | Restart smelt into the installed version and resume this session                                             |
 | `/exit`, `/quit`                                                       | Exit (also `:q`, `:qa`, `:wq`, `:wqa`); asks again over a running command or a stashed prompt                |
 
 ### Context size
