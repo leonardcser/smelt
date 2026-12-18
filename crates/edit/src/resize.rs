@@ -107,10 +107,28 @@ impl Ui {
             {
                 return Some(HitTarget::Scrollbar { owner: win });
             }
+            if let Some(target) = window.config().resizes {
+                if !self.selectable_text_at(window, x, y) {
+                    return Some(HitTarget::Chrome {
+                        owner: ChromeOwner::Window(target),
+                        action: ChromeAction::Resize(ResizeEdges::north()),
+                    });
+                }
+            }
             Some(HitTarget::Window(win))
         } else {
             Some(HitTarget::Paint(id))
         }
+    }
+
+    fn selectable_text_at(&self, window: &Window, x: u16, y: u16) -> bool {
+        window.supports_text_selection()
+            && window
+                .viewport
+                .zip(self.buf(window.buf))
+                .is_some_and(|(viewport, buf)| {
+                    window.text_hit_at_cell(buf, x, y, viewport).is_selectable()
+                })
     }
 
     /// Grow a window's nearest resizable ancestor along `axis` by signed cells.
@@ -220,7 +238,88 @@ impl Ui {
                     surface.expanded = false;
                 }
             }
+            ChromeOwner::Window(win) => {
+                let max = self.terminal_size().1.max(1);
+                let (_, _, _, height) =
+                    resize_chrome_geometry(rect, edges, dx, dy, (1, u16::MAX, 1, max));
+                if let Some(window) = self.win_mut(win) {
+                    window.height_override = Some(height);
+                }
+            }
             ChromeOwner::Split(_) => {}
         }
+    }
+
+    /// The surface whose edge the pointer is dragging, and which edges move.
+    pub fn active_resize(&self) -> Option<(ChromeOwner, ResizeEdges)> {
+        match self.capture {
+            Some(HitTarget::Chrome {
+                owner,
+                action: ChromeAction::Resize(edges),
+            }) => Some((owner, edges)),
+            _ => None,
+        }
+    }
+
+    /// Count a primary-button Down on a resize handle. The second one on the
+    /// same cell restores the default size and returns the resized surface.
+    pub fn reset_size_on_double_click(
+        &mut self,
+        x: u16,
+        y: u16,
+        now: std::time::Instant,
+    ) -> Option<ChromeOwner> {
+        let scene = self.resolve_scene();
+        let hit = self.hit_test_in(&scene, x, y)?;
+        let (owner, action) = match hit {
+            HitTarget::Chrome { owner, action } => (owner, action),
+            HitTarget::Paint(paint) => self.painted_chrome_at(&scene, paint, x, y)?,
+            _ => return None,
+        };
+        if !matches!(action, ChromeAction::Resize(_)) {
+            return None;
+        }
+        let double = self.click_count(x, y, hit, now) == 2;
+        // A press on a painted handle is also a click on the paint, which
+        // `resolve_split_mouse` counts.
+        if !double {
+            if matches!(hit, HitTarget::Chrome { .. }) {
+                self.record_click(x, y, hit, now);
+            }
+            return None;
+        }
+        self.clear_capture();
+        self.break_click_chain();
+        match owner {
+            ChromeOwner::Overlay(id) => {
+                self.overlay_mut(id)?.size_override = None;
+                if self.listens_for(WinEvent::Resized) {
+                    self.prime_overlay_viewports();
+                }
+            }
+            ChromeOwner::Container(id) => self.docked_surface_mut(id)?.height_override = None,
+            ChromeOwner::Split(id) => {
+                scene.split(id)?.split.reset();
+            }
+            ChromeOwner::Window(win) => self.win_mut(win)?.height_override = None,
+        }
+        Some(owner)
+    }
+
+    /// The chrome action of an overlay's paint leaf at a cell: overlays can
+    /// draw their own frame.
+    pub(crate) fn painted_chrome_at(
+        &self,
+        scene: &ResolvedUiLayout,
+        paint: PaintId,
+        x: u16,
+        y: u16,
+    ) -> Option<(ChromeOwner, ChromeAction)> {
+        let id = self.overlay_for_paint(paint)?;
+        let overlay = self.overlay(id)?;
+        let rect = scene.overlays.iter().find(|o| o.id == id)?.rect;
+        let movable = overlay.draggable.body != overlay::BodyDrag::Never;
+        let action = chrome_action(rect, overlay.resizable, movable, x, y);
+        Some((ChromeOwner::Overlay(id), action))
     }
 }

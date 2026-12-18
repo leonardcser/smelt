@@ -218,6 +218,8 @@ pub struct PreparedPaintLeaf {
     pub id: PaintId,
     pub rect: Rect,
     pub context: DrawContext,
+    /// Edges the pointer is dragging on the surface this leaf belongs to.
+    pub resizing: Option<ResizeEdges>,
 }
 
 /// A window as one frame painted it.
@@ -355,7 +357,7 @@ impl Frame {
                     self.owners.mark(area, ScreenOwners::NONE);
                 }
                 PreparedFrameCommand::Divider { divider, active } => {
-                    let mut normal = theme.get("Comment");
+                    let mut normal = theme.get("SmeltSeparator");
                     let mut dragging = theme.get("SmeltResizeHandle");
                     normal.bg = None;
                     dragging.bg = None;
@@ -862,14 +864,31 @@ impl Ui {
 
     /// Ends the click chain, so the next Down counts as a single click.
     /// Keyboard input ends a gesture.
-    pub fn break_click_chain(&mut self) {
+    fn break_click_chain(&mut self) {
         self.last_click = None;
+    }
+
+    /// Record a Down and return its [`Self::click_count`].
+    fn record_click(&mut self, x: u16, y: u16, target: HitTarget, now: std::time::Instant) -> u8 {
+        let click = self.next_click(x, y, target, now);
+        self.last_click = Some(click);
+        click.count
     }
 
     /// Returns 1/2/3 for successive Downs on the same text within 400ms;
     /// wraps at 4. The same text is the same cell of `target`, scrolled the
     /// same: a scroll between two clicks puts other text under the cell.
-    fn record_click(&mut self, x: u16, y: u16, target: HitTarget, now: std::time::Instant) -> u8 {
+    fn click_count(&self, x: u16, y: u16, target: HitTarget, now: std::time::Instant) -> u8 {
+        self.next_click(x, y, target, now).count
+    }
+
+    fn next_click(
+        &self,
+        x: u16,
+        y: u16,
+        target: HitTarget,
+        now: std::time::Instant,
+    ) -> ClickRecord {
         let click = ClickRecord {
             at: now,
             cell: (x, y),
@@ -892,8 +911,7 @@ impl Ui {
             }
             _ => 1,
         };
-        self.last_click = Some(ClickRecord { count, ..click });
-        count
+        ClickRecord { count, ..click }
     }
 
     fn update_drag_autoscroll_pointer(&mut self, target: HitTarget, row: u16) {
@@ -2971,6 +2989,7 @@ impl Ui {
                 }
                 overlay::ChromeOwner::Container(owner) => self.docked_surface(owner).is_some(),
                 overlay::ChromeOwner::Split(id) => self.resolved_split(id).is_some(),
+                overlay::ChromeOwner::Window(win) => self.splits().contains_leaf(win),
             },
         }
     }
@@ -3272,13 +3291,11 @@ impl Ui {
 
         let term_size = self.surface.terminal_size();
         let theme = std::sync::Arc::clone(self.surface.theme());
-        let active_resize = match self.capture {
-            Some(HitTarget::Chrome {
-                owner,
-                action: ChromeAction::Resize(edges),
-            }) => Some((owner, resize_chrome_ctx(edges))),
+        let active_resize = self.active_resize();
+        let resizing_container = active_resize.and_then(|(owner, edges)| match owner {
+            ChromeOwner::Container(id) => Some((id, &self.docked_surface(id)?.layout, edges)),
             _ => None,
-        };
+        });
         let mut builder = PreparedFrameBuilder {
             commands: Vec::new(),
             wins: &self.wins,
@@ -3290,8 +3307,14 @@ impl Ui {
             term_size,
             theme: &theme,
             now: (self.clock)(),
+            resizing: None,
         };
-        collect_root_frame_commands(&scene.root, &scene.decorations, active_resize, &mut builder);
+        collect_root_frame_commands(
+            &scene.root,
+            &scene.decorations,
+            resizing_container,
+            &mut builder,
+        );
         builder.commands.push(PreparedFrameCommand::ResolveJoins);
         for overlay in &scene.overlays {
             if !overlay.transparent {
@@ -3299,11 +3322,10 @@ impl Ui {
                     .commands
                     .push(PreparedFrameCommand::Clear(overlay.rect));
             }
-            let root_chrome = active_resize
-                .and_then(|(owner, context)| {
-                    (owner == overlay::ChromeOwner::Overlay(overlay.id)).then_some(context)
-                })
-                .unwrap_or_default();
+            builder.resizing = active_resize.and_then(|(owner, edges)| {
+                (owner == overlay::ChromeOwner::Overlay(overlay.id)).then_some(edges)
+            });
+            let root_chrome = builder.resizing.map(resize_chrome_ctx).unwrap_or_default();
             collect_layout_frame_commands(&overlay.layout, root_chrome, &mut builder);
             builder.commands.push(PreparedFrameCommand::ResolveJoins);
         }
@@ -3541,20 +3563,9 @@ impl Ui {
                                         ))
                                     })
                                 }
-                                Some(HitTarget::Paint(_)) => raise.and_then(|id| {
-                                    let overlay = self.overlay(id)?;
-                                    let rect = scene.overlays.iter().find(|o| o.id == id)?.rect;
-                                    let movable =
-                                        overlay.draggable.body != overlay::BodyDrag::Never;
-                                    let action = chrome_action(
-                                        rect,
-                                        overlay.resizable,
-                                        movable,
-                                        me.column,
-                                        me.row,
-                                    );
-                                    Some((ChromeOwner::Overlay(id), action))
-                                }),
+                                Some(HitTarget::Paint(paint)) => {
+                                    self.painted_chrome_at(&scene, paint, me.column, me.row)
+                                }
                                 _ => None,
                             };
                         if let Some((owner, action)) = drag_target {
@@ -3580,9 +3591,7 @@ impl Ui {
                                         origin_y: me.row,
                                     });
                                     // Let the paint receive a click until movement claims the handle.
-                                    if let (Some(HitTarget::Paint(_)), ChromeAction::Resize(_)) =
-                                        (hit, action)
-                                    {
+                                    if matches!(hit, Some(HitTarget::Paint(_))) {
                                         return Status::Ignored;
                                     }
                                     self.set_capture(HitTarget::Chrome { owner, action });
@@ -3604,6 +3613,7 @@ impl Ui {
                             let resolved = self.resolved_split(id);
                             self.split_interaction
                                 .update(resolved.as_ref(), me.column, me.row);
+                            self.break_click_chain();
                             if self.split_interaction.active_id().is_none() {
                                 self.clear_capture();
                             }
@@ -3619,6 +3629,7 @@ impl Ui {
                                     action: drag.action,
                                 });
                             }
+                            self.break_click_chain();
                             self.apply_chrome_drag(drag, me.column, me.row);
                             return Status::Consumed;
                         }
@@ -3734,6 +3745,7 @@ impl Ui {
             overlay::ChromeOwner::Split(id) => self
                 .resolved_split(id)
                 .map(|resolved| resolved.geometry.panes[0]),
+            overlay::ChromeOwner::Window(win) => self.split_rect(win),
         }
     }
 
@@ -4700,6 +4712,8 @@ struct PreparedFrameBuilder<'a> {
     term_size: (u16, u16),
     theme: &'a std::sync::Arc<Theme>,
     now: std::time::Instant,
+    /// Edges being dragged on the surface whose leaves are collected.
+    resizing: Option<ResizeEdges>,
 }
 
 impl PreparedFrameBuilder<'_> {
@@ -4751,6 +4765,7 @@ impl PreparedFrameBuilder<'_> {
                     vim_mode: VimMode::default(),
                     now: self.now,
                 },
+                resizing: self.resizing,
             }));
     }
 }
@@ -4782,20 +4797,16 @@ fn collect_layout_frame_commands(
 fn collect_root_frame_commands(
     layout: &layout::ResolvedLayout,
     decorations: &[ResolvedDecoration],
-    active_resize: Option<(overlay::ChromeOwner, layout::ChromePaintCtx)>,
+    resizing: Option<(ContainerId, &LayoutTree, ResizeEdges)>,
     builder: &mut PreparedFrameBuilder<'_>,
 ) {
     for operation in layout.operations().iter().cloned() {
         match operation {
             smelt_term::LayoutPaintOp::Divider(divider) => builder.push_divider(divider),
             smelt_term::LayoutPaintOp::Chrome { area, chrome, .. } => {
-                let context = active_resize
-                    .and_then(|(owner, context)| {
-                        chrome
-                            .container
-                            .is_some_and(|id| owner == overlay::ChromeOwner::Container(id))
-                            .then_some(context)
-                    })
+                let context = resizing
+                    .filter(|(id, _, _)| chrome.container == Some(*id))
+                    .map(|(_, _, edges)| resize_chrome_ctx(edges))
                     .unwrap_or_default();
                 builder.commands.push(PreparedFrameCommand::Chrome {
                     area,
@@ -4804,7 +4815,11 @@ fn collect_root_frame_commands(
                 });
             }
             smelt_term::LayoutPaintOp::Leaf { id, rect } => {
+                builder.resizing = resizing
+                    .filter(|(_, layout, _)| layout.contains_leaf(id))
+                    .map(|(_, _, edges)| edges);
                 builder.push_leaf(id, rect);
+                builder.resizing = None;
                 for decoration in decorations
                     .iter()
                     .filter(|decoration| decoration.owner == WinId(id.0))

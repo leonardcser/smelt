@@ -109,7 +109,7 @@ local function build(p)
     SmeltRaisedBg       = bg(surface2),
     SmeltCodeBlockBg    = bg(surface),
     SmeltSeparator      = fg(mix(accent, bg0, 0.55)),
-    SmeltResizeHandle   = fg(color(p.muted), { bold = true }),
+    SmeltResizeHandle   = fg(color(p.muted)),
     SmeltScrollbarTrack = bg(surface),
     SmeltScrollbarThumb = bg(mix(p.muted, bg0, 0.35)),
 

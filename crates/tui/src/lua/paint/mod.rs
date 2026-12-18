@@ -256,6 +256,7 @@ impl PaintTimeline {
             terminal_focused,
             pointer: self.pointer,
             cursor: None,
+            resizing: None,
         }
     }
 
@@ -380,6 +381,9 @@ pub(crate) struct PaintClock {
     /// Where the visible cursor is painted, in screen cells. Known only once
     /// the frame is complete, so only frame paints see it.
     pub cursor: Option<(u16, u16)>,
+    /// Edges the pointer is dragging on the surface around this leaf. Set for
+    /// each leaf, so frame paints never see it.
+    pub resizing: Option<crate::smelt_edit::ResizeEdges>,
 }
 
 /// Build the per-frame `ctx` table handed to the Lua paint callback.
@@ -413,6 +417,14 @@ fn build_ctx_table(
     }
     if let Some(at) = clock.cursor {
         t.set("cursor", relative(at)?)?;
+    }
+    if let Some(edges) = clock.resizing {
+        let resizing = lua.create_table()?;
+        resizing.set("top", edges.north)?;
+        resizing.set("right", edges.east)?;
+        resizing.set("bottom", edges.south)?;
+        resizing.set("left", edges.west)?;
+        t.set("resizing", resizing)?;
     }
     if let Some(changes) = changes.filter(|_| options.history()) {
         if let Some(prev) = &changes.prev {

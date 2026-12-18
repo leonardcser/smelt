@@ -264,6 +264,10 @@ pub enum ChromeOwner {
     Overlay(OverlayId),
     Container(ContainerId),
     Split(crate::layout::SplitId),
+    /// A window the host sizes, dragged by the window that
+    /// [`super::WindowConfig::resizes`] it. The host lays it out at its
+    /// [`super::Window::height_override`].
+    Window(super::WinId),
 }
 
 /// Global mouse hit-test result covering both overlays and splits.

@@ -2892,6 +2892,47 @@ fn confirm_top_border_drag_resizes_dialog() {
 }
 
 #[test]
+fn dragged_dialog_edge_lights_up_and_double_click_restores_its_size() {
+    use crossterm::event::{MouseButton::Left, MouseEventKind};
+
+    // A sheet docks in place of the prompt; a list is a page over the workspace.
+    for kind in ["sheet", "list"] {
+        let mut app = TestApp::builder().build();
+        app.set_terminal_size(80, 30);
+        app.run_lua_result(&format!(
+            "smelt.dialog.new({{ kind = '{kind}', title = 'sized', height = 12, panels = {{
+                {{ smelt.ui.text({{ text = 'body', interactive = true }}) }} }} }})"
+        ))
+        .unwrap();
+        app.settle_lua();
+        let handle = app.ui_probe().theme().get("SmeltResizeHandle").fg;
+        let edge = |app: &mut TestApp| {
+            let frame = app.render_to_frame();
+            let row = frame
+                .rows
+                .iter()
+                .position(|row| row.starts_with("─ sized ─"))
+                .expect("dialog header");
+            (row as u16, frame.styles[row][60].fg == handle)
+        };
+        let (top, lit) = edge(&mut app);
+        assert!(!lit, "{kind}");
+
+        app.mouse(MouseEventKind::Down(Left), (60, top));
+        app.mouse(MouseEventKind::Drag(Left), (60, top + 3));
+        assert_eq!(edge(&mut app), (top + 3, true), "{kind}");
+        app.feed_one(SourceEvent::Term(Event::FocusLost));
+        assert_eq!(edge(&mut app), (top + 3, false), "{kind}");
+
+        for _ in 0..2 {
+            app.mouse(MouseEventKind::Down(Left), (60, top + 3));
+            app.mouse(MouseEventKind::Up(Left), (60, top + 3));
+        }
+        assert_eq!(edge(&mut app), (top, false), "{kind}");
+    }
+}
+
+#[test]
 fn top_border_drag_ignores_dialog_min_and_max_height() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 

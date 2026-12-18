@@ -6,7 +6,7 @@
 --   box     ┌─ title ─────────── context ─┐         a floating box
 --
 -- Edges are gray; a request the turn waits on (`blocks_agent`) carries the
--- accent, because it needs you.
+-- accent, because it needs you. An edge the mouse drags lights up.
 
 local glyphs = require("smelt.chrome.glyphs")
 local placement = require("smelt.chrome.placement")
@@ -18,6 +18,7 @@ local M = {}
 local EDGE = { fg = "SmeltSeparator" }
 local MUTED = { fg = "Comment" }
 local TITLE = { fg = false }
+local HANDLE = { hl_group = "SmeltResizeHandle" }
 -- Rule cells before a drawer's title.
 local LEAD = 1
 
@@ -64,6 +65,15 @@ local function rule(glyph)
   return M.paint(function(slice) slice:fill(0, 0, slice:width(), 1, glyph, EDGE) end)
 end
 
+-- The style of an edge drawn as `edge` while it rests. `...` names the sides
+-- it belongs to: a corner has two.
+local function edge_style(ctx, edge, ...)
+  for _, side in ipairs({ ... }) do
+    if ctx.resizing and ctx.resizing[side] then return HANDLE end
+  end
+  return edge
+end
+
 -- Lay out `left` and `right` on row `y` of `w` cells, `fill` between them.
 -- Reserve the title, then fit the context. Keep the start of long messages.
 local function row(slice, y, w, left, right, fill, fill_style)
@@ -87,9 +97,9 @@ end
 
 -- ─ title ──────────────── context ─
 local function rule_header(spec)
-  return M.paint(function(slice)
+  return M.paint(function(slice, ctx)
     local w = slice:width()
-    local edge = spec.blocks_agent and { fg = "SmeltAccent" } or EDGE
+    local edge = edge_style(ctx, spec.blocks_agent and { fg = "SmeltAccent" } or EDGE, "top")
     local title, context = title_spans(spec)
     local left, right = {}, {}
     if #title > 0 then
@@ -108,38 +118,40 @@ end
 
 -- ┌─ title ───────── context ─┐
 local function box_top(spec)
-  return M.paint(function(slice)
+  return M.paint(function(slice, ctx)
     local w = slice:width()
+    local edge = edge_style(ctx, EDGE, "top")
     local title, context = title_spans(spec)
-    local left = { { text = "┌" .. glyphs.h .. " ", style = EDGE } }
+    local left = { { text = "┌", style = edge_style(ctx, EDGE, "top", "left") }, { text = glyphs.h .. " ", style = edge } }
     for _, s in ipairs(title) do left[#left + 1] = s end
-    left[#left + 1] = { text = " ", style = EDGE }
+    left[#left + 1] = { text = " ", style = edge }
     local right = {}
     if #context > 0 then
       right[1] = { text = " " }
       for _, s in ipairs(context) do right[#right + 1] = s end
-      right[#right + 1] = { text = " " .. glyphs.h, style = EDGE }
+      right[#right + 1] = { text = " " .. glyphs.h, style = edge }
     end
     -- The corner stays when the right side drops for room.
-    row(slice, 0, w - 1, left, right, glyphs.h, EDGE)
-    slice:set(w - 1, 0, "┐", EDGE)
+    row(slice, 0, w - 1, left, right, glyphs.h, edge)
+    slice:set(w - 1, 0, "┐", edge_style(ctx, EDGE, "top", "right"))
   end)
 end
 
 local function box_bottom()
-  return M.paint(function(slice)
+  return M.paint(function(slice, ctx)
     local w = slice:width()
-    slice:fill(0, 0, w, 1, glyphs.h, EDGE)
-    slice:set(0, 0, "└", EDGE)
-    slice:set(w - 1, 0, "┘", EDGE)
+    slice:fill(0, 0, w, 1, glyphs.h, edge_style(ctx, EDGE, "bottom"))
+    slice:set(0, 0, "└", edge_style(ctx, EDGE, "bottom", "left"))
+    slice:set(w - 1, 0, "┘", edge_style(ctx, EDGE, "bottom", "right"))
   end)
 end
 
--- A box side; `tees` maps body rows that hold a full-width rule to the
--- junction drawn there.
-local function box_side(tees)
-  return M.paint(function(slice)
-    for y = 0, slice:height() - 1 do slice:set(0, y, tees[y] or glyphs.v, EDGE) end
+-- The `side` ("left" or "right") of a box; `tees` maps body rows that hold a
+-- full-width rule to the junction drawn there.
+local function box_side(side, tees)
+  return M.paint(function(slice, ctx)
+    local edge = edge_style(ctx, EDGE, side)
+    for y = 0, slice:height() - 1 do slice:set(0, y, tees[y] or glyphs.v, edge) end
   end)
 end
 
@@ -184,7 +196,7 @@ function M.wrap(body, spec, place)
     local left, right = {}, {}
     for _, y in ipairs(spec.rules or {}) do left[y], right[y] = "├", "┤" end
     middle = ui.hbox({
-      { box_side(left), width = 1 }, { body, width = "fill" }, { box_side(right), width = 1 },
+      { box_side("left", left), width = 1 }, { body, width = "fill" }, { box_side("right", right), width = 1 },
     })
     parts.header, parts.footer = box_top(spec), box_bottom()
     title_x = 3

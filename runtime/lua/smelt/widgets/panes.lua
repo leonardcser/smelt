@@ -14,7 +14,6 @@ local EDGE = { fg = "SmeltSeparator" }
 function M.split(key, opts)
   opts = opts or {}
   opts.key = key
-  opts.divider = { normal = EDGE }
   return ui.split("horizontal", opts)
 end
 

@@ -2,7 +2,7 @@ use crate::input::History;
 use crossterm::event::Event;
 
 use super::queue::{QueueStage, QueuedInput, QueuedRow};
-use super::{PlaceholderState, PromptHeightState, PromptResizeDrag};
+use super::PlaceholderState;
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
 use crate::text_edit::{EditCtx, EditCtxRef};
@@ -20,7 +20,6 @@ pub(crate) struct PromptRuntime {
     queue_revision: u64,
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
-    height: PromptHeightState,
     placeholders: PlaceholderState,
 }
 
@@ -80,7 +79,6 @@ impl PromptRuntime {
             queue_revision: 0,
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
-            height: PromptHeightState::default(),
             placeholders,
         }
     }
@@ -520,50 +518,6 @@ impl PromptRuntime {
             _ => self.last_published_text = std::sync::Arc::new(buf.source().to_owned()),
         }
         Some(std::sync::Arc::clone(&self.last_published_text))
-    }
-
-    pub(crate) fn resolve_height(&mut self, wrapped_rows: u16, terminal_height: u16) -> u16 {
-        self.height.resolve_rows(wrapped_rows, terminal_height)
-    }
-
-    pub(crate) fn resize_drag(&self) -> Option<PromptResizeDrag> {
-        self.height.drag()
-    }
-
-    pub(crate) fn resize_drag_to(&mut self, row: u16, terminal_height: u16) {
-        self.height.resize_drag_to(row, terminal_height);
-    }
-
-    pub(crate) fn finish_resize_drag(&mut self) {
-        self.height.finish_drag();
-    }
-
-    pub(crate) fn register_resize_click(
-        &mut self,
-        x: u16,
-        y: u16,
-        now: std::time::Instant,
-    ) -> bool {
-        self.height.register_click(x, y, now)
-    }
-
-    pub(crate) fn start_resize_drag(&mut self, row: u16, visible_rows: u16) {
-        self.height.start_drag(row, visible_rows);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn prompt_rows_for_harness(&self) -> u16 {
-        self.height.rows()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn manual_prompt_rows_for_harness(&self) -> Option<u16> {
-        self.height.manual_rows()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_manual_prompt_rows_for_harness(&mut self, rows: Option<u16>) {
-        self.height.set_manual_rows(rows);
     }
 
     pub(crate) fn sync_prompt_placeholder_display(&mut self) -> bool {

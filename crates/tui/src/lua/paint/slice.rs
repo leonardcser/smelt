@@ -781,6 +781,7 @@ pub fn register_paint_slice_docs() {
             field("focused", "boolean", false, "Whether keystrokes reach this paint: the terminal has focus, and for a leaf, its window does too."),
             field("pointer", "{ x: integer, y: integer }", true, "The pointer, relative to the slice. Only with `opts.pointer`."),
             field("cursor", "{ x: integer, y: integer }", true, "The visible cursor. Only in frame paints, and absent while the cursor is hidden."),
+            field("resizing", "{ top: boolean, right: boolean, bottom: boolean, left: boolean }", true, "The edges the mouse is dragging on the dialog or overlay this leaf belongs to. Draw them in `SmeltResizeHandle`. Absent while nothing is dragged."),
             field("prev", "smelt.paint.Snapshot", true, "The screen as smelt drew it on the previous frame, before frame paints. Only with `opts.history`, and absent on the first frame."),
             field("damage", "{ x: integer, y: integer, width: integer, height: integer }[]", true, "One-row runs of cells that changed since `prev`, in reading order. Every row on the first frame and after a resize. Scrolls that `scrolls` reports are taken out: a moved cell counts only if it differs from the cell it moved from. Only with `opts.history`."),
             field("scrolls", "smelt.paint.Scroll[]", true, "Every window whose text scrolled since `prev`, in painter order. Empty when nothing scrolled. Only with `opts.history`."),

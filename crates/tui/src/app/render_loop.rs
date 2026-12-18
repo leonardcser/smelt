@@ -814,6 +814,24 @@ impl TuiApp {
         ctx.win.layout().visual_count().clamp(1, u16::MAX as usize) as u16
     }
 
+    /// Rows of the prompt input. The automatic height keeps the transcript
+    /// usable; a dragged one can claim more room for prompt review without
+    /// taking the full screen. Letting go at one row returns to the automatic
+    /// height.
+    fn prompt_input_rows(&self, wrapped_rows: u16, term_height: u16) -> u16 {
+        let dragged = self
+            .prompt_win()
+            .height_override
+            .filter(|rows| *rows > 1 || self.prompt_resizing());
+        match dragged {
+            Some(rows) => {
+                let max = u32::from(term_height) * 7 / 10;
+                rows.clamp(1, max.max(1) as u16)
+            }
+            None => wrapped_rows.clamp(1, (term_height / 2).max(1)),
+        }
+    }
+
     /// Mount the session's root layout. A Lua subcommand has no session
     /// screen, so its root stays empty.
     fn ensure_main_layout(&mut self) -> (layout::Rect, u16) {
@@ -833,9 +851,7 @@ impl TuiApp {
             width => width,
         };
         let wrapped_rows = self.measure_prompt_input_rows(width);
-        // Auto-height keeps the transcript usable; a deliberate manual resize
-        // can claim more room for prompt review without taking the full screen.
-        let input_rows = self.prompt.resolve_height(wrapped_rows, term_h);
+        let input_rows = self.prompt_input_rows(wrapped_rows, term_h);
         let dialog = self.active_docked_dialog();
         let dialog_buffers = dialog
             .and_then(|id| self.ui.docked_surface_buffer_revisions(id))
@@ -875,7 +891,7 @@ impl TuiApp {
         let solved_width = self.layout.prompt.width;
         if solved_width > 0 && solved_width != width {
             let wrapped = self.measure_prompt_input_rows(solved_width);
-            if self.prompt.resolve_height(wrapped, term_h) != input_rows {
+            if self.prompt_input_rows(wrapped, term_h) != input_rows {
                 self.lua.shared().request_layout_refresh();
             }
         }
@@ -1046,7 +1062,10 @@ impl TuiApp {
                 slot,
                 &mut frame.grid_mut().slice_mut(leaf.rect),
                 &leaf.context,
-                &clock,
+                &crate::lua::paint::PaintClock {
+                    resizing: leaf.resizing,
+                    ..clock
+                },
                 None,
             );
         }

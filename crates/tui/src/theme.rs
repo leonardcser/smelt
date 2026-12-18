@@ -403,13 +403,12 @@ fn install_resize_handle_group(theme: &mut Theme) {
         .fg
         .or_else(|| theme.get("Comment").fg)
         .or_else(|| theme.get("Normal").fg)
-        .and_then(|color| color.mix_toward(target, 0.75));
+        .and_then(|color| color.mix_toward(target, 0.4));
     if let Some(fg) = fg {
         theme.set(
             "SmeltResizeHandle",
             Style {
                 fg: Some(fg),
-                bold: true,
                 ..Style::default()
             },
         );

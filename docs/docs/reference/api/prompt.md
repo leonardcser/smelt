@@ -293,7 +293,7 @@ Types: [`smelt.win.Win`](types.md#smeltwinwin)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Make a window a mouse-drag handle for resizing the prompt. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.
+Make a window a mouse-drag handle for resizing the prompt. Its selectable text can still be selected and pressed; presses on its other cells resize, and a double click there resets the height. Pass false to disable it. This prompt-specific interaction is independent of the window's style and renderer, and lasts for the Lua generation that set it.
 
 ## `smelt.prompt.set_text`
 

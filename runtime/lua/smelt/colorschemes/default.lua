@@ -64,7 +64,7 @@ local groups = {
   SmeltRaisedBg       = bg(dl(236, 252)),
   SmeltCodeBlockBg    = bg(dl(233, 253)),
   SmeltSeparator      = fg(dl(237, 250)),
-  SmeltResizeHandle   = fg(dl(15, 0), { bold = true }),
+  SmeltResizeHandle   = fg(dl(246, 241)),
   SmeltScrollbarTrack = bg(dl(235, 253)),
   SmeltScrollbarThumb = bg(dl(243, 245)),
 

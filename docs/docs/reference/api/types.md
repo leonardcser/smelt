@@ -976,6 +976,7 @@ Per-frame values a paint callback receives.
 | `focused` | `boolean` | yes | Whether keystrokes reach this paint: the terminal has focus, and for a leaf, its window does too. |
 | `pointer` | `{ x: integer, y: integer }` |  | The pointer, relative to the slice. Only with `opts.pointer`. |
 | `cursor` | `{ x: integer, y: integer }` |  | The visible cursor. Only in frame paints, and absent while the cursor is hidden. |
+| `resizing` | `{ top: boolean, right: boolean, bottom: boolean, left: boolean }` |  | The edges the mouse is dragging on the dialog or overlay this leaf belongs to. Draw them in `SmeltResizeHandle`. Absent while nothing is dragged. |
 | `prev` | [smelt.paint.Snapshot](types.md#smeltpaintsnapshot) |  | The screen as smelt drew it on the previous frame, before frame paints. Only with `opts.history`, and absent on the first frame. |
 | `damage` | `{ x: integer, y: integer, width: integer, height: integer }[]` |  | One-row runs of cells that changed since `prev`, in reading order. Every row on the first frame and after a resize. Scrolls that `scrolls` reports are taken out: a moved cell counts only if it differs from the cell it moved from. Only with `opts.history`. |
 | `scrolls` | [smelt.paint.Scroll[]](types.md#smeltpaintscroll) |  | Every window whose text scrolled since `prev`, in painter order. Empty when nothing scrolled. Only with `opts.history`. |
@@ -2064,7 +2065,7 @@ Options for a two-pane resizable layout. Sizes include each child's frame. If th
 | `resize` | `'cells' \| 'proportional'` |  | How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane. |
 | `min_first` | `integer` |  | Minimum first-pane size in cells; defaults to 1. |
 | `min_second` | `integer` |  | Minimum second-pane size in cells; defaults to 1. |
-| `divider` | `{normal: table, active?: table}` |  | Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme. |
+| `divider` | `{normal: table, active?: table}` |  | Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active, used while the divider is dragged, defaults to the theme's SmeltResizeHandle. Omit divider for the theme's SmeltSeparator and SmeltResizeHandle. |
 
 ### `smelt.ui.TextOpts`
 

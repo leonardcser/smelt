@@ -686,6 +686,7 @@
 ---@field focused boolean Whether keystrokes reach this paint: the terminal has focus, and for a leaf, its window does too.
 ---@field pointer? { x: integer, y: integer } The pointer, relative to the slice. Only with `opts.pointer`.
 ---@field cursor? { x: integer, y: integer } The visible cursor. Only in frame paints, and absent while the cursor is hidden.
+---@field resizing? { top: boolean, right: boolean, bottom: boolean, left: boolean } The edges the mouse is dragging on the dialog or overlay this leaf belongs to. Draw them in `SmeltResizeHandle`. Absent while nothing is dragged.
 ---@field prev? smelt.paint.Snapshot The screen as smelt drew it on the previous frame, before frame paints. Only with `opts.history`, and absent on the first frame.
 ---@field damage? { x: integer, y: integer, width: integer, height: integer }[] One-row runs of cells that changed since `prev`, in reading order. Every row on the first frame and after a resize. Scrolls that `scrolls` reports are taken out: a moved cell counts only if it differs from the cell it moved from. Only with `opts.history`.
 ---@field scrolls? smelt.paint.Scroll[] Every window whose text scrolled since `prev`, in painter order. Empty when nothing scrolled. Only with `opts.history`.
@@ -1446,7 +1447,7 @@
 ---@field resize? 'cells' | 'proportional' How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane.
 ---@field min_first? integer Minimum first-pane size in cells; defaults to 1.
 ---@field min_second? integer Minimum second-pane size in cells; defaults to 1.
----@field divider? {normal: table, active?: table} Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme.
+---@field divider? {normal: table, active?: table} Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active, used while the divider is dragged, defaults to the theme's SmeltResizeHandle. Omit divider for the theme's SmeltSeparator and SmeltResizeHandle.
 
 --- Give one content source: `text`, `markdown`, `lines` or `buf`.
 ---@class smelt.ui.TextOpts

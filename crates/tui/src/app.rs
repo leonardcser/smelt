@@ -343,131 +343,6 @@ pub struct TuiApp {
     pub(crate) runtime_sync: runtime_sync::RuntimeSync,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct PromptResizeDrag {
-    pub(crate) start_row: u16,
-    pub(crate) start_input_rows: u16,
-    pub(crate) dragged: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct PromptResizeClick {
-    x: u16,
-    y: u16,
-    at: Instant,
-}
-
-#[derive(Debug)]
-pub(crate) struct PromptHeightState {
-    rows: u16,
-    manual_rows: Option<u16>,
-    drag: Option<PromptResizeDrag>,
-    last_click: Option<PromptResizeClick>,
-}
-
-impl Default for PromptHeightState {
-    fn default() -> Self {
-        Self {
-            rows: 1,
-            manual_rows: None,
-            drag: None,
-            last_click: None,
-        }
-    }
-}
-
-impl PromptHeightState {
-    const DOUBLE_CLICK_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
-
-    #[cfg(test)]
-    pub(crate) fn rows(&self) -> u16 {
-        self.rows
-    }
-
-    #[cfg(test)]
-    pub(crate) fn manual_rows(&self) -> Option<u16> {
-        self.manual_rows
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_manual_rows(&mut self, rows: Option<u16>) {
-        self.manual_rows = rows;
-    }
-
-    pub(crate) fn max_auto_rows(term_height: u16) -> u16 {
-        (term_height / 2).max(1)
-    }
-
-    pub(crate) fn max_manual_rows(term_height: u16) -> u16 {
-        ((term_height as u32 * 7) / 10).max(1) as u16
-    }
-
-    pub(crate) fn resolve_rows(&mut self, wrapped_rows: u16, term_height: u16) -> u16 {
-        self.rows = match self.manual_rows {
-            Some(rows) => rows.clamp(1, Self::max_manual_rows(term_height)),
-            None => wrapped_rows.clamp(1, Self::max_auto_rows(term_height)),
-        };
-        self.rows
-    }
-
-    pub(crate) fn drag(&self) -> Option<PromptResizeDrag> {
-        self.drag
-    }
-
-    pub(crate) fn start_drag(&mut self, row: u16, visible_rows: u16) {
-        self.drag = Some(PromptResizeDrag {
-            start_row: row,
-            start_input_rows: visible_rows.max(1),
-            dragged: false,
-        });
-    }
-
-    pub(crate) fn resize_drag_to(&mut self, row: u16, term_height: u16) -> bool {
-        let Some(mut drag) = self.drag else {
-            return false;
-        };
-        self.last_click = None;
-        drag.dragged = true;
-        self.drag = Some(drag);
-        let delta = drag.start_row as i32 - row as i32;
-        let rows = (drag.start_input_rows as i32 + delta)
-            .clamp(1, Self::max_manual_rows(term_height) as i32) as u16;
-        self.manual_rows = Some(rows);
-        self.rows = rows;
-        true
-    }
-
-    pub(crate) fn finish_drag(&mut self) -> bool {
-        let Some(drag) = self.drag.take() else {
-            return false;
-        };
-        if drag.dragged && self.manual_rows == Some(1) {
-            self.reset();
-        }
-        true
-    }
-
-    pub(crate) fn register_click(&mut self, x: u16, y: u16, now: Instant) -> bool {
-        let double_click = self.last_click.is_some_and(|last| {
-            last.x == x
-                && last.y == y
-                && now.saturating_duration_since(last.at) <= Self::DOUBLE_CLICK_WINDOW
-        });
-        if double_click {
-            self.reset();
-            return true;
-        }
-        self.last_click = Some(PromptResizeClick { x, y, at: now });
-        false
-    }
-
-    pub(crate) fn reset(&mut self) {
-        self.manual_rows = None;
-        self.drag = None;
-        self.last_click = None;
-    }
-}
-
 #[derive(Debug)]
 pub enum AppEvent {
     ManagedModelsRefreshCompleted {
@@ -1996,7 +1871,10 @@ impl TuiApp {
             self.overlays.deferred_dialog().map(DeferredDialog::reason),
         );
 
-        self.publish_prompt_resize_state();
+        let prompt_resizing = self.prompt_resizing();
+        self.core
+            .signals
+            .publish_if_changed("prompt_resize_active", prompt_resizing);
         self.publish_work_signals();
     }
 
@@ -2033,11 +1911,11 @@ impl TuiApp {
         })
     }
 
-    pub(crate) fn publish_prompt_resize_state(&mut self) {
-        let active = self.prompt.resize_drag().is_some();
-        self.core
-            .signals
-            .publish_if_changed("prompt_resize_active", active);
+    /// The user is dragging the prompt's top edge.
+    pub(crate) fn prompt_resizing(&self) -> bool {
+        self.ui
+            .active_resize()
+            .is_some_and(|(owner, _)| owner == smelt_edit::ChromeOwner::Window(PROMPT_WIN))
     }
 
     /// User-facing vim mode label for the focused surface - or empty

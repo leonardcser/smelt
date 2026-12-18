@@ -50,10 +50,6 @@ pub(crate) fn focus_for_region_click(
     }
 }
 
-fn is_prompt_resize_handle(win: &crate::smelt_edit::Window) -> bool {
-    win.config().prompt_resize_handle
-}
-
 fn projected_buf_breaks(buf: &crate::smelt_edit::Buffer) -> (Vec<usize>, Vec<usize>) {
     let lines = buf.lines();
     let mut soft = Vec::new();
@@ -302,8 +298,13 @@ impl TuiApp {
         if matches!(me.kind, MouseEventKind::Moved) {
             return self.handle_pointer_move(me);
         }
-        if self.update_prompt_resize_drag(me) {
-            return EventOutcome::Redraw;
+        if is_left_down(me.kind) {
+            let now = self.core.clock.instant_now();
+            if let Some(owner) = self.ui.reset_size_on_double_click(me.column, me.row, now) {
+                self.refresh_resized_layout(owner);
+                return EventOutcome::Redraw;
+            }
+            self.dismiss_popup_on_press_outside(me.column, me.row);
         }
         // Border-title spans with an id act as buttons for the window they frame.
         if is_left_down(me.kind) {
@@ -378,51 +379,22 @@ impl TuiApp {
             crate::smelt_edit::Status::Consumed
         ) {
             let cap_after = self.ui.capture();
-            let docked_resize = matches!(
-                cap_before,
-                Some(HitTarget::Chrome {
-                    owner: ChromeOwner::Container(_),
-                    ..
-                })
-            ) || matches!(
-                cap_after,
-                Some(HitTarget::Chrome {
-                    owner: ChromeOwner::Container(_),
-                    ..
-                })
-            );
             if let Some(scroll_input) = scroll_input {
                 self.apply_transcript_scroll_input(scroll_input);
             }
             if is_scroll_event(me.kind) {
                 self.pin_well_known_horizontal_scroll();
             }
-            if docked_resize {
-                self.refresh_main_layout();
+            if let Some(HitTarget::Chrome { owner, .. }) = cap_before.or(cap_after) {
+                if let ChromeOwner::Window(win) = owner {
+                    if is_left_down(me.kind) && self.ui.active_modal().is_none() {
+                        self.focus_window(win);
+                    }
+                }
+                self.refresh_resized_layout(owner);
                 return EventOutcome::Redraw;
             }
-            // Dragging a root divider changes the editor's wrapping width
-            // without changing the terminal dimensions or the Lua tree.
-            if let Some(HitTarget::Chrome {
-                owner: ChromeOwner::Split(id),
-                ..
-            }) = cap_before
-            {
-                if matches!(me.kind, MouseEventKind::Drag(_))
-                    && self
-                        .ui
-                        .layout_trees()
-                        .next()
-                        .is_some_and(|root| root.splits().any(|split| split.id() == id))
-                {
-                    self.lua.shared().request_layout_refresh();
-                    return EventOutcome::Redraw;
-                }
-            }
-            if is_scrollbar_capture_transition(cap_before, cap_after)
-                || matches!(cap_before, Some(HitTarget::Chrome { .. }))
-                || matches!(cap_after, Some(HitTarget::Chrome { .. }))
-            {
+            if is_scrollbar_capture_transition(cap_before, cap_after) {
                 return EventOutcome::Redraw;
             }
             return if is_scroll_event(me.kind) {
@@ -458,18 +430,6 @@ impl TuiApp {
                 HitTarget::Chrome { .. } => true,
                 _ => false,
             });
-            if let Some(input) = self.ui.focus() {
-                if let Some(popup) = self.ui.overlay_for_input(input) {
-                    let inside = matches!(hit_target, Some(HitTarget::Window(w)) if w == input)
-                        || self
-                            .ui
-                            .resolved_overlay_rect(popup)
-                            .is_some_and(|r| r.contains(me.column, me.row));
-                    if !inside {
-                        self.dismiss_overlay(popup);
-                    }
-                }
-            }
             if !hits_overlay {
                 let region = self.layout.hit_test(me.column, me.row);
                 let has_content = self.has_transcript_content();
@@ -579,14 +539,6 @@ impl TuiApp {
                     self.notify_list_selection(win, before);
                 }
                 if matches!(status, crate::smelt_edit::Status::Ignored) {
-                    let is_resize_handle = self.ui.win(win).is_some_and(is_prompt_resize_handle);
-                    if is_down && is_resize_handle && self.ui.active_modal().is_none() {
-                        if self.handle_prompt_resize_click(me) {
-                            return EventOutcome::Redraw;
-                        }
-                        self.start_prompt_resize_drag(me);
-                        return EventOutcome::Redraw;
-                    }
                     if is_down {
                         self.ui.cancel_pointer_interaction();
                     }
@@ -627,42 +579,45 @@ impl TuiApp {
         EventOutcome::Noop
     }
 
-    fn update_prompt_resize_drag(&mut self, me: MouseEvent) -> bool {
-        if self.prompt.resize_drag().is_none() {
-            return false;
+    /// A press outside the focused input and its popup closes the popup.
+    fn dismiss_popup_on_press_outside(&mut self, x: u16, y: u16) {
+        if self.ui.active_modal().is_some() {
+            return;
         }
-        match me.kind {
-            MouseEventKind::Drag(MouseButton::Left) => {
-                let term_height = self.ui.terminal_size().1;
-                self.prompt.resize_drag_to(me.row, term_height);
-                self.publish_prompt_resize_state();
-                true
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                self.prompt.finish_resize_drag();
-                self.publish_prompt_resize_state();
-                true
-            }
-            _ => true,
+        let Some(input) = self.ui.focus() else { return };
+        let Some(popup) = self.ui.overlay_for_input(input) else {
+            return;
+        };
+        let inside = self.ui.hit_test(x, y) == Some(HitTarget::Window(input))
+            || self
+                .ui
+                .resolved_overlay_rect(popup)
+                .is_some_and(|rect| rect.contains(x, y));
+        if !inside {
+            self.dismiss_overlay(popup);
         }
     }
 
-    fn handle_prompt_resize_click(&mut self, me: MouseEvent) -> bool {
-        let now = self.core.clock.instant_now();
-        let reset = self.prompt.register_resize_click(me.column, me.row, now);
-        if reset {
-            self.publish_prompt_resize_state();
+    /// Lay out again after the size of `owner` changed outside the Lua tree.
+    fn refresh_resized_layout(&mut self, owner: ChromeOwner) {
+        match owner {
+            ChromeOwner::Container(_) => {
+                self.refresh_main_layout();
+            }
+            // Moving a root divider changes the editor's wrapping width
+            // without changing the terminal dimensions or the Lua tree.
+            ChromeOwner::Split(id) => {
+                let in_root = self
+                    .ui
+                    .layout_trees()
+                    .next()
+                    .is_some_and(|root| root.splits().any(|split| split.id() == id));
+                if in_root {
+                    self.lua.shared().request_layout_refresh();
+                }
+            }
+            ChromeOwner::Overlay(_) | ChromeOwner::Window(_) => {}
         }
-        reset
-    }
-
-    fn start_prompt_resize_drag(&mut self, me: MouseEvent) {
-        self.prompt
-            .start_resize_drag(me.row, self.layout.prompt.height);
-        self.publish_prompt_resize_state();
-        self.app_focus = AppFocus::Prompt;
-        self.ui.set_focus(crate::app::PROMPT_WIN);
-        self.ui.cancel_pointer_interaction();
     }
 
     fn pin_well_known_horizontal_scroll(&mut self) {
@@ -772,8 +727,18 @@ impl TuiApp {
     /// pointer-tracking paints.
     fn handle_pointer_move(&mut self, me: MouseEvent) -> EventOutcome {
         use crate::smelt_edit::WinEvent;
+        // Motion without a button means the release happened outside the
+        // terminal, so the drag is over.
+        let released = matches!(self.ui.capture(), Some(HitTarget::Chrome { .. }));
+        if released {
+            self.ui.cancel_pointer_interaction();
+        }
         if !self.wants_pointer_motion() {
-            return EventOutcome::Noop;
+            return if released {
+                EventOutcome::Redraw
+            } else {
+                EventOutcome::Noop
+            };
         }
         let target = self
             .ui
@@ -1232,7 +1197,7 @@ mod tests {
 
         assert_eq!(app.app_focus, AppFocus::Prompt);
         assert_eq!(app.ui.focus(), Some(crate::app::PROMPT_WIN));
-        assert_eq!(app.ui.capture(), None);
+        assert!(app.ui.drag_capture_window().is_none());
         assert!(app.core.clipboard.kill_ring.current().text().is_empty());
     }
 
@@ -1264,7 +1229,7 @@ mod tests {
 
         assert_eq!(app.app_focus, AppFocus::Prompt);
         assert_eq!(app.ui.focus(), Some(crate::app::PROMPT_WIN));
-        assert_eq!(app.prompt.manual_prompt_rows_for_harness(), None);
+        assert_eq!(app.prompt_win().height_override, None);
         assert_eq!(app.core.clipboard.kill_ring.current().text(), "abc");
     }
 
@@ -1299,33 +1264,61 @@ mod tests {
     fn prompt_top_chrome_drag_grows_manual_prompt_rows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
         let (row, col) = prompt_resize_handle_cell(&mut app);
-        let start_rows = app.prompt.prompt_rows_for_harness();
+        let start_rows = app.layout.prompt.height;
 
         app.handle_mouse(left_down(col, row));
+        app.render_normal_to(&mut std::io::sink());
         assert_eq!(
             app.core.signals.get::<bool>("prompt_resize_active"),
             Some(true)
         );
         app.handle_mouse(left_drag(col, row.saturating_sub(2)));
         app.handle_mouse(left_up(col, row.saturating_sub(2)));
+        app.render_normal_to(&mut std::io::sink());
         assert_eq!(
             app.core.signals.get::<bool>("prompt_resize_active"),
             Some(false)
         );
-        app.render_normal_to(&mut std::io::sink());
 
-        let expected = (start_rows + 2).min(crate::app::PromptHeightState::max_manual_rows(
-            app.ui.terminal_size().1,
-        ));
-        assert_eq!(app.prompt.manual_prompt_rows_for_harness(), Some(expected));
-        assert_eq!(app.prompt.prompt_rows_for_harness(), expected);
+        let expected = start_rows + 2;
+        assert_eq!(app.prompt_win().height_override, Some(expected));
+        assert_eq!(app.layout.prompt.height, expected);
         assert_eq!(app.prompt_win().viewport.unwrap().rect.height, expected);
+    }
+
+    #[test]
+    fn prompt_resize_ends_with_its_size_kept_when_the_release_is_missed() {
+        let moved = MouseEvent {
+            kind: MouseEventKind::Moved,
+            ..left_down(0, 0)
+        };
+        for end in [
+            crossterm::event::Event::FocusLost,
+            crossterm::event::Event::Mouse(moved),
+        ] {
+            let mut app = crate::app::test_harness::TestApp::builder().build().tui;
+            let (row, col) = prompt_resize_handle_cell(&mut app);
+            app.handle_mouse(left_down(col, row));
+            app.handle_mouse(left_drag(col, row - 2));
+            let rows = app.prompt_win().height_override;
+            assert!(rows.is_some());
+
+            app.dispatch_terminal_event(end);
+            app.render_normal_to(&mut std::io::sink());
+
+            assert_eq!(
+                app.core.signals.get::<bool>("prompt_resize_active"),
+                Some(false)
+            );
+            app.handle_mouse(left_drag(col, row - 5));
+            assert_eq!(app.prompt_win().height_override, rows);
+        }
     }
 
     #[test]
     fn prompt_top_chrome_drag_shrinks_manual_prompt_rows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
-        app.prompt.set_manual_prompt_rows_for_harness(Some(4));
+        app.prompt_win_mut().height_override = Some(4);
         let (row, col) = prompt_resize_handle_cell(&mut app);
 
         app.handle_mouse(left_down(col, row));
@@ -1333,8 +1326,8 @@ mod tests {
         app.handle_mouse(left_up(col, row + 2));
         app.render_normal_to(&mut std::io::sink());
 
-        assert_eq!(app.prompt.manual_prompt_rows_for_harness(), Some(2));
-        assert_eq!(app.prompt.prompt_rows_for_harness(), 2);
+        assert_eq!(app.prompt_win().height_override, Some(2));
+        assert_eq!(app.layout.prompt.height, 2);
         assert_eq!(app.prompt_win().viewport.unwrap().rect.height, 2);
     }
 
@@ -1342,14 +1335,13 @@ mod tests {
     fn prompt_manual_resize_can_exceed_auto_height_cap() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
         app.ui.set_terminal_size(30, 20);
-        app.prompt.set_manual_prompt_rows_for_harness(Some(13));
-
-        app.render_normal_to(&mut std::io::sink());
-
-        assert_eq!(crate::app::PromptHeightState::max_auto_rows(20), 10);
-        assert_eq!(crate::app::PromptHeightState::max_manual_rows(20), 14);
-        assert_eq!(app.prompt.prompt_rows_for_harness(), 13);
-        assert_eq!(app.prompt_win().viewport.unwrap().rect.height, 13);
+        // The automatic height stops at half the screen, a dragged one at 70%.
+        for (dragged, shown) in [(13, 13), (18, 14)] {
+            app.prompt_win_mut().height_override = Some(dragged);
+            app.render_normal_to(&mut std::io::sink());
+            assert_eq!(app.layout.prompt.height, shown);
+            assert_eq!(app.prompt_win().viewport.unwrap().rect.height, shown);
+        }
     }
 
     #[test]
@@ -1363,14 +1355,14 @@ mod tests {
 
         app.render_normal_to(&mut std::io::sink());
 
-        assert_eq!(app.prompt.prompt_rows_for_harness(), 6);
+        assert_eq!(app.layout.prompt.height, 6);
         assert_eq!(app.prompt_win().viewport.unwrap().rect.height, 6);
     }
 
     #[test]
     fn prompt_resize_handle_double_click_resets_to_auto_rows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
-        app.prompt.set_manual_prompt_rows_for_harness(Some(4));
+        app.prompt_win_mut().height_override = Some(4);
         let (row, col) = prompt_resize_handle_cell(&mut app);
 
         app.handle_mouse(left_down(col, row));
@@ -1378,14 +1370,14 @@ mod tests {
         app.handle_mouse(left_down(col, row));
         app.handle_mouse(left_up(col, row));
 
-        assert_eq!(app.prompt.manual_prompt_rows_for_harness(), None);
+        assert_eq!(app.prompt_win().height_override, None);
     }
 
     #[test]
     fn prompt_resize_drag_to_minimum_resets_to_auto_rows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
         app.ui.set_terminal_size(20, 16);
-        app.prompt.set_manual_prompt_rows_for_harness(Some(4));
+        app.prompt_win_mut().height_override = Some(4);
         app.set_placeholder(
             crate::app::PROMPT_WIN,
             "this prediction is long enough to wrap across several prompt rows".into(),
@@ -1397,14 +1389,13 @@ mod tests {
         app.handle_mouse(left_up(col, row + 20));
         app.render_normal_to(&mut std::io::sink());
 
-        assert_eq!(app.prompt.manual_prompt_rows_for_harness(), None);
-        assert!(app.prompt.prompt_rows_for_harness() > 1);
+        assert!(app.layout.prompt.height > 1);
     }
 
     #[test]
     fn manual_prompt_rows_are_exact_even_when_prompt_content_overflows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
-        app.prompt.set_manual_prompt_rows_for_harness(Some(1));
+        app.prompt_win_mut().height_override = Some(2);
         app.ui
             .buf_mut(crate::app::PROMPT_EDIT_BUF)
             .expect("prompt buf")
@@ -1413,8 +1404,8 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
 
         let viewport = app.prompt_win().viewport.expect("prompt viewport");
-        assert_eq!(app.prompt.prompt_rows_for_harness(), 1);
-        assert_eq!(viewport.rect.height, 1);
+        assert_eq!(app.layout.prompt.height, 2);
+        assert_eq!(viewport.rect.height, 2);
         assert!(
             viewport.total_rows > viewport.rect.height as crate::smelt_edit::RowIndex,
             "manual height should create a scrollable prompt viewport when content overflows"
@@ -1433,8 +1424,8 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
 
         let viewport = app.prompt_win().viewport.expect("prompt viewport");
-        assert!(app.prompt.prompt_rows_for_harness() > 1);
-        assert_eq!(viewport.rect.height, app.prompt.prompt_rows_for_harness());
+        assert!(app.layout.prompt.height > 1);
+        assert_eq!(viewport.rect.height, app.layout.prompt.height);
         assert!(viewport.total_rows > 1);
     }
 
@@ -1442,7 +1433,7 @@ mod tests {
     fn prompt_placeholder_respects_manual_prompt_rows() {
         let mut app = crate::app::test_harness::TestApp::builder().build().tui;
         app.ui.set_terminal_size(20, 16);
-        app.prompt.set_manual_prompt_rows_for_harness(Some(1));
+        app.prompt_win_mut().height_override = Some(2);
         app.set_placeholder(
             crate::app::PROMPT_WIN,
             "this prediction is long enough to wrap across several prompt rows".into(),
@@ -1451,9 +1442,9 @@ mod tests {
         app.render_normal_to(&mut std::io::sink());
 
         let viewport = app.prompt_win().viewport.expect("prompt viewport");
-        assert_eq!(app.prompt.prompt_rows_for_harness(), 1);
-        assert_eq!(viewport.rect.height, 1);
-        assert!(viewport.total_rows > 1);
+        assert_eq!(app.layout.prompt.height, 2);
+        assert_eq!(viewport.rect.height, 2);
+        assert!(viewport.total_rows > 2);
     }
 
     #[test]

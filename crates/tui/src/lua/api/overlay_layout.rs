@@ -6,6 +6,7 @@
 //! `"min:N"`, `"max:N"`, `"pct:N"`, `"ratio:N/M"`, or the long table form
 //! `{ kind = "...", n = N }`.
 
+use crate::lua::parse::LuaStyle;
 use crate::smelt_edit::layout::{
     Axis, Border, DividerStyles, Justify, Split, SplitOptions, SplitPane, SplitResizeMode,
     SplitSize,
@@ -423,7 +424,7 @@ fn split_minimum(opts: Option<&mlua::Table>, key: &str) -> LuaResult<u16> {
     }
 }
 
-fn create_split(axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
+fn create_split(lua: &Lua, axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
     let size = parse_split_size(
         opts.map(|opts| opts.get("size"))
             .transpose()?
@@ -449,14 +450,15 @@ fn create_split(axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
         .transpose()?
         .flatten()
         .map(|styles| -> LuaResult<_> {
-            let normal = styles
-                .get::<crate::lua::parse::LuaStyle>("normal")?
-                .resolve();
-            let active = styles
-                .get::<Option<crate::lua::parse::LuaStyle>>("active")?
-                .map(|style| style.resolve())
-                .unwrap_or(normal);
-            Ok(DividerStyles { normal, active })
+            let normal: LuaStyle = styles.get("normal")?;
+            let active = match styles.get::<Option<LuaStyle>>("active")? {
+                Some(active) => active,
+                None => LuaStyle::from_lua("SmeltResizeHandle".into_lua(lua)?, lua)?,
+            };
+            Ok(DividerStyles {
+                normal: normal.resolve(),
+                active: active.resolve(),
+            })
         })
         .transpose()?;
     let pane = match opts
@@ -507,7 +509,7 @@ impl LuaType for SplitOpts {
                 LuaClassField { name: "resize", ty: "'cells' | 'proportional'".into(), optional: true, doc: "How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane." },
                 LuaClassField { name: "min_first", ty: "integer".into(), optional: true, doc: "Minimum first-pane size in cells; defaults to 1." },
                 LuaClassField { name: "min_second", ty: "integer".into(), optional: true, doc: "Minimum second-pane size in cells; defaults to 1." },
-                LuaClassField { name: "divider", ty: "{normal: table, active?: table}".into(), optional: true, doc: "Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active defaults to normal. Omit to follow the renderer's theme." },
+                LuaClassField { name: "divider", ty: "{normal: table, active?: table}".into(), optional: true, doc: "Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active, used while the divider is dragged, defaults to the theme's SmeltResizeHandle. Omit divider for the theme's SmeltSeparator and SmeltResizeHandle." },
             ],
         });
         "smelt.ui.SplitOpts".into()
@@ -829,13 +831,13 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
     })?;
 
     m.declaration_fn("split", "Create a retained split handle independent of its children. `axis` is `\"horizontal\"` (side by side) or `\"vertical\"` (stacked). Call `split:layout(first, second)` in composers; rebuilding the children keeps the sizing. Handle methods inspect, restore, reset, resize or equalize this exact split. `win:resize(\"width\" | \"height\", delta)` targets the nearest enclosing split on that axis.", &["axis", "opts"],
-        |_, (axis, opts): (String, Option<SplitOpts>)| -> LuaResult<LuaSplit> {
+        |lua, (axis, opts): (String, Option<SplitOpts>)| -> LuaResult<LuaSplit> {
             let axis = match axis.as_str() {
                 "horizontal" => Axis::Horizontal,
                 "vertical" => Axis::Vertical,
                 _ => return Err(LuaError::external("split axis must be horizontal or vertical")),
             };
-            create_split(axis, opts.as_ref().map(|opts| &opts.0))
+            create_split(lua, axis, opts.as_ref().map(|opts| &opts.0))
         })?;
 
     Ok(())

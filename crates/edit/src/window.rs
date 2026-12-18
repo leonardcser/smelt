@@ -624,8 +624,9 @@ pub struct WindowConfig {
     /// widget-selected row ranges all use this path so the renderer owns the
     /// final background paint.
     pub row_highlights: Vec<RowHighlight>,
-    /// Dragging this window resizes the prompt, and a double click resets it.
-    pub prompt_resize_handle: bool,
+    /// Dragging this window anywhere but on its selectable text moves the top
+    /// edge of another one, and a double click resets that window's height.
+    pub resizes: Option<WinId>,
 }
 
 impl WindowConfig {
@@ -901,6 +902,8 @@ pub struct Window {
 
     /// Populated each frame by the host so scrollbar paint is available without a render-time channel.
     pub viewport: Option<WindowViewport>,
+    /// Height the user dragged this window to, for a host that sizes it.
+    pub height_override: Option<u16>,
     /// One-frame height override used when an asynchronous row document must retain
     /// its previously committed viewport until a larger exact projection is ready.
     prepared_viewport_height: Option<u16>,
@@ -964,6 +967,7 @@ impl Window {
             document: DocumentBinding::Buffer,
             search_ranges: Vec::new(),
             viewport: None,
+            height_override: None,
             prepared_viewport_height: None,
             jumps: crate::jumplist::JumpList::default(),
             scroll_top: 0,
@@ -2231,7 +2235,17 @@ impl Window {
         event: MouseEvent,
         viewport: WindowViewport,
     ) -> TextHit<usize> {
-        let Some(hit) = viewport.hit(event.column, event.row) else {
+        self.text_hit_at_cell(buf, event.column, event.row, viewport)
+    }
+
+    pub(crate) fn text_hit_at_cell(
+        &self,
+        buf: &Buffer,
+        x: u16,
+        y: u16,
+        viewport: WindowViewport,
+    ) -> TextHit<usize> {
+        let Some(hit) = viewport.hit(x, y) else {
             return TextHit {
                 row: 0,
                 cell_col: 0,
