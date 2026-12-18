@@ -6,6 +6,8 @@ body:
     attributes:
       value: |
         Search the [open and closed issues](https://github.com/leonardcser/smelt/issues?q=is%3Aissue) first. Keep it short, and remove API keys and other private data from anything you paste.
+
+        **Title:** say what goes wrong and when, in sentence case with no prefix. Example: `Prompt loses text when resizing the terminal`
   - type: textarea
     id: what-happened
     attributes:

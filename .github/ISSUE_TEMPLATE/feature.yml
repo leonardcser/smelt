@@ -2,6 +2,10 @@ name: Feature
 description: Suggest an improvement
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        **Title:** say what you want to do, in sentence case with no prefix. Example: `Search across past sessions`
   - type: textarea
     id: problem
     attributes:

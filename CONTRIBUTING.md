@@ -8,6 +8,10 @@ make them useful.
 
 Search the open and closed issues first. If yours is new, open an issue.
 
+- **Title:** write a short plain sentence in sentence case, with no prefix and no
+  final period. Labels carry the type. For a bug, say what goes wrong and when,
+  such as `Prompt loses text when resizing the terminal`. For a feature, say
+  what you want to do, such as `Search across past sessions`.
 - **Bug:** give the smelt version (`smelt --version`), your OS and terminal, the
   steps to reproduce it, what you expected and what happened. Say if you run
   smelt inside tmux, zellij, screen or another layer on top of the terminal,
