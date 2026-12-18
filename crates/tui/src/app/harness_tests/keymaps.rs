@@ -82,6 +82,24 @@ fn which_key_overlays_the_transcript_until_the_chord_completes() {
 }
 
 #[test]
+fn which_key_lists_pane_keys_but_not_a_key_that_acts_on_its_own() {
+    for vim in [false, true] {
+        let mut app = TestApp::builder().with_vim(vim).build();
+        app.run_lua_result(r#"require("smelt.plugins.which_key")"#)
+            .unwrap();
+        for (code, modifiers, listed) in [
+            (KeyCode::Esc, KeyModifiers::NONE, false),
+            (KeyCode::Char('w'), KeyModifiers::CONTROL, true),
+        ] {
+            app.press_mod(code, modifiers);
+            let frame = app.render_to_frame().text();
+            assert_eq!(frame.contains("─ keys ─"), listed, "{code:?}\n{frame}");
+            app.feed_one(SourceEvent::Tick(1000));
+        }
+    }
+}
+
+#[test]
 fn abandoned_chord_routes_the_final_key_once_and_can_keep_a_matching_suffix() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(

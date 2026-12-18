@@ -1,7 +1,8 @@
 -- Show possible next keys in a chord, from local to global bindings. Opt in with
 -- `require("smelt.plugins.which_key")`.
 --
--- Longer chords group under their next key above the prompt.
+-- Longer chords group under their next key above the prompt. A key that also
+-- acts on its own, such as Esc, shows no list: it would cover the result.
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
@@ -33,6 +34,19 @@ local function entries(pending)
     end
   end
   return list
+end
+
+-- Whether `chord` has a binding of its own around focus.
+local function acts(chord)
+  local mode = smelt.keymap.mode()
+  local scopes = smelt.keymap.active()
+  scopes[#scopes + 1] = ""
+  for _, scope in ipairs(scopes) do
+    for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
+      if row.chord == chord and (row.mode == "" or row.mode == mode) then return true end
+    end
+  end
+  return false
 end
 
 local function entry_spans(entry, key_w, w)
@@ -98,7 +112,7 @@ local host = kit.host({
 
 local function update(pending)
   pending = pending or ""
-  local list = pending ~= "" and entries(pending) or {}
+  local list = pending ~= "" and not acts(pending) and entries(pending) or {}
   if #list == 0 then
     host:close()
     return
