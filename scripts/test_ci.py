@@ -45,7 +45,11 @@ class Selection(unittest.TestCase):
 
     def test_non_cargo_inputs(self):
         self.assertFalse(
-            self.select("docs/docs/guide/design.md", "crates/sdk/README.md")["args"]
+            self.select(
+                "docs/docs/guide/design.md",
+                "crates/sdk/README.md",
+                ".github/ISSUE_TEMPLATE/bug.yml",
+            )["args"]
         )
         self.assertTrue(self.select("crates/term/README.md")["doctests"])
         self.assertTrue(self.select("docs/zensical.toml")["lua_docs"])

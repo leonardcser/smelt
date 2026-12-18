@@ -104,7 +104,7 @@ def classify(packages, paths):
         ):
             local.add("smelt-tui")
             continue
-        if path.startswith("docs/") or (
+        if path.startswith(("docs/", ".github/ISSUE_TEMPLATE/")) or (
             file.parent == Path(".") and file.suffix == ".md"
         ):
             continue
