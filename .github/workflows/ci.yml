@@ -316,7 +316,7 @@ jobs:
       - name: Lint fuzz crate
         run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
       - name: Replay every regression seed in-process
-        run: cargo test --locked --release --manifest-path fuzz/Cargo.toml --lib
+        run: cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib
 
   fuzz-smoke:
     name: Fuzz smoke

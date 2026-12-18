@@ -210,3 +210,11 @@ codegen-units = 1
 
 [profile.release.build-override]
 opt-level = 0
+
+# Seed replay: optimized enough to replay quickly, split and incremental so a
+# change in one crate rebuilds in seconds. `release` stays tuned for fuzzing.
+[profile.seeds]
+inherits = "release"
+debug = false
+codegen-units = 256
+incremental = true

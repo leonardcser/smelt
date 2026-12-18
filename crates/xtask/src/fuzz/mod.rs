@@ -185,7 +185,7 @@ fn verify(project: &build::Project, targets: Vec<String>) -> Result<()> {
     project.build_targets(&targets, "none")?;
     let mut command = Command::new("cargo");
     command
-        .args(["test", "--release", "--lib", "--manifest-path"])
+        .args(["test", "--profile", "seeds", "--lib", "--manifest-path"])
         .arg(project.root.join("fuzz/Cargo.toml"))
         .arg("regression")
         .current_dir(&project.root);

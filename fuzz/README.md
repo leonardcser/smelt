@@ -116,8 +116,8 @@ after it. Then delete the artifact files.
 ## Regression seeds
 
 ```sh
-cargo test --release --manifest-path fuzz/Cargo.toml --lib
-SMELT_FUZZ_TARGETS=text_ops,lua_loop cargo test --release --manifest-path fuzz/Cargo.toml --lib
+cargo test --profile seeds --manifest-path fuzz/Cargo.toml --lib
+SMELT_FUZZ_TARGETS=text_ops,lua_loop cargo test --profile seeds --manifest-path fuzz/Cargo.toml --lib
 ```
 
 The fuzz crate's tests replay every seed in-process on stable Rust, continue past

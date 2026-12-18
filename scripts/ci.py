@@ -205,7 +205,7 @@ def commands(plan):
         run += [
             "cargo fmt --manifest-path fuzz/Cargo.toml --check",
             "cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings",
-            "cargo test --locked --release --manifest-path fuzz/Cargo.toml --lib",
+            "cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib",
         ]
     return run
 
