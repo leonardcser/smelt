@@ -2357,6 +2357,7 @@ dependencies = [
  "smelt-core",
  "smelt-engine",
  "smelt-harness",
+ "smelt-kernel",
  "smelt-llm",
  "smelt-paths",
  "smelt-perf",

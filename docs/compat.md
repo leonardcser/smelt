@@ -18,3 +18,10 @@ Earlier versions also ran every `plugins/*.lua` on their own. When a
 and points to `lua/` and `require`.
 
 Remove the warning once users have had a few releases to move their plugins.
+
+## `summary-prefix-v1`
+
+The text that introduces a compaction summary in model history tells the model
+to continue the task. Summaries saved before still start with the earlier
+prefix, so it is recognized too. Remove it one minor release after the new
+prefix ships.

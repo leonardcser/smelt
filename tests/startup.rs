@@ -363,6 +363,13 @@ fn read_http_request(stream: &mut TcpStream) -> serde_json::Value {
     }
 }
 
+/// Whether messages sent to the provider ask it to summarize the conversation.
+fn asks_for_summary(messages: &serde_json::Value) -> bool {
+    messages
+        .to_string()
+        .contains(smelt_kernel::SUMMARY_TASK.lines().next().unwrap())
+}
+
 fn drain_provider_requests(listener: &TcpListener) -> bool {
     let mut model_request_seen = false;
     loop {
@@ -4199,12 +4206,9 @@ fn headless_compacts_before_next_request_using_reported_context() {
             trial.stderr
         );
         let summarizer = &trial.request_bodies[1];
-        assert!(
-            summarizer["messages"].as_array().unwrap().last().unwrap()["content"]
-                .as_str()
-                .unwrap()
-                .contains("CONTEXT CHECKPOINT COMPACTION")
-        );
+        assert!(asks_for_summary(
+            summarizer["messages"].as_array().unwrap().last().unwrap()
+        ));
         assert_eq!(summarizer["tools"], trial.request_bodies[0]["tools"]);
         let resumed = &trial.request_bodies[2]["messages"];
         assert!(resumed.to_string().contains("# Goal\\nContinue the test"));
@@ -4477,9 +4481,7 @@ fn headless_recovers_from_context_limit_with_compaction() {
     );
     assert_eq!(trial.status.code(), Some(0), "{}", trial.stderr);
     assert_eq!(trial.requests, 4);
-    assert!(trial.request_bodies[2]["messages"]
-        .to_string()
-        .contains("CONTEXT CHECKPOINT COMPACTION"));
+    assert!(asks_for_summary(&trial.request_bodies[2]["messages"]));
     assert!(trial.request_bodies[3]["messages"]
         .to_string()
         .contains("# Goal\\nResume safely"));

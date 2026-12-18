@@ -1,6 +1,11 @@
 use super::*;
 use protocol::TurnEvent;
 
+/// Whether a serialized request asks the model to summarize the conversation.
+fn asks_for_summary(request: &str) -> bool {
+    request.contains(smelt_kernel::SUMMARY_TASK.lines().next().unwrap())
+}
+
 #[test]
 fn smaller_model_compaction_stops_on_context_rejection() {
     for trigger in ["prepare", "recovery"] {
@@ -1735,9 +1740,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
         let (mut stream, _) = listener.accept().await.unwrap();
         let request = read_json_request(&mut stream).await;
         assert_eq!(request["model"], "smaller");
-        assert!(request
-            .to_string()
-            .contains("CONTEXT CHECKPOINT COMPACTION"));
+        assert!(asks_for_summary(&request.to_string()));
         let body = r#"{"error":{"code":"context_length_exceeded","message":"maximum context length exceeded"}}"#;
         stream.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
         stream.shutdown().await.unwrap();
@@ -1748,7 +1751,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
         assert!(text.contains("history-archives"), "{text}");
         assert!(text.contains("CURRENT_TASK"), "{text}");
         assert!(!text.contains("OLD_HISTORY"), "{text}");
-        assert!(!text.contains("CONTEXT CHECKPOINT COMPACTION"), "{text}");
+        assert!(!asks_for_summary(&text), "{text}");
         write_response(
             &mut stream,
             &one_shot_response("resp_archive", "continued from archive", 100),
@@ -1913,7 +1916,7 @@ async fn real_engine_one_shot_auto_compaction_preserves_lifecycle() {
             let request_text = request.to_string();
             let (id, content, input_tokens) = if request_index == 0 {
                 assert!(
-                    request_text.contains("CONTEXT CHECKPOINT COMPACTION"),
+                    asks_for_summary(&request_text),
                     "first request should compact context: {request_text}"
                 );
                 ("resp_compaction", server_summary.as_str(), 120)
@@ -2377,9 +2380,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                 if recovery {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let request = read_json_request(&mut stream).await;
-                    assert!(!request
-                        .to_string()
-                        .contains("CONTEXT CHECKPOINT COMPACTION"));
+                    assert!(!asks_for_summary(&request.to_string()));
                     let body = r#"{"error":{"message":"maximum context length exceeded","type":"invalid_request_error","code":"context_length_exceeded"}}"#;
                     stream.write_all(format!(
                         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
@@ -2388,9 +2389,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                 }
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let request = read_json_request(&mut stream).await;
-                assert!(request
-                    .to_string()
-                    .contains("CONTEXT CHECKPOINT COMPACTION"));
+                assert!(asks_for_summary(&request.to_string()));
                 let body = one_shot_response("summary", "CHECKPOINT_READY", 40);
                 let prefix_len: usize = body.split_inclusive("\n\n").take(3).map(str::len).sum();
                 stream.write_all(format!(
@@ -2416,9 +2415,7 @@ async fn real_engine_compaction_preserves_queued_inputs() {
                         "{request}"
                     );
                     assert!(
-                        !request
-                            .to_string()
-                            .contains("CONTEXT CHECKPOINT COMPACTION"),
+                        !asks_for_summary(&request.to_string()),
                         "compaction restarted: {request}"
                     );
                     requests.push(request);

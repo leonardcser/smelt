@@ -23,6 +23,9 @@ use serde::{Deserialize, Serialize};
 
 pub const COMPACTION_SUMMARY_PREFIX: &str = include_str!("compact_summary_prefix.md");
 
+/// COMPAT(summary-prefix-v1): the prefix of summaries saved before the current one.
+const LEGACY_COMPACTION_SUMMARY_PREFIX: &str = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
+
 /// Editable prompt source and the index of each marker into the content's image parts.
 /// Image bytes remain stored only in `Content`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1291,7 +1294,10 @@ pub enum UserHistoryContent {
 
 pub fn classify_user_history_content(content: &Content) -> UserHistoryContent {
     let text = content.text_content();
-    if let Some(summary) = text.strip_prefix(COMPACTION_SUMMARY_PREFIX.trim_end()) {
+    if let Some(summary) = text
+        .strip_prefix(COMPACTION_SUMMARY_PREFIX.trim_end())
+        .or_else(|| text.strip_prefix(LEGACY_COMPACTION_SUMMARY_PREFIX))
+    {
         return UserHistoryContent::CompactionSummary {
             summary: summary.trim_start_matches('\n').to_string(),
         };
@@ -1874,6 +1880,19 @@ mod tests {
             &item
         ));
         assert!(!transcript_block_kind_matches_history_item("user", &item));
+    }
+
+    #[test]
+    fn summaries_saved_with_the_legacy_prefix_stay_summaries() {
+        let content = Content::text(format!(
+            "{LEGACY_COMPACTION_SUMMARY_PREFIX}\n# Goal\nRetain this"
+        ));
+        assert_eq!(
+            classify_user_history_content(&content),
+            UserHistoryContent::CompactionSummary {
+                summary: "# Goal\nRetain this".into()
+            }
+        );
     }
 
     #[test]

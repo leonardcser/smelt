@@ -175,3 +175,4 @@ wiremock = "0.6"
 smelt-store = { workspace = true }
 rusqlite = { version = "0.43.0", default-features = false }
 vt100 = "0.18.1"
+smelt-kernel.workspace = true

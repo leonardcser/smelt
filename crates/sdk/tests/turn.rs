@@ -458,7 +458,7 @@ async fn an_agent_compacts_when_a_turn_outgrows_the_context_window() {
     let requests = script.requests();
     let summarize = request_text(&requests[2]);
     assert!(summarize.contains("first question"));
-    assert!(summarize.contains("CONTEXT CHECKPOINT COMPACTION"));
+    assert!(summarize.contains(smelt_kernel::SUMMARY_TASK.lines().next().unwrap()));
     let retried = request_text(&requests[3]);
     assert!(retried.contains("the summary"));
     assert!(!retried.contains("first answer"));

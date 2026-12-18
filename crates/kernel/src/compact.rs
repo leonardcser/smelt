@@ -6,7 +6,7 @@ use protocol::{Compaction, Content, Message, ModelError, ModelErrorKind, Role};
 
 /// What the model is asked to write. Everything before it mirrors the
 /// conversation, so the request shares the conversation's prompt cache.
-const SUMMARY_TASK: &str = include_str!("compact_task.md");
+pub const SUMMARY_TASK: &str = include_str!("compact_task.md");
 
 const INSTRUCTIONS_PREAMBLE: &str =
     "The user has asked you to pay special attention to the following when summarizing:";
@@ -334,7 +334,7 @@ mod tests {
         let request = &script.requests[0];
         assert_eq!(request[..4], messages[..4]);
         let task = text(&request[4]);
-        assert!(task.starts_with("The conversation above is becoming long."));
+        assert!(task.starts_with(SUMMARY_TASK.trim_end()));
         assert!(task.contains("<user_message index=\"1\">\nfix the bug\n</user_message>"));
         assert!(task.contains("<user_message index=\"2\">\nnow test it\n</user_message>"));
     }
