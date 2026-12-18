@@ -2235,6 +2235,46 @@ fn resume_preview_scrollbar_drag_moves_thumb_with_pointer() {
 }
 
 #[test]
+fn resume_preview_keeps_the_newest_rows_while_the_dialog_resizes() {
+    use crossterm::event::{MouseButton::Left, MouseEventKind};
+    let guard = test_home_guard();
+    let mut app = open_sparse_resume_preview(&guard);
+    let preview = |app: &mut TestApp| {
+        app.settle_lua();
+        app.render_silent();
+        app.materialized_window_containing("tool-")
+            .expect("resume preview")
+    };
+    let distance = |window: &crate::app::test_harness::MaterializedWindowSnapshot| {
+        window.viewport.total_rows - window.scroll_top - RowIndex::from(window.viewport.rect.height)
+    };
+    let full = preview(&mut app);
+    assert_eq!(distance(&full), 0);
+
+    // Drag the header rule down, then part of the way back.
+    app.mouse(MouseEventKind::Down(Left), (60, 0));
+    for row in [10, 4] {
+        app.mouse(MouseEventKind::Drag(Left), (60, row));
+        let resized = preview(&mut app);
+        assert!(resized.viewport.rect.height < full.viewport.rect.height);
+        assert_eq!(distance(&resized), 0, "header on row {row}");
+    }
+    app.mouse(MouseEventKind::Up(Left), (60, 4));
+
+    // Once scrolled back, a resize keeps the rows being read.
+    let rect = preview(&mut app).viewport.rect;
+    for _ in 0..4 {
+        app.mouse(MouseEventKind::ScrollUp, (rect.x + 5, rect.y + 5));
+    }
+    let scrolled = preview(&mut app);
+    assert!(distance(&scrolled) > 0);
+    app.mouse(MouseEventKind::Down(Left), (60, 4));
+    app.mouse(MouseEventKind::Drag(Left), (60, 8));
+    app.mouse(MouseEventKind::Up(Left), (60, 8));
+    assert_eq!(preview(&mut app).scroll_top, scrolled.scroll_top);
+}
+
+#[test]
 fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
     let guard = test_home_guard();
     {

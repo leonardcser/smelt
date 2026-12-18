@@ -177,6 +177,9 @@ struct SessionPreviewBinding {
     render: SessionPreviewRender,
     projected_width: Option<u16>,
     state: SessionPreviewBindingState,
+    /// The window shows the end of the transcript, so a resize or new output
+    /// keeps showing it.
+    at_tail: bool,
 }
 
 /// What a live agent preview's history records were built from.
@@ -211,7 +214,6 @@ pub(super) struct SessionPreviewRuntime {
     live_revision: Option<(String, u64)>,
     live_history: Option<LiveHistory>,
     live_history_records: usize,
-    live_follow_tail: bool,
 }
 
 impl SessionPreviewRuntime {
@@ -224,23 +226,22 @@ impl SessionPreviewRuntime {
                 || binding.render.buffer != render.buffer
                 || binding.render.window != render.window
         });
-        let (projected_width, state) = self
-            .binding
-            .as_ref()
-            .filter(|_| !binding_changed)
-            .map_or((None, SessionPreviewBindingState::Loading), |binding| {
-                (binding.projected_width, binding.state)
-            });
+        let (projected_width, state, at_tail) =
+            self.binding.as_ref().filter(|_| !binding_changed).map_or(
+                (None, SessionPreviewBindingState::Loading, true),
+                |binding| (binding.projected_width, binding.state, binding.at_tail),
+            );
         self.binding = Some(SessionPreviewBinding {
             render: render.clone(),
             projected_width,
             state,
+            at_tail,
         });
         self.next_generation = self
             .next_generation
             .checked_add(1)
             .expect("session preview generation overflow");
-        let follow_tail = binding_changed || render.window.is_none();
+        let follow_tail = at_tail || render.window.is_none();
         let active = ActiveSessionPreview {
             generation: self.next_generation,
             render,
@@ -248,6 +249,12 @@ impl SessionPreviewRuntime {
         };
         self.active = Some(active.clone());
         active
+    }
+
+    fn is_ready(&self) -> bool {
+        self.binding
+            .as_ref()
+            .is_some_and(|binding| binding.state == SessionPreviewBindingState::Ready)
     }
 
     fn is_ready_for(&self, window: crate::smelt_edit::WinId) -> bool {
@@ -299,6 +306,16 @@ impl SessionPreviewRuntime {
             .filter(|binding| binding.render.cache_key == cache_key)
         {
             binding.projected_width = Some(width);
+        }
+    }
+
+    fn set_at_tail(&mut self, cache_key: &str, at_tail: bool) {
+        if let Some(binding) = self
+            .binding
+            .as_mut()
+            .filter(|binding| binding.render.cache_key == cache_key)
+        {
+            binding.at_tail = at_tail;
         }
     }
 
@@ -510,23 +527,21 @@ impl super::TuiApp {
             return SessionPreviewRenderOutcome::Pending;
         }
         let mut active = self.session_preview.begin(request);
+        // Following new output would move the text being selected.
+        if active
+            .render
+            .window
+            .and_then(|window| self.ui.win(window))
+            .is_some_and(|window| window.selection_active())
+            && self.session_preview.is_ready()
+        {
+            active.follow_tail = false;
+        }
         let mut cached = self
             .conversation
             .take_resume_preview(&active.render.cache_key);
         if let Some(child) = self.core.agents.by_session(&active.render.id) {
             let revision = (child.session.id.clone(), child.revision);
-            if active.follow_tail {
-                self.session_preview.live_follow_tail = true;
-            }
-            if active
-                .render
-                .window
-                .and_then(|window| self.ui.win(window))
-                .is_some_and(|window| window.selection_active())
-            {
-                self.session_preview.live_follow_tail = false;
-            }
-            active.follow_tail = self.session_preview.live_follow_tail;
             if self.session_preview.live_revision.as_ref() != Some(&revision) || cached.is_none() {
                 if !self
                     .session_preview
@@ -680,6 +695,11 @@ impl super::TuiApp {
         }
         self.session_preview
             .set_projected_width(&active.render.cache_key, active.render.width);
+        self.session_preview.set_at_tail(
+            &active.render.cache_key,
+            output.clamped_scroll
+                >= crate::smelt_edit::tail_scroll_top(output.total_rows, active.render.height),
+        );
         self.session_preview
             .set_binding_state(&active.render.cache_key, SessionPreviewBindingState::Ready);
         self.conversation
@@ -742,10 +762,8 @@ impl super::TuiApp {
         let Some(mut view) = self.conversation.take_resume_preview(&render.cache_key) else {
             return self.session_preview.active_for(&render.cache_key);
         };
-        self.session_preview.live_follow_tail = matches!(
-            intent,
-            crate::app::transcript_scroll_trace::TranscriptScrollIntent::Tail
-        );
+        // The projection reports where the move ends up.
+        self.session_preview.set_at_tail(&render.cache_key, false);
         view.set_pending_scroll_intent(intent);
         self.conversation
             .store_resume_preview(render.cache_key.clone(), view);
@@ -920,7 +938,7 @@ mod tests {
     }
 
     #[test]
-    fn binding_state_controls_readiness_and_initial_tail() {
+    fn binding_controls_readiness_and_tail_following() {
         let mut runtime = SessionPreviewRuntime::default();
 
         let initial = runtime.begin(render_binding("first", 80));
@@ -930,7 +948,10 @@ mod tests {
         runtime.set_binding_state("first", SessionPreviewBindingState::Ready);
         assert!(runtime.is_ready_for(crate::smelt_edit::WinId(2)));
         let resized = runtime.begin(render_binding("first", 120));
-        assert!(!resized.follow_tail);
+        assert!(resized.follow_tail);
+        runtime.set_at_tail("first", false);
+        let scrolled_up = runtime.begin(render_binding("first", 100));
+        assert!(!scrolled_up.follow_tail);
         assert!(runtime.is_ready_for(crate::smelt_edit::WinId(2)));
 
         let replacement = runtime.begin(render_binding("second", 120));
