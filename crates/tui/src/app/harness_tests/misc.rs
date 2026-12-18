@@ -1163,9 +1163,14 @@ fn a_running_turn_repaints_only_when_the_working_indicator_asks() {
     app.clear_timers();
     app.run_lua("smelt.prompt.top:invalidate()");
     app.advance_animation(150);
-    assert_eq!(
-        app.tui.core.timers.next_deadline(),
-        None,
+    // A failed background upgrade check arms its retry, minutes ahead, at any point.
+    let next_second = app.tui.core.clock.instant_now() + std::time::Duration::from_secs(1);
+    assert!(
+        app.tui
+            .core
+            .timers
+            .next_deadline()
+            .is_none_or(|deadline| deadline > next_second),
         "a cooled coal stops asking for frames"
     );
 
