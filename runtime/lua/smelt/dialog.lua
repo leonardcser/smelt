@@ -1,6 +1,7 @@
 -- A dialog owns its windows, bindings and result. Browser pages share an
 -- overlay so navigation preserves the user's geometry and the list's state.
 
+local choices = require("smelt.widgets.choices")
 local frame = require("smelt.chrome.frame")
 local hints = require("smelt.chrome.hints")
 local placement = require("smelt.chrome.placement")
@@ -49,136 +50,11 @@ function smelt.dialog.current(name)
   return panels[name]
 end
 
--- ── Menu ──────────────────────────────────────────────────────────────
---
--- `smelt.dialog.menu(items, opts)` builds a selectable list shaped for a
--- small, fixed set of choices: dim `N. ` numbering, optional description
--- row per item (rendered dim under the label), digit-key shortcuts
--- (`1`..`9`), and 1-based item indices so callers never compute a row stride.
---
--- Items may be strings (label-only) or `{ label, description?, key? }`
--- tables. If any item has a non-empty description every item includes
--- description rows beneath its label. Labels and descriptions wrap to the
--- menu width; navigation always rests on the first label row.
---
--- Shortcuts (`opts.shortcuts`, default `"submit"`):
---   * `"submit"` - pressing the item's digit moves the cursor to it AND
---                  submits it (same as Enter on that row).
---   * `"select"` - digit moves the cursor; Enter still submits.
---   * `false`   - no digit handling; consumers can install their own.
---
--- Submitting calls `opts.on_submit(dialog, { index, item })` with the open
--- dialog; the default resolves it with `{ index, item }`.
-
-local NS_MENU_NUM      = smelt.ns("smelt.dialog.menu.num")
-local NS_MENU_SELECTED = smelt.ns("smelt.dialog.menu.selected")
-local NS_MENU_DESC     = smelt.ns("smelt.dialog.menu.desc")
-local NS_MENU_DISABLED = smelt.ns("smelt.dialog.menu.disabled")
-
-local function wrap_prefixed_text(prefix, text, cont_prefix, width)
-  return smelt.text.wrap_prefixed(tostring(text or ""), width or 0, {
-    prefix      = prefix,
-    cont_prefix = cont_prefix,
-  })
-end
-
--- Render `items` into `buf`, applying dim numbering and item metadata for
--- selected-row styling. `has_descriptions` reserves description rows. When
--- `width` is supplied, label and description rows are hard-wrapped into buffer
--- lines so fit-height dialogs grow instead of relying on horizontal panning.
-local function render_menu(buf, items, has_descriptions, numbered, width)
-  local rendered = {}
-  local meta = {}
-  local desc_indent = "   "
-
-  for i, it in ipairs(items) do
-    local prefix = numbered and string.format("%d. ", i) or ""
-    local cont_prefix = string.rep(" ", smelt.text.width(prefix))
-    local label_lines = wrap_prefixed_text(prefix, it.label or "", cont_prefix, width)
-    local label_row = #rendered + 1
-    local label_spans = {}
-    for n, line in ipairs(label_lines) do
-      rendered[#rendered + 1] = line
-      label_spans[#label_spans + 1] = {
-        row     = #rendered,
-        start   = n == 1 and #prefix or #cont_prefix,
-        end_col = #line,
-      }
-    end
-    local label_last_row = #rendered
-
-    local desc_row, desc_end
-    if has_descriptions then
-      local desc = it.description or ""
-      local desc_lines = wrap_prefixed_text(desc_indent, desc, desc_indent, width)
-      desc_row = #rendered + 1
-      for _, line in ipairs(desc_lines) do rendered[#rendered + 1] = line end
-      desc_end = #(rendered[#rendered] or "")
-    end
-
-    meta[i] = {
-      label_row      = label_row,
-      label_last_row = label_last_row,
-      last_row    = #rendered,
-      label_start = #prefix,
-      label_spans = label_spans,
-      label_end   = #(rendered[label_row] or ""),
-      desc_row    = desc_row,
-      desc_end    = desc_end,
-    }
-  end
-
-  buf:set_lines(rendered):clear_ns(NS_MENU_NUM):clear_ns(NS_MENU_SELECTED):clear_ns(NS_MENU_DESC):clear_ns(NS_MENU_DISABLED)
-  for i, m in ipairs(meta) do
-    local item = items[i] or {}
-    if item.disabled then
-      for row = m.label_row, m.last_row do
-        local line = rendered[row] or ""
-        if #line > 0 then buf:mark(NS_MENU_DISABLED, row, 0, { end_col = #line, style = { dim = true } }) end
-      end
-    else
-      if numbered and m.label_start > 0 then
-        buf:mark(NS_MENU_NUM, m.label_row, 0, { end_col = m.label_start, style = { dim = true } })
-      end
-      if m.desc_row and m.desc_end and m.desc_end > 0 then
-        for row = m.desc_row, m.last_row do
-          local line = rendered[row] or ""
-          if #line > 0 then buf:mark(NS_MENU_DESC, row, 0, { end_col = #line, style = { dim = true } }) end
-        end
-      end
-    end
-  end
-  return meta
-end
-
--- Normalize `items` into `{ label, description?, key? }` tables.
-local function normalize_items(items)
-  local out = {}
-  local has_descriptions = false
-  for i, it in ipairs(items or {}) do
-    local entry
-    if type(it) == "string" then
-      entry = { label = it }
-    elseif type(it) == "table" then
-      entry = {}
-      for k, v in pairs(it) do entry[k] = v end
-      entry.label = entry.label or ""
-      if entry.description and entry.description ~= "" then
-        has_descriptions = true
-      end
-    else
-      entry = { label = tostring(it) }
-    end
-    out[i] = entry
-  end
-  return out, has_descriptions
-end
-
 --- Each item displayed in `smelt.dialog.menu`. Strings are also accepted
 --- and lifted into this shape automatically.
 ---@class smelt.dialog.MenuItem
 ---@field label string Row text after the dim `N. ` numbering.
----@field description? string Optional second row, rendered dim.
+---@field description? string Dim text in a column beside the labels, or under the label when the menu is too narrow.
 ---@field key? string Optional chord that triggers this item (defaults to its 1-based index for items 1..9).
 ---@field disabled? boolean Render dimmed and skip selection/submission when true.
 
@@ -190,10 +66,9 @@ end
 --- Options accepted by `smelt.dialog.menu`.
 ---@class smelt.dialog.MenuOpts
 ---@field selected? integer 1-based starting cursor (default 1).
----@field shortcuts? "submit"|"select"|false Digit-key behavior. Default `"submit"`.
+---@field shortcuts? "submit"|"select"|false Whether an item's digit submits it or only selects it; `false` binds no digits. Default `"submit"`.
 ---@field numbered? boolean Show the dim `N. ` prefix (default true).
----@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows.
----@field wrap_width? integer Optional pre-layout width hint. Mounted menus use their resolved content width.
+---@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to cut each to one row.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
 
 --- Selectable menu returned by `smelt.dialog.menu`. Indices are 1-based item
@@ -202,7 +77,7 @@ end
 ---@field win fun(self: smelt.dialog.Menu): smelt.win.Win Return the menu window, to place in a dialog panel.
 ---@field cursor fun(self: smelt.dialog.Menu): integer Return the selected item index.
 ---@field set_cursor fun(self: smelt.dialog.Menu, index: integer): smelt.dialog.Menu Select an item (clamped, skips disabled items). Returns the menu.
----@field selected fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem Return the selected item.
+---@field selected fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem? Return the selected item, or `nil` when empty.
 ---@field items fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem[] Return the normalized items.
 ---@field set_items fun(self: smelt.dialog.Menu, items: (string|smelt.dialog.MenuItem)[]): smelt.dialog.Menu Replace the items, keeping the selection on an enabled item. Returns the menu.
 ---@field size fun(self: smelt.dialog.Menu): integer Return the number of items.
@@ -214,212 +89,29 @@ end
 ---@type fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.dialog.Menu
 function smelt.dialog.menu(items, opts)
   opts = opts or {}
-  local normalized, has_descriptions = normalize_items(items)
-  if #normalized == 0 then
-    normalized = { { label = "" } }
-  end
-  local numbered  = opts.numbered ~= false
-  local shortcuts = opts.shortcuts
-  if shortcuts == nil then shortcuts = "submit" end
-
-  local wrap = opts.wrap ~= false
-  local initial_wrap_width = tonumber(opts.wrap_width or 0)
-  if not initial_wrap_width or initial_wrap_width <= 0 then initial_wrap_width = nil end
-  local menu_meta = {}
-  local item_count = #normalized
-
-  local function row_of(i)
-    local m = menu_meta[i]
-    if m and m.label_row then return m.label_row end
-    return i
-  end
-  local function index_of_row(r)
-    local row = r or 1
-    for i, m in ipairs(menu_meta) do
-      if row >= m.label_row and row <= m.last_row then return i end
+  local function normalize(list)
+    local out = {}
+    for i, item in ipairs(list or {}) do
+      local entry = {}
+      if type(item) == "table" then
+        for k, v in pairs(item) do entry[k] = v end
+      else
+        entry.label = tostring(item)
+      end
+      entry.label, entry.desc = entry.label or "", entry.description
+      out[i] = entry
     end
-    return math.max(1, math.min(item_count, row))
+    return out
   end
-  local function enabled(i) return normalized[i] and normalized[i].disabled ~= true end
-
-  local function selectable_index(i, dir)
-    if item_count == 0 then return 1 end
-    if i < 1 then i = 1 end
-    if i > item_count then i = item_count end
-    if enabled(i) then return i end
-
-    dir = dir or 1
-    for step = 1, item_count - 1 do
-      local candidate = i + step * dir
-      if candidate >= 1 and candidate <= item_count and enabled(candidate) then return candidate end
-    end
-    for step = 1, item_count - 1 do
-      local candidate = i - step * dir
-      if candidate >= 1 and candidate <= item_count and enabled(candidate) then return candidate end
-    end
-    return i
-  end
-
-  local selected = selectable_index(tonumber(opts.selected or 1) or 1, 1)
-
-  local buf = smelt.buf.new()
-  local rendered_width
-  local function render_current(width)
-    menu_meta = render_menu(buf, normalized, has_descriptions, numbered, wrap and width or nil)
-    rendered_width = width
-  end
-  render_current(initial_wrap_width)
-
-  local win = smelt.win.new(buf, {
-    surface   = "list",
-    pad_left  = frame.PAD,
-    pad_right = frame.PAD,
-    kind      = "list",
-    -- Menu metadata already accounts for every rendered row. Soft wrapping
-    -- would introduce visual rows that selection and highlights cannot track.
-    wrap      = false,
-    cursor    = row_of(selected),
+  local on_submit = opts.on_submit
+  local menu = choices.choices(normalize(items), {
+    selected = opts.selected, numbered = opts.numbered, shortcuts = opts.shortcuts, wrap = opts.wrap,
+    on_submit = on_submit and function(index, item)
+      on_submit(smelt.dialog.current(), { index = index, item = item })
+    end,
   })
-
-  local function place_cursor(index)
-    local row = row_of(index)
-    local item = menu_meta[index]
-    local continuation_rows = item and (item.last_row - item.label_row) or 0
-    win:set_cursor(row)
-    win:reveal(row, { cursor = false, bottom_padding = continuation_rows })
-  end
-
-  local function sync_highlight()
-    buf:clear_ns(NS_MENU_SELECTED)
-    local m = menu_meta[selected]
-    if not m then
-      win:set_row_highlights({})
-      return
-    end
-    for _, span in ipairs(m.label_spans or {}) do
-      if span.end_col > span.start then
-        buf:mark(NS_MENU_SELECTED, span.row, span.start, {
-          end_col = span.end_col,
-          style = "SmeltAccent",
-        })
-      end
-    end
-    win:set_row_highlights({ {
-      first = m.label_row,
-      last  = m.label_last_row,
-      style = "CursorLine",
-      mode  = "always",
-      width = "full",
-    } })
-  end
-  sync_highlight()
-
-  local function select(index, dir)
-    selected = selectable_index(index, dir or 1)
-    place_cursor(selected)
-    sync_highlight()
-  end
-
-  -- Window cursor writes can come from plugins as well as menu bindings.
-  -- Read the current row, not the event payload: queued events may precede
-  -- a reflow or a newer selection change.
-  local function sync_selection()
-    local row = win:cursor() or 1
-    local index = index_of_row(row)
-    if index ~= selected or row ~= row_of(selected) then select(index) end
-  end
-  win:on("selection_changed", sync_selection)
-
-  win:set_renderer(function()
-    local width = win:content_width()
-    if width == nil then return end
-    sync_selection()
-    if wrap and width ~= rendered_width then
-      render_current(width)
-      sync_highlight()
-    end
-    place_cursor(selected)
-  end)
-
-  local menu = {}
-  function menu:win() return win end
-  function menu:cursor()
-    sync_selection()
-    return selected
-  end
-  function menu:set_cursor(index)
-    select(index)
-    return self
-  end
-  function menu:selected() return normalized[self:cursor()] end
-  function menu:items() return normalized end
-  function menu:set_items(next_items)
-    sync_selection()
-    local next_has_descriptions
-    normalized, next_has_descriptions = normalize_items(next_items)
-    if #normalized == 0 then normalized = { { label = "" } } end
-    has_descriptions = next_has_descriptions
-    item_count = #normalized
-    render_current(wrap and win:content_width() or nil)
-    select(selected)
-    return self
-  end
-  function menu:size() return item_count end
-
-  local function default_on_submit(dialog, choice)
-    if dialog then dialog:resolve(choice) end
-  end
-
-  local function submit_at(i)
-    if i < 1 or i > item_count or not enabled(i) then return end
-    select(i)
-    local handler = opts.on_submit or default_on_submit
-    local ok, err = pcall(handler, smelt.dialog.current(), { index = i, item = normalized[i] })
-    if not ok then report_callback_error("menu submit", err) end
-  end
-
-  function menu:submit()
-    -- Reject disabled cursor targets before normalizing an external write.
-    if not enabled(index_of_row(win:cursor() or 1)) then return end
-    sync_selection()
-    submit_at(selected)
-  end
-
-  local function move(units)
-    local target = menu:cursor() + units
-    if target < 1 then target = 1 end
-    if target > item_count then target = item_count end
-    select(target, units < 0 and -1 or 1)
-  end
-  -- The menu is a `list` that skips disabled items.
-  local actions = smelt.list.nav(move)
-  actions.first  = function() menu:set_cursor(1) end
-  actions.last   = function() menu:set_cursor(item_count) end
-  actions.submit = function() menu:submit() end
-  win:scope("list", actions)
-
-  -- Digit shortcuts. `key = "X"` on an item overrides its digit binding;
-  -- without an override items 1..9 use their 1-based index. Bindings live
-  -- on the window so typing digits into a sibling input still inserts the
-  -- character.
-  if shortcuts then
-    local function chord_for(i, item)
-      if item.key and item.key ~= "" then return item.key end
-      if i <= 9 then return tostring(i) end
-      return nil
-    end
-    for i, item in ipairs(normalized) do
-      local chord = chord_for(i, item)
-      if chord then
-        if shortcuts == "submit" then
-          win:key(chord, function() submit_at(i) end)
-        else
-          win:key(chord, function() menu:set_cursor(i) end)
-        end
-      end
-    end
-  end
-
+  local set_items = menu.set_items
+  function menu:set_items(next_items) return set_items(self, normalize(next_items)) end
   return menu
 end
 

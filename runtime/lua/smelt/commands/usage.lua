@@ -364,9 +364,7 @@ local function provider_panel(view)
         items[i] = { label = choice.label, mark = choice.count .. " left",
           desc = choice.refills and ("refills " .. choice.refills) or nil }
       end
-      local options = sheet.choices(items, {
-        on_submit = function(index) smelt.dialog.current():resolve({ index = index }) end,
-      })
+      local options = sheet.choices(items)
       local picked = smelt.dialog.new({
         name = RESET_PICK, kind = "sheet", title = "usage reset", context = title,
         hints = { { "enter", "use" }, { "esc", "cancel" }, { "?", "keys" } },

@@ -42,10 +42,6 @@ smelt.cmd.register("rewind", function(args)
         wrap = false,
         -- Digits only move the cursor. Enter confirms a destructive rewind.
         shortcuts = "select",
-        on_submit = function(index)
-          local dialog = smelt.dialog.current()
-          if dialog then dialog:resolve({ index = index }) end
-        end,
       })
       local picked = smelt.dialog.new({
         name = TARGET,

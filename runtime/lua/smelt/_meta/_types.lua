@@ -231,7 +231,7 @@
 ---@field win fun(self: smelt.dialog.Menu): smelt.win.Win Return the menu window, to place in a dialog panel.
 ---@field cursor fun(self: smelt.dialog.Menu): integer Return the selected item index.
 ---@field set_cursor fun(self: smelt.dialog.Menu, index: integer): smelt.dialog.Menu Select an item (clamped, skips disabled items). Returns the menu.
----@field selected fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem Return the selected item.
+---@field selected fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem? Return the selected item, or `nil` when empty.
 ---@field items fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem[] Return the normalized items.
 ---@field set_items fun(self: smelt.dialog.Menu, items: (string|smelt.dialog.MenuItem)[]): smelt.dialog.Menu Replace the items, keeping the selection on an enabled item. Returns the menu.
 ---@field size fun(self: smelt.dialog.Menu): integer Return the number of items.
@@ -246,17 +246,16 @@
 --- and lifted into this shape automatically.
 ---@class smelt.dialog.MenuItem
 ---@field label string Row text after the dim `N. ` numbering.
----@field description? string Optional second row, rendered dim.
+---@field description? string Dim text in a column beside the labels, or under the label when the menu is too narrow.
 ---@field key? string Optional chord that triggers this item (defaults to its 1-based index for items 1..9).
 ---@field disabled? boolean Render dimmed and skip selection/submission when true.
 
 --- Options accepted by `smelt.dialog.menu`.
 ---@class smelt.dialog.MenuOpts
 ---@field selected? integer 1-based starting cursor (default 1).
----@field shortcuts? "submit"|"select"|false Digit-key behavior. Default `"submit"`.
+---@field shortcuts? "submit"|"select"|false Whether an item's digit submits it or only selects it; `false` binds no digits. Default `"submit"`.
 ---@field numbered? boolean Show the dim `N. ` prefix (default true).
----@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows.
----@field wrap_width? integer Optional pre-layout width hint. Mounted menus use their resolved content width.
+---@field wrap? boolean Wrap long labels/descriptions to the menu width (default true). Set false to cut each to one row.
 ---@field on_submit? fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`.
 
 --- Dialog sizes include the frame. Set `height` or `max_height`, not both.

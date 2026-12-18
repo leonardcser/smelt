@@ -37,7 +37,8 @@ end
 -- `opts`: `selected` (default 1), `numbered` (default true),
 -- `shortcuts` ("submit" default, "select" or false), `wrap` (default true:
 -- string labels and descriptions too long for a row continue on the rows
--- below; false cuts them), `on_submit(index, item)`, `page(dir)` (return true
+-- below; false cuts them to one row), `on_submit(index, item)` (default:
+-- resolve the open dialog with `{ index, item }`), `page(dir)` (return true
 -- to handle PageUp or PageDown instead of moving the selection).
 
 -- A window has no rectangle until its first layout.
@@ -64,8 +65,20 @@ local function page(windows, dir)
   return false
 end
 
+local function resolve_dialog(index, item)
+  local dialog = smelt.dialog.current()
+  if dialog then dialog:resolve({ index = index, item = item }) end
+end
+
+local function multiline(text) return type(text) == "string" and text:find("\n", 1, true) ~= nil end
+
+local function one_line(text)
+  return type(text) == "string" and (text:gsub("%s*\n%s*", " ")) or text
+end
+
 function K.choices(items, opts)
   opts = opts or {}
+  local on_submit = opts.on_submit or resolve_dialog
   local numbered = opts.numbered ~= false
   local wrap = opts.wrap ~= false
   local shortcuts = opts.shortcuts
@@ -108,13 +121,15 @@ function K.choices(items, opts)
     local numw = numbered and (#tostring(n) + 1) or 0
     local lead = numw > 0 and numw + 1 or 0
     local lw, dw = 0, 0
+    local rows_needed = false
     for _, it in ipairs(self._items) do
+      rows_needed = rows_needed or wrap and (multiline(it.label) or multiline(it.desc))
       local l = spans.width(spans.of(it.label)) + spans.width(spans.of(it.mark))
       if it.mark and it.mark ~= "" then l = l + 1 end
       lw = math.max(lw, l)
       dw = math.max(dw, width(it.desc or ""))
     end
-    local inline = dw == 0 or lead + lw + 2 + dw <= w
+    local inline = not rows_needed and (dw == 0 or lead + lw + 2 + dw <= w)
 
     local lines = {}
     label_row, item_at = {}, {}
@@ -123,7 +138,7 @@ function K.choices(items, opts)
     -- `text` in `style` as rows of at most `width` cells: wrapped, or cut
     -- to one row without `wrap`.
     local function rows_of(text, style, width)
-      if not wrap then return { cut({ { text = text, style = style } }, width) } end
+      if not wrap then return { cut({ { text = one_line(text), style = style } }, width) } end
       local out = {}
       for k, part in ipairs(smelt.text.wrap_prefixed(text, width)) do out[k] = { { text = part, style = style } } end
       return out
@@ -136,7 +151,7 @@ function K.choices(items, opts)
         row[#row + 1] = { text = " " }
       end
       local mark = it.mark and it.mark ~= "" and spans.of(it.mark, MUTED) or nil
-      local label = spans.of(it.label, tone)
+      local label = spans.of(wrap and it.label or one_line(it.label), tone)
       local rows
       if wrap and type(it.label) == "string" and not (inline and dw > 0) then
         rows = rows_of(it.label, tone, math.max(1, room - (mark and spans.width(mark) + 1 or 0)))
@@ -149,7 +164,7 @@ function K.choices(items, opts)
           local desc_room = w - lead - lw - 2
           if desc_room > 0 and it.desc and it.desc ~= "" then
             row[#row + 1] = { text = "  " }
-            append(row, cut({ { text = it.desc, style = MUTED } }, desc_room))
+            append(row, cut({ { text = one_line(it.desc), style = MUTED } }, desc_room))
           end
         else
           append(row, cut(label, room))
@@ -194,12 +209,16 @@ function K.choices(items, opts)
     place()
   end
 
-  win:on("selection_changed", function()
+  -- Plugins can move the window cursor too. Read the current row, not the
+  -- event's: a queued event may precede a reflow or a newer selection.
+  local function sync()
     local i = item_at[win:cursor() or 1]
     if i and i ~= selected then select(i) elseif i then place() end
-  end)
+  end
+  win:on("selection_changed", sync)
 
   win:set_renderer(function()
+    sync()
     local w = win:content_width()
     if w and w ~= rendered_width then layout(w) end
     place()
@@ -208,15 +227,16 @@ function K.choices(items, opts)
   local function submit_at(i)
     if not enabled(i) or not shown(win) then return end
     select(i)
-    if opts.on_submit then opts.on_submit(i, self._items[i]) end
+    on_submit(i, self._items[i])
   end
 
   local actions = smelt.list.nav(function(delta)
+    sync()
     select(selected + delta, delta < 0 and -1 or 1)
   end)
   actions.first = function() select(1, 1) end
   actions.last = function() select(#self._items, -1) end
-  actions.submit = function() submit_at(selected) end
+  actions.submit = function() self:submit() end
   if opts.page then
     for name, dir in pairs({ page_up = -1, page_down = 1 }) do
       local move = actions[name]
@@ -244,13 +264,14 @@ function K.choices(items, opts)
     self._node = self._node or smelt.ui.leaf(win)
     return self._node
   end
-  function self:cursor() return selected end
-  function self:selected() return self._items[selected] end
+  function self:cursor() sync(); return selected end
+  function self:selected() return self._items[self:cursor()] end
   function self:items() return self._items end
   function self:size() return #self._items end
   function self:set_cursor(i) select(i, 1); return self end
-  function self:submit() submit_at(selected) end
+  function self:submit() submit_at(self:cursor()) end
   function self:set_items(next_items)
+    sync()
     self._items = next_items or {}
     rendered_width = nil
     layout(win:content_width() or (placement.term() - 8))

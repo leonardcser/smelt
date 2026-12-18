@@ -327,7 +327,7 @@ indices; disabled items are skipped.
 | `win` | `fun(self: smelt.dialog.Menu): smelt.win.Win` | yes | Return the menu window, to place in a dialog panel. |
 | `cursor` | `fun(self: smelt.dialog.Menu): integer` | yes | Return the selected item index. |
 | `set_cursor` | `fun(self: smelt.dialog.Menu, index: integer): smelt.dialog.Menu` | yes | Select an item (clamped, skips disabled items). Returns the menu. |
-| `selected` | `fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem` | yes | Return the selected item. |
+| `selected` | `fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem?` | yes | Return the selected item, or `nil` when empty. |
 | `items` | `fun(self: smelt.dialog.Menu): smelt.dialog.MenuItem[]` | yes | Return the normalized items. |
 | `set_items` | `fun(self: smelt.dialog.Menu, items: (string\|smelt.dialog.MenuItem)[]): smelt.dialog.Menu` | yes | Replace the items, keeping the selection on an enabled item. Returns the menu. |
 | `size` | `fun(self: smelt.dialog.Menu): integer` | yes | Return the number of items. |
@@ -350,7 +350,7 @@ and lifted into this shape automatically.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `label` | `string` | yes | Row text after the dim `N. ` numbering. |
-| `description` | `string` |  | Optional second row, rendered dim. |
+| `description` | `string` |  | Dim text in a column beside the labels, or under the label when the menu is too narrow. |
 | `key` | `string` |  | Optional chord that triggers this item (defaults to its 1-based index for items 1..9). |
 | `disabled` | `boolean` |  | Render dimmed and skip selection/submission when true. |
 
@@ -361,10 +361,9 @@ Options accepted by `smelt.dialog.menu`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `selected` | `integer` |  | 1-based starting cursor (default 1). |
-| `shortcuts` | `"submit"\|"select"\|false` |  | Digit-key behavior. Default `"submit"`. |
+| `shortcuts` | `"submit"\|"select"\|false` |  | Whether an item's digit submits it or only selects it; `false` binds no digits. Default `"submit"`. |
 | `numbered` | `boolean` |  | Show the dim `N. ` prefix (default true). |
-| `wrap` | `boolean` |  | Wrap long labels/descriptions to the menu width (default true). Set false to clip long rows. |
-| `wrap_width` | `integer` |  | Optional pre-layout width hint. Mounted menus use their resolved content width. |
+| `wrap` | `boolean` |  | Wrap long labels/descriptions to the menu width (default true). Set false to cut each to one row. |
 | `on_submit` | `fun(dialog: smelt.dialog.Dialog?, choice: smelt.dialog.MenuChoice): any` |  | Handle a submitted item. `dialog` is the open dialog, if any. Default resolves it with `{ index, item }`. |
 
 ### `smelt.dialog.Spec`

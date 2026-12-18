@@ -124,11 +124,6 @@ smelt.cmd.register("export", function()
     local options = kit.choices({
       { label = "copy to clipboard", desc = "markdown" },
       { label = "write to file", desc = path:match("([^/]+)$") or path },
-    }, {
-      on_submit = function(index)
-        local dialog = smelt.dialog.current()
-        if dialog then dialog:resolve({ index = index }) end
-      end,
     })
 
     local picked = smelt.dialog.new({

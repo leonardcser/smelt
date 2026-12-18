@@ -425,6 +425,27 @@ fn structured_list_does_not_rebuild_after_painting_a_resize() {
 }
 
 #[test]
+fn menu_skips_disabled_items_and_rejects_their_shortcuts() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        ctrl = smelt.dialog.menu({
+            "Refresh", {label = "Redeem reset", disabled = true}, "Cancel",
+        }, {on_submit = function(_, choice) picked = choice.index end})
+        smelt.dialog.new({panels = {{ctrl:win()}}})
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.type_char('2');
+    app.run_lua_result("assert(picked == nil and ctrl:cursor() == 1)")
+        .unwrap();
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Enter);
+    app.run_lua_result("assert(picked == 3)").unwrap();
+}
+
+#[test]
 fn wrapped_menu_preserves_item_index_when_replacing_rows() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(40, 20);
