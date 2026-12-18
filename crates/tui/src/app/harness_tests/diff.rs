@@ -4815,15 +4815,16 @@ async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_sel
         .render_to_frame()
         .text()
         .contains("discard changes to the selected hunks?"));
+    let file = dir.path().join("file.rs");
+    let kept = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("second change", "line 28");
     app.type_char('y');
+    // Git rewrites the file in steps, so wait for all of it.
     wait_for_diff(&mut app, |_| {
-        std::fs::read_to_string(dir.path().join("file.rs"))
-            .is_ok_and(|worktree| !worktree.contains("second change"))
+        std::fs::read_to_string(&file).is_ok_and(|worktree| worktree == kept)
     })
     .await;
-    let worktree = std::fs::read_to_string(dir.path().join("file.rs")).unwrap();
-    assert!(worktree.contains("first change"), "{worktree}");
-    assert!(worktree.contains("line 28"), "{worktree}");
 
     // A hunk from a snapshot the index has moved past changes nothing. The
     // reload after the discard finishes first, so the snapshot predates the
