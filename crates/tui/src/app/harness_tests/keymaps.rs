@@ -148,6 +148,33 @@ fn declined_chord_keeps_a_longer_prefix_or_yields_to_the_leaf() {
 }
 
 #[test]
+fn which_key_keeps_its_height_for_any_number_of_keys() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        require("smelt.plugins.which_key")
+        smelt.keymap.set("", "<F8>x", function() end, { desc = "Only key" })
+        for key in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
+          smelt.keymap.set("", "<F9>" .. key, function() end, { desc = "Key " .. key })
+        end
+        "#,
+    )
+    .unwrap();
+    for (width, height) in [(80, 24), (140, 50), (60, 12)] {
+        app.set_terminal_size(width, height);
+        app.render_silent();
+        let mut header_row = |key| {
+            app.press(KeyCode::F(key));
+            let frame = app.render_to_frame();
+            let row = frame.rows.iter().position(|row| row.contains("─ keys ─"));
+            app.press(KeyCode::Esc);
+            row.unwrap_or_else(|| panic!("{}", frame.text()))
+        };
+        assert_eq!(header_row(8), header_row(9), "at {width}x{height}");
+    }
+}
+
+#[test]
 fn overlay_scopes_run_chords_and_pass_declined_keys_outward() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(

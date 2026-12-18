@@ -12,7 +12,7 @@ local M = {}
 local width = smelt.text.width
 local GAP = 3
 local MIN_COL = 26
-local MIN_ROWS = 4
+local ROWS = 4
 
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
@@ -47,12 +47,12 @@ local function entry_spans(entry, key_w, w)
   return out
 end
 
--- Entries flow down columns at least `MIN_COL` wide, at least `MIN_ROWS`
--- deep so descriptions keep their room, as many rows as fit; the last slot
--- says how many more there are when not all of them do.
+-- Always `ROWS` lines, or as many as fit, so the popup keeps its height from
+-- one chord to the next. Entries flow down columns at least `MIN_COL` wide;
+-- the last slot says how many more there are when not all of them fit.
 local function lines(list, w, max_rows)
   local ncols = math.max(1, (w + GAP) // (MIN_COL + GAP))
-  local rows = math.max(1, math.min(max_rows, math.max(math.min(#list, MIN_ROWS), -(-#list // ncols))))
+  local rows = math.max(1, math.min(max_rows, ROWS))
   ncols = math.min(ncols, -(-#list // rows))
   local shown = math.min(#list, rows * ncols)
   if shown < #list then shown = shown - 1 end
