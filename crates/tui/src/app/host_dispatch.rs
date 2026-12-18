@@ -4,7 +4,7 @@
 //! handoff around a hook.
 
 use crate::app::cwd::PreparedProjectContext;
-use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+use crate::app::lua_lifecycle::{CwdCause, CwdChange, CwdOwner, LuaTransition};
 use crate::app::working::TurnPhase;
 use crate::app::TuiApp;
 use engine::HostCall;
@@ -201,7 +201,7 @@ impl TuiApp {
             });
             self.request_lua_transition(LuaTransition::cwd(CwdChange {
                 target: target_cwd,
-                mark_dirty: true,
+                cause: CwdCause::Rename,
                 owner: CwdOwner::Request,
             }));
             return;

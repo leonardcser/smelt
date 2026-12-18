@@ -40,11 +40,39 @@ pub(crate) enum CwdOwner {
     Request,
 }
 
+/// Why the session's cwd changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CwdCause {
+    /// The user, the agent or a plugin moves the session.
+    Move,
+    /// A loaded session brings back its own cwd.
+    Restore,
+    /// The directory was renamed, and the session follows it.
+    Rename,
+}
+
+impl CwdCause {
+    /// The name the `cwd_changed` event reports.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Move => "move",
+            Self::Restore => "restore",
+            Self::Rename => "rename",
+        }
+    }
+
+    /// Whether the session records the new cwd. A restored one is its own.
+    pub(crate) fn updates_session(self) -> bool {
+        match self {
+            Self::Move | Self::Rename => true,
+            Self::Restore => false,
+        }
+    }
+}
+
 pub(crate) struct CwdChange {
     pub(crate) target: std::path::PathBuf,
-    /// Whether the session records the cwd. Restoring a loaded session's cwd
-    /// does not.
-    pub(crate) mark_dirty: bool,
+    pub(crate) cause: CwdCause,
     pub(crate) owner: CwdOwner,
 }
 
@@ -237,21 +265,14 @@ impl BringUpKind {
     }
 }
 
-/// The session moves to the generation's target cwd.
-#[derive(Clone, Copy)]
-struct CwdCommit {
-    /// Whether the session records the cwd.
-    mark_dirty: bool,
-}
-
 /// What bringing up one generation loads and commits.
 struct BringUp {
     kind: BringUpKind,
     reload: Option<ReloadScope>,
     /// The project cwd the generation loads for.
     target: std::path::PathBuf,
-    /// Set when the session moves to `target` with the generation.
-    cwd: Option<CwdCommit>,
+    /// Why the session's cwd becomes `target` with the generation, if it does.
+    cwd: Option<CwdCause>,
     source: LoadSource,
     /// Resolve the runtime from the session's startup selections and tell
     /// the engine every selection. Otherwise the current runtime's choices
@@ -473,16 +494,11 @@ impl TuiApp {
     /// when it was renamed; a cwd change loads for its target.
     fn plan_transition(&self, transition: &LuaTransition) -> BringUp {
         let (target, cwd) = match &transition.cwd {
-            Some(change) => (
-                change.target.clone(),
-                Some(CwdCommit {
-                    mark_dirty: change.mark_dirty,
-                }),
-            ),
+            Some(change) => (change.target.clone(), Some(change.cause)),
             None => {
                 let current = self.current_project_cwd();
                 let renamed = current != self.core.env.cwd();
-                (current, renamed.then_some(CwdCommit { mark_dirty: true }))
+                (current, renamed.then_some(CwdCause::Rename))
             }
         };
         BringUp {
@@ -609,14 +625,13 @@ impl TuiApp {
                 return;
             }
             CwdOwner::Idle | CwdOwner::Tool { .. } => result.map_err(|error| {
-                let message = if change.mark_dirty {
-                    format!("cwd change: {error}")
-                } else {
-                    format!(
+                let message = match change.cause {
+                    CwdCause::Move | CwdCause::Rename => format!("cwd change: {error}"),
+                    CwdCause::Restore => format!(
                         "session cwd unavailable: {}: {error}; using {}",
                         change.target.display(),
                         self.workspace.cwd()
-                    )
+                    ),
                 };
                 self.notify_operation_error_sticky(
                     NotificationOperation::CwdChange,
@@ -758,13 +773,11 @@ impl TuiApp {
         staged_tui.paint_registry.finish_lua_generation();
         staged_tui.placeholders.retain_windows(&staged_tui.ui);
         let staged_cwd = match plan.cwd {
-            Some(commit) => Some(
-                StagedCwdTransition::stage(prepared.cwd.clone(), commit.mark_dirty).map_err(
-                    |error| {
-                        self.discard_lua_candidate_resources(candidate_id);
-                        bring_up_error("cwd", Some(prepared.cwd.clone()), error)
-                    },
-                )?,
+            Some(cause) => Some(
+                StagedCwdTransition::stage(prepared.cwd.clone(), cause).map_err(|error| {
+                    self.discard_lua_candidate_resources(candidate_id);
+                    bring_up_error("cwd", Some(prepared.cwd.clone()), error)
+                })?,
             ),
             None => None,
         };
@@ -831,9 +844,9 @@ impl TuiApp {
         }
         let committed_cwd = staged_cwd.map(|staged| staged.commit(self));
         self.reconcile_runtime_effects(plan.context_window());
-        if let Some(mark_session_dirty) = committed_cwd {
+        if let Some(cause) = committed_cwd {
             self.sync_inline_options();
-            self.publish_cwd_change(mark_session_dirty);
+            self.publish_cwd_change(cause);
         } else if plan.refresh_agent_inputs() {
             self.publish_agent_project_context();
         }
@@ -1258,7 +1271,7 @@ mod tests {
     fn idle_cwd(target: &str) -> LuaTransition {
         LuaTransition::cwd(CwdChange {
             target: target.into(),
-            mark_dirty: true,
+            cause: CwdCause::Move,
             owner: CwdOwner::Idle,
         })
     }

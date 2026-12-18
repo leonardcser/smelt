@@ -51,10 +51,16 @@ subscriptions return a handle. Call `:remove()` to unsubscribe.
 | event  | `tool_end`            | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
 | event  | `input_submit`        | submitted text                                                  | A non-empty input starts running                                                                    |
 | event  | `prompt_submit`       | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
+| event  | `cwd_changed`         | `{ cwd, root, previous_root, cause }`                           | The session's directory changed                                                                     |
 | signal | `mode`                | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
 | signal | `agent_status`        | `"idle"`, `"working"`, `"blocked"`                              | The agent starts work, stops or waits for input                                                     |
 | signal | `pending_interaction` | `"permission"`, `"question"`, `nil`                             | A dialog starts or stops waiting to open                                                            |
 | signal | `cwd_root`            | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
+
+The `cause` of `cwd_changed` is `"move"` when you, the agent or a plugin moved
+the session, `"restore"` when a loaded session brought back its directory, and
+`"rename"` when the directory itself was renamed. `root` and `previous_root` are
+`cwd_root` values and can be equal.
 
 `prompt_submit` fires once per message. `kind` is `"send"` (now), `"turn"`
 (next turn) or `"request"` (steer). See the [event reference](../reference/api/events.md)

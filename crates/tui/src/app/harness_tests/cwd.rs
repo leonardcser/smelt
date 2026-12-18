@@ -921,6 +921,70 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
 }
 
 #[test]
+fn cwd_changed_reports_its_cause_and_roots() {
+    fn wait_for_event(app: &mut TestApp) -> Vec<String> {
+        app.wait_for_workspace();
+        app.settle_lua();
+        app.eval_lua(
+            "(function()
+               assert(#changes == 1)
+               local e = changes[1]
+               return { e.cause, e.cwd, e.root, e.previous_root }
+             end)()",
+        )
+        .unwrap()
+    }
+
+    let environment_guard = test_environment_guard();
+    let projects_dir = tempfile::TempDir::new().expect("create projects tempdir");
+    let projects = std::fs::canonicalize(projects_dir.path()).unwrap();
+    let [moved, resumed, renamed] = ["moved", "resumed", "renamed"].map(|name| projects.join(name));
+    std::fs::create_dir(&moved).unwrap();
+    std::fs::create_dir(&resumed).unwrap();
+    let mut app = TestApp::builder()
+        .with_init_source(
+            r#"
+            changes = {}
+            smelt.events.on("cwd_changed", function(event) changes[#changes + 1] = event end)
+            "#,
+        )
+        .build_with_test_environment_guard(&environment_guard);
+    let start = app.core_probe().signals.get::<String>("cwd_root").unwrap();
+    let path = |path: &std::path::Path| path.to_string_lossy().into_owned();
+
+    app.set_lua_string_global("__target", path(&moved)).unwrap();
+    assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__target))"));
+    assert_eq!(
+        wait_for_event(&mut app),
+        ["move".into(), path(&moved), path(&moved), start]
+    );
+
+    let session = smelt_session::Session::new(app.core_probe().env.pid(), resumed.clone());
+    app.load_session(session);
+    assert_eq!(
+        wait_for_event(&mut app),
+        [
+            "restore".into(),
+            path(&resumed),
+            path(&resumed),
+            path(&moved)
+        ]
+    );
+
+    std::fs::rename(&resumed, &renamed).unwrap();
+    assert!(app.schedule_lua_reload());
+    assert_eq!(
+        wait_for_event(&mut app),
+        [
+            "rename".into(),
+            path(&renamed),
+            path(&renamed),
+            path(&resumed)
+        ]
+    );
+}
+
+#[test]
 fn loading_session_restores_persisted_cwd() {
     let environment_guard = test_environment_guard();
     let target_dir = tempfile::TempDir::new().expect("create resumed cwd tempdir");

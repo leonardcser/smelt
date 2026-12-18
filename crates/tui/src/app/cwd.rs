@@ -1,4 +1,4 @@
-use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+use crate::app::lua_lifecycle::{CwdCause, CwdChange, CwdOwner, LuaTransition};
 use crate::app::TuiApp;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,15 +99,12 @@ pub(crate) struct StagedCwdTransition {
     previous_cwd: std::path::PathBuf,
     previous_pwd: Option<std::ffi::OsString>,
     cwd: std::path::PathBuf,
-    mark_session_dirty: bool,
+    cause: CwdCause,
     committed: bool,
 }
 
 impl StagedCwdTransition {
-    pub(crate) fn stage(
-        path: std::path::PathBuf,
-        mark_session_dirty: bool,
-    ) -> Result<Self, String> {
+    pub(crate) fn stage(path: std::path::PathBuf, cause: CwdCause) -> Result<Self, String> {
         let previous_cwd = std::env::current_dir().map_err(|error| error.to_string())?;
         let previous_pwd = std::env::var_os("PWD");
         std::env::set_current_dir(&path)
@@ -118,15 +115,15 @@ impl StagedCwdTransition {
             previous_cwd,
             previous_pwd,
             cwd,
-            mark_session_dirty,
+            cause,
             committed: false,
         })
     }
 
-    pub(crate) fn commit(mut self, app: &mut TuiApp) -> bool {
-        app.install_runtime_cwd(self.cwd.clone(), self.mark_session_dirty);
+    pub(crate) fn commit(mut self, app: &mut TuiApp) -> CwdCause {
+        app.install_runtime_cwd(self.cwd.clone(), self.cause);
         self.committed = true;
-        self.mark_session_dirty
+        self.cause
     }
 }
 
@@ -254,7 +251,7 @@ impl TuiApp {
         };
         self.request_lua_transition(LuaTransition::cwd(CwdChange {
             target: path,
-            mark_dirty: true,
+            cause: CwdCause::Move,
             owner,
         }));
         Ok(target)
@@ -418,7 +415,7 @@ impl TuiApp {
             Ok(path) => {
                 self.request_lua_transition(LuaTransition::cwd(CwdChange {
                     target: path,
-                    mark_dirty: false,
+                    cause: CwdCause::Restore,
                     owner: CwdOwner::Idle,
                 }));
                 SessionCwdRestore::Restored
@@ -434,14 +431,34 @@ impl TuiApp {
         }
     }
 
-    fn install_runtime_cwd(&mut self, cwd: std::path::PathBuf, mark_session_dirty: bool) {
+    fn install_runtime_cwd(&mut self, cwd: std::path::PathBuf, cause: CwdCause) {
         self.core.env.set_cwd(cwd.clone());
         self.prompt.set_cwd(cwd.clone());
         self.workspace.install_cwd(cwd.clone());
-        if mark_session_dirty && !self.session_is_read_only() {
+        if cause.updates_session() && !self.session_is_read_only() {
             self.conversation.set_cwd(self.workspace.cwd().to_owned());
         }
+        let previous_root = self
+            .core
+            .signals
+            .get::<String>("cwd_root")
+            .unwrap_or_default();
         self.publish_workspace_signals();
+        self.core.signals.emit_dyn(
+            "cwd_changed",
+            std::rc::Rc::new(smelt_core::signals::CwdChanged {
+                cwd: self.workspace.cwd().to_owned(),
+                root: self
+                    .core
+                    .projects
+                    .active()
+                    .active_root
+                    .display()
+                    .to_string(),
+                previous_root,
+                cause: cause.name(),
+            }),
+        );
     }
 
     pub(crate) fn worktree_display_path(&self) -> String {
@@ -465,9 +482,9 @@ impl TuiApp {
         signals.publish_if_changed("branch", project.branch.clone());
     }
 
-    pub(crate) fn publish_cwd_change(&mut self, user_visible: bool) {
+    pub(crate) fn publish_cwd_change(&mut self, cause: CwdCause) {
         self.publish_agent_project_context();
-        if user_visible && !self.session_is_read_only() {
+        if cause.updates_session() && !self.session_is_read_only() {
             self.ensure_current_context_note();
             self.save_session();
         }
@@ -477,7 +494,7 @@ impl TuiApp {
 #[cfg(test)]
 mod tests {
     use super::{worktree_display_path, StagedCwdTransition};
-    use crate::app::lua_lifecycle::{CwdChange, CwdOwner, LuaTransition};
+    use crate::app::lua_lifecycle::{CwdCause, CwdChange, CwdOwner, LuaTransition};
 
     fn tool_cwd_change(
         target: std::path::PathBuf,
@@ -485,7 +502,7 @@ mod tests {
     ) -> LuaTransition {
         LuaTransition::cwd(CwdChange {
             target,
-            mark_dirty: true,
+            cause: CwdCause::Move,
             owner: CwdOwner::Tool {
                 invocation,
                 completion: None,
@@ -791,7 +808,7 @@ mod tests {
         let target = std::fs::canonicalize(target.path()).unwrap();
 
         {
-            let _staged = StagedCwdTransition::stage(target.clone(), true).unwrap();
+            let _staged = StagedCwdTransition::stage(target.clone(), CwdCause::Move).unwrap();
             assert_eq!(std::env::current_dir().unwrap(), target);
             assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
         }
@@ -958,7 +975,7 @@ mod tests {
         app.tui
             .request_lua_transition(LuaTransition::cwd(CwdChange {
                 target: target.path().to_owned(),
-                mark_dirty: true,
+                cause: CwdCause::Move,
                 owner: CwdOwner::Idle,
             }));
         assert_eq!(

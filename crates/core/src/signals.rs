@@ -617,6 +617,16 @@ pub struct SplitResized {
     pub size: serde_json::Value,
 }
 
+/// Payload for the `cwd_changed` event.
+#[derive(Debug, Clone)]
+pub struct CwdChanged {
+    pub cwd: String,
+    pub root: String,
+    pub previous_root: String,
+    /// `"move" | "restore" | "rename"`.
+    pub cause: &'static str,
+}
+
 /// Payload for the `tool_end` signal. `elapsed_ms` is `None` when not timed.
 #[derive(Debug, Clone)]
 pub struct ToolEnd {
@@ -758,6 +768,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("cursor_pos"),
     state("cwd"),
     state("cwd_branch"),
+    event("cwd_changed"),
     state("cwd_managed_worktree"),
     state("cwd_project"),
     state("cwd_root"),
@@ -1082,6 +1093,16 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         if let Ok(size) = crate::lua::value::from_json(lua, &s.size) {
             let _ = t.set("size", size);
         }
+        mlua::Value::Table(t)
+    });
+    signals.register_lua_projector::<CwdChanged, _>(|s, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let _ = t.set("cwd", s.cwd.as_str());
+        let _ = t.set("root", s.root.as_str());
+        let _ = t.set("previous_root", s.previous_root.as_str());
+        let _ = t.set("cause", s.cause);
         mlua::Value::Table(t)
     });
     signals.register_lua_projector::<ToolEnd, _>(|s, lua| {

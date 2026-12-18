@@ -2199,7 +2199,7 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
-Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_activity"` \| `"input_submit"` \| `"notice"` \| `"notice_invalidated"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"shell"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
+Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"cwd_changed"` \| `"history"` \| `"input_activity"` \| `"input_submit"` \| `"notice"` \| `"notice_invalidated"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"shell"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
 
 ### `smelt.files.Rule`
 
