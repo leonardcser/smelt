@@ -2,6 +2,7 @@
 //! subprocess composition, no policy. Missing/failed `rg` surfaces as
 //! `io::Error`; fallback is the caller's concern.
 
+use crate::file_rules::RootedRules;
 use crate::process::{run_task, LossyLines, MAX_OUTPUT_BYTES};
 use crate::workspace::{ProcessKind, ProcessOutput, ProcessSpec, Workspace};
 use std::io;
@@ -39,6 +40,8 @@ pub struct Options {
     pub glob: Option<String>,
     pub file_type: Option<String>,
     pub include_ignored: bool,
+    /// What to leave out, even with `include_ignored`.
+    pub rules: RootedRules,
     pub timeout: Option<Duration>,
     /// Run `rg` in this sandbox, so it skips the paths it hides.
     pub sandbox: Option<smelt_sandbox::Policy>,
@@ -52,23 +55,6 @@ pub struct Output {
     pub stderr: String,
     pub exit_code: i32,
     pub timed_out: bool,
-}
-
-/// Version-control folders that searches skip, and smelt's worktrees.
-pub const VCS_DIRS: [&str; 6] = [".git", ".jj", ".hg", ".svn", ".sl", ".worktrees"];
-
-fn append_hard_excludes(args: &mut Vec<String>, path: &Path) {
-    for dir in VCS_DIRS {
-        if !path_contains_component(path, dir) {
-            args.push(format!("--glob=!**/{dir}/**"));
-        }
-    }
-}
-
-fn path_contains_component(path: &Path, needle: &str) -> bool {
-    let needle = std::ffi::OsStr::new(needle);
-    path.components()
-        .any(|component| component.as_os_str() == needle)
 }
 
 fn is_noop_glob(glob: &str) -> bool {
@@ -137,7 +123,7 @@ pub async fn run(
         args.push(format!("--type={t}"));
     }
 
-    append_hard_excludes(&mut args, &path);
+    args.extend(opts.rules.starting_at(&path).rules().rg_args());
     args.push("--".into());
     args.push(pattern.to_string());
     args.push(path.to_string_lossy().into_owned());
@@ -400,22 +386,6 @@ mod tests {
             "include_ignored=true should search ignored output: {}",
             out.stdout
         );
-        assert_eq!(out.exit_code, 0);
-        assert!(!out.timed_out);
-    }
-
-    #[tokio::test]
-    async fn explicit_path_inside_hard_excluded_dir_is_searchable() {
-        if !rg_available() {
-            return;
-        }
-        let tmp = TempDir::new().unwrap();
-        let src = tmp.path().join(".worktrees/session/src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("a.txt"), "needle\n").unwrap();
-
-        let out = search("needle", &src, &Options::default()).await;
-        assert!(out.stdout.contains("needle"), "stdout: {}", out.stdout);
         assert_eq!(out.exit_code, 0);
         assert!(!out.timed_out);
     }

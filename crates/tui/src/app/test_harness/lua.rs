@@ -522,6 +522,7 @@ impl TestApp {
         };
         check_reg("hooks.response", &hooks.response);
         check_reg("hooks.context_limit", &hooks.context_limit);
+        check_reg("hooks.file_filter", &hooks.file_filter);
     }
 
     /// Net live `LuaHandle` count, taken from this session's drop-counter

@@ -9,6 +9,7 @@ use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
 use mlua::prelude::*;
 use notify::RecursiveMode;
+use smelt_tools::file_rules::RootedRules;
 use smelt_tools::workspace::{EntryKind, GlobLimits, Workspace, WriteCondition};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -394,6 +395,7 @@ impl FsOp {
                 let mut search = workspace.glob(
                     &pattern,
                     &path,
+                    &RootedRules::default(),
                     GlobLimits {
                         max,
                         max_scanned: Some(max_scanned),

@@ -169,6 +169,7 @@ async fn ripgrep(
         glob: Some(str_arg(args, "glob").to_string()).filter(|glob| !glob.is_empty()),
         file_type: Some(str_arg(args, "type").to_string()).filter(|t| !t.is_empty()),
         include_ignored: bool_arg(args, "include_ignored").unwrap_or(false),
+        rules: cx.file_rules(),
         timeout: Some(Duration::from_millis(timeout_ms)),
         sandbox,
     };
@@ -191,10 +192,12 @@ async fn fallback(
     timeout_ms: u64,
 ) -> Result<grep::Output, String> {
     let mut argv = vec!["-rn".to_string(), "--max-count=200".to_string()];
+    let path = str_arg(args, "path");
+    let rules = cx.file_rules().starting_at(&cx.resolve(path));
+    argv.extend(rules.rules().grep_args());
+    // `grep` reads no `.gitignore`, so leave out what it usually names.
     if !bool_arg(args, "include_ignored").unwrap_or(false) {
-        for dir in grep::VCS_DIRS.iter().chain(&["target", "node_modules"]) {
-            argv.push(format!("--exclude-dir={dir}"));
-        }
+        argv.extend(["target", "node_modules"].map(|dir| format!("--exclude-dir={dir}")));
     }
     if bool_arg(args, "-i").unwrap_or(false) {
         argv.push("-i".into());
@@ -205,10 +208,7 @@ async fn fallback(
     }
     argv.push("--".into());
     argv.push(str_arg(args, "pattern").to_string());
-    argv.push(match str_arg(args, "path") {
-        "" => ".".to_string(),
-        path => path.to_string(),
-    });
+    argv.push(if path.is_empty() { "." } else { path }.to_string());
     let mut spec = ProcessSpec::new("grep", &cx.env.cwd, ProcessKind::Task);
     spec.args = argv;
     spec.sandbox = cx.sandbox(None)?;
@@ -221,4 +221,50 @@ async fn fallback(
     )
     .await
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::file_rules::{FileRule, FileRules};
+
+    #[tokio::test]
+    async fn grep_leaves_out_skipped_names_and_usual_build_output() {
+        if std::process::Command::new("grep")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        for path in ["a.rs", "a.snap", ".git/a", "target/a"] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "needle\n").unwrap();
+        }
+        let skip_snap = [("*.snap".to_string(), Some(FileRule::Skip))];
+        let mut env = crate::Env::new(dir.path());
+        env.file_rules = FileRules::version_control().with(skip_snap).unwrap().into();
+        let cx = Context::new(env);
+        let found = async |args: Value| {
+            let args: Args = serde_json::from_value(args).unwrap();
+            let output = fallback(&args, &cx, grep::Page::default(), 10_000).await;
+            let mut lines: Vec<_> = output.unwrap().stdout.lines().map(String::from).collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(
+            found(json!({ "pattern": "needle" })).await,
+            ["./a.rs:1:needle"]
+        );
+        assert_eq!(
+            found(json!({ "pattern": "needle", "include_ignored": true })).await,
+            ["./a.rs:1:needle", "./target/a:1:needle"]
+        );
+        assert_eq!(
+            found(json!({ "pattern": "needle", "path": ".git" })).await,
+            [".git/a:1:needle"]
+        );
+    }
 }

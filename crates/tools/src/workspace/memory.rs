@@ -5,6 +5,7 @@ use super::{
     DirEntry, EntryKind, FileRead, GlobLimits, GlobMatch, GlobSearch, Metadata, Process,
     ProcessSpec, Workspace, WriteCondition, WriteError,
 };
+use crate::file_rules::RootedRules;
 use futures_util::future::BoxFuture;
 use std::collections::BTreeMap;
 use std::io;
@@ -156,7 +157,14 @@ impl Workspace for MemoryWorkspace {
         Ok(len)
     }
 
-    fn glob(&self, pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, String> {
+    fn glob(
+        &self,
+        pattern: &str,
+        dir: &Path,
+        rules: &RootedRules,
+        limits: GlobLimits,
+    ) -> Result<GlobSearch, String> {
+        let rules = rules.starting_at(dir);
         let matcher = globset::Glob::new(pattern)
             .map_err(|error| format!("invalid glob pattern: {error}"))?
             .compile_matcher();
@@ -172,6 +180,9 @@ impl Workspace for MemoryWorkspace {
             let Ok(relative) = path.strip_prefix(dir) else {
                 continue;
             };
+            if !rules.admits(path, false) {
+                continue;
+            }
             search.scanned += 1;
             if matcher.is_match(relative) {
                 search.matches.push(GlobMatch {

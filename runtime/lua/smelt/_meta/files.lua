@@ -12,10 +12,22 @@ local files = {}
 ---@type fun(item: table, opts: table?): boolean, string?
 files.accept = nil
 
+--- Choose which files searches list with a function. `filter` gets each path the rules leave; return `false` to hide it, with everything inside if it is a directory. Any filter can hide a path. Each path is judged once until a filter is added or removed, so decide from the path alone. `filter` must be quick and cannot yield. Applies where `smelt.files.rules` does, except to the agent's tools. Returns a `Reg` whose `:remove()` drops the filter.
+---@see smelt.files.rules
+---@type fun(filter: fun(value: smelt.files.File): boolean?): smelt.Reg
+files.filter = nil
+
 --- Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.
 ---@see smelt.files.Grep
 ---@type fun(query: string, opts: table?): smelt.files.Grep?, string?
 files.grep = nil
+
+--- Set which files searches list, and return all rules. `rules` maps a pattern to `"skip"`, `"show"` (even if Git ignores it) or `false` to remove a rule, and merges into the rules already set, starting with the bundled ones. `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A trailing `/` matches folders only; `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something. Applies to `smelt.files.search` and `smelt.files.grep`, which `/files`, `/search`, `@` and the directory pickers use, but not to `--git` searches or exact paths. Does not limit what may be read: see `smelt.permissions.paths`.
+---@see smelt.files.search
+---@see smelt.files.grep
+---@see smelt.permissions.paths
+---@type fun(rules?: table<string, smelt.files.Rule|false>?, opts?: smelt.files.RulesOpts?): table<string, smelt.files.Rule>
+files.rules = nil
 
 --- Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default), `git` (tracked files only), `directories` or `checkouts`. The last two list only directories, or only Git checkouts, up to six levels below each root.
 ---@type fun(query: string, opts: table?): table

@@ -4,6 +4,7 @@ use super::command_line::{CommandArgs, CommandSpec, FlagSpec, FlagValue};
 use super::hooks::HookRegistry;
 use super::{LuaHandle, LuaHandleLedger, LuaTaskRuntime, TaskEvent};
 use crate::messages::Notice;
+use smelt_tools::file_rules::FileRules;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -267,6 +268,8 @@ pub struct LuaShared {
     pub modes: Mutex<crate::modes::Modes>,
     /// Path rules set with `smelt.permissions.paths`.
     pub path_rules: Mutex<crate::permissions::RuleSet>,
+    /// What searches look at, set with `smelt.files.rules`.
+    pub file_rules: Mutex<FileRuleSets>,
     /// The sandbox of each running tool call: the commands it starts run in
     /// it. Released with the call's preparation.
     pub(crate) call_sandboxes: Mutex<HashMap<protocol::InvocationId, CallSandbox>>,
@@ -377,6 +380,23 @@ pub struct Hooks {
     /// can replace an oversized conversation before the provider sees it.
     /// Always uses `name = ""`.
     pub prepare_request: Arc<HookRegistry>,
+    /// `smelt.files.filter(fn)` registry.
+    pub file_filter: Arc<HookRegistry>,
+}
+
+/// The file rules of the searches the user runs, and of those the agent runs.
+pub struct FileRuleSets {
+    pub user: Arc<FileRules>,
+    pub agent: Arc<FileRules>,
+}
+
+impl Default for FileRuleSets {
+    fn default() -> Self {
+        Self {
+            user: Arc::new(FileRules::generated()),
+            agent: Arc::new(FileRules::version_control()),
+        }
+    }
 }
 
 /// Launch declarations frozen after the early phase. Every generation of the
@@ -512,6 +532,7 @@ impl LuaShared {
             providers: Mutex::new(Vec::new()),
             modes: Mutex::new(crate::modes::Modes::default()),
             path_rules: Mutex::new(crate::permissions::RuleSet::default()),
+            file_rules: Mutex::new(FileRuleSets::default()),
             call_sandboxes: Mutex::new(HashMap::new()),
             mcp_configs: Mutex::new(HashMap::new()),
             lsp_config: Mutex::new(crate::lsp::LspConfig {
@@ -541,6 +562,14 @@ impl LuaShared {
             project_cwd: Mutex::new(PathBuf::new()),
             phase: AtomicU8::new(Phase::Early as u8),
             generation_id: AtomicU64::new(0),
+        }
+    }
+
+    /// Make `files` follow the rules and filters of this generation, once it
+    /// is live.
+    pub fn configure_file_search(&self, files: &mut crate::workspace_files::WorkspaceFiles) {
+        if self.is_live() {
+            files.configure(&lock(&self.file_rules).user, self.hooks.file_filter.ids());
         }
     }
 

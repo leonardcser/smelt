@@ -620,6 +620,16 @@ Engine state returned by `smelt.engine.state`. Scoped to the current session.
 | `retry_at_ms` | `integer` |  | Provider-supplied reset time in Unix milliseconds, if known. |
 | `command` | `string` |  | Name of the custom command the paused turn runs for, or `nil` for a plain request. |
 
+### `smelt.files.File`
+
+An indexed path, as `smelt.files.filter` functions receive it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `root` | `string` | yes | Absolute path of the searched project or directory. |
+| `path` | `string` | yes | Path relative to `root`, with `/` between names. |
+| `kind` | `string` | yes | `"file"` or `"dir"`. |
+
 ### `smelt.files.Grep`
 
 A running content search from `smelt.files.grep`. Rows are 1-based. The search stops on `cancel` or when collected.
@@ -634,6 +644,14 @@ A running content search from `smelt.files.grep`. Rows are 1-based. The search s
 | `fill` | `fun(self: smelt.files.Grep, rows: integer): integer` | yes | Keep at least `rows` rows in a reversed document, filling above the matches, so a short list sits at the bottom of a window that tall. Returns the rows added above, as `sync` does; negative when it removed some. |
 | `root` | `fun(self: smelt.files.Grep): string?` | yes | The search root when there is exactly one. Use `item.root` for workspace results. |
 | `cancel` | `fun(self: smelt.files.Grep)` | yes | Stop searching. Rows found so far stay available. |
+
+### `smelt.files.RulesOpts`
+
+Options for `smelt.files.rules`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `agent` | `boolean` |  | Set the rules of the agent's `grep` and `glob` tools instead. They can only skip. |
 
 ### `smelt.git.Commit`
 
@@ -2182,6 +2200,12 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
 Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"history"` \| `"input_activity"` \| `"input_submit"` \| `"notice"` \| `"notice_invalidated"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"shell"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
+
+### `smelt.files.Rule`
+
+What a file rule does: `"skip"` leaves a path out with everything beneath it, `"show"` looks at it even where Git ignores it.
+
+Variants: `"skip"` \| `"show"`
 
 ### `smelt.history.MatchKind`
 

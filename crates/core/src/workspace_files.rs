@@ -1,93 +1,49 @@
+mod filters;
+mod scan;
+mod tree;
+mod watch;
+
+pub use filters::{Batch, Candidate};
+
 use crate::fs_watch::{wait_for_change, Signal as WorkerMsg};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-use ignore::WalkBuilder;
-use notify::{Config as NotifyConfig, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use filters::Filters;
+use scan::scan_project;
+use smelt_tools::file_rules::FileRules;
+use tree::Tree;
+use watch::{start_watcher, watch_budget, WorkspaceWatcher};
 
 const RESCAN_DEBOUNCE: Duration = Duration::from_millis(150);
 /// How long a new interactive search may block the caller. Typical indexes
 /// rank well inside this, so results land in the same frame; larger ones
 /// answer later through the worker.
 const INLINE_SEARCH_BUDGET: Duration = Duration::from_millis(8);
-const GIT_LS_FILES_TIMEOUT: Duration = Duration::from_secs(5);
-const PARTIAL_PUBLISH_START: usize = 2_000;
 /// How deep a root that holds the home directory, or `/`, is indexed.
 const SHALLOW_SCAN_DEPTH: usize = 3;
-/// How deep the `Directories` and `Checkouts` sources look below their root.
-const DIRECTORY_SCAN_DEPTH: usize = 6;
 /// How old an unwatched index may get before a search rescans it.
 const UNWATCHED_RESCAN_AFTER: Duration = Duration::from_secs(3);
-/// Directory watches a project may hold where the OS limit is unknown.
-const DEFAULT_WATCH_BUDGET: usize = 32_768;
-/// Fraction of the per-user inotify limit a project may hold, so one large
-/// tree cannot starve other watchers of this user.
-const WATCH_BUDGET_DIVISOR: usize = 4;
-const INOTIFY_MAX_USER_WATCHES: &str = "/proc/sys/fs/inotify/max_user_watches";
-
-const NOISY_DIRS: &[&str] = &[
-    ".git",
-    ".hg",
-    ".svn",
-    ".jj",
-    "node_modules",
-    "bower_components",
-    "jspm_packages",
-    "target",
-    "build",
-    "dist",
-    "out",
-    ".next",
-    ".nuxt",
-    ".svelte-kit",
-    ".angular",
-    ".astro",
-    ".parcel-cache",
-    ".turbo",
-    ".vite",
-    "coverage",
-    ".nyc_output",
-    "__pycache__",
-    ".pytest_cache",
-    ".mypy_cache",
-    ".ruff_cache",
-    ".tox",
-    ".nox",
-    ".hypothesis",
-    ".venv",
-    "venv",
-    "env",
-    ".gradle",
-    ".idea",
-    ".metadata",
-    ".settings",
-    ".classpath",
-    ".project",
-    ".stack-work",
-    "_build",
-    "deps",
-    "CMakeFiles",
-    "cmake-build-debug",
-    "cmake-build-release",
-    "DerivedData",
-    "Pods",
-];
 
 #[derive(Debug)]
 pub struct WorkspaceFiles {
+    rules: Arc<FileRules>,
+    filters: Filters,
     projects: HashMap<(PathBuf, SearchSource), ProjectSearch>,
     roots: HashMap<PathBuf, PathBuf>,
     git_roots: HashSet<PathBuf>,
     search_workers: HashMap<PathBuf, SearchWorker>,
     /// Children with independent indexes are excluded before ranking and paging.
     nested: HashMap<PathBuf, Vec<PathBuf>>,
-    filtered: HashMap<(PathBuf, SearchSource), ProjectSnapshot>,
-    /// File paths of each project, by the index generation they came from.
-    file_lists: HashMap<(PathBuf, SearchSource), GenerationFiles>,
+    /// File paths of each project, by the entries they came from.
+    file_lists: HashMap<(PathBuf, SearchSource), ListedFiles>,
+    /// When each path was last chosen, by project, as a count of choices.
+    accepted: HashMap<PathBuf, Arc<HashMap<String, u64>>>,
+    accept_tick: u64,
     /// Directory watches each project may hold.
     watch_budget: usize,
     /// How long an interactive search may block; `None` waits for indexing
@@ -103,16 +59,27 @@ struct ProjectSearch {
     _watcher: Option<WorkspaceWatcher>,
 }
 
-#[derive(Debug)]
-struct WorkspaceWatcher {
-    tx: mpsc::Sender<WatcherCommand>,
+/// What a project's worker and watcher index.
+#[derive(Clone, Debug)]
+struct ProjectSpec {
+    root: PathBuf,
+    kind: ProjectKind,
+    rules: Arc<FileRules>,
 }
 
-#[derive(Debug)]
-enum WatcherCommand {
-    WatchDir(PathBuf),
-    Forget(PathBuf),
-    Shutdown,
+impl ProjectSpec {
+    /// The tree the watcher covers, or `None` when only the git index (or
+    /// nothing) is watched.
+    fn watched_tree(&self) -> Option<Tree> {
+        match self.kind {
+            ProjectKind::Git => Some(Tree::new(&self.root, &self.rules, true)),
+            ProjectKind::Filesystem => Some(Tree::new(&self.root, &self.rules, false)),
+            ProjectKind::GitTracked
+            | ProjectKind::Shallow
+            | ProjectKind::Directories
+            | ProjectKind::Checkouts => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,26 +109,6 @@ impl ProjectKind {
     fn scan_depth(self) -> Option<usize> {
         (self == ProjectKind::Shallow).then_some(SHALLOW_SCAN_DEPTH)
     }
-
-    /// How the watcher covers the source tree, or `None` when only the git
-    /// index (or nothing) is watched.
-    fn tree_watch(self) -> Option<TreeWatch> {
-        match self {
-            ProjectKind::Git => Some(TreeWatch { git_ignore: true }),
-            ProjectKind::Filesystem => Some(TreeWatch { git_ignore: false }),
-            ProjectKind::GitTracked
-            | ProjectKind::Shallow
-            | ProjectKind::Directories
-            | ProjectKind::Checkouts => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct TreeWatch {
-    /// Skip directories Git ignores. Their files are never indexed, and a
-    /// tracked file inside one changes the git index, which is watched.
-    git_ignore: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -178,8 +125,7 @@ pub enum SearchSource {
     #[default]
     Workspace,
     Git,
-    /// Directories below the root. Hidden and generated ones are listed but
-    /// not entered.
+    /// Directories below the root. Hidden ones are listed but not entered.
     Directories,
     /// Git checkouts below the root. Nothing inside a checkout is listed.
     Checkouts,
@@ -234,6 +180,8 @@ struct SearchKey {
     include_dirs: bool,
     source: SearchSource,
     generation: u64,
+    judging: bool,
+    accepted: Arc<HashMap<String, u64>>,
 }
 
 impl SearchKey {
@@ -267,14 +215,8 @@ impl Drop for ProjectSearch {
     }
 }
 
-impl Drop for WorkspaceWatcher {
-    fn drop(&mut self) {
-        let _ = self.tx.send(WatcherCommand::Shutdown);
-    }
-}
-
 type SharedProjectState = Arc<RwLock<ProjectState>>;
-type GenerationFiles = (u64, Arc<Vec<String>>);
+type ListedFiles = (Arc<Vec<FileEntry>>, Arc<Vec<String>>);
 
 #[derive(Debug)]
 struct ProjectState {
@@ -290,8 +232,6 @@ struct ProjectState {
     warmup_complete: bool,
     last_error: Option<String>,
     generation: u64,
-    accepted: HashMap<String, u64>,
-    accept_tick: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -316,7 +256,8 @@ struct ProjectSnapshot {
     warmup_complete: bool,
     last_error: Option<String>,
     generation: u64,
-    accepted: HashMap<String, u64>,
+    /// The filters have yet to judge newer entries.
+    judging: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -329,7 +270,7 @@ pub struct SearchRequest {
     pub source: SearchSource,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct SearchScope {
     roots: Vec<(PathBuf, String)>,
 }
@@ -440,8 +381,6 @@ impl ProjectState {
             warmup_complete: false,
             last_error: None,
             generation: 0,
-            accepted: HashMap::new(),
-            accept_tick: 0,
         }
     }
 }
@@ -568,12 +507,15 @@ impl Default for WorkspaceFiles {
 impl WorkspaceFiles {
     pub fn new(_state_dir: PathBuf) -> Self {
         Self {
+            rules: Arc::new(FileRules::generated()),
+            filters: Filters::default(),
             projects: HashMap::new(),
             roots: HashMap::new(),
             git_roots: HashSet::new(),
             search_workers: HashMap::new(),
             nested: HashMap::new(),
-            filtered: HashMap::new(),
+            accepted: HashMap::new(),
+            accept_tick: 0,
             file_lists: HashMap::new(),
             watch_budget: watch_budget(),
             inline_budget: Some(INLINE_SEARCH_BUDGET),
@@ -588,6 +530,52 @@ impl WorkspaceFiles {
         for worker in self.search_workers.values_mut() {
             worker.inline_budget = budget;
         }
+    }
+
+    /// How long an interactive search may block its caller.
+    pub fn inline_budget(&self) -> Option<Duration> {
+        self.inline_budget
+    }
+
+    /// Set what the indexes look at and the ids of the filters in force. New
+    /// rules drop the indexes, so the next search scans again.
+    pub fn configure(&mut self, rules: &Arc<FileRules>, filters: Vec<u64>) {
+        let rescan = self.rules != *rules;
+        if !rescan && self.filters.ids() == filters {
+            return;
+        }
+        if rescan {
+            self.rules = Arc::clone(rules);
+            self.projects.clear();
+        }
+        self.filters = Filters::new(filters);
+        // A new index counts its generations from zero again, and verdicts
+        // change none, so the results so far could pass for new ones.
+        self.search_workers.clear();
+    }
+
+    /// The next indexed paths in `scope` for the filters to judge. Hand them
+    /// back to `record_batch`. Until there are none, searches return earlier
+    /// results and report `scanning`.
+    pub fn next_batch(
+        &mut self,
+        scope: &SearchScope,
+        source: SearchSource,
+    ) -> Result<Option<Batch>, String> {
+        for (cwd, _) in &scope.roots {
+            let root = self.index_root(cwd, source);
+            let entries = self.scanned(&root, source)?.entries()?;
+            let batch = self.filters.next_batch(&(root, source), &entries);
+            if batch.is_some() {
+                return Ok(batch);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Remember a judged batch. Returns an error of the filters to report.
+    pub fn record_batch(&mut self, batch: Batch) -> Option<String> {
+        self.filters.record(batch)
     }
 
     pub fn warmup(&mut self, cwd: &Path) -> Result<(), String> {
@@ -618,7 +606,7 @@ impl WorkspaceFiles {
         self.projects.retain(|(root, _), _| keep(root));
         self.file_lists.retain(|(root, _), _| keep(root));
         self.search_workers.retain(|root, _| keep(root));
-        self.filtered.retain(|(root, _), _| keep(root));
+        self.filters.retain(keep);
         self.nested = nested;
         if warm {
             let _ = self.warmup(&members.active().active_root);
@@ -668,12 +656,9 @@ impl WorkspaceFiles {
                 Some((_, rest)) => rest,
                 None => query.strip_prefix("./").unwrap_or(query),
             };
-            let root = if request.source.only_directories() {
-                normalize_cwd(cwd)
-            } else {
-                self.workspace_root(cwd)
-            };
+            let root = self.index_root(cwd, request.source);
             let snapshot = self.index_snapshot(&root, request.source)?;
+            let accepted = self.accepted.get(&root).cloned().unwrap_or_default();
             let key = SearchKey {
                 root,
                 label: label.clone(),
@@ -687,6 +672,8 @@ impl WorkspaceFiles {
                 include_dirs: request.include_dirs || request.source.only_directories(),
                 source: request.source,
                 generation: snapshot.generation,
+                judging: snapshot.judging,
+                accepted,
             };
             let part = search(self, key, snapshot);
             if single {
@@ -736,11 +723,11 @@ impl WorkspaceFiles {
     }
 
     pub fn files(&mut self, cwd: &Path, source: SearchSource) -> Result<FileList, String> {
-        let root = self.workspace_root(cwd);
+        let root = self.index_root(cwd, source);
         let snapshot = self.index_snapshot(&root, source)?;
         let key = (root, source);
         let files = match self.file_lists.get(&key) {
-            Some((generation, files)) if *generation == snapshot.generation => Arc::clone(files),
+            Some((entries, files)) if Arc::ptr_eq(entries, &snapshot.entries) => Arc::clone(files),
             _ => {
                 let files: Arc<Vec<String>> = Arc::new(
                     snapshot
@@ -750,8 +737,10 @@ impl WorkspaceFiles {
                         .map(|entry| entry.path.clone())
                         .collect(),
                 );
-                self.file_lists
-                    .insert(key.clone(), (snapshot.generation, Arc::clone(&files)));
+                self.file_lists.insert(
+                    key.clone(),
+                    (Arc::clone(&snapshot.entries), Arc::clone(&files)),
+                );
                 files
             }
         };
@@ -764,18 +753,10 @@ impl WorkspaceFiles {
 
     pub fn accept(&mut self, request: AcceptRequest) -> Result<(), String> {
         let root = self.workspace_root(&request.cwd);
-        self.ensure_project(&root, SearchSource::Workspace)?;
-        let project = self
-            .projects
-            .get(&(root.clone(), SearchSource::Workspace))
-            .ok_or_else(|| "workspace files project was not initialized".to_string())?;
         let relative = safe_relative_path(&request.path)?;
         let path = slash_path(&relative).ok_or_else(|| "file accept path is empty".to_string())?;
-        let mut state = project.state.write().map_err(|e| e.to_string())?;
-        state.accept_tick = state.accept_tick.saturating_add(1);
-        let tick = state.accept_tick;
-        state.accepted.insert(path, tick);
-        state.generation = state.generation.saturating_add(1);
+        self.accept_tick += 1;
+        Arc::make_mut(self.accepted.entry(root).or_default()).insert(path, self.accept_tick);
         Ok(())
     }
 
@@ -825,39 +806,21 @@ impl WorkspaceFiles {
         source: SearchSource,
     ) -> Result<ProjectSnapshot, String> {
         let _perf = smelt_perf::perf::begin("workspace_files:snapshot");
-        self.ensure_project(root, source)?;
+        let snapshot = self.scanned(root, source)?.snapshot()?;
+        let nested = self.nested.get(root).map_or(&[][..], Vec::as_slice);
         let key = (root.to_owned(), source);
-        let project = &self.projects[&key];
+        Ok(self.filters.view(&key, snapshot, nested))
+    }
+
+    /// The index of `root`, scanned when the inline budget waits for it.
+    fn scanned(&mut self, root: &Path, source: SearchSource) -> Result<&ProjectSearch, String> {
+        self.ensure_project(root, source)?;
+        let project = &self.projects[&(root.to_owned(), source)];
         project.refresh_if_unwatched();
         if self.inline_budget.is_none() {
             project.wait_until_scanned()?;
         }
-        let mut snapshot = project.snapshot()?;
-        let Some(children) = self.nested.get(root) else {
-            return Ok(snapshot);
-        };
-        if let Some(cached) = self
-            .filtered
-            .get(&key)
-            .filter(|s| s.generation == snapshot.generation)
-        {
-            return Ok(cached.clone());
-        }
-        let entries: Vec<_> = snapshot
-            .entries
-            .iter()
-            .filter(|entry| {
-                let path = root.join(&entry.path);
-                !children.iter().any(|child| path.starts_with(child))
-            })
-            .cloned()
-            .collect();
-        snapshot.files = entries.iter().filter(|e| e.kind == ItemKind::File).count();
-        snapshot.dirs = entries.len() - snapshot.files;
-        snapshot.entries = Arc::new(entries);
-        snapshot.nested = Arc::from(children.as_slice());
-        self.filtered.insert(key, snapshot.clone());
-        Ok(snapshot)
+        Ok(project)
     }
 
     fn ensure_project(&mut self, root: &Path, source: SearchSource) -> Result<(), String> {
@@ -875,11 +838,15 @@ impl WorkspaceFiles {
             SearchSource::Workspace => ProjectKind::Filesystem,
         };
         let state = Arc::new(RwLock::new(ProjectState::new_scanning(kind)));
-        let worker_tx = spawn_project_worker(root.to_path_buf(), kind, Arc::clone(&state));
+        let spec = ProjectSpec {
+            root: root.to_path_buf(),
+            kind,
+            rules: Arc::clone(&self.rules),
+        };
+        let worker_tx = spawn_project_worker(spec.clone(), Arc::clone(&state));
         let watcher = if kind.watched() {
             start_watcher(
-                root,
-                kind,
+                spec,
                 self.watch_budget,
                 worker_tx.clone(),
                 Arc::clone(&state),
@@ -897,6 +864,15 @@ impl WorkspaceFiles {
             },
         );
         Ok(())
+    }
+
+    /// Where the index that holds `cwd` starts.
+    fn index_root(&mut self, cwd: &Path, source: SearchSource) -> PathBuf {
+        if source.only_directories() {
+            normalize_cwd(cwd)
+        } else {
+            self.workspace_root(cwd)
+        }
     }
 
     fn workspace_root(&mut self, cwd: &Path) -> PathBuf {
@@ -941,6 +917,11 @@ impl ProjectSearch {
         Ok(())
     }
 
+    fn entries(&self) -> Result<Arc<Vec<FileEntry>>, String> {
+        let state = self.state.read().map_err(|e| e.to_string())?;
+        Ok(Arc::clone(&state.entries))
+    }
+
     fn snapshot(&self) -> Result<ProjectSnapshot, String> {
         let state = self.state.read().map_err(|e| e.to_string())?;
         Ok(ProjectSnapshot {
@@ -955,7 +936,7 @@ impl ProjectSearch {
             warmup_complete: state.warmup_complete,
             last_error: state.last_error.clone(),
             generation: state.generation,
-            accepted: state.accepted.clone(),
+            judging: false,
         })
     }
 }
@@ -973,7 +954,7 @@ fn search_matches(request: &SearchKey, snapshot: &ProjectSnapshot) -> (Vec<Item>
             &request.query,
             &snapshot.entries,
             request.include_dirs,
-            &snapshot.accepted,
+            &request.accepted,
             request.offset,
             request.limit,
         )
@@ -1063,708 +1044,15 @@ fn spawn_search_worker() -> (mpsc::Sender<SearchJob>, mpsc::Receiver<SearchCompl
     (job_tx, completion_rx)
 }
 
-fn spawn_project_worker(
-    root: PathBuf,
-    kind: ProjectKind,
-    state: SharedProjectState,
-) -> mpsc::Sender<WorkerMsg> {
+fn spawn_project_worker(spec: ProjectSpec, state: SharedProjectState) -> mpsc::Sender<WorkerMsg> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        scan_project(&root, kind, &state);
+        scan_project(&spec, &state);
         while wait_for_change(&rx, RESCAN_DEBOUNCE) {
-            scan_project(&root, kind, &state);
+            scan_project(&spec, &state);
         }
     });
     tx
-}
-
-fn start_watcher(
-    root: &Path,
-    kind: ProjectKind,
-    budget: usize,
-    tx: mpsc::Sender<WorkerMsg>,
-    state: SharedProjectState,
-) -> Option<WorkspaceWatcher> {
-    let root = root.to_path_buf();
-    let (watch_tx, watch_rx) = mpsc::channel();
-    let manager_tx = watch_tx.clone();
-    std::thread::Builder::new()
-        .name("smelt-workspace-watcher".into())
-        .spawn(move || run_watcher(root, kind, budget, tx, state, manager_tx, watch_rx))
-        .ok()?;
-    Some(WorkspaceWatcher { tx: watch_tx })
-}
-
-fn git_index_path(root: &Path) -> Option<PathBuf> {
-    let dot_git = root.join(".git");
-    let git_dir = if dot_git.is_dir() {
-        dot_git
-    } else {
-        let contents = std::fs::read_to_string(dot_git).ok()?;
-        root.join(contents.trim().strip_prefix("gitdir: ")?)
-    };
-    Some(std::fs::canonicalize(git_dir).ok()?.join("index"))
-}
-
-/// Directory watches a project may hold: a share of the per-user inotify
-/// limit where the OS has one.
-fn watch_budget() -> usize {
-    std::fs::read_to_string(INOTIFY_MAX_USER_WATCHES)
-        .ok()
-        .and_then(|max| max.trim().parse::<usize>().ok())
-        .map_or(DEFAULT_WATCH_BUDGET, |max| max / WATCH_BUDGET_DIVISOR)
-}
-
-fn run_watcher(
-    root: PathBuf,
-    kind: ProjectKind,
-    budget: usize,
-    worker_tx: mpsc::Sender<WorkerMsg>,
-    state: SharedProjectState,
-    watch_tx: mpsc::Sender<WatcherCommand>,
-    watch_rx: mpsc::Receiver<WatcherCommand>,
-) {
-    let index = git_index_path(&root);
-    let watch_index = index.clone();
-    let watch_root = root.clone();
-    let tree_watch = kind.tree_watch();
-    let mut coverage = tree_watch.map(|watch| TreeCoverage::new(&root, watch, budget));
-    let recursive = matches!(coverage, Some(TreeCoverage::Recursive));
-    let watches_dirs = matches!(coverage, Some(TreeCoverage::Dirs(_)));
-    let mut tree_events = tree_watch.map(|watch| TreeEvents::new(root.clone(), watch, recursive));
-    let event_worker_tx = worker_tx.clone();
-    let mut watcher = match RecommendedWatcher::new(
-        move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else { return };
-            let index_changed = !matches!(event.kind, EventKind::Access(_))
-                && watch_index
-                    .as_ref()
-                    .is_some_and(|index| event.paths.contains(index));
-            let tree_changed = tree_events
-                .as_mut()
-                .is_some_and(|events| events.relevant(&event));
-            if index_changed || tree_changed {
-                let _ = event_worker_tx.send(WorkerMsg::Changed);
-            }
-            if watches_dirs {
-                forward_directory_changes(&watch_root, &event, &watch_tx);
-            }
-        },
-        NotifyConfig::default(),
-    ) {
-        Ok(watcher) => watcher,
-        Err(err) => return stop_watching(&state, &root, &err.to_string()),
-    };
-
-    // Watch the directory because Git replaces index through an atomic rename.
-    let index_watched = index
-        .as_ref()
-        .and_then(|path| path.parent())
-        .is_some_and(|dir| watcher.watch(dir, RecursiveMode::NonRecursive).is_ok());
-    let started = match &mut coverage {
-        Some(TreeCoverage::Recursive) => watcher
-            .watch(&root, RecursiveMode::Recursive)
-            .map_err(|err| err.to_string()),
-        Some(TreeCoverage::Dirs(tree)) => tree.add(&mut watcher, &root).map(|_| ()),
-        None if index_watched => Ok(()),
-        None => Err("git index is not watchable".to_string()),
-    };
-    if let Err(reason) = started {
-        return stop_watching(&state, &root, &reason);
-    }
-    if let Ok(mut state) = state.write() {
-        state.watch = WatchState::Watching;
-    }
-
-    while let Ok(command) = watch_rx.recv() {
-        match (command, coverage.as_mut()) {
-            (WatcherCommand::WatchDir(path), Some(TreeCoverage::Dirs(tree))) => {
-                match tree.add(&mut watcher, &path) {
-                    Ok(true) => {
-                        // The creation event may have triggered a scan before the new
-                        // watches were installed. Pick up writes missed in that gap.
-                        let _ = worker_tx.send(WorkerMsg::Changed);
-                    }
-                    Ok(false) => {}
-                    Err(reason) => return stop_watching(&state, &root, &reason),
-                }
-            }
-            (WatcherCommand::Forget(path), Some(TreeCoverage::Dirs(tree))) => tree.forget(&path),
-            (WatcherCommand::Shutdown, _) => break,
-            (WatcherCommand::WatchDir(_) | WatcherCommand::Forget(_), _) => {}
-        }
-    }
-}
-
-/// How a watcher follows a project tree. FSEvents follows a whole tree from
-/// one path, and every path costs it file descriptors, so macOS watches the
-/// root recursively. inotify needs a watch per directory, so other platforms
-/// add one per directory, within a budget.
-enum TreeCoverage {
-    Recursive,
-    Dirs(WatchedTree),
-}
-
-impl TreeCoverage {
-    fn new(root: &Path, watch: TreeWatch, budget: usize) -> Self {
-        if cfg!(target_os = "macos") {
-            Self::Recursive
-        } else {
-            Self::Dirs(WatchedTree::new(root.to_path_buf(), watch, budget))
-        }
-    }
-}
-
-/// Give up on watching `root`: the caller drops the watcher, which frees all
-/// its OS watches, and searches rescan the index when it gets stale.
-fn stop_watching(state: &SharedProjectState, root: &Path, reason: &str) {
-    protocol::log::entry(
-        protocol::log::Level::Warn,
-        "workspace_watch_stopped",
-        &serde_json::json!({ "root": root, "reason": reason }),
-    );
-    if let Ok(mut state) = state.write() {
-        state.watch = WatchState::Off;
-    }
-}
-
-/// Ask the watcher thread to cover new directories and forget removed ones.
-fn forward_directory_changes(
-    root: &Path,
-    event: &notify::Event,
-    tx: &mpsc::Sender<WatcherCommand>,
-) {
-    use notify::event::RemoveKind;
-    match event.kind {
-        EventKind::Create(_) | EventKind::Modify(_) => {
-            for path in &event.paths {
-                if path.is_dir() && should_watch_descendants(root, path) {
-                    let _ = tx.send(WatcherCommand::WatchDir(path.clone()));
-                }
-            }
-        }
-        EventKind::Remove(RemoveKind::File) => {}
-        EventKind::Remove(_) => {
-            for path in &event.paths {
-                let _ = tx.send(WatcherCommand::Forget(path.clone()));
-            }
-        }
-        _ => {}
-    }
-}
-
-/// The directories a project watches, held within a budget so one large
-/// tree cannot exhaust the OS watch limit.
-struct WatchedTree {
-    root: PathBuf,
-    watch: TreeWatch,
-    budget: usize,
-    dirs: HashSet<PathBuf>,
-}
-
-impl WatchedTree {
-    fn new(root: PathBuf, watch: TreeWatch, budget: usize) -> Self {
-        Self {
-            root,
-            watch,
-            budget,
-            dirs: HashSet::new(),
-        }
-    }
-
-    /// Watch `start` and its descendants. On error the caller drops the
-    /// watcher, releasing all watches and switching to periodic rescans.
-    fn add(&mut self, watcher: &mut RecommendedWatcher, start: &Path) -> Result<bool, String> {
-        if self.dirs.contains(start) || !self.covers(start) {
-            return Ok(false);
-        }
-        let previous_count = self.dirs.len();
-        // Watch each parent before listing its children. A directory created
-        // during the walk is then either listed or reported by the watcher.
-        for dir in tree_dirs(&self.root, self.watch, start) {
-            if self.dirs.contains(&dir) {
-                continue;
-            }
-            if self.dirs.len() >= self.budget {
-                return Err(format!("more than {} directories to watch", self.budget));
-            }
-            match watcher.watch(&dir, RecursiveMode::NonRecursive) {
-                Ok(()) => {
-                    self.dirs.insert(dir);
-                }
-                Err(err) if matches!(err.kind, notify::ErrorKind::MaxFilesWatch) => {
-                    return Err(err.to_string());
-                }
-                Err(err) if dir == self.root => return Err(err.to_string()),
-                // The directory vanished or is unreadable; nothing to watch.
-                Err(_) => {}
-            }
-        }
-        Ok(self.dirs.len() > previous_count)
-    }
-
-    fn forget(&mut self, dir: &Path) {
-        self.dirs.remove(dir);
-    }
-
-    fn covers(&self, dir: &Path) -> bool {
-        dir == self.root
-            || (should_watch_descendants(&self.root, dir)
-                && !(self.watch.git_ignore && git_ignored(self.watch, dir)))
-    }
-}
-
-fn tree_dirs(root: &Path, watch: TreeWatch, start: &Path) -> impl Iterator<Item = PathBuf> {
-    let watch_root = root.to_path_buf();
-    let mut builder = tree_walk(watch, start);
-    builder.filter_entry(move |entry| should_watch_descendants(&watch_root, entry.path()));
-    builder
-        .build()
-        .flatten()
-        .filter(|entry| entry.file_type().is_some_and(|ty| ty.is_dir()))
-        .map(ignore::DirEntry::into_path)
-}
-
-fn tree_walk(watch: TreeWatch, start: &Path) -> WalkBuilder {
-    let mut builder = WalkBuilder::new(start);
-    builder
-        .standard_filters(false)
-        .hidden(false)
-        .follow_links(false);
-    if watch.git_ignore {
-        builder
-            .git_ignore(true)
-            .git_exclude(true)
-            .git_global(true)
-            .parents(true)
-            .require_git(false);
-    }
-    builder
-}
-
-/// Whether Git ignores `dir`. A walk never filters its own start, so the
-/// check lists the parent.
-fn git_ignored(watch: TreeWatch, dir: &Path) -> bool {
-    let Some(parent) = dir.parent() else {
-        return false;
-    };
-    let mut builder = tree_walk(watch, parent);
-    builder.max_depth(Some(1));
-    !builder.build().flatten().any(|entry| entry.path() == dir)
-}
-
-fn should_watch_descendants(root: &Path, path: &Path) -> bool {
-    if path == root {
-        return true;
-    }
-    relative_slash_path(root, path)
-        .map(|path| !is_noisy_relative_path(&path))
-        .unwrap_or(true)
-}
-
-fn scan_project(root: &Path, kind: ProjectKind, state: &SharedProjectState) {
-    if let Ok(mut state) = state.write() {
-        state.scanning = true;
-        state.scanned = 0;
-        state.last_error = None;
-    }
-
-    let scan = match kind {
-        ProjectKind::Git => scan_git_project(root),
-        ProjectKind::GitTracked => scan_tracked_project(root),
-        ProjectKind::Filesystem | ProjectKind::Shallow => {
-            scan_filesystem_project(root, kind.scan_depth(), state)
-        }
-        ProjectKind::Directories => scan_directories(root, false, state),
-        ProjectKind::Checkouts => scan_directories(root, true, state),
-    };
-    publish_scan(
-        state,
-        ScanPublish {
-            entries: scan.entries,
-            files: scan.files,
-            dirs: scan.dirs,
-            scanned: scan.scanned,
-            scanning: false,
-            warmup_complete: true,
-            error: scan.error,
-        },
-    );
-}
-
-struct ScanResult {
-    entries: Vec<FileEntry>,
-    files: usize,
-    dirs: usize,
-    scanned: usize,
-    error: Option<String>,
-}
-
-impl ScanResult {
-    fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            files: 0,
-            dirs: 0,
-            scanned: 0,
-            error: None,
-        }
-    }
-
-    fn finish(mut self) -> Self {
-        self.entries.sort_by(|a, b| {
-            a.path
-                .cmp(&b.path)
-                .then_with(|| kind_rank(a.kind).cmp(&kind_rank(b.kind)))
-        });
-        self
-    }
-}
-
-fn scan_tracked_project(root: &Path) -> ScanResult {
-    let mut scan = ScanResult::new();
-    match git_ls_files(root, &["--cached", "--deduplicate"]) {
-        Ok(paths) => {
-            let mut seen = HashSet::new();
-            for path in paths {
-                add_scan_entry(&mut scan, &mut seen, path, ItemKind::File);
-            }
-        }
-        Err(err) => scan.error = Some(format!("git ls-files failed: {err}")),
-    }
-    scan.finish()
-}
-
-fn scan_git_project(root: &Path) -> ScanResult {
-    let tracked = match git_ls_files(root, &["--cached", "--recurse-submodules"])
-        .or_else(|_| git_ls_files(root, &["--cached"]))
-    {
-        Ok(paths) => paths,
-        Err(err) => {
-            let mut scan = ScanResult::new();
-            scan.error = Some(format!("git ls-files failed: {err}"));
-            return scan.finish();
-        }
-    };
-    let (untracked, error) = match git_ls_files(root, &["--others", "--exclude-standard"]) {
-        Ok(paths) => (paths, None),
-        Err(err) => (
-            Vec::new(),
-            Some(format!("git ls-files --others failed: {err}")),
-        ),
-    };
-
-    let mut scan = ScanResult::new();
-    scan.error = error;
-    let mut seen = HashSet::new();
-    for path in tracked {
-        if !is_noisy_relative_path(&path) {
-            add_existing_file(root, &mut scan, &mut seen, path);
-        }
-    }
-    for path in untracked {
-        if !has_noisy_parent(&path) {
-            add_existing_file(root, &mut scan, &mut seen, path);
-        }
-    }
-    scan.finish()
-}
-
-fn git_ls_files(root: &Path, args: &[&str]) -> Result<Vec<String>, String> {
-    let stdout = git_ls_files_stdout(root, args)?;
-    Ok(stdout
-        .split(|b| *b == 0)
-        .filter(|raw| !raw.is_empty())
-        .filter_map(|raw| normalize_git_path(&String::from_utf8_lossy(raw)))
-        .collect())
-}
-
-fn git_ls_files_stdout(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
-    let (stdout_path, stdout_file) = create_git_stdout_file()?;
-    let spawn = std::process::Command::new("git")
-        .arg("ls-files")
-        .args(args)
-        .arg("-z")
-        .current_dir(root)
-        .stdout(std::process::Stdio::from(stdout_file))
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match spawn {
-        Ok(child) => child,
-        Err(err) => {
-            let _ = std::fs::remove_file(&stdout_path);
-            return Err(err.to_string());
-        }
-    };
-
-    let deadline = Instant::now() + GIT_LS_FILES_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&stdout_path);
-                return Err(format!(
-                    "timed out after {}s",
-                    GIT_LS_FILES_TIMEOUT.as_secs()
-                ));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = std::fs::remove_file(&stdout_path);
-                return Err(err.to_string());
-            }
-        }
-    };
-
-    let stdout = std::fs::read(&stdout_path).map_err(|err| err.to_string());
-    let _ = std::fs::remove_file(&stdout_path);
-    if !status.success() {
-        return Err(status.to_string());
-    }
-    stdout
-}
-
-fn create_git_stdout_file() -> Result<(PathBuf, std::fs::File), String> {
-    for attempt in 0..16 {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "smelt-git-ls-files-{}-{nanos}-{attempt}.out",
-            std::process::id()
-        ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => return Ok((path, file)),
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(err) => return Err(err.to_string()),
-        }
-    }
-    Err("could not create git ls-files output file".to_string())
-}
-
-fn add_existing_file(root: &Path, scan: &mut ScanResult, seen: &mut HashSet<String>, path: String) {
-    let full_path = root.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
-    if full_path.is_file() {
-        add_parent_dirs(scan, seen, &path);
-        add_scan_entry(scan, seen, path, ItemKind::File);
-    }
-}
-
-fn scan_filesystem_project(
-    root: &Path,
-    max_depth: Option<usize>,
-    state: &SharedProjectState,
-) -> ScanResult {
-    let mut scan = ScanResult::new();
-    let mut seen = HashSet::new();
-    let mut next_publish = PARTIAL_PUBLISH_START;
-
-    let mut builder = WalkBuilder::new(root);
-    let scan_root = root.to_path_buf();
-    let canonical_root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    builder
-        .standard_filters(false)
-        .hidden(false)
-        .ignore(false)
-        .git_ignore(false)
-        .git_global(false)
-        .git_exclude(false)
-        .parents(false)
-        .follow_links(true)
-        .max_depth(max_depth)
-        .filter_entry(move |entry| {
-            if entry.path() == scan_root {
-                return true;
-            }
-            let Some(path) = relative_slash_path(&scan_root, entry.path()) else {
-                return true;
-            };
-            let is_noisy_dir = entry
-                .file_type()
-                .map(|file_type| file_type.is_dir() && is_noisy_relative_path(&path))
-                .unwrap_or(false);
-            !is_noisy_dir
-                && !is_symlink_escape(&canonical_root, entry.path(), entry.path_is_symlink())
-        });
-
-    for result in builder.build() {
-        let entry = match result {
-            Ok(entry) => entry,
-            Err(err) => {
-                if scan.error.is_none() {
-                    scan.error = Some(err.to_string());
-                }
-                continue;
-            }
-        };
-        let Some(file_type) = entry.file_type() else {
-            continue;
-        };
-        if entry.path() == root {
-            continue;
-        }
-        let Some(path) = relative_slash_path(root, entry.path()) else {
-            continue;
-        };
-        if file_type.is_dir() {
-            add_scan_entry(&mut scan, &mut seen, path, ItemKind::Dir);
-        } else if file_type.is_file() {
-            add_scan_entry(&mut scan, &mut seen, path, ItemKind::File);
-        }
-
-        publish_partial_scan(state, &scan, &mut next_publish);
-    }
-
-    scan.finish()
-}
-
-/// List the directories below `root`, or only its Git checkouts, nearest
-/// first. Reading each directory once also tells whether it is a checkout.
-fn scan_directories(root: &Path, checkouts: bool, state: &SharedProjectState) -> ScanResult {
-    let mut scan = ScanResult::new();
-    let mut seen = HashSet::new();
-    let mut next_publish = PARTIAL_PUBLISH_START;
-    let mut queue = VecDeque::from([(root.to_path_buf(), 0)]);
-    while let Some((dir, depth)) = queue.pop_front() {
-        let children: Vec<_> = match std::fs::read_dir(&dir) {
-            Ok(children) => children.flatten().collect(),
-            Err(err) => {
-                if depth == 0 {
-                    scan.error = Some(err.to_string());
-                }
-                continue;
-            }
-        };
-        if checkouts && depth > 0 && children.iter().any(|child| child.file_name() == ".git") {
-            if let Some(path) = relative_slash_path(root, &dir) {
-                add_scan_entry(&mut scan, &mut seen, path, ItemKind::Dir);
-            }
-            continue;
-        }
-        if depth == DIRECTORY_SCAN_DEPTH {
-            continue;
-        }
-        for child in children {
-            let name = child.file_name();
-            let path = child.path();
-            if name == ".git" || !is_scannable_dir(root, &child) {
-                continue;
-            }
-            if !checkouts {
-                if let Some(path) = relative_slash_path(root, &path) {
-                    add_scan_entry(&mut scan, &mut seen, path, ItemKind::Dir);
-                }
-            }
-            let name = name.to_string_lossy();
-            let skipped = name.starts_with('.') || NOISY_DIRS.contains(&name.as_ref());
-            if !skipped || path.join(".git").exists() {
-                queue.push_back((path, depth + 1));
-            }
-        }
-        publish_partial_scan(state, &scan, &mut next_publish);
-    }
-    scan.finish()
-}
-
-/// Whether `entry` is a directory, or a link to one outside `root`. Links
-/// into `root` would list the same directories twice.
-fn is_scannable_dir(root: &Path, entry: &std::fs::DirEntry) -> bool {
-    let Ok(file_type) = entry.file_type() else {
-        return false;
-    };
-    if !file_type.is_symlink() {
-        return file_type.is_dir();
-    }
-    std::fs::canonicalize(entry.path()).is_ok_and(|target| {
-        target.is_dir() && !target.starts_with(root) && !root.starts_with(&target)
-    })
-}
-
-/// Show a first scan's entries while it runs. Later scans keep the complete
-/// previous entries until they finish.
-fn publish_partial_scan(state: &SharedProjectState, scan: &ScanResult, next_publish: &mut usize) {
-    if scan.scanned < *next_publish {
-        return;
-    }
-    *next_publish = next_publish.saturating_mul(2).max(scan.scanned + 1);
-    if state.read().is_ok_and(|state| state.warmup_complete) {
-        return;
-    }
-    publish_scan(
-        state,
-        ScanPublish {
-            entries: scan.entries.clone(),
-            files: scan.files,
-            dirs: scan.dirs,
-            scanned: scan.scanned,
-            scanning: true,
-            warmup_complete: false,
-            error: None,
-        },
-    );
-}
-
-fn add_parent_dirs(scan: &mut ScanResult, seen: &mut HashSet<String>, path: &str) {
-    for (idx, ch) in path.char_indices() {
-        if ch == '/' {
-            add_scan_entry(scan, seen, path[..idx].to_string(), ItemKind::Dir);
-        }
-    }
-}
-
-fn add_scan_entry(scan: &mut ScanResult, seen: &mut HashSet<String>, path: String, kind: ItemKind) {
-    if path.is_empty() || !seen.insert(format!("{}:{path}", kind.as_str())) {
-        return;
-    }
-    match kind {
-        ItemKind::File => scan.files += 1,
-        ItemKind::Dir => scan.dirs += 1,
-    }
-    scan.scanned += 1;
-    scan.entries.push(FileEntry::new(path, kind));
-}
-
-fn normalize_git_path(path: &str) -> Option<String> {
-    let path = path.trim_matches('/');
-    if path.is_empty() {
-        return None;
-    }
-    slash_path(Path::new(path))
-}
-
-struct ScanPublish {
-    entries: Vec<FileEntry>,
-    files: usize,
-    dirs: usize,
-    scanned: usize,
-    scanning: bool,
-    warmup_complete: bool,
-    error: Option<String>,
-}
-
-fn publish_scan(state: &SharedProjectState, update: ScanPublish) {
-    if let Ok(mut state) = state.write() {
-        state.entries = Arc::new(update.entries);
-        state.files = update.files;
-        state.dirs = update.dirs;
-        state.scanned = update.scanned;
-        state.scanning = update.scanning;
-        state.warmup_complete |= update.warmup_complete;
-        state.last_error = update.error;
-        state.generation = state.generation.saturating_add(1);
-        if !update.scanning {
-            state.scanned_at = Some(Instant::now());
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -2098,122 +1386,6 @@ fn kind_rank(kind: ItemKind) -> u8 {
     }
 }
 
-/// Which events of a watched tree change its index.
-struct TreeEvents {
-    root: PathBuf,
-    watch: TreeWatch,
-    /// Whether each directory is one Git ignores, by path. Set when the watch
-    /// covers the whole tree, so the events of ignored directories arrive and
-    /// are dropped here; a watch per directory never covers them. Removed
-    /// directories are forgotten.
-    ignored_dirs: Option<HashMap<PathBuf, bool>>,
-}
-
-impl TreeEvents {
-    fn new(root: PathBuf, watch: TreeWatch, recursive: bool) -> Self {
-        Self {
-            root,
-            watch,
-            ignored_dirs: (recursive && watch.git_ignore).then(HashMap::new),
-        }
-    }
-
-    fn relevant(&mut self, event: &notify::Event) -> bool {
-        match event.kind {
-            EventKind::Access(_) | EventKind::Modify(notify::event::ModifyKind::Metadata(_)) => {
-                return false;
-            }
-            EventKind::Remove(_) => {
-                if let Some(ignored_dirs) = &mut self.ignored_dirs {
-                    for path in &event.paths {
-                        ignored_dirs.remove(path);
-                    }
-                }
-            }
-            _ => {}
-        }
-        // A changed ignore file changes which files the index holds, and
-        // which directories are ignored. Git reads no ignore files in noisy
-        // or ignored directories.
-        let ignore_changed = self.watch.git_ignore
-            && event.paths.iter().any(|path| {
-                path.ends_with(".git/info/exclude")
-                    || (path.file_name().is_some_and(|name| name == ".gitignore")
-                        && self.relevant_path(path))
-            });
-        if ignore_changed {
-            if let Some(ignored_dirs) = &mut self.ignored_dirs {
-                ignored_dirs.clear();
-            }
-            return true;
-        }
-        event.paths.is_empty() || event.paths.iter().any(|path| self.relevant_path(path))
-    }
-
-    fn relevant_path(&mut self, path: &Path) -> bool {
-        let noisy =
-            relative_slash_path(&self.root, path).is_some_and(|path| is_noisy_relative_path(&path));
-        if noisy {
-            return false;
-        }
-        let Some(ignored_dirs) = &mut self.ignored_dirs else {
-            return true;
-        };
-        let Ok(relative) = path.strip_prefix(&self.root) else {
-            return true;
-        };
-        // Check from the root down, so the first ignored directory ends the
-        // check before anything below it is looked up.
-        let mut dirs = relative.components();
-        dirs.next_back();
-        let mut dir = self.root.clone();
-        for component in dirs {
-            dir.push(component);
-            if is_ignored_dir(self.watch, ignored_dirs, &dir) {
-                return false;
-            }
-        }
-        true
-    }
-}
-
-/// Whether Git ignores the directory `dir`. Only existing directories are
-/// remembered: a removed one may come back without being ignored.
-fn is_ignored_dir(watch: TreeWatch, known: &mut HashMap<PathBuf, bool>, dir: &Path) -> bool {
-    if let Some(&ignored) = known.get(dir) {
-        return ignored;
-    }
-    if !dir.is_dir() {
-        return false;
-    }
-    let ignored = git_ignored(watch, dir);
-    known.insert(dir.to_path_buf(), ignored);
-    ignored
-}
-
-fn is_noisy_relative_path(path: &str) -> bool {
-    path.split('/').any(is_noisy_component)
-}
-
-fn has_noisy_parent(path: &str) -> bool {
-    path.rsplit_once('/')
-        .map(|(parent, _)| is_noisy_relative_path(parent))
-        .unwrap_or(false)
-}
-
-fn is_noisy_component(component: &str) -> bool {
-    NOISY_DIRS.contains(&component) || component.starts_with("bazel-")
-}
-
-fn is_symlink_escape(canonical_root: &Path, path: &Path, path_is_symlink: bool) -> bool {
-    if !path_is_symlink {
-        return false;
-    }
-    std::fs::canonicalize(path)
-        .map(|target| !target.starts_with(canonical_root))
-        .unwrap_or(true)
-}
-
 fn normalize_cwd(cwd: &Path) -> PathBuf {
     if !cwd.is_absolute() {
         return cwd.to_path_buf();
@@ -2234,7 +1406,7 @@ mod tests {
             .unwrap_or(false)
     }
 
-    fn init_git(dir: &Path) -> bool {
+    pub(super) fn init_git(dir: &Path) -> bool {
         run_git(dir, &["init", "--quiet"])
     }
 
@@ -2522,89 +1694,6 @@ mod tests {
     }
 
     #[test]
-    fn noisy_path_filter_is_relative_to_workspace() {
-        assert!(is_noisy_relative_path("target/debug/app"));
-        assert!(is_noisy_relative_path("src/node_modules/pkg/index.js"));
-        assert!(is_noisy_relative_path("web/.next/server/app.js"));
-        assert!(is_noisy_relative_path("bazel-smelt/bin/app"));
-        assert!(is_noisy_relative_path("ios/DerivedData/build.log"));
-        assert!(!is_noisy_relative_path("src/main.rs"));
-        assert!(!is_noisy_relative_path("workspace-target/src/main.rs"));
-    }
-
-    #[test]
-    fn watcher_filters_noisy_paths() {
-        let root = PathBuf::from("/workspace");
-        let mut events = TreeEvents::new(root.clone(), TreeWatch { git_ignore: false }, false);
-        assert!(!events.relevant(&created(root.join("target/kept.txt"))));
-        assert!(events.relevant(&created(root.join("src/main.rs"))));
-    }
-
-    fn created(path: PathBuf) -> notify::Event {
-        notify::Event {
-            kind: EventKind::Create(notify::event::CreateKind::File),
-            paths: vec![path],
-            attrs: Default::default(),
-        }
-    }
-
-    #[test]
-    fn recursive_git_watch_drops_events_of_ignored_directories() {
-        let project = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(project.path()).unwrap();
-        assert!(init_git(&root));
-        std::fs::write(root.join(".gitignore"), "results/\n").unwrap();
-        std::fs::create_dir_all(root.join("results/run")).unwrap();
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        let mut events = TreeEvents::new(root.clone(), TreeWatch { git_ignore: true }, true);
-        assert!(!events.relevant(&created(root.join("results/run/log.txt"))));
-        // The ignored directory ends the lookup before its subdirectories.
-        let known = events.ignored_dirs.as_ref().unwrap();
-        assert!(!known.contains_key(&root.join("results/run")));
-        assert!(events.relevant(&created(root.join("src/main.rs"))));
-        // Git reads no ignore files in ignored or noisy directories.
-        assert!(!events.relevant(&created(root.join("results/.gitignore"))));
-        assert!(!events.relevant(&created(root.join("target/.gitignore"))));
-        // The files of a removed directory still change the index.
-        assert!(events.relevant(&created(root.join("gone/main.rs"))));
-
-        std::fs::write(root.join(".gitignore"), "").unwrap();
-        assert!(events.relevant(&created(root.join(".gitignore"))));
-        assert!(events.relevant(&created(root.join("results/run/log.txt"))));
-
-        let exclude = root.join(".git/info/exclude");
-        std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
-        std::fs::write(&exclude, "results/\n").unwrap();
-        assert!(events.relevant(&created(exclude)));
-        assert!(!events.relevant(&created(root.join("results/run/log.txt"))));
-
-        // Removed directories are forgotten.
-        std::fs::remove_dir_all(root.join("results")).unwrap();
-        events.relevant(&notify::Event {
-            kind: EventKind::Remove(notify::event::RemoveKind::Folder),
-            paths: vec![root.join("results")],
-            attrs: Default::default(),
-        });
-        assert!(events.ignored_dirs.unwrap().is_empty());
-    }
-
-    #[test]
-    fn watcher_descend_filter_prunes_noisy_directories() {
-        let root = PathBuf::from("/workspace");
-        assert!(should_watch_descendants(&root, &root));
-        assert!(should_watch_descendants(&root, &root.join("src")));
-        assert!(!should_watch_descendants(&root, &root.join("target")));
-        assert!(!should_watch_descendants(
-            &root,
-            &root.join("web/node_modules")
-        ));
-        assert!(!should_watch_descendants(
-            &root,
-            &root.join("crates/app/bazel-smelt")
-        ));
-    }
-
-    #[test]
     fn shallow_scan_stops_at_depth_limit() {
         let project = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(project.path().join("a/b/c")).unwrap();
@@ -2612,36 +1701,16 @@ mod tests {
         std::fs::write(project.path().join("a/b/c/deep.rs"), "").unwrap();
         let kind = ProjectKind::Shallow;
         let state = Arc::new(RwLock::new(ProjectState::new_scanning(kind)));
-        scan_project(project.path(), kind, &state);
+        let spec = ProjectSpec {
+            root: project.path().to_path_buf(),
+            kind,
+            rules: Arc::new(FileRules::generated()),
+        };
+        scan_project(&spec, &state);
         let state = state.read().unwrap();
         let paths: Vec<_> = state.entries.iter().map(|e| e.path.as_str()).collect();
         assert!(paths.contains(&"a/b/near.rs"), "{paths:?}");
         assert!(!paths.contains(&"a/b/c/deep.rs"), "{paths:?}");
-    }
-
-    #[test]
-    fn git_watch_skips_ignored_directories() {
-        let project = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(project.path()).unwrap();
-        assert!(init_git(&root));
-        std::fs::write(root.join(".gitignore"), "results/\n").unwrap();
-        for dir in ["src/nested", "results/run/1", "target/debug"] {
-            std::fs::create_dir_all(root.join(dir)).unwrap();
-        }
-        let git = TreeWatch { git_ignore: true };
-        let mut dirs: Vec<_> = tree_dirs(&root, git, &root).collect();
-        dirs.sort();
-        assert_eq!(
-            dirs,
-            [root.clone(), root.join("src"), root.join("src/nested")]
-        );
-        assert!(git_ignored(git, &root.join("results")));
-        assert!(!git_ignored(git, &root.join("src/nested")));
-
-        let filesystem = TreeWatch { git_ignore: false };
-        let all: Vec<_> = tree_dirs(&root, filesystem, &root).collect();
-        assert!(all.contains(&root.join("results/run/1")));
-        assert!(!all.contains(&root.join("target")));
     }
 
     #[test]
@@ -2655,6 +1724,8 @@ mod tests {
             ".dotfiles/.git",
             ".cache/deep",
             "code/web/node_modules/pkg",
+            "code/build/.git",
+            "code/build/src",
         ] {
             std::fs::create_dir_all(home.path().join(dir)).unwrap();
         }
@@ -2683,7 +1754,7 @@ mod tests {
         let mut paths = |source, query: &str| paths_in(home.path(), source, query);
         assert_eq!(
             paths(SearchSource::Checkouts, ""),
-            [".dotfiles", "code/app"]
+            [".dotfiles", "code/app", "code/build"]
         );
         assert_eq!(
             paths(SearchSource::Directories, ""),
@@ -2695,9 +1766,10 @@ mod tests {
                 "code/app",
                 "code/app/src",
                 "code/app/src/vendor",
+                "code/build",
+                "code/build/src",
                 "code/notes",
                 "code/web",
-                "code/web/node_modules",
             ]
         );
         let matches = paths(SearchSource::Directories, "app");
@@ -2981,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn git_scan_prunes_noisy_dirs() {
+    fn git_scan_prunes_skipped_dirs() {
         let project = tempfile::tempdir().unwrap();
         if !init_git(project.path()) {
             return;
@@ -2994,7 +2066,7 @@ mod tests {
 
         let mut files = WorkspaceFiles::new(state.path().to_path_buf());
         wait_until_ready(&mut files, project.path());
-        let noisy = files
+        let generated = files
             .search(SearchRequest {
                 query: "generated".to_string(),
                 scope: SearchScope::directory(project.path().to_path_buf()),
@@ -3004,7 +2076,7 @@ mod tests {
                 source: SearchSource::Workspace,
             })
             .unwrap();
-        assert!(noisy.items.is_empty(), "response: {noisy:#?}");
+        assert!(generated.items.is_empty(), "response: {generated:#?}");
 
         let tracked = files
             .search(SearchRequest {

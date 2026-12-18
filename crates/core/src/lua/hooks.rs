@@ -16,9 +16,11 @@ use mlua::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Single hook entry. `id` is unique within its owning `HookRegistry`;
-/// the same numeric value may exist in a different registry without
-/// meaning anything to it. `name = ""` matches any dispatch filter.
+/// Ids of every registry, so an id names one registration for the life of
+/// the process, across `/reload`.
+static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Single hook entry. `id` is unique in the process. `name = ""` matches any dispatch filter.
 pub struct HookEntry {
     pub id: u64,
     pub name: String,
@@ -30,7 +32,6 @@ pub struct HookEntry {
 /// across `.await` points.
 #[derive(Default)]
 pub struct HookRegistry {
-    next_id: AtomicU64,
     entries: Mutex<Vec<HookEntry>>,
 }
 
@@ -50,7 +51,7 @@ impl HookRegistry {
         func: mlua::Function,
         name: impl Into<String>,
     ) -> LuaResult<u64> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         let handle = LuaHandle::from_func(lua, func)?;
         if let Ok(mut v) = self.entries.lock() {
             v.push(HookEntry {
@@ -96,6 +97,14 @@ impl HookRegistry {
             .filter(|e| e.name.is_empty() || e.name == name)
             .filter_map(|e| lua.registry_value::<mlua::Function>(&e.handle.key).ok())
             .collect()
+    }
+
+    /// The ids of the registered entries, in registration order.
+    pub fn ids(&self) -> Vec<u64> {
+        self.entries
+            .lock()
+            .map(|entries| entries.iter().map(|entry| entry.id).collect())
+            .unwrap_or_default()
     }
 
     /// `true` when no entries are registered. Cheap check used by hot

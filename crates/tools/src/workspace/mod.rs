@@ -14,6 +14,7 @@ pub use local::LocalWorkspace;
 #[cfg(test)]
 pub(crate) use memory::MemoryWorkspace;
 
+use crate::file_rules::RootedRules;
 use futures_util::future::BoxFuture;
 use std::collections::HashMap;
 use std::fmt;
@@ -56,8 +57,14 @@ pub trait Workspace: Send + Sync {
     fn copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
 
     /// The files under `dir` whose path relative to `dir` matches `pattern`,
-    /// honoring `.gitignore`, in no order.
-    fn glob(&self, pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, String>;
+    /// honoring `.gitignore` and `rules`, in no order.
+    fn glob(
+        &self,
+        pattern: &str,
+        dir: &Path,
+        rules: &RootedRules,
+        limits: GlobLimits,
+    ) -> Result<GlobSearch, String>;
 
     /// Starts a process.
     fn spawn(&self, spec: ProcessSpec) -> BoxFuture<'_, io::Result<Box<dyn Process>>>;

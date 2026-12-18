@@ -2811,7 +2811,9 @@ impl TuiApp {
     }
 
     fn warmup_workspace_files(&mut self) {
-        let _ = self.core.workspace_files.warmup(self.workspace.cwd_path());
+        let files = &mut self.core.workspace_files;
+        self.lua.shared().configure_file_search(files);
+        let _ = files.warmup(self.workspace.cwd_path());
     }
 
     fn render_scheduled_after_startup_work(

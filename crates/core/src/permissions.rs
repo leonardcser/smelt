@@ -11,8 +11,10 @@
 //! A path with no rule may be read; writing it needs `full`. The rule that
 //! names the closest ancestor of a path (or the path itself) wins.
 
+use smelt_tools::file_rules::{FileRules, RootedRules};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub use protocol::Access;
 
@@ -578,16 +580,17 @@ impl PathRules {
     ) {
         // `ignore` skips ignored files, so read each walked directory again
         // to find ignored files such as `.env`. The walk runs on every core.
+        // What the user hides from searches is still scanned.
+        let version_control = RootedRules::new(root, Arc::new(FileRules::version_control()));
         let matches = std::sync::Mutex::new(Vec::new());
         ignore::WalkBuilder::new(root)
             .hidden(false)
             .require_git(false)
             // Ignore rules above the root may ignore the root itself.
             .parents(false)
-            .filter_entry(|entry| {
-                !smelt_tools::grep::VCS_DIRS
-                    .iter()
-                    .any(|dir| entry.file_name() == *dir)
+            .filter_entry(move |entry| {
+                let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+                version_control.admits(entry.path(), is_dir)
             })
             .build_parallel()
             .run(|| {

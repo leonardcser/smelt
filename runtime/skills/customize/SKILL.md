@@ -529,6 +529,14 @@ end
 Read `$XDG_DATA_HOME/smelt/builtins/lua/smelt/permissions.lua` (defaults),
 `_meta/permissions.lua` and `_meta/sandbox.lua` for the full API.
 
+Choose what `/files`, `/search` and `@` list, which does not change what may be
+read. Pass `{ agent = true }` to `rules` for the agent's `grep` and `glob`:
+
+```lua
+smelt.files.rules({ ["*.snap"] = "skip", ["deps/"] = false, [".env"] = "show" })
+smelt.files.filter(function(file) return not file.path:find("legacy") end) -- false hides
+```
+
 ### Write a project-local skill
 
 When the user wants the agent to know something only inside this project:

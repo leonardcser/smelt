@@ -1,17 +1,141 @@
-//! `smelt.files` - warm workspace file search.
+//! `smelt.files` - warm workspace file search, and the rules and filters
+//! that decide what it looks at.
 
 use super::document::LuaDocument;
 use crate::lua::doc::{record_class, Tier};
-use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
+use crate::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
-use crate::lua::LuaShared;
+use crate::lua::reg::LuaReg;
+use crate::lua::shared::lock;
+use crate::lua::{LuaRuntime, LuaShared};
 use crate::workspace_files::{
-    AcceptRequest, ItemKind, SearchRequest, SearchResponse, SearchSource,
+    AcceptRequest, Candidate, ItemKind, SearchRequest, SearchResponse, SearchScope, SearchSource,
 };
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
+use smelt_tools::file_rules::{FileRule, FileRules};
 use smelt_transcript::code_search::{Pattern, Presentation, Search};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Instant;
+
+/// What a file rule does: `"skip"` leaves a path out with everything beneath
+/// it, `"show"` looks at it even where Git ignores it.
+#[derive(Clone, Copy, Debug, LuaAlias)]
+#[lua(name = "smelt.files.Rule")]
+pub enum LuaFileRule {
+    Skip,
+    Show,
+}
+
+impl From<LuaFileRule> for FileRule {
+    fn from(rule: LuaFileRule) -> Self {
+        match rule {
+            LuaFileRule::Skip => FileRule::Skip,
+            LuaFileRule::Show => FileRule::Show,
+        }
+    }
+}
+
+impl From<FileRule> for LuaFileRule {
+    fn from(rule: FileRule) -> Self {
+        match rule {
+            FileRule::Skip => LuaFileRule::Skip,
+            FileRule::Show => LuaFileRule::Show,
+        }
+    }
+}
+
+/// A rule to set, or `false` to remove one.
+struct LuaFileRuleEdit(Option<FileRule>);
+
+impl LuaType for LuaFileRuleEdit {
+    fn lua_type() -> String {
+        format!("{}|false", LuaFileRule::lua_type())
+    }
+}
+
+impl FromLua for LuaFileRuleEdit {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        match value {
+            LuaValue::Boolean(false) => Ok(Self(None)),
+            value => LuaFileRule::from_lua(value, lua)
+                .map(|rule| Self(Some(rule.into())))
+                .map_err(|_| {
+                    LuaError::runtime(
+                        "smelt.files.rules: each rule must be \"skip\", \"show\" or false",
+                    )
+                }),
+        }
+    }
+}
+
+/// Options for `smelt.files.rules`.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.files.RulesOpts")]
+pub struct LuaRulesOpts {
+    /// Set the rules of the agent's `grep` and `glob` tools instead. They can
+    /// only skip.
+    pub agent: Option<bool>,
+}
+
+/// An indexed path, as `smelt.files.filter` functions receive it.
+#[allow(dead_code)]
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.files.File")]
+pub struct LuaFile {
+    /// Absolute path of the searched project or directory.
+    pub root: String,
+    /// Path relative to `root`, with `/` between names.
+    pub path: String,
+    /// `"file"` or `"dir"`.
+    pub kind: String,
+}
+
+/// Set up the index for a search of `scope`, and run the filters on paths
+/// they have not judged. Takes about as long as a search may block; the rest
+/// is judged by later searches.
+fn judge_files(lua: &Lua, shared: &LuaShared, scope: &SearchScope, source: SearchSource) {
+    let budget = crate::host::try_with_core(|core| {
+        shared.configure_file_search(&mut core.workspace_files);
+        core.workspace_files.inline_budget()
+    })
+    .flatten();
+    let filters = shared.hooks.file_filter.snapshot_for(lua, "");
+    if filters.is_empty() || !shared.is_live() {
+        return;
+    }
+    let started = Instant::now();
+    let next_batch =
+        || crate::host::try_with_core(|core| core.workspace_files.next_batch(scope, source));
+    // A failed index is reported by the search itself.
+    while let Some(Ok(Some(mut batch))) = next_batch() {
+        batch.judge(|root, file| keeps(lua, &filters, root, file));
+        let error = crate::host::try_with_core(|core| core.workspace_files.record_batch(batch));
+        if let Some(error) = error.flatten() {
+            let message = format!("smelt.files.filter: {error}");
+            LuaRuntime::record_error_with(lua, shared, message);
+        }
+        if budget.is_some_and(|budget| started.elapsed() >= budget) {
+            return;
+        }
+    }
+}
+
+/// Whether every filter keeps `file`.
+fn keeps(lua: &Lua, filters: &[LuaFunction], root: &Path, file: &Candidate) -> LuaResult<bool> {
+    for filter in filters {
+        let table = lua.create_table_with_capacity(0, 3)?;
+        table.raw_set("root", root.to_string_lossy().as_ref())?;
+        table.raw_set("path", file.path.as_str())?;
+        table.raw_set("kind", file.kind.as_str())?;
+        if matches!(filter.call(table)?, LuaValue::Boolean(false)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let files = LuaMod::public(
@@ -30,10 +154,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Table> {
             let _perf = smelt_perf::perf::begin("files:search");
             let opts = SearchOpts::from_lua(opts)?;
+            let scope = opts.scope(lua, &search_context);
             let response = crate::host::try_with_core(|core| {
-                let scope = opts.scope(&search_context, core);
                 core.workspace_files.search_interactive(SearchRequest {
-                    query, scope, limit: opts.limit, offset: opts.offset,
+                    query, scope: scope.unwrap_or_default(), limit: opts.limit, offset: opts.offset,
                     include_dirs: opts.include_dirs, source: opts.source,
                 })
             });
@@ -53,15 +177,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "grep",
         "Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.",
         &["query", "opts"],
-        move |_, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<(Option<LuaGrep>, Option<String>)> {
+        move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<(Option<LuaGrep>, Option<String>)> {
             let GrepOpts { search, regex, limit, presentation } = GrepOpts::from_lua(opts)?;
             let pattern = match Pattern::new(&query, regex) {
                 Ok(pattern) => pattern,
                 Err(err) => return Ok((None, Some(err))),
             };
+            let scope = search.scope(lua, &grep_context);
             let list = crate::host::try_with_core(|core| {
-                let scope = search.scope(&grep_context, core);
-                core.workspace_files.project_files(&scope, search.source)
+                core.workspace_files.project_files(&scope.unwrap_or_default(), search.source)
             });
             match list {
                 Some(Ok((groups, indexing))) => Ok((
@@ -97,6 +221,44 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "cancel", ty: "fun(self: smelt.files.Grep)".into(), optional: false, doc: "Stop searching. Rows found so far stay available." },
         ],
     });
+
+    let rules_context = Arc::clone(shared);
+    files.fn_(
+        "rules",
+        "Set which files searches list, and return all rules. `rules` maps a pattern to `\"skip\"`, `\"show\"` (even if Git ignores it) or `false` to remove a rule, and merges into the rules already set, starting with the bundled ones. `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A trailing `/` matches folders only; `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something. Applies to `smelt.files.search` and `smelt.files.grep`, which `/files`, `/search`, `@` and the directory pickers use, but not to `--git` searches or exact paths. Does not limit what may be read: see `smelt.permissions.paths`.",
+        &["rules?", "opts?"],
+        move |_, (edits, opts): (Option<BTreeMap<String, LuaFileRuleEdit>>, Option<LuaRulesOpts>)| -> LuaResult<BTreeMap<String, LuaFileRule>> {
+            let agent = opts.and_then(|opts| opts.agent).unwrap_or(false);
+            let edits = edits.unwrap_or_default();
+            if agent && edits.values().any(|edit| edit.0 == Some(FileRule::Show)) {
+                return Err(LuaError::runtime(
+                    "smelt.files.rules: rules for the agent can only skip; it searches ignored files with `include_ignored`",
+                ));
+            }
+            let mut sets = lock(&rules_context.file_rules);
+            let set: &mut Arc<FileRules> = if agent { &mut sets.agent } else { &mut sets.user };
+            if !edits.is_empty() {
+                let edits = edits.into_iter().map(|(pattern, edit)| (pattern, edit.0));
+                let rules = set.with(edits).map_err(|error| {
+                    LuaError::runtime(format!("smelt.files.rules: {error}"))
+                })?;
+                *set = Arc::new(rules);
+            }
+            Ok(set.iter().map(|(pattern, rule)| (pattern.to_string(), rule.into())).collect())
+        },
+    )?;
+
+    let filter_context = Arc::clone(shared);
+    files.fn_(
+        "filter",
+        "Choose which files searches list with a function. `filter` gets each path the rules leave; return `false` to hide it, with everything inside if it is a directory. Any filter can hide a path. Each path is judged once until a filter is added or removed, so decide from the path alone. `filter` must be quick and cannot yield. Applies where `smelt.files.rules` does, except to the agent's tools. Returns a `Reg` whose `:remove()` drops the filter.",
+        &["filter"],
+        move |lua, filter: LuaCallback<(LuaFile,), Option<bool>>| -> LuaResult<LuaReg> {
+            let registry = &filter_context.hooks.file_filter;
+            let id = registry.register(lua, filter.into_inner(), "")?;
+            Ok(registry.reg_for(id))
+        },
+    )?;
 
     let accept_context = Arc::clone(shared);
     files.live_only_fn(
@@ -232,13 +394,16 @@ struct SearchOpts {
 }
 
 impl SearchOpts {
-    fn scope(&self, shared: &LuaShared, core: &crate::Core) -> crate::workspace_files::SearchScope {
-        use crate::workspace_files::SearchScope;
-        match &self.cwd {
+    /// Where to search, with the files there judged. `None` outside a
+    /// session.
+    fn scope(&self, lua: &Lua, shared: &LuaShared) -> Option<SearchScope> {
+        let scope = crate::host::try_with_core(|core| match &self.cwd {
             Some(cwd) => SearchScope::directory(shared.resolve_project_path(cwd)),
             None if shared.is_live() => SearchScope::workspace(&core.projects, self.source),
             None => SearchScope::directory(shared.evaluation_cwd()),
-        }
+        })?;
+        judge_files(lua, shared, &scope, self.source);
+        Some(scope)
     }
 
     fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {

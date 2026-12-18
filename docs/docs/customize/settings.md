@@ -99,10 +99,53 @@ directory. Set `smelt.settings.directory_roots` to search other places instead:
 smelt.settings.directory_roots = { "~/dev", "/srv/code" }
 ```
 
-Entries may start with `~` or use `$VAR`. The search goes six levels below each
-root and does not look inside hidden or generated directories such as
-`node_modules`. The roots only decide what the pickers find: they grant no
-access, and you can still type any path. It is a Lua table, not a `--set` key.
+Entries may start with `~` or use `$VAR`. The search goes six levels deep, follows
+the [file search rules](#file-search) and skips the inside of hidden directories,
+but still finds Git checkouts. The roots grant no access, and you can still type
+any path. It is a Lua table, not a `--set` key.
+
+## File search
+
+`/files`, `/search` and `@` leave out what Git ignores and common dependency,
+build and cache folders, such as `node_modules`, even if Git tracks them. Change
+that with patterns:
+
+```lua
+smelt.files.rules({
+  ["*.snap"] = "skip",        -- a name, in any folder
+  ["docs/site/"] = "skip",    -- a path from the project root; `/` at the end: folders only
+  ["**/gen/*.rs"] = "skip",   -- a path in any folder
+  ["deps/"] = false,          -- remove a bundled rule
+  [".env"] = "show",          -- list it even if Git ignores it
+  ["build/docs"] = "show",    -- part of a skipped folder
+})
+```
+
+The rule for the closest folder wins, then the longer pattern. Rules can change at
+any time; call `smelt.files.rules()` to see them all.
+
+For anything else, use a function. Return `false` to hide a file, or a folder
+with everything in it:
+
+```lua
+smelt.files.filter(function(file) -- { root, path, kind = "file" | "dir" }
+  return not (file.root:find("/work/", 1, true) and file.path:find("legacy"))
+end)
+```
+
+It runs once per path that the rules leave, so only the first search in a huge
+project takes longer. Prefer patterns for big folders: smelt then never reads them.
+
+The agent's [`grep` and `glob`](../reference/tools.md#search) have their own
+rules, which can only skip:
+
+```lua
+smelt.files.rules({ ["*.min.js"] = "skip" }, { agent = true })
+```
+
+Rules and filters only change what searches list. `--git` still lists every
+tracked file, and typing an exact path still finds it. To stop the agent from
+reading a file, use [path rules](../reference/permissions.md).
 
 ## Transcript
 

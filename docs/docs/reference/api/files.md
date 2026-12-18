@@ -21,6 +21,16 @@ fun(item: table, opts: table?): boolean, string?
 
 Record a selected file result for recent-selection ranking. Options: `{ cwd? }`. Returns `(true, nil)` or `(false, err)`.
 
+## `smelt.files.filter`
+
+```lua
+fun(filter: fun(value: smelt.files.File): boolean?): smelt.Reg
+```
+
+Types: [`smelt.files.File`](types.md#smeltfilesfile), [`smelt.Reg`](types.md#smeltreg)
+
+Choose which files searches list with a function. `filter` gets each path the rules leave; return `false` to hide it, with everything inside if it is a directory. Any filter can hide a path. Each path is judged once until a filter is added or removed, so decide from the path alone. `filter` must be quick and cannot yield. Applies where `smelt.files.rules` does, except to the agent's tools. Returns a `Reg` whose `:remove()` drops the filter.
+
 ## `smelt.files.grep`
 
 ```lua
@@ -30,6 +40,16 @@ fun(query: string, opts: table?): smelt.files.Grep?, string?
 Types: [`smelt.files.Grep`](types.md#smeltfilesgrep)
 
 Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.
+
+## `smelt.files.rules`
+
+```lua
+fun(rules?: table<string, smelt.files.Rule|false>?, opts?: smelt.files.RulesOpts?): table<string, smelt.files.Rule>
+```
+
+Types: [`smelt.files.Rule`](types.md#smeltfilesrule), [`smelt.files.RulesOpts`](types.md#smeltfilesrulesopts)
+
+Set which files searches list, and return all rules. `rules` maps a pattern to `"skip"`, `"show"` (even if Git ignores it) or `false` to remove a rule, and merges into the rules already set, starting with the bundled ones. `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A trailing `/` matches folders only; `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something. Applies to `smelt.files.search` and `smelt.files.grep`, which `/files`, `/search`, `@` and the directory pickers use, but not to `--git` searches or exact paths. Does not limit what may be read: see `smelt.permissions.paths`.
 
 ## `smelt.files.search`
 

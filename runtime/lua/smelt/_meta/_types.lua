@@ -440,6 +440,12 @@
 ---@field retry_at_ms? integer Provider-supplied reset time in Unix milliseconds, if known.
 ---@field command? string Name of the custom command the paused turn runs for, or `nil` for a plain request.
 
+--- An indexed path, as `smelt.files.filter` functions receive it.
+---@class smelt.files.File
+---@field root string Absolute path of the searched project or directory.
+---@field path string Path relative to `root`, with `/` between names.
+---@field kind string `"file"` or `"dir"`.
+
 --- A running content search from `smelt.files.grep`. Rows are 1-based. The search stops on `cancel` or when collected.
 ---@class smelt.files.Grep
 ---@field document fun(self: smelt.files.Grep): smelt.document.Document Row source for `win:document`: one `path:line:column: text` row per matching line, with syntax colours and highlighted matches. Grows while the search runs.
@@ -450,6 +456,10 @@
 ---@field fill fun(self: smelt.files.Grep, rows: integer): integer Keep at least `rows` rows in a reversed document, filling above the matches, so a short list sits at the bottom of a window that tall. Returns the rows added above, as `sync` does; negative when it removed some.
 ---@field root fun(self: smelt.files.Grep): string? The search root when there is exactly one. Use `item.root` for workspace results.
 ---@field cancel fun(self: smelt.files.Grep) Stop searching. Rows found so far stay available.
+
+--- Options for `smelt.files.rules`.
+---@class smelt.files.RulesOpts
+---@field agent? boolean Set the rules of the agent's `grep` and `glob` tools instead. They can only skip.
 
 --- One commit of a history page or a tracking list.
 ---@class smelt.git.Commit
@@ -1533,6 +1543,9 @@
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 ---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"history"|"input_activity"|"input_submit"|"notice"|"notice_invalidated"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"shell"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+
+--- What a file rule does: `"skip"` leaves a path out with everything beneath it, `"show"` looks at it even where Git ignores it.
+---@alias smelt.files.Rule "skip"|"show"
 
 --- Strongest matching tier. An empty query returns `recent`.
 ---@alias smelt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"

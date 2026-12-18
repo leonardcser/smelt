@@ -6,6 +6,7 @@
 //! the filesystem and process implementation. Implement [`Tool`] to add more.
 
 pub mod builtin;
+pub mod file_rules;
 pub mod fs;
 pub mod grep;
 pub mod html;

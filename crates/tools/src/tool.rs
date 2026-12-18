@@ -1,5 +1,6 @@
 //! The `Tool` trait, and `Toolset`, which offers tools to a turn.
 
+use crate::file_rules::{FileRules, RootedRules};
 use crate::fs::FileStateCache;
 use crate::process::{JobSupervisor, ShellSpec};
 use crate::workspace::{LocalWorkspace, Workspace};
@@ -44,12 +45,17 @@ pub struct Env {
     pub jobs: JobSupervisor,
     /// The shell commands run in. Each call confines it on its own.
     pub shell: ShellSpec,
+    /// What `grep` and `glob` leave out. Version-control folders by default.
+    pub file_rules: Arc<FileRules>,
     pub clock: Arc<dyn Clock>,
 }
 
 impl Env {
-    /// A session on this machine.
+    /// A session on this machine. Symlinks in `cwd` are resolved, so paths
+    /// start with the directory that commands see.
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
+        let cwd = cwd.into();
+        let cwd = smelt_paths::path::canonical(&cwd).unwrap_or(cwd);
         Self::in_workspace(cwd, Arc::new(LocalWorkspace::new()))
     }
 
@@ -61,6 +67,7 @@ impl Env {
             workspace,
             files: FileStateCache::new(),
             shell: ShellSpec::default(),
+            file_rules: Arc::new(FileRules::version_control()),
             clock: Arc::new(RealClock),
         }
     }
@@ -98,6 +105,11 @@ impl Context {
         self.confinement
             .as_ref()
             .map_or(Access::Full, |confinement| confinement.access())
+    }
+
+    /// What searches leave out. Path patterns start at the working directory.
+    pub fn file_rules(&self) -> RootedRules {
+        RootedRules::new(&self.env.cwd, Arc::clone(&self.env.file_rules))
     }
 
     /// `path` resolved against the working directory.

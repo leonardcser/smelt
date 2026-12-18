@@ -118,6 +118,9 @@ require("smelt.plugins.glob")
 require("smelt.plugins.grep")
 ```
 
+Both skip version-control folders and what Git ignores, unless you search inside
+one. [File search rules](../customize/settings.md#file-search) can skip more.
+
 ### `glob`
 
 Fast file pattern matching. Supports `**` recursive globs. Results are sorted by

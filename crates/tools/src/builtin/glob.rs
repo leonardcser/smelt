@@ -12,7 +12,7 @@ const MAX_SCANNED: usize = 100_000;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 /// Lists the files matching a glob pattern, newest first, honoring
-/// `.gitignore`.
+/// `.gitignore` and the file rules of the session.
 pub struct Glob;
 
 impl Tool for Glob {
@@ -68,10 +68,12 @@ impl Tool for Glob {
             let dir = cx.resolve(str_arg(args, "path"));
             let search_dir = dir.clone();
             let workspace = cx.env.workspace.clone();
+            let rules = cx.file_rules();
             let search = blocking(move || {
                 workspace.glob(
                     &pattern,
                     &search_dir,
+                    &rules,
                     GlobLimits {
                         max: MAX_MATCHES,
                         max_scanned: Some(MAX_SCANNED),

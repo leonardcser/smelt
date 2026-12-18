@@ -15,6 +15,7 @@ mod diff;
 mod editor_windows;
 mod error_queue;
 mod file_finder;
+mod file_rules;
 mod gallery;
 mod goal;
 // The fake `herdr` binary is a shell script.

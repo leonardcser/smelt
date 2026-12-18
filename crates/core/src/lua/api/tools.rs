@@ -523,6 +523,7 @@ fn builtin_context(
 ) -> LuaResult<smelt_tools::Context> {
     let mut env = smelt_tools::Env::in_workspace(shared.evaluation_cwd(), shared.workspace());
     env.shell = super::process::configured_shell();
+    env.file_rules = Arc::clone(&crate::lua::shared::lock(&shared.file_rules).agent);
     // Outside a session nothing remembers reads, so edits are refused, and
     // background jobs end with the call.
     let session = crate::host::try_with_core(|core| {

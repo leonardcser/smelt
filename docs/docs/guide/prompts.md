@@ -127,7 +127,8 @@ See [Diff viewer](../reference/commands.md#diff-viewer) for every view and key.
 `/files` searches file names in the workspace, including untracked files that
 are not ignored. `/search` searches file contents and shows each match in a
 preview. Add `--git` (`-g`) to either for Git-tracked files only, and
-`--regex` (`-e`) to read a `/search` query as a regular expression.
+`--regex` (`-e`) to read a `/search` query as a regular expression. See
+[File search](../customize/settings.md#file-search) to choose what they list.
 
 `Enter` opens the selection in `$VISUAL`, then `$EDITOR`, then `vi`, at the
 matching line. Quit the editor to return to smelt.

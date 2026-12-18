@@ -429,3 +429,62 @@ async fn file_tools_work_on_the_workspace_they_are_given() {
     assert_eq!(workspace.text(path("/remote/notes.txt")).unwrap(), "keep\n");
     assert!(!path("/remote").exists());
 }
+
+#[tokio::test]
+async fn searches_leave_out_what_the_file_rules_skip() {
+    use crate::file_rules::{FileRule, FileRules};
+    let dir = tempfile::tempdir().unwrap();
+    for path in [
+        "src/a.rs",
+        "src/a.snap",
+        "docs/site/a.rs",
+        "src/docs/site/a.rs",
+        ".git/a.rs",
+    ] {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "needle\n").unwrap();
+    }
+    // Path rules hold where the project is reached through a symlink.
+    let links = tempfile::tempdir().unwrap();
+    let mut cwd = dir.path().to_path_buf();
+    if cfg!(unix) {
+        cwd = links.path().join("project");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path(), &cwd).unwrap();
+    }
+    let mut env = crate::Env::new(cwd);
+    env.file_rules = std::sync::Arc::new(
+        FileRules::version_control()
+            .with(["*.snap", "docs/site/"].map(|p| (p.to_string(), Some(FileRule::Skip))))
+            .unwrap(),
+    );
+    let tools = Toolset::new(env).with(super::Glob).with(super::Grep);
+    let listed = async |tool: &str, args: serde_json::Value| {
+        let outcome = call(&tools, tool, args).await;
+        let mut paths: Vec<String> = outcome.content.lines().map(str::to_string).collect();
+        paths.sort();
+        paths
+    };
+
+    let visible = ["src/a.rs", "src/docs/site/a.rs"];
+    assert_eq!(
+        listed("glob", json!({ "pattern": "**/a.*" })).await,
+        visible
+    );
+    assert_eq!(
+        listed("glob", json!({ "pattern": ".git/*" })).await,
+        [".git/a.rs"]
+    );
+    if std::process::Command::new("rg")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let all = json!({ "pattern": "needle", "include_ignored": true });
+    assert_eq!(listed("grep", all).await, visible);
+    let named = json!({ "pattern": "needle", "path": "docs/site" });
+    assert_eq!(listed("grep", named).await, ["docs/site/a.rs"]);
+}

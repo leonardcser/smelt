@@ -9,6 +9,7 @@ use super::{
     ProcessInput, ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace, WriteCondition,
     WriteError,
 };
+use crate::file_rules::RootedRules;
 use futures_util::future::BoxFuture;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -311,8 +312,14 @@ impl Workspace for LocalWorkspace {
         std::fs::copy(from, to)
     }
 
-    fn glob(&self, pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, String> {
-        glob(pattern, dir, limits)
+    fn glob(
+        &self,
+        pattern: &str,
+        dir: &Path,
+        rules: &RootedRules,
+        limits: GlobLimits,
+    ) -> Result<GlobSearch, String> {
+        glob(pattern, dir, rules, limits)
     }
 
     fn spawn_piped(&self, spec: ProcessSpec) -> io::Result<(Box<dyn Process>, ProcessInput)> {
@@ -404,8 +411,13 @@ fn lock(file: &std::fs::File) -> Result<(), WriteError> {
 // ── Glob ──────────────────────────────────────────────────────────────────
 
 /// Walks the narrowest literal subtree `pattern` implies, honoring
-/// `.gitignore`, and matches paths relative to `dir`.
-fn glob(pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, String> {
+/// `.gitignore` and `rules`, and matches paths relative to `dir`.
+fn glob(
+    pattern: &str,
+    dir: &Path,
+    rules: &RootedRules,
+    limits: GlobLimits,
+) -> Result<GlobSearch, String> {
     let matcher = match globset::Glob::new(pattern) {
         Ok(glob) => glob.compile_matcher(),
         Err(error) => return Err(format!("invalid glob pattern: {error}")),
@@ -455,9 +467,14 @@ fn glob(pattern: &str, dir: &Path, limits: GlobLimits) -> Result<GlobSearch, Str
         return Ok(empty(0, false));
     }
 
+    let rules = rules.starting_at(&walk_root);
     let walker = ignore::WalkBuilder::new(&walk_root)
         .hidden(false)
         .git_ignore(true)
+        .filter_entry(move |entry| {
+            let is_dir = entry.file_type().is_some_and(|kind| kind.is_dir());
+            rules.admits(entry.path(), is_dir)
+        })
         .build();
 
     let mut search = empty(0, false);
@@ -879,7 +896,13 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("present/src")).unwrap();
         std::fs::write(tmp.path().join("present/src/lib.rs"), "fn main() {}").unwrap();
 
-        let search = glob("missing/**/*.rs", tmp.path(), limits(None)).unwrap();
+        let search = glob(
+            "missing/**/*.rs",
+            tmp.path(),
+            &RootedRules::default(),
+            limits(None),
+        )
+        .unwrap();
         assert!(search.matches.is_empty());
     }
 
@@ -890,9 +913,14 @@ mod tests {
         std::fs::write(tmp.path().join("crates/term/src/lib.rs"), "pub mod x;").unwrap();
         std::fs::write(tmp.path().join("crates/term/src/lib.txt"), "nope").unwrap();
 
-        let matches = glob("crates/term/**/*.rs", tmp.path(), limits(None))
-            .unwrap()
-            .matches;
+        let matches = glob(
+            "crates/term/**/*.rs",
+            tmp.path(),
+            &RootedRules::default(),
+            limits(None),
+        )
+        .unwrap()
+        .matches;
         assert_eq!(matches.len(), 1);
         assert!(Path::new(&matches[0].path).ends_with(Path::new("crates/term/src/lib.rs")));
     }
@@ -904,7 +932,13 @@ mod tests {
         std::fs::write(tmp.path().join("src/a.txt"), "a").unwrap();
         std::fs::write(tmp.path().join("src/b.txt"), "b").unwrap();
 
-        let result = glob("**/*.missing", tmp.path(), limits(Some(1))).unwrap();
+        let result = glob(
+            "**/*.missing",
+            tmp.path(),
+            &RootedRules::default(),
+            limits(Some(1)),
+        )
+        .unwrap();
         assert!(result.matches.is_empty());
         assert!(result.scan_limit_hit);
         assert!(!result.match_limit_hit);
@@ -917,9 +951,14 @@ mod tests {
         std::fs::create_dir_all(tmp.path().join("src")).unwrap();
         std::fs::write(tmp.path().join("src/lib.rs"), "pub mod x;").unwrap();
 
-        let matches = glob("src/lib.rs", tmp.path(), limits(None))
-            .unwrap()
-            .matches;
+        let matches = glob(
+            "src/lib.rs",
+            tmp.path(),
+            &RootedRules::default(),
+            limits(None),
+        )
+        .unwrap()
+        .matches;
         assert_eq!(matches.len(), 1);
         assert!(Path::new(&matches[0].path).ends_with(Path::new("src/lib.rs")));
     }
