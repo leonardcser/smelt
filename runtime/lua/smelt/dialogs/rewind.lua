@@ -39,7 +39,8 @@ smelt.cmd.register("rewind", function(args)
 
       local choices = kit.choices(items, {
         selected = #items,
-            -- Digits only move the cursor. Enter confirms a destructive rewind.
+        wrap = false,
+        -- Digits only move the cursor. Enter confirms a destructive rewind.
         shortcuts = "select",
         on_submit = function(index)
           local dialog = smelt.dialog.current()

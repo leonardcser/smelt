@@ -3,14 +3,14 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
  ↑ render 界 界 界  and é witho…
+
+
                        14:37:03
  preserve the full input
  including the second line
 
 ─ rewind ───────────── 2 turns ─
-  1. render 界 界 界  and é
-     without splitting
-     characters
+  1. render 界 界 界  and é with…
   2. preserve the full input
   3. now · keep every turn
  ○ read     enter rewind  ? keys

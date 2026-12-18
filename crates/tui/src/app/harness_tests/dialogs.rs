@@ -491,7 +491,7 @@ fn structured_list_fits_rows_before_first_paint_and_resize() {
 }
 
 #[test]
-fn rewind_wrapped_messages_keep_selection_visible_across_navigation_and_resize() {
+fn rewind_long_messages_keep_selection_visible_across_navigation_and_resize() {
     fn assert_selection(app: &mut TestApp, index: usize) {
         for _ in 0..3 {
             app.render_silent();
@@ -542,7 +542,6 @@ fn rewind_wrapped_messages_keep_selection_visible_across_navigation_and_resize()
         app.press(KeyCode::Down);
         assert_selection(&mut app, 12);
 
-        // At the narrowest size a single message is taller than the viewport.
         for (width, height) in [(24, 8), (96, 24), (40, 12)] {
             app.set_terminal_size(width, height);
             assert_selection(&mut app, 12);

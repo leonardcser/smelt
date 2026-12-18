@@ -3,52 +3,49 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.styles_text()
 ---
 dim: 60 20
-  0   0  59 fg=AnsiValue(244) bg=AnsiValue(234)
-  0  59   1 bg=AnsiValue(235)
-  1  59   1 bg=AnsiValue(235)
-  2   0  51 bg=AnsiValue(236)
-  2  51   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
-  2  59   1 bg=AnsiValue(235)
-  3   0   1 bg=AnsiValue(236)
-  3   1  53 bg=AnsiValue(236) attrs=bold
-  3  54   5 bg=AnsiValue(236)
-  3  59   1 bg=AnsiValue(243)
-  4   0   1 bg=AnsiValue(236)
-  4   1  24 bg=AnsiValue(236) attrs=bold
-  4  25  34 bg=AnsiValue(236)
-  4  59   1 bg=AnsiValue(243)
-  5   0  59 bg=AnsiValue(236)
-  5  59   1 bg=AnsiValue(243)
-  6  59   1 bg=AnsiValue(243)
-  7   0  51 bg=AnsiValue(236)
-  7  51   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
-  7  59   1 bg=AnsiValue(243)
-  8   0   1 bg=AnsiValue(236)
-  8   1  56 bg=AnsiValue(236) attrs=bold
-  8  57   2 bg=AnsiValue(236)
-  8  59   1 bg=AnsiValue(243)
-  9   0   1 bg=AnsiValue(236)
-  9   1  13 bg=AnsiValue(236) attrs=bold
-  9  14  45 bg=AnsiValue(236)
-  9  59   1 bg=AnsiValue(243)
- 10   0  59 bg=AnsiValue(236)
- 10  59   1 bg=AnsiValue(243)
- 11   0   2 fg=AnsiValue(237)
- 11   8  42 fg=AnsiValue(237)
- 11  51   7 fg=AnsiValue(244)
- 11  58   2 fg=AnsiValue(237)
- 12   2   2 fg=AnsiValue(244)
- 12   5  46 fg=Reset
- 13   5  22 fg=Reset
- 14   2   2 fg=AnsiValue(244)
- 14   5  52 fg=Reset
- 15   5  24 fg=Reset
- 16   0   2 bg=AnsiValue(237)
- 16   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
- 16   4   1 bg=AnsiValue(237)
- 16   5  46 fg=Reset bg=AnsiValue(237)
- 16  51   9 bg=AnsiValue(237)
- 17   5  22 fg=Reset
+  0   0  51 bg=AnsiValue(236)
+  0  51   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+  1   0   1 bg=AnsiValue(236)
+  1   1  55 bg=AnsiValue(236) attrs=bold
+  1  56   3 bg=AnsiValue(236)
+  2   0   1 bg=AnsiValue(236)
+  2   1  14 bg=AnsiValue(236) attrs=bold
+  2  15  44 bg=AnsiValue(236)
+  3   0  59 bg=AnsiValue(236)
+  5   0  51 bg=AnsiValue(236)
+  5  51   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+  6   0   1 bg=AnsiValue(236)
+  6   1  53 bg=AnsiValue(236) attrs=bold
+  6  54   5 bg=AnsiValue(236)
+  7   0   1 bg=AnsiValue(236)
+  7   1  24 bg=AnsiValue(236) attrs=bold
+  7  25  34 bg=AnsiValue(236)
+  8   0  59 bg=AnsiValue(236)
+ 10   0  51 bg=AnsiValue(236)
+ 10  51   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+ 11   0   1 bg=AnsiValue(236)
+ 11   1  56 bg=AnsiValue(236) attrs=bold
+ 11  57   2 bg=AnsiValue(236)
+ 12   0   1 bg=AnsiValue(236)
+ 12   1  13 bg=AnsiValue(236) attrs=bold
+ 12  14  45 bg=AnsiValue(236)
+ 13   0  59 bg=AnsiValue(236)
+ 14   0   2 fg=AnsiValue(237)
+ 14   8  42 fg=AnsiValue(237)
+ 14  51   7 fg=AnsiValue(244)
+ 14  58   2 fg=AnsiValue(237)
+ 15   2   2 fg=AnsiValue(244)
+ 15   5  52 fg=Reset
+ 15  57   1 fg=AnsiValue(244)
+ 16   2   2 fg=AnsiValue(244)
+ 16   5  52 fg=Reset
+ 16  57   1 fg=AnsiValue(244)
+ 17   0   2 bg=AnsiValue(237)
+ 17   2   2 fg=AnsiValue(244) bg=AnsiValue(237)
+ 17   4   1 bg=AnsiValue(237)
+ 17   5  52 fg=Reset bg=AnsiValue(237)
+ 17  57   1 fg=AnsiValue(244) bg=AnsiValue(237)
+ 17  58   2 bg=AnsiValue(237)
  18   2   2 fg=AnsiValue(244)
  18   5  21 fg=AnsiValue(244)
  19   0   8 fg=AnsiValue(244) bg=AnsiValue(234)

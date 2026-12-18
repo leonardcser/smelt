@@ -401,12 +401,9 @@ app_story!(rewind_dialog_long_messages, |ctx| {
     let dialog = frame.split("─ rewind ").nth(1).expect("rewind dialog");
     assert!(dialog.contains("1. write the parser"), "{frame}");
     assert!(dialog.contains("4. now · keep every turn"), "{frame}");
-    assert!(dialog.contains("aligned with its message"), "{frame}");
-    assert!(dialog.contains("behavior for new users"), "{frame}");
-    assert!(
-        dialog
-            .lines()
-            .any(|line| line.starts_with("     ") && line.ends_with("messages")),
+    assert_eq!(
+        dialog.lines().filter(|line| line.ends_with('…')).count(),
+        3,
         "{frame}"
     );
     ctx.assert_snapshot();
