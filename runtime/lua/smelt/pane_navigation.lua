@@ -13,28 +13,30 @@ end
 
 local prefix = "<C-w>"
 local bindings = { smelt.keymap.timeout(prefix, 750) }
-local function bind(key, action)
-  bindings[#bindings + 1] = smelt.keymap.set("", prefix .. key, action)
+local function bind(key, desc, action)
+  bindings[#bindings + 1] = smelt.keymap.set("", prefix .. key, action, { desc = desc })
 end
 
-for key, direction in pairs({
-  w = "next", ["<C-w>"] = "next", W = "prev", p = "prev",
-  h = "left", j = "down", k = "up", l = "right",
+for key, pane in pairs({
+  w = { "next", "Next pane" }, ["<C-w>"] = { "next", "Next pane" },
+  W = { "prev", "Previous pane" }, p = { "prev", "Previous pane" },
+  h = { "left", "Pane to the left" }, j = { "down", "Pane below" },
+  k = { "up", "Pane above" }, l = { "right", "Pane to the right" },
 }) do
-  bind(key, function() navigate(direction) end)
+  bind(key, pane[2], function() navigate(pane[1]) end)
 end
 
-local function resize(key, axis, delta)
-  bind(key, function()
+local function resize(key, desc, axis, delta)
+  bind(key, desc, function()
     local win = smelt.win.current()
     if win then win:resize(axis, delta) end
   end)
 end
-resize("<lt>", "width", -4)
-resize(">", "width", 4)
-resize("-", "height", -1)
-resize("+", "height", 1)
-bind("=", function()
+resize("<lt>", "Narrower pane", "width", -4)
+resize(">", "Wider pane", "width", 4)
+resize("-", "Shorter pane", "height", -1)
+resize("+", "Taller pane", "height", 1)
+bind("=", "Equalize panes", function()
   local win = smelt.win.current()
   if win then win:equalize() end
 end)

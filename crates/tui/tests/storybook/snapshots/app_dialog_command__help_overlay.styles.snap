@@ -20,7 +20,7 @@ dim: 60 18
   5   7  52 fg=AnsiValue(237)
   5  59   1 bg=AnsiValue(243)
   6   1   6 fg=Reset attrs=bold
-  6  59   1 bg=AnsiValue(243)
+  6  59   1 bg=AnsiValue(235)
   7  59   1 bg=AnsiValue(235)
   8   1   6 fg=Reset attrs=bold
   8  59   1 bg=AnsiValue(235)
