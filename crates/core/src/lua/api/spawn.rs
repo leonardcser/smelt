@@ -62,6 +62,9 @@ fn spawn(
             scope,
             None,
         )?;
+    // A ready task is work like any resume: wake the loop so it runs before
+    // the next frame instead of waiting on unrelated work.
+    shared.waker().wake();
     let shared = shared.clone();
     let lua = lua.weak();
     Ok(LuaReg::new(move || {
