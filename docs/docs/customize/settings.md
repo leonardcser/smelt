@@ -90,6 +90,20 @@ smelt.settings.notifications = {
 
 `/notify` overrides this for the current session.
 
+## Directory roots
+
+`/projects add` and `/access add` search for directories below your home
+directory. Set `smelt.settings.directory_roots` to search other places instead:
+
+```lua
+smelt.settings.directory_roots = { "~/dev", "/srv/code" }
+```
+
+Entries may start with `~` or use `$VAR`. The search goes six levels below each
+root and does not look inside hidden or generated directories such as
+`node_modules`. The roots only decide what the pickers find: they grant no
+access, and you can still type any path. It is a Lua table, not a `--set` key.
+
 ## Transcript
 
 `smelt.settings.transcript` controls how the conversation is displayed. It is a

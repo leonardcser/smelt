@@ -25,7 +25,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let search_context = Arc::clone(shared);
     files.fn_(
         "search",
-        "Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default) or `git` (tracked files only).",
+        "Search workspace files. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default), `git` (tracked files only), `directories` or `checkouts`. The last two list only directories, or only Git checkouts, up to six levels below each root.",
         &["query", "opts"],
         move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Table> {
             let _perf = smelt_perf::perf::begin("files:search");
@@ -242,24 +242,22 @@ impl SearchOpts {
     }
 
     fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {
-        let source = match opts
-            .as_ref()
-            .map(|t| t.get::<LuaValue>("source"))
-            .transpose()?
-        {
-            None | Some(LuaValue::Nil) => SearchSource::Workspace,
-            Some(LuaValue::String(value)) if value.as_bytes().as_ref() == b"workspace" => {
-                SearchSource::Workspace
-            }
-            Some(LuaValue::String(value)) if value.as_bytes().as_ref() == b"git" => {
-                SearchSource::Git
-            }
-            _ => {
-                return Err(mlua::Error::runtime(
-                    "files.search: source must be 'workspace' or 'git'",
-                ))
-            }
-        };
+        let source = match field::<LuaValue>(&opts, "source")? {
+            None => Some(SearchSource::Workspace),
+            Some(LuaValue::String(value)) => match value.as_bytes().as_ref() {
+                b"workspace" => Some(SearchSource::Workspace),
+                b"git" => Some(SearchSource::Git),
+                b"directories" => Some(SearchSource::Directories),
+                b"checkouts" => Some(SearchSource::Checkouts),
+                _ => None,
+            },
+            Some(_) => None,
+        }
+        .ok_or_else(|| {
+            mlua::Error::runtime(
+                "files.search: source must be 'workspace', 'git', 'directories' or 'checkouts'",
+            )
+        })?;
         Ok(Self {
             source,
             limit: field::<u64>(&opts, "limit")?

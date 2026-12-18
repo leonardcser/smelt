@@ -724,6 +724,16 @@ app_story!(workspace_access, |ctx| {
     ctx.assert_snapshot();
 });
 
+app_story!(workspace_add_project, |ctx| {
+    workspace_directories(ctx);
+    for name in ["frontend", "website"] {
+        ctx.write_workspace_file(&format!("../code/{name}/.git/HEAD"), "");
+    }
+    ctx.run_command("projects add");
+    ctx.wait_for_frame("checkouts", |frame| frame.contains("~/code/website/"));
+    ctx.assert_snapshot();
+});
+
 fn workspace_repositories(ctx: &mut AppStoryCtx) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     for name in ["frontend", "backend"] {

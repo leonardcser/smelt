@@ -1,6 +1,6 @@
 use crate::fs_watch::{wait_for_change, Signal as WorkerMsg};
 use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{mpsc, Arc, RwLock};
@@ -18,6 +18,8 @@ const GIT_LS_FILES_TIMEOUT: Duration = Duration::from_secs(5);
 const PARTIAL_PUBLISH_START: usize = 2_000;
 /// How deep a root that holds the home directory, or `/`, is indexed.
 const SHALLOW_SCAN_DEPTH: usize = 3;
+/// How deep the `Directories` and `Checkouts` sources look below their root.
+const DIRECTORY_SCAN_DEPTH: usize = 6;
 /// How old an unwatched index may get before a search rescans it.
 const UNWATCHED_RESCAN_AFTER: Duration = Duration::from_secs(3);
 /// Directory watches a project may hold where the OS limit is unknown.
@@ -121,13 +123,20 @@ enum ProjectKind {
     /// A non-git root that holds the home directory, or `/`: indexed to
     /// `SHALLOW_SCAN_DEPTH` and never watched.
     Shallow,
+    /// Directories to `DIRECTORY_SCAN_DEPTH`, never watched.
+    Directories,
+    /// Git checkouts to `DIRECTORY_SCAN_DEPTH`, never watched.
+    Checkouts,
 }
 
 impl ProjectKind {
     /// Whether a watcher keeps the index current. Otherwise searches rescan
     /// it when stale.
     fn watched(self) -> bool {
-        self != ProjectKind::Shallow
+        match self {
+            ProjectKind::Git | ProjectKind::GitTracked | ProjectKind::Filesystem => true,
+            ProjectKind::Shallow | ProjectKind::Directories | ProjectKind::Checkouts => false,
+        }
     }
 
     fn scan_depth(self) -> Option<usize> {
@@ -140,7 +149,10 @@ impl ProjectKind {
         match self {
             ProjectKind::Git => Some(TreeWatch { git_ignore: true }),
             ProjectKind::Filesystem => Some(TreeWatch { git_ignore: false }),
-            ProjectKind::GitTracked | ProjectKind::Shallow => None,
+            ProjectKind::GitTracked
+            | ProjectKind::Shallow
+            | ProjectKind::Directories
+            | ProjectKind::Checkouts => None,
         }
     }
 }
@@ -166,6 +178,17 @@ pub enum SearchSource {
     #[default]
     Workspace,
     Git,
+    /// Directories below the root. Hidden and generated ones are listed but
+    /// not entered.
+    Directories,
+    /// Git checkouts below the root. Nothing inside a checkout is listed.
+    Checkouts,
+}
+
+impl SearchSource {
+    fn only_directories(self) -> bool {
+        matches!(self, SearchSource::Directories | SearchSource::Checkouts)
+    }
 }
 
 struct SearchWorker {
@@ -645,7 +668,11 @@ impl WorkspaceFiles {
                 Some((_, rest)) => rest,
                 None => query.strip_prefix("./").unwrap_or(query),
             };
-            let root = self.workspace_root(cwd);
+            let root = if request.source.only_directories() {
+                normalize_cwd(cwd)
+            } else {
+                self.workspace_root(cwd)
+            };
             let snapshot = self.index_snapshot(&root, request.source)?;
             let key = SearchKey {
                 root,
@@ -657,7 +684,7 @@ impl WorkspaceFiles {
                 } else {
                     request.offset.saturating_add(request.limit)
                 },
-                include_dirs: request.include_dirs,
+                include_dirs: request.include_dirs || request.source.only_directories(),
                 source: request.source,
                 generation: snapshot.generation,
             };
@@ -841,6 +868,8 @@ impl WorkspaceFiles {
 
         let kind = match source {
             SearchSource::Git => ProjectKind::GitTracked,
+            SearchSource::Directories => ProjectKind::Directories,
+            SearchSource::Checkouts => ProjectKind::Checkouts,
             SearchSource::Workspace if self.git_roots.contains(root) => ProjectKind::Git,
             SearchSource::Workspace if smelt_paths::is_broad_root(root) => ProjectKind::Shallow,
             SearchSource::Workspace => ProjectKind::Filesystem,
@@ -1346,6 +1375,8 @@ fn scan_project(root: &Path, kind: ProjectKind, state: &SharedProjectState) {
         ProjectKind::Filesystem | ProjectKind::Shallow => {
             scan_filesystem_project(root, kind.scan_depth(), state)
         }
+        ProjectKind::Directories => scan_directories(root, false, state),
+        ProjectKind::Checkouts => scan_directories(root, true, state),
     };
     publish_scan(
         state,
@@ -1590,24 +1621,96 @@ fn scan_filesystem_project(
             add_scan_entry(&mut scan, &mut seen, path, ItemKind::File);
         }
 
-        if scan.scanned >= next_publish {
-            publish_scan(
-                state,
-                ScanPublish {
-                    entries: scan.entries.clone(),
-                    files: scan.files,
-                    dirs: scan.dirs,
-                    scanned: scan.scanned,
-                    scanning: true,
-                    warmup_complete: false,
-                    error: None,
-                },
-            );
-            next_publish = next_publish.saturating_mul(2).max(scan.scanned + 1);
-        }
+        publish_partial_scan(state, &scan, &mut next_publish);
     }
 
     scan.finish()
+}
+
+/// List the directories below `root`, or only its Git checkouts, nearest
+/// first. Reading each directory once also tells whether it is a checkout.
+fn scan_directories(root: &Path, checkouts: bool, state: &SharedProjectState) -> ScanResult {
+    let mut scan = ScanResult::new();
+    let mut seen = HashSet::new();
+    let mut next_publish = PARTIAL_PUBLISH_START;
+    let mut queue = VecDeque::from([(root.to_path_buf(), 0)]);
+    while let Some((dir, depth)) = queue.pop_front() {
+        let children: Vec<_> = match std::fs::read_dir(&dir) {
+            Ok(children) => children.flatten().collect(),
+            Err(err) => {
+                if depth == 0 {
+                    scan.error = Some(err.to_string());
+                }
+                continue;
+            }
+        };
+        if checkouts && depth > 0 && children.iter().any(|child| child.file_name() == ".git") {
+            if let Some(path) = relative_slash_path(root, &dir) {
+                add_scan_entry(&mut scan, &mut seen, path, ItemKind::Dir);
+            }
+            continue;
+        }
+        if depth == DIRECTORY_SCAN_DEPTH {
+            continue;
+        }
+        for child in children {
+            let name = child.file_name();
+            let path = child.path();
+            if name == ".git" || !is_scannable_dir(root, &child) {
+                continue;
+            }
+            if !checkouts {
+                if let Some(path) = relative_slash_path(root, &path) {
+                    add_scan_entry(&mut scan, &mut seen, path, ItemKind::Dir);
+                }
+            }
+            let name = name.to_string_lossy();
+            let skipped = name.starts_with('.') || NOISY_DIRS.contains(&name.as_ref());
+            if !skipped || path.join(".git").exists() {
+                queue.push_back((path, depth + 1));
+            }
+        }
+        publish_partial_scan(state, &scan, &mut next_publish);
+    }
+    scan.finish()
+}
+
+/// Whether `entry` is a directory, or a link to one outside `root`. Links
+/// into `root` would list the same directories twice.
+fn is_scannable_dir(root: &Path, entry: &std::fs::DirEntry) -> bool {
+    let Ok(file_type) = entry.file_type() else {
+        return false;
+    };
+    if !file_type.is_symlink() {
+        return file_type.is_dir();
+    }
+    std::fs::canonicalize(entry.path()).is_ok_and(|target| {
+        target.is_dir() && !target.starts_with(root) && !root.starts_with(&target)
+    })
+}
+
+/// Show a first scan's entries while it runs. Later scans keep the complete
+/// previous entries until they finish.
+fn publish_partial_scan(state: &SharedProjectState, scan: &ScanResult, next_publish: &mut usize) {
+    if scan.scanned < *next_publish {
+        return;
+    }
+    *next_publish = next_publish.saturating_mul(2).max(scan.scanned + 1);
+    if state.read().is_ok_and(|state| state.warmup_complete) {
+        return;
+    }
+    publish_scan(
+        state,
+        ScanPublish {
+            entries: scan.entries.clone(),
+            files: scan.files,
+            dirs: scan.dirs,
+            scanned: scan.scanned,
+            scanning: true,
+            warmup_complete: false,
+            error: None,
+        },
+    );
 }
 
 fn add_parent_dirs(scan: &mut ScanResult, seen: &mut HashSet<String>, path: &str) {
@@ -1869,7 +1972,8 @@ fn search_item(root: &Path, project: &str, kind: ItemKind, path: String, score: 
 }
 
 fn exact_path_item(key: &SearchKey, snapshot: &ProjectSnapshot) -> Option<Item> {
-    if key.query.is_empty() || key.query.contains("://") {
+    // Directories share names, so an exact match must not hide the others.
+    if key.query.is_empty() || key.query.contains("://") || key.source.only_directories() {
         return None;
     }
     let relative = safe_relative_path(&key.query).ok()?;
@@ -2538,6 +2642,66 @@ mod tests {
         let all: Vec<_> = tree_dirs(&root, filesystem, &root).collect();
         assert!(all.contains(&root.join("results/run/1")));
         assert!(!all.contains(&root.join("target")));
+    }
+
+    #[test]
+    fn directory_sources_list_checkouts_or_every_directory() {
+        let home = tempfile::tempdir().unwrap();
+        for dir in [
+            "app",
+            "code/app/.git",
+            "code/app/src/vendor/.git",
+            "code/notes",
+            ".dotfiles/.git",
+            ".cache/deep",
+            "code/web/node_modules/pkg",
+        ] {
+            std::fs::create_dir_all(home.path().join(dir)).unwrap();
+        }
+        std::fs::write(home.path().join("code/app.txt"), "").unwrap();
+        let mut files = WorkspaceFiles::default();
+        files.set_inline_budget(None);
+        let mut paths_in = |root: &Path, source, query: &str| {
+            let response = files
+                .search_interactive(SearchRequest {
+                    query: query.into(),
+                    scope: SearchScope::directory(root.to_path_buf()),
+                    limit: 50,
+                    offset: 0,
+                    include_dirs: false,
+                    source,
+                })
+                .unwrap();
+            let paths = response.items.into_iter().map(|item| item.path);
+            paths.collect::<Vec<_>>()
+        };
+        // A root inside a checkout is searched as given.
+        let inside = home.path().join("code/app/src");
+        assert_eq!(paths_in(&inside, SearchSource::Directories, ""), ["vendor"]);
+        assert_eq!(paths_in(&inside, SearchSource::Checkouts, ""), ["vendor"]);
+
+        let mut paths = |source, query: &str| paths_in(home.path(), source, query);
+        assert_eq!(
+            paths(SearchSource::Checkouts, ""),
+            [".dotfiles", "code/app"]
+        );
+        assert_eq!(
+            paths(SearchSource::Directories, ""),
+            [
+                ".cache",
+                ".dotfiles",
+                "app",
+                "code",
+                "code/app",
+                "code/app/src",
+                "code/app/src/vendor",
+                "code/notes",
+                "code/web",
+                "code/web/node_modules",
+            ]
+        );
+        let matches = paths(SearchSource::Directories, "app");
+        assert_eq!(matches[..2], ["app", "code/app"]);
     }
 
     #[test]

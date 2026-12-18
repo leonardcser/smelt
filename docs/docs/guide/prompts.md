@@ -71,8 +71,12 @@ or VM. [Permissions](../reference/permissions.md) has the details.
 
 ## Work across projects
 
-Run `/projects add ../backend` to include another checkout in `/files`,
-`/search` and `@` completion. Use `/projects` to switch the active project
+Run `/projects add` to include another checkout in `/files`, `/search` and `@`
+completion. Type part of its name to find Git checkouts below your home
+directory (or your own [search roots](../customize/settings.md#directory-roots)),
+or start with `~`, `/` or `..` to browse any directory. `Tab` steps
+into the selected one. You can also give the path:
+`/projects add ../backend`. Use `/projects` to switch the active project
 or `/projects remove` to detach one. With several repositories, `/diff`
 shows a repository bar. Click a name or use `Alt-j` and `Alt-k` to switch
 without changing directories. Git actions affect the displayed repository.
@@ -81,11 +85,16 @@ In `/files` or `@` completion, type a project label followed by `/` to
 narrow the results, for example `backend/main.rs`. If two checkouts share
 a name, use the longer label shown in `/projects`, such as `one/app/`.
 
-Use `/access add ../build` instead if the agent only needs to write there
-in Write mode. `/access read ../reference` applies the read path rule
-(writes require full access). `/access remove` revokes a directory grant.
-Grants do not add search results or load project configuration. A project
-and an access grant can cover the same path; remove each separately.
+Use `/access add` instead if the agent only needs to write to a directory in
+Write mode. `/access read` applies the read path rule (writes require full
+access). Both open the same picker, over all directories, or take a path.
+`/access remove` revokes a directory grant. Grants do not add search results
+or load project configuration.
+
+A project is accessible as long as it is attached: adding it allows its
+directory, and removing it takes that access away. `/access` lists projects
+next to the grants. If you also granted access to the same path, remove that
+grant separately.
 
 Attachments and grants last for the running session. Adding a project
 includes its linked worktrees in workspace permissions, but only the selected

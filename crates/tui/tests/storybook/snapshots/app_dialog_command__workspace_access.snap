@@ -7,13 +7,13 @@ expression: frame.text()
 
 
 
-
-
  - revoke access
  + grant read access
  + grant write access
- output                write  ~/output
- docs                  read   ~/docs
+ output                write    ~/output
+ docs                  read     ~/docs
+ backend               project  ~/backend
+ cwd                   project  ~/cwd
 ────────────────────────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────────────

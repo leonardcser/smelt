@@ -96,6 +96,71 @@ fn workspace_commands_keep_grants_out_of_project_membership() {
 }
 
 #[test]
+fn project_and_access_commands_find_directories_by_name_or_path() {
+    let guard = test_environment_guard();
+    let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
+    let home = app.runtime_home().canonicalize().unwrap();
+    let backend = home.join("code/backend");
+    std::fs::create_dir_all(backend.join(".git")).unwrap();
+    std::fs::create_dir_all(home.join("code/output/logs")).unwrap();
+    let open = |app: &mut TestApp, command: &str| {
+        app.type_text(command);
+        app.press(KeyCode::Enter);
+        drive_lua_tasks(app);
+        assert!(app.has_pickers(), "{command}");
+    };
+
+    open(&mut app, "/projects add");
+    app.type_text("bcknd");
+    drive_lua_tasks(&mut app);
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    assert!(app.core_probe().permissions.roots().contains(&backend));
+
+    open(&mut app, "/access read");
+    app.type_text("~/code/out");
+    app.press(KeyCode::Tab);
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.prompt_source(), "~/code/output/");
+    app.type_text("lg");
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    let grants = app.core_probe().permissions.directories();
+    assert_eq!(
+        grants.keys().collect::<Vec<_>>(),
+        [&home.join("code/output/logs")]
+    );
+    assert_eq!(app.prompt_source(), "");
+}
+
+#[test]
+fn directory_roots_set_where_projects_are_found() {
+    let guard = test_environment_guard();
+    let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
+    let home = app.runtime_home().canonicalize().unwrap();
+    for dir in ["work/api", "oss/web", "elsewhere/app"] {
+        std::fs::create_dir_all(home.join(dir).join(".git")).unwrap();
+    }
+    app.run_lua_result(
+        r#"
+        for _, bad in ipairs({ '~', 3, { 3 }, { home = '~' } }) do
+            assert(not pcall(function() smelt.settings.directory_roots = bad end))
+        end
+        assert(smelt.settings.directory_roots[1] == '~')
+        smelt.settings.directory_roots = { '~/work', '~/oss', '~/oss/../work' }
+    "#,
+    )
+    .unwrap();
+    app.type_text("/projects add");
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    let frame = app.render_to_frame().text();
+    assert_eq!(frame.matches("~/work/api/").count(), 1, "{frame}");
+    assert_eq!(frame.matches("~/oss/web/").count(), 1, "{frame}");
+    assert!(!frame.contains("elsewhere"), "{frame}");
+}
+
+#[test]
 fn cwd_command_switches_the_working_directory() {
     let environment_guard = test_environment_guard();
     let target_dir = tempfile::TempDir::new().expect("create cwd command tempdir");

@@ -1,11 +1,17 @@
+-- /projects and /access: the checkouts and directories of this session. Both
+-- list what is attached, and find directories to add with a fuzzy picker.
+
 local picker = smelt.ui.declare("projects.picker", { host = "picker" })
 local glyphs = require("smelt.chrome.glyphs")
+local pick_directory = require("smelt.widgets.directory_picker")
 local spans = require("smelt.widgets.spans")
+
+local function basename(path) return smelt.path.basename(path) or path end
 
 local function update(action, path)
   local ok, err = action(path)
   if not ok then return smelt.notify.error(err) end
-  smelt.notify.success("workspace updated: " .. path)
+  smelt.notify.success("workspace updated: " .. spans.path(path))
 end
 
 local function choose(items)
@@ -14,69 +20,119 @@ local function choose(items)
   if result and result.action == "enter" then return result.item end
 end
 
+-- `spec.rows()` lists `{ label, description, path, current?, removable?,
+-- select? }`, `spec.remove` removes one by path, and `spec.add` lists the
+-- `{ action, label, source, run }` ways to add a directory.
 local function register(name, spec)
+  local adders = {}
+  for _, adder in ipairs(spec.add) do adders[adder.action] = adder end
+
+  local function add(adder, rows)
+    local exclude = {}
+    for _, row in ipairs(rows) do exclude[row.path] = true end
+    local path = pick_directory({ name = picker, source = adder.source, exclude = exclude })
+    if path then update(adder.run, path) end
+  end
+
+  local function remove(rows)
+    local removable = {}
+    for _, row in ipairs(rows) do
+      if row.removable then removable[#removable + 1] = row end
+    end
+    local row = choose(removable)
+    if row then update(spec.remove, row.path) end
+  end
+
   smelt.cmd.register(name, function(_, args)
-    if #args == 2 and spec.actions[args[1]] then return update(spec.actions[args[1]], args[2]) end
-    if #args > 1 or (#args == 1 and args[1] ~= "remove") then
-      return smelt.notify.error("usage: /" .. name .. " " .. spec.usage)
+    local action, path = args[1], args[2]
+    local adder = adders[action]
+    if #args > 2 or (action and not adder and action ~= "remove") then
+      return smelt.notify.error("usage: /" .. name .. " [" .. spec.usage .. " [PATH]]")
     end
-    local items, removable = {}, {}
-    for _, entry in ipairs(spec.list()) do
-      local row = {
-        label = spec.label and spec.label(entry) or entry.label or entry.access,
-        description = (spec.detail and spec.detail(entry) or "") .. spans.path(entry.root),
-        current = entry.active, search_terms = entry.active and "current" or nil,
-        path = entry.root,
+    if path then return update(adder and adder.run or spec.remove, path) end
+
+    local rows = spec.rows()
+    if adder then return add(adder, rows) end
+    if action then return remove(rows) end
+
+    local items, removable = {}, false
+    for i, row in ipairs(rows) do
+      items[i] = row
+      removable = removable or row.removable
+    end
+    for _, entry in ipairs(spec.add) do
+      items[#items + 1] = {
+        prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" }, label = entry.label,
+        select = function() add(entry, rows) end,
       }
-      items[#items + 1] = row
-      if not entry.active then removable[#removable + 1] = row end
     end
-    if #args == 0 then
-      for _, row in ipairs(spec.prompts) do items[#items + 1] = row end
-      if #removable > 0 then items[#items + 1] = { prefix = "- ", label = spec.remove_label, remove = true } end
-      local item = choose(items)
-      if not item or item.current then return end
-      if item.prompt then
-        smelt.prompt.set_text(item.prompt)
-        return smelt.prompt.set_cursor(#item.prompt + 1)
-      end
-      if not item.remove then return spec.select(item.path) end
+    if removable then
+      items[#items + 1] = { prefix = "- ", label = spec.remove_label, select = function() remove(rows) end }
     end
-    local item = choose(removable)
-    if item then update(spec.actions.remove, item.path) end
+    local item = choose(items)
+    if item and item.select then item.select() end
   end, { desc = spec.desc, spec = { args = "ACTION PATH" }, busy = "reject" })
 end
 
+local function switch(path)
+  local ok, err = smelt.session.switch_cwd(path)
+  if not ok then smelt.notify.error(err) end
+end
+
 register("projects", {
-  desc = "switch, add or remove workspace projects", usage = "add|remove PATH",
-  list = function() return smelt.workspace.projects() end,
-  remove_label = "remove a project",
-  prompts = { { prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" }, label = "add project", prompt = "/projects add " } },
-  actions = { add = smelt.workspace.attach, remove = smelt.workspace.detach },
-  select = function(path)
-    local ok, err = smelt.session.switch_cwd(path)
-    if not ok then smelt.notify.error(err) end
+  desc = "switch, add or remove workspace projects", usage = "add|remove",
+  rows = function()
+    local rows = {}
+    for i, project in ipairs(smelt.workspace.projects()) do
+      rows[i] = {
+        label = project.label, description = spans.path(project.root), path = project.root,
+        current = project.active, search_terms = project.active and "current" or nil,
+        removable = not project.active,
+        select = not project.active and function() switch(project.root) end or nil,
+      }
+    end
+    return rows
   end,
+  add = { { action = "add", label = "add project", source = "checkouts", run = smelt.workspace.attach } },
+  remove = smelt.workspace.detach, remove_label = "remove a project",
 })
 
+local function grant(access)
+  return function(path) return smelt.permissions.grant_directory(path, access) end
+end
+
+-- What selecting a granted directory offers.
+local function edit_grant(path, access)
+  local other = access == "read" and "write" or "read"
+  local item = choose({
+    { label = "change to " .. other .. " access", run = grant(other) },
+    { label = "revoke access", run = smelt.permissions.revoke_directory },
+  })
+  if item then update(item.run, path) end
+end
+
 register("access", {
-  desc = "manage session directory access without adding projects", usage = "add|read|remove PATH",
-  list = function() return smelt.permissions.directories() end,
-  remove_label = "revoke access",
-  label = function(entry) return (entry.root or ""):match("([^/]+)/*$") or entry.root end,
-  detail = function(entry) return (entry.access == "read" and "read   " or "write  ") end,
-  prompts = {
-    { prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" }, label = "grant write access", prompt = "/access add " },
-    { prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" }, label = "grant read access", prompt = "/access read " },
-  },
-  actions = {
-    add = function(path) return smelt.permissions.grant_directory(path, "write") end,
-    read = function(path) return smelt.permissions.grant_directory(path, "read") end,
-    remove = smelt.permissions.revoke_directory,
-  },
-  select = function(path)
-    local text = "/access remove " .. string.format("%q", path)
-    smelt.prompt.set_text(text)
-    smelt.prompt.set_cursor(#text + 1)
+  desc = "manage session directory access without adding projects", usage = "add|read|remove",
+  rows = function()
+    local rows = {}
+    for _, project in ipairs(smelt.workspace.projects()) do
+      rows[#rows + 1] = {
+        label = project.label, description = "project  " .. spans.path(project.root), path = project.root,
+        select = function() smelt.notify.info("access comes from the project; manage it with /projects") end,
+      }
+    end
+    for _, entry in ipairs(smelt.permissions.directories()) do
+      rows[#rows + 1] = {
+        label = basename(entry.root), path = entry.root, removable = true,
+        description = (entry.access == "read" and "read     " or "write    ") .. spans.path(entry.root),
+        select = function() edit_grant(entry.root, entry.access) end,
+      }
+    end
+    return rows
   end,
+  add = {
+    { action = "add", label = "grant write access", source = "directories", run = grant("write") },
+    { action = "read", label = "grant read access", source = "directories", run = grant("read") },
+  },
+  remove = smelt.permissions.revoke_directory, remove_label = "revoke access",
 })
