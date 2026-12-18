@@ -2,10 +2,10 @@
 -- and growth rates survive a session; clocks and token counts are local.
 local M = {}
 
-local function observe(store, key, value)
+local function observe(store, key, value, limit)
 	local samples = store[key] or {}
 	table.insert(samples, value)
-	if #samples > 32 then
+	if #samples > limit then
 		table.remove(samples, 1)
 	end
 	store[key] = samples
@@ -17,27 +17,38 @@ local function quantile(samples, p)
 	return sorted[math.ceil(#sorted * p)]
 end
 
-function M.new(now, store, persist)
+-- `session` holds the summary durations the current session has seen, by model.
+-- `store()` returns the samples shared by every session.
+function M.new(now, session, store, persist)
 	local last, recent
 	local function sample(key, value)
 		if persist and persist(key, value) then
 			return
 		end
-		observe(store(), key, value)
+		observe(store(), key, value, 32)
 	end
 	local function reset()
 		last, recent = nil, nil
+	end
+	local function reset_session()
+		reset()
+		for model in pairs(session) do
+			session[model] = nil
+		end
 	end
 
 	local function duration(model, elapsed)
 		if elapsed > 0 then
 			sample("duration:" .. model, elapsed)
+			observe(session, model, elapsed, 3)
 		end
 	end
 
 	local function lead(model, summary_model, tokens, limit)
 		local history = store()
-		local durations = history["duration:" .. summary_model] or {}
+		-- Summary length, and so its duration, differs far more between
+		-- sessions than within one.
+		local durations = session[summary_model] or history["duration:" .. summary_model] or {}
 		local horizon = quantile(durations, 0.5) or 90000
 		local key = "growth:" .. model
 		local t = now()
@@ -69,7 +80,7 @@ function M.new(now, store, persist)
 		return math.floor(math.min(limit / 4, math.max(0, cold + weight * (predicted - cold))))
 	end
 
-	return { lead = lead, duration = duration, reset = reset }
+	return { lead = lead, duration = duration, reset = reset, reset_session = reset_session }
 end
 
 return M

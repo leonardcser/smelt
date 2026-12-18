@@ -59,8 +59,11 @@ smelt.events.on("session_started", function()
 	recovery_open = false
 end)
 
+local state = smelt.state.get("compact")
+state.durations = state.durations or {}
+
 local history
-local prediction = require("smelt.compact_prediction").new(smelt.time.monotonic_ms, function()
+local prediction = require("smelt.compact_prediction").new(smelt.time.monotonic_ms, state.durations, function()
 	history = history or __smelt_internal.state.__load("compact_prediction")
 	return history
 end, function(key, value)
@@ -88,7 +91,7 @@ local compact = require("smelt.compact").new({
 		}, ":")
 	end,
 	summary_prefix = smelt.engine.summary_prefix(),
-	state = smelt.state.get("compact"),
+	state = state,
 	settings = smelt.settings,
 	notify = smelt.notify,
 	log = smelt.log.info,

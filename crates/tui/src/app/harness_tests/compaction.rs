@@ -1178,7 +1178,7 @@ fn compact_ahead_learns_per_profile_and_bounds_the_lead() {
         local clock, store = 0, {}
         local function predictor()
             return require('smelt.compact_prediction').new(
-                function() return clock end, function() return store end)
+                function() return clock end, {}, function() return store end)
         end
         local p = predictor()
         p.duration('slow', 100000)
@@ -1193,6 +1193,38 @@ fn compact_ahead_learns_per_profile_and_bounds_the_lead() {
         assert(resumed.lead('main', 'fast', 0, 400000) < learned)
         assert(resumed.lead('other', 'slow', 0, 400000) == 25000)
         assert(resumed.lead('main', 'slow', 0, 10000) <= 2500)
+        "#,
+    ));
+}
+
+#[test]
+fn compact_ahead_prefers_the_summary_times_of_its_own_session() {
+    let mut app = TestApp::builder().build();
+    assert!(app.run_lua(
+        r#"
+        local store = { ['growth:main'] = {} }
+        for i = 1, 8 do store['growth:main'][i] = 0.1 end
+        local function predictor()
+            return require('smelt.compact_prediction').new(
+                function() return 0 end, {}, function() return store end)
+        end
+        local long, short = predictor(), predictor()
+        long.duration('summary', 300000)
+        for _ = 1, 5 do short.duration('summary', 50000) end
+
+        local function lead(p) return p.lead('main', 'summary', 0, 400000) end
+        local shared = lead(predictor())
+        assert(lead(short) == shared)
+        assert(lead(long) > shared)
+
+        for _ = 1, 3 do long.duration('summary', 50000) end
+        assert(lead(long) == shared)
+
+        long.duration('summary', 300000)
+        long.duration('summary', 300000)
+        assert(lead(long) > shared)
+        long.reset_session()
+        assert(lead(long) == shared)
         "#,
     ));
 }

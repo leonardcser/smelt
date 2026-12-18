@@ -364,6 +364,7 @@ function M.new(host)
 
 	local function reset_session()
 		discard("session")
+		host.prediction.reset_session()
 		set_consecutive_failures(0)
 	end
 
