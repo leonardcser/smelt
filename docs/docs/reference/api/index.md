@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 78 namespace(s), 421 function(s), 156 class(es), 22 alias(es).
+**Coverage:** 78 namespace(s), 443 function(s), 160 class(es), 22 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -66,7 +66,7 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.dialog`](dialog.md) (UI only): Docked and centered dialogs.
 - [`smelt.input`](input.md) (UI only): Single-line input handle constructor.
 - [`smelt.layout`](layout.md): Declarative, width-independent content layout primitives for transcript/tool display.
-- [`smelt.notify`](notify.md): Notices for the user.
+- [`smelt.notify`](notify.md) (some UI only): Each notice adds its full body to `smelt.messages`.
 - [`smelt.overlay`](overlay.md) (UI only): Overlay handle constructor.
 - [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions.
 - [`smelt.picker`](picker.md) (UI only): Pickers: choose one item from a list.

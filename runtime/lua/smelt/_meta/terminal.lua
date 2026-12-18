@@ -28,6 +28,10 @@ terminal.info = nil
 ---@type fun(): boolean
 terminal.is_focused = nil
 
+--- Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.
+---@type fun(): integer?
+terminal.key_idle_ms = nil
+
 --- Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. `opts.line` opens at a 1-based line (`+line path`, or `path:line` for Helix, VS Code, Sublime and Zed). Suspends the terminal until the editor exits, then repaints smelt. Returns `(true, nil)` or `(false, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(path: string, opts: table?): boolean, string?

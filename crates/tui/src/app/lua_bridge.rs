@@ -22,7 +22,6 @@ pub(crate) struct KeymapChain {
     mode: &'static str,
 }
 
-#[derive(Clone)]
 struct KeymapLink {
     owner: LinkOwner,
     scope: String,
@@ -72,24 +71,13 @@ impl KeymapChain {
     }
 
     /// The part of the chain `reach` covers.
-    pub(crate) fn reach(&self, reach: KeymapReach) -> KeymapChain {
-        let links = self
-            .links
-            .iter()
-            .filter(|link| {
-                let global = matches!(link.owner, LinkOwner::Global);
-                match reach {
-                    KeymapReach::All => true,
-                    KeymapReach::Scoped => !global,
-                    KeymapReach::Global => global,
-                }
-            })
-            .cloned()
-            .collect();
-        KeymapChain {
-            links,
-            mode: self.mode,
+    pub(crate) fn reach(mut self, reach: KeymapReach) -> Self {
+        if reach != KeymapReach::All {
+            self.links.retain(|link| {
+                matches!(link.owner, LinkOwner::Global) == (reach == KeymapReach::Global)
+            });
         }
+        self
     }
 
     /// What runs action `name` of the scope at `frame`.
@@ -133,19 +121,6 @@ impl TuiApp {
             })
             .collect();
         if let Some(win) = self.ui.focus() {
-            // A docked picker borrows the prompt as its filter, without
-            // replacing any bindings the user installed on that window.
-            if win == crate::app::PROMPT_WIN {
-                if let Some(picker) = self.overlays.prompt_picker() {
-                    let owner = ScopeOwner::Overlay(picker.overlay);
-                    if let Some(scope) = self.ui.scope_name(owner) {
-                        links.push(KeymapLink {
-                            owner: LinkOwner::Lua(owner),
-                            scope: scope.to_string(),
-                        });
-                    }
-                }
-            }
             if let Some(scope) = self.native_scope(win) {
                 links.push(KeymapLink {
                     owner: LinkOwner::Native(win),
@@ -257,12 +232,6 @@ impl TuiApp {
             .expect("prompt buffer");
         let current_text = self.prompt.publish_text_if_changed(buf)?;
         let cursor_before = self.prompt_win().cpos();
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
         self.ui.fire_win_event(
             crate::app::PROMPT_WIN,
             crate::smelt_edit::WinEvent::TextChanged,
@@ -273,7 +242,7 @@ impl TuiApp {
                     std::sync::Arc::clone(&current_text)
                 },
             },
-            &mut lua_invoke,
+            &mut self.lua.ui_callback(),
         );
         Some((current_text, cursor_before))
     }

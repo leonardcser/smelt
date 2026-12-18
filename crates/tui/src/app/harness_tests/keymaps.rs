@@ -82,6 +82,72 @@ fn which_key_overlays_the_transcript_until_the_chord_completes() {
 }
 
 #[test]
+fn abandoned_chord_routes_the_final_key_once_and_can_keep_a_matching_suffix() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        smelt.keymap.set('', '<F8>az', function() error('unexpected binding') end)
+        smelt.keymap.set('', 'ab', function() suffix_hits = (suffix_hits or 0) + 1 end)
+        smelt.keymap.set('', 'x', function() hits = (hits or 0) + 1; return false end)
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::F(8));
+    app.type_text("ab");
+    assert_eq!(count(&mut app, "suffix_hits"), 1);
+    app.press(KeyCode::F(8));
+    app.type_char('x');
+    assert_eq!(count(&mut app, "hits"), 1);
+    assert_eq!(app.prompt_source(), "x");
+}
+
+#[test]
+fn prompt_leaf_shortcuts_yield_to_continuations_but_win_on_mismatch() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.keymap.set('', '<F8>ab', function() chord_hits = (chord_hits or 0) + 1 end)
+        for _, key in ipairs({'a', 'b', 'x'}) do
+            smelt.prompt.win:key(key, function() leaf_hits = (leaf_hits or 0) + 1 end)
+        end
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::F(8));
+    app.type_text("ab");
+    assert_eq!(count(&mut app, "chord_hits"), 1);
+    assert_eq!(count(&mut app, "leaf_hits"), 0);
+    app.press(KeyCode::F(8));
+    app.type_text("xab");
+    assert_eq!(count(&mut app, "chord_hits"), 1);
+    assert_eq!(count(&mut app, "leaf_hits"), 3);
+}
+
+#[test]
+fn declined_chord_keeps_a_longer_prefix_or_yields_to_the_leaf() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        local function decline() declines = (declines or 0) + 1; return false end
+        smelt.keymap.set('', '<F8>a', decline)
+        smelt.keymap.set('', '<F8>a<Esc>', function() complete = true end)
+        smelt.keymap.set('', '<F8>x', decline)
+        smelt.prompt.win:key('x', function() leaf = (leaf or 0) + 1 end)
+    "#,
+    )
+    .unwrap();
+    app.press(KeyCode::F(8));
+    app.type_char('a');
+    app.press(KeyCode::Esc);
+    assert!(app.eval_lua::<bool>("return complete").unwrap());
+    app.press(KeyCode::F(8));
+    app.type_char('x');
+    assert_eq!(count(&mut app, "declines"), 2);
+    assert_eq!(count(&mut app, "leaf"), 1);
+    assert_eq!(app.prompt_source(), "");
+}
+
+#[test]
 fn overlay_scopes_run_chords_and_pass_declined_keys_outward() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
@@ -361,6 +427,22 @@ fn lists_navigate_through_the_list_scope() {
     app.press(KeyCode::Enter);
     // Submit events carry the 1-based row.
     assert_eq!(count(&mut app, "submitted"), 3);
+
+    app.run_lua_result(
+        r#"
+        local map = smelt.keymap
+        local custom = map.on_action('list', 'next', function()
+            smelt.win.current():move_cursor(2)
+        end, {fallback = true})
+        assert(map.run('first') and list_win:cursor() == 1)
+        assert(map.run('next') and list_win:cursor() == 3)
+        custom:remove()
+        assert(map.run('first') and map.run('next') and list_win:cursor() == 2)
+        list_win:scope('list', { last = function() list_win:set_cursor(1) end })
+        assert(map.run('last') and list_win:cursor() == 1)
+    "#,
+    )
+    .unwrap();
 
     // One binding on `list` reaches every list, dialog menus included.
     assert!(app.run_lua(

@@ -66,6 +66,64 @@ fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
 }
 
 #[test]
+fn session_tint_groups_are_replaceable_and_invalid_layers_are_atomic() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.theme.set('SmeltSlug', { bg = 42 })
+        smelt.theme.set('Custom', { bg = 7, bold = true })
+        smelt.theme.tint_groups = function(color) return { Custom = { fg = color } } end
+        smelt.theme.set_session({ tint = 111 })
+        assert(smelt.theme.get('SmeltSlug').bg == 42)
+        local style = smelt.theme.get('Custom')
+        assert(style.fg == 111 and style.bg == 7 and style.bold)
+        smelt.theme.set('Custom', { bg = 8 })
+        assert(smelt.theme.get('Custom').bg == 8 and smelt.theme.get('Custom').fg == 111)
+        assert(not pcall(smelt.theme.set_session, { tint = 999 }))
+        assert(not pcall(smelt.theme.set_session, { theme = 'no-such-theme' }))
+        assert(smelt.theme.session().tint == 111 and smelt.theme.get('Custom').fg == 111)
+        smelt.theme.set_session({})
+        assert(smelt.theme.get('Custom').fg == nil and smelt.theme.get('Custom').bg == 8)
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn active_tint_follows_the_new_mapping_only_after_a_successful_reload() {
+    let tmp = tempfile::tempdir().unwrap();
+    let init = tmp.path().join("init.lua");
+    let mapping = |group: &str| {
+        format!("function smelt.theme.tint_groups(c) return {{ {group} = {{ fg = c }} }} end")
+    };
+    std::fs::write(&init, mapping("First")).unwrap();
+    let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
+    app.run_lua_result("smelt.theme.set_session({ tint = 111 })")
+        .unwrap();
+    std::fs::write(
+        &init,
+        format!("{}; error('broken config')", mapping("Second")),
+    )
+    .unwrap();
+    app.reload_lua();
+    app.run_lua_result("assert(smelt.theme.get('First').fg == 111)")
+        .unwrap();
+    std::fs::write(&init, mapping("Second")).unwrap();
+    app.reload_lua();
+    app.run_lua_result(
+        "assert(smelt.theme.get('Second').fg == 111); assert(smelt.theme.get('First').fg == nil)",
+    )
+    .unwrap();
+    app.run_lua_result("smelt.theme.set_layer(nil, { Custom = { fg = 87 } })")
+        .unwrap();
+    app.reload_lua();
+    app.run_lua_result(
+        "assert(not smelt.theme.session().tint and smelt.theme.get('Custom').fg == 87)",
+    )
+    .unwrap();
+}
+
+#[test]
 fn session_theme_and_color_show_over_config_and_ready_handlers() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
@@ -2001,7 +2059,7 @@ fn reload_clears_every_lua_surface() {
 }
 
 #[test]
-fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
+fn lua_generation_swap_restores_toast_and_attachment_preview() {
     let environment_guard = test_environment_guard();
     let target = tempfile::TempDir::new().expect("create cwd tempdir");
     let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
@@ -2015,11 +2073,12 @@ fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
     );
     app.press(KeyCode::Left);
     app.render_silent();
-    let preview = app
-        .overlays_probe()
-        .attachment_preview()
-        .map(|preview| preview.overlay())
-        .expect("attachment preview open");
+    let preview = |app: &TestApp| {
+        app.ui_probe()
+            .named_overlay("smelt.attachment_preview")
+            .expect("attachment preview open")
+    };
+    let original = preview(&app);
     app.notify_application_error_sticky("kept".into());
 
     app.set_lua_string_global("__cwd_target", target.path().to_string_lossy().into_owned())
@@ -2029,16 +2088,37 @@ fn lua_generation_swap_keeps_host_toast_and_attachment_preview() {
     app.wait_for_workspace();
     app.render_silent();
 
-    let notification = app.overlays_probe().notification().expect("toast kept");
+    let notification = app.toast().expect("toast kept");
     assert_eq!(notification.summary, "kept");
-    let toast = notification.win;
+    let toast = app.notification_win().unwrap();
     assert!(app.ui_probe().win(toast).is_some());
     assert!(app.ui_probe().overlay_for_leaf(toast).is_some());
-    assert!(app.ui_probe().overlay(preview).is_some());
+    assert!(app.ui_probe().overlay(original).is_none());
+    let after_cwd = preview(&app);
 
     app.reload_lua();
     app.render_silent();
-    assert!(app.ui_probe().overlay(preview).is_some());
+    assert!(app.ui_probe().overlay(after_cwd).is_none());
+    let shown = preview(&app);
+    app.run_lua_result(r#"
+        smelt.prompt.attachment_preview:remove()
+        local image = smelt.prompt.attachments()[1]
+        local pos = smelt.signal.get('prompt_attachment')
+        assert(pos.key == image:key())
+        local picture = image:fit(4, 2)
+        local width, height = picture:size()
+        assert(width == 4 and height == 1)
+        local win = smelt.win.new(picture:buffer(), { surface = 'inert' })
+        smelt.overlay.new({ name = 'custom.image', layout = smelt.ui.leaf(win), modal = false, border = false, width = width, height = height })
+    "#).unwrap();
+    app.render_silent();
+    assert!(app.ui_probe().overlay(shown).is_none());
+    assert!(app.ui_probe().named_overlay("custom.image").is_some());
+    app.press(KeyCode::Right);
+    app.render_silent();
+    assert!(app
+        .eval_lua::<bool>("return smelt.signal.get('prompt_attachment') == nil")
+        .unwrap());
 }
 
 #[test]
@@ -2320,10 +2400,7 @@ fn manual_reload_waits_for_active_turn() {
             assert!(app.agent_running());
             assert_eq!(app.lua_int_global("reload_version"), Some(1));
             assert!(app.state().queued_inputs.is_empty());
-            let notice = app
-                .overlays_probe()
-                .notification()
-                .map(|notification| notification.summary.clone());
+            let notice = app.toast().map(|notification| notification.summary);
             if entry == "api" {
                 assert_eq!(notice, None, "smelt.reload() schedules silently");
             } else {
@@ -2541,10 +2618,8 @@ fn broken_launch_config_starts_bundled_runtime_and_recovers_on_reload() {
         failure.message
     );
     assert!(failure.message.contains("broken launch config"));
-    assert_eq!(
-        app.overlays_probe().notification().unwrap().summary,
-        failure.message
-    );
+    let message = failure.message.clone();
+    assert_eq!(app.toast().unwrap().summary, message);
     let commands = app.lua_probe().command_names_handle();
     assert!(commands.lock().unwrap().contains("theme"));
     assert!(!commands.lock().unwrap().contains("broken_config_command"));
@@ -2862,7 +2937,7 @@ fn unknown_startup_model_keeps_the_user_config_and_reports_the_option() {
         .build();
 
     assert!(app.tui.lua_reload_failure().is_none());
-    let summary = app.overlays_probe().notification().unwrap().summary.clone();
+    let summary = app.toast().unwrap().summary.clone();
     assert!(
         summary.starts_with("command-line options ignored: ") && summary.contains("bogus/model"),
         "{summary}"
@@ -2973,7 +3048,7 @@ fn toasts_raised_across_a_reload_leave_the_new_generation_windows_alone() {
     assert!(app.tui.lua_reload_failure().is_none());
     let fresh = app.ui_probe().named_win("fresh.win").expect("fresh window");
     assert!(app.tui.ui.win(fresh).is_some());
-    let toast = app.overlays_probe().notification().expect("toast").win;
+    let toast = app.notification_win().expect("toast");
     assert_ne!(toast, fresh);
     assert!(app.tui.ui.win(toast).is_some());
     assert!(app.screen_position("lua reloaded").is_some());

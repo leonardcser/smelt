@@ -36,8 +36,9 @@ dim: 60 18
  13  59   1 bg=AnsiValue(235)
  14   1   5 fg=Reset attrs=bold
  14  59   1 bg=AnsiValue(235)
- 15   1  10 fg=Reset attrs=bold
+ 15   1   3 fg=Reset attrs=bold
  15  59   1 bg=AnsiValue(235)
+ 16   1  10 fg=Reset attrs=bold
  16  59   1 bg=AnsiValue(235)
  17   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
  17   8  29 bg=AnsiValue(233)

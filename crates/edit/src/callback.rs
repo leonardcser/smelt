@@ -217,6 +217,8 @@ impl ScopeFrame {
 /// Per-window callback registry owned by `Ui`.
 #[derive(Default)]
 pub(crate) struct Callbacks {
+    /// Host resources scoped to a window, independent of Lua close handlers.
+    pub(crate) window_removed: Option<Box<dyn Fn(WinId)>>,
     keymaps: HashMap<WinId, HashMap<KeyBind, Callback>>,
     events: HashMap<WinId, HashMap<WinEvent, Vec<Callback>>>,
     /// Per-window fallback key handler tried after specific keymaps miss.

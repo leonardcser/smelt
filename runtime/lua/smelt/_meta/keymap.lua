@@ -35,8 +35,8 @@ keymap.list = nil
 ---@type fun(): string
 keymap.mode = nil
 
---- Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.
----@type fun(scope: string, action: string, handler: fun(value: table): boolean?): smelt.Reg
+--- Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. With `{ fallback = true }`, run only when the scope owner supplies no implementation for this action. Call `:remove()` to unregister.
+---@type fun(scope: string, action: string, handler: fun(value: table): boolean?, opts: table?): smelt.Reg
 keymap.on_action = nil
 
 --- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
@@ -62,6 +62,10 @@ keymap.set = nil
 --- Set the `<leader>` expansion for subsequent keymap registrations. `leader` must be one canonicalizable key token, e.g. `<space>` or a single backslash (`\`). Existing keymaps keep the expansion they were registered with.
 ---@type fun(leader: string): nil
 keymap.set_leader = nil
+
+--- Expire chords starting with `key` after `ms` milliseconds from the first press. Applies across scopes. Replaces the previous timeout for this key. Without a timeout an unfinished chord waits until completed or cancelled.
+---@type fun(key: string, ms: integer): smelt.Reg
+keymap.timeout = nil
 
 --- Drop the binding for `chord` in `mode`. With `opts.scope`, also hide that scope's default for the chord until a later `set`. `mode` accepts the same forms as `set`. Returns `true` if a binding was removed or hidden.
 ---@type fun(mode: string, chord: string, opts: table?): boolean

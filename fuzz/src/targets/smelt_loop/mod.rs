@@ -158,6 +158,16 @@ pub fn build_app(scenario: &Scenario) -> TestApp {
     app_builder()
         .with_vim(scenario.vim)
         .with_mode(scenario.mode.into())
+        // The sandbox is empty. Report that synchronously so indexing can't
+        // race the first prompt completion.
+        .with_init_source(
+            r#"
+            smelt.files.search = function()
+              return { items = {}, total_matched = 0, total_files = 0, total_dirs = 0, scanned = 0,
+                ready = true, scanning = false, searching = false, status = "empty", message = "no matches" }
+            end
+            "#,
+        )
         .build()
 }
 

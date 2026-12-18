@@ -109,45 +109,6 @@ impl TestApp {
         self.agent_running()
     }
 
-    pub(crate) fn open_picker(
-        &mut self,
-        items: Vec<crate::picker::PickerItem>,
-        selected: usize,
-        placement: crate::picker::PickerPlacement,
-        focusable: bool,
-        blocks_agent: bool,
-    ) -> Option<WinId> {
-        crate::picker::open(
-            &mut self.tui,
-            items,
-            selected,
-            placement,
-            crate::picker::PickerOptions {
-                layout: None,
-                focusable,
-                blocks_agent,
-                owned_by: crate::smelt_edit::Owner::Host,
-            },
-        )
-    }
-
-    pub(crate) fn set_picker_items(
-        &mut self,
-        leaf: WinId,
-        items: Vec<crate::picker::PickerItem>,
-        selected: usize,
-    ) {
-        crate::picker::set_items(&mut self.tui, leaf, items, selected);
-    }
-
-    pub(crate) fn set_picker_selected(&mut self, leaf: WinId, selected: usize) {
-        crate::picker::set_selected(&mut self.tui, leaf, selected);
-    }
-
-    pub(crate) fn forget_picker(&mut self, leaf: WinId) {
-        crate::picker::forget(&mut self.tui, leaf);
-    }
-
     pub(crate) fn scroll_at(&mut self, x: u16, y: u16, rows: isize) -> bool {
         self.tui.ui.scroll_at(x, y, rows)
     }
@@ -236,12 +197,10 @@ impl TestApp {
             .insert_image_for_harness(&mut ctx, label, data_url);
     }
 
-    /// Side-channel: flip pane focus between Prompt and Content. In
-    /// production this requires a Ctrl-W chord inside `PANE_CHORD_WINDOW`;
-    /// the harness bypasses the timing gate so coverage doesn't depend on
-    /// random key collisions.
+    /// Exercise the complete pane chord without depending on random key collisions.
     pub fn toggle_pane_focus(&mut self) {
-        self.tui.toggle_pane_focus();
+        self.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
+        self.press(KeyCode::Char('w'));
     }
 
     /// Side-channel: show `text` as the prompt placeholder, as the Lua window

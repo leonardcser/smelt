@@ -119,6 +119,7 @@ pub struct KeymapPrefix {
 
 struct ActionHandler {
     action: String,
+    fallback: bool,
     serial: u64,
     handle: LuaHandle,
 }
@@ -129,6 +130,7 @@ pub struct Keymaps {
     user: HashMap<(String, String, String), (Binding, u64)>,
     scopes: BTreeMap<String, ScopeSpec>,
     action_handlers: HashMap<String, Vec<ActionHandler>>,
+    prefix_timeouts: HashMap<String, (u64, u32)>,
     next_serial: u64,
 }
 
@@ -163,25 +165,35 @@ pub fn dispatch_action(
     chord_ctx: &[(&str, String)],
     resolve: impl FnOnce() -> Option<ScopeActionImpl>,
 ) -> mlua::Result<KeymapResult> {
-    let handlers = {
+    let mut handlers = Vec::new();
+    let mut defaults = Vec::new();
+    {
         let map = shared
             .keymaps
             .lock()
             .map_err(|_| mlua::Error::runtime("keymap lock poisoned"))?;
-        map.action_handlers
-            .get(frame.scope)
-            .into_iter()
-            .flatten()
-            .rev()
-            .filter(|entry| entry.action == action)
-            .map(|entry| lua.registry_value::<mlua::Function>(&entry.handle.key))
-            .collect::<mlua::Result<Vec<_>>>()?
-    };
-    let call = |handler| call_handler(lua, handler, frame, Some(action), chord_ctx);
-    for handler in handlers {
-        if call(handler)? == KeymapResult::Consumed {
-            return Ok(KeymapResult::Consumed);
+        if let Some(entries) = map.action_handlers.get(frame.scope) {
+            for entry in entries.iter().rev().filter(|entry| entry.action == action) {
+                let target = if entry.fallback {
+                    &mut defaults
+                } else {
+                    &mut handlers
+                };
+                target.push(lua.registry_value::<mlua::Function>(&entry.handle.key)?);
+            }
         }
+    }
+    let call = |handler| call_handler(lua, handler, frame, Some(action), chord_ctx);
+    let run = |handlers: Vec<mlua::Function>| -> mlua::Result<KeymapResult> {
+        for handler in handlers {
+            if call(handler)? == KeymapResult::Consumed {
+                return Ok(KeymapResult::Consumed);
+            }
+        }
+        Ok(KeymapResult::NoBinding)
+    };
+    if run(handlers)? == KeymapResult::Consumed {
+        return Ok(KeymapResult::Consumed);
     }
     match resolve() {
         Some(ScopeActionImpl::Native) => Ok(KeymapResult::Consumed),
@@ -198,7 +210,7 @@ pub fn dispatch_action(
             };
             call(handler)
         }
-        None => Ok(KeymapResult::NoBinding),
+        None => run(defaults),
     }
 }
 
@@ -228,15 +240,45 @@ impl Keymaps {
         self.user.clear();
         self.scopes.clear();
         self.action_handlers.clear();
+        self.prefix_timeouts.clear();
     }
 
-    pub fn on_action(&mut self, scope: &str, action: &str, handler: LuaHandle) -> u64 {
+    pub fn set_prefix_timeout(&mut self, key: String, ms: u32) -> u64 {
+        self.next_serial += 1;
+        self.prefix_timeouts.insert(key, (self.next_serial, ms));
+        self.next_serial
+    }
+
+    pub fn remove_prefix_timeout(&mut self, key: &str, serial: u64) -> bool {
+        if self
+            .prefix_timeouts
+            .get(key)
+            .is_none_or(|&(id, _)| id != serial)
+        {
+            return false;
+        }
+        self.prefix_timeouts.remove(key);
+        true
+    }
+
+    pub fn prefix_timeout(&self, key: &str) -> Option<u32> {
+        self.prefix_timeouts.get(key).map(|&(_, ms)| ms)
+    }
+
+    pub fn on_action(
+        &mut self,
+        scope: &str,
+        action: &str,
+        handler: LuaHandle,
+        fallback: bool,
+    ) -> u64 {
         self.next_serial += 1;
         self.action_handlers
             .entry(scope.into())
             .or_default()
             .push(ActionHandler {
                 action: action.into(),
+                fallback,
                 serial: self.next_serial,
                 handle: handler,
             });

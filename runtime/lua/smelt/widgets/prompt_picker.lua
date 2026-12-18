@@ -28,31 +28,6 @@
 --   picker keeps stale rows and polls until fresh rows arrive. Until the
 --   first rows arrive the picker is not shown.
 
-local function search_keys(items)
-  local keys = {}
-  for i, item in ipairs(items) do
-    keys[i] = type(item) == "string" and item
-      or item._hay or ((item.label or "") .. " " .. (item.description or "") .. " " .. (item.search_terms or ""))
-  end
-  return keys
-end
-
-local function filter_items(items, query, rank, keys)
-  if query == "" and not rank then return items, nil end
-  local order = smelt.perf.time("picker:rank", function()
-    if rank then return rank(items, query) or {} end
-    return smelt.fuzzy.rank(keys, query)
-  end)
-  local rows, indices = {}, {}
-  for _, idx in ipairs(order) do
-    if type(idx) == "number" and items[idx] then
-      rows[#rows + 1] = items[idx]
-      indices[#indices + 1] = idx
-    end
-  end
-  return rows, indices
-end
-
 local provider_rows = require("smelt.widgets.provider_rows")
 
 local function resolve_items(items)
@@ -89,9 +64,11 @@ function __smelt_internal.picker.open_prompt(picker, spec)
   end
 
   local function show(original, initial_provider_state)
-    local keys = not provider_fn and not rank and search_keys(original) or nil
-    local rows, indices = original, nil
-    if not provider_fn then rows, indices = filter_items(original, query, rank, keys) end
+    local rows, indices, filter = original
+    if not provider_fn then
+      filter = provider_rows.filter(original, rank)
+      rows, indices = filter(query)
+    end
     local selected = math.max(1, math.min(#rows, math.floor(tonumber(spec.selected) or 1)))
     local view
     local function update(refresh)
@@ -102,25 +79,17 @@ function __smelt_internal.picker.open_prompt(picker, spec)
       if provider_fn then
         next_rows, result = read_provider(refresh)
       else
-        if refresh then
-          original = resolve_items(spec.items) or {}
-          keys = not rank and search_keys(original) or nil
-        end
-        next_rows, indices = filter_items(original, query, rank, keys)
+        if refresh then filter = provider_rows.filter(resolve_items(spec.items) or {}, rank) end
+        next_rows, indices = filter(query)
       end
-      view:update(next_rows, result, query, view.selected)
+      view:update(next_rows, result, query, true)
     end
     local function refresh() update(true) end
     view = provider_rows.open(picker, spec, rows, initial_provider_state, refresh, selected)
 
-    -- Claim modal ownership of the prompt so auto-completers (slash / @file /
-    -- arg) stay quiet while this picker uses the prompt as its filter input.
-    picker:_add(smelt.prompt.acquire and smelt.prompt.acquire() or nil)
-
-    local restore = __smelt_internal.prompt.__save_draft()
-    local session = smelt.guard("session")
+    local restore = smelt.prompt.save_draft()
     picker:_add(smelt.reg.new(function()
-      if not picker._result and session:alive() then restore() end
+      if not picker._result then restore() end
     end))
 
     view:bind(query, function(action, item, index)

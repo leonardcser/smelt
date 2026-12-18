@@ -19,28 +19,29 @@ impl LuaType for LuaOverlayNewOpts {
         record_class(LuaClassDecl {
             name: "smelt.overlay.NewOpts",
             visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.NewOpts"),
-            doc: "Options for `smelt.overlay.new(opts)`. The overlay body comes from a `smelt.ui.Node` tree.",
+            doc: "Options for `smelt.overlay.new(opts)`. Unknown options and fields that do not apply to the chosen anchor raise an error.",
             fields: vec![
                 LuaClassField { name: "layout", ty: "smelt.ui.Node".into(), optional: false, doc: "Layout tree to render inside the overlay." },
-                LuaClassField { name: "name", ty: "string".into(), optional: true, doc: "Stable name used to hot-reload this overlay in place." },
+                LuaClassField { name: "name", ty: "string".into(), optional: true, doc: "Reopen this overlay in place. User resizing survives; omitted options, including scope, reset to their defaults." },
                 LuaClassField { name: "title", ty: "string | smelt.Span | (string | smelt.Span)[]".into(), optional: true, doc: "Optional title rendered in the overlay border." },
-                LuaClassField { name: "border", ty: "table".into(), optional: true, doc: "Border style override; parsed with the shared border vocabulary." },
-                LuaClassField { name: "anchor", ty: "\"dock_bottom\"|\"dock_top\"|\"dock_left\"|\"dock_right\"|\"center\"|\"screen_at\"|\"win\"".into(), optional: true, doc: "Where to place the overlay. Defaults to `dock_bottom`." },
+                LuaClassField { name: "border", ty: "boolean | string | table".into(), optional: true, doc: "Border style override; parsed with the shared border vocabulary." },
+                LuaClassField { name: "anchor", ty: "\"dock_bottom\"|\"dock_top\"|\"dock_left\"|\"dock_right\"|\"center\"|\"cursor\"|\"screen_at\"|\"win\"|\"region\"|\"popup\"".into(), optional: true, doc: "Defaults to `dock_bottom`. `region` sizes and aligns inside a named screen region. `popup` fits above it, or below if the region starts at the top. Missing regions hide non-modal overlays; modals fall back to the screen." },
                 LuaClassField { name: "above_rows", ty: "integer".into(), optional: true, doc: "Rows to keep clear above the bottom dock, typically the statusline height." },
-                LuaClassField { name: "target", ty: "smelt.win.Win | integer".into(), optional: true, doc: "Target window for `anchor = \"win\"`." },
-                LuaClassField { name: "attach", ty: "string".into(), optional: true, doc: "Alignment point for `anchor = \"win\"` such as `nw`, `center`, or `se`." },
+                LuaClassField { name: "target", ty: "smelt.win.Win | integer | string".into(), optional: true, doc: "Target window for `win`, or the name passed to `smelt.ui.region` for `region` and `popup`." },
+                LuaClassField { name: "attach", ty: "string".into(), optional: true, doc: "Alignment point for `win` or `region` such as `nw`, `center`, or `se`." },
+                LuaClassField { name: "fallback", ty: "smelt.win.Win".into(), optional: true, doc: "Window to follow when a `popup`'s target region is absent or empty." },
                 LuaClassField { name: "row", ty: "integer".into(), optional: true, doc: "Screen row offset for `anchor = \"screen_at\"`." },
                 LuaClassField { name: "col", ty: "integer".into(), optional: true, doc: "Screen column offset for `anchor = \"screen_at\"`." },
-                LuaClassField { name: "row_offset", ty: "integer".into(), optional: true, doc: "Row offset for `anchor = \"win\"`." },
-                LuaClassField { name: "col_offset", ty: "integer".into(), optional: true, doc: "Column offset for `anchor = \"win\"`." },
-                LuaClassField { name: "corner", ty: "string".into(), optional: true, doc: "Corner used by `anchor = \"screen_at\"` (`nw`, `ne`, `sw`, or `se`)." },
+                LuaClassField { name: "row_offset", ty: "integer".into(), optional: true, doc: "Row offset for `anchor = \"win\"` or `\"cursor\"`." },
+                LuaClassField { name: "col_offset", ty: "integer".into(), optional: true, doc: "Column offset for `anchor = \"win\"` or `\"cursor\"`." },
+                LuaClassField { name: "corner", ty: "string".into(), optional: true, doc: "Corner used by `screen_at` and `cursor` (`nw`, `ne`, `sw`, or `se`)." },
                 LuaClassField { name: "width", ty: "integer | string | table".into(), optional: true, doc: "Overlay width constraint. Accepts cells, `\"N%\"`, `\"fit\"`, `\"fill\"`, `\"min:N\"`, `\"max:N\"`, `\"ratio:N/M\"`, or long table form." },
                 LuaClassField { name: "height", ty: "integer | string | table".into(), optional: true, doc: "Overlay height constraint. Same vocabulary as `width`." },
                 LuaClassField { name: "max_width", ty: "integer | string | table".into(), optional: true, doc: "Optional upper bound applied after width resolves." },
                 LuaClassField { name: "max_height", ty: "integer | string | table".into(), optional: true, doc: "Optional upper bound applied after height resolves." },
                 LuaClassField { name: "min_width", ty: "integer | string | table".into(), optional: true, doc: "Optional lower bound applied after width resolves." },
                 LuaClassField { name: "min_height", ty: "integer | string | table".into(), optional: true, doc: "Optional lower bound applied after height resolves." },
-                LuaClassField { name: "modal", ty: "boolean".into(), optional: true, doc: "Whether the overlay blocks input behind it. Defaults to true, or false when `transparent`." },
+                LuaClassField { name: "modal", ty: "boolean".into(), optional: true, doc: "Whether the overlay takes focus and blocks input behind it. Defaults to false. Cannot be combined with `transparent` or `input`." },
                 LuaClassField { name: "on_close", ty: "fun()".into(), optional: true, doc: "Called once when the overlay closes, not when its layout changes. Reopening a named overlay replaces this callback." },
                 LuaClassField { name: "blocks_agent", ty: "boolean".into(), optional: true, doc: "Whether the overlay should block agent progress while open." },
                 LuaClassField { name: "reserve", ty: "boolean".into(), optional: true, doc: "Keep navigation targets below this top-anchored window overlay. Uses its clipped bottom edge; overlapping reservations are not added. Does not move or stack overlays. Defaults to false." },
@@ -48,6 +49,7 @@ impl LuaType for LuaOverlayNewOpts {
                 LuaClassField { name: "z", ty: "integer".into(), optional: true, doc: "Z-index. Higher overlays render above lower overlays." },
                 LuaClassField { name: "draggable", ty: "boolean | smelt.overlay.DragConfig".into(), optional: true, doc: "Enable or configure mouse dragging." },
                 LuaClassField { name: "resizable", ty: "boolean | smelt.overlay.ResizeConfig".into(), optional: true, doc: "Enable or configure mouse resize handles." },
+                LuaClassField { name: "input", ty: "smelt.win.Win".into(), optional: true, doc: "Borrow an external input's focus for this non-modal overlay. Its scope follows the input's own scope. Clicking outside the input and overlay requests dismissal." },
                 LuaClassField { name: "scope", ty: "string".into(), optional: true, doc: "Keymap scope of the overlay. Its bindings fire while any leaf of the overlay has focus, after the focused window's own scope." },
                 LuaClassField { name: "actions", ty: "table<string, fun(ctx: table): boolean?>".into(), optional: true, doc: "Implementations of the scope's actions, by action name. Requires `scope`." },
             ],
@@ -248,32 +250,24 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             if smelt_core::lua::reg::RegistrationScope::active() {
                 return Err(LuaError::external("view factories return layouts; open overlays outside construction"));
             }
-            let opts = opts.0;
-            let scope: Option<String> = opts.get("scope")?;
-            let actions: Option<mlua::Table> = opts.get("actions")?;
-            if scope.is_none() && actions.is_some() {
-                return Err(LuaError::RuntimeError("overlay: `actions` requires `scope`".into()));
-            }
+            let mut opts = smelt_core::lua::options::LuaOptions::new(opts.0, "overlay");
+            let actions = opts.get::<Option<mlua::Table>>("actions")?;
+            let scope = match opts.string("scope")? {
+                Some(name) => Some(super::keymap::ScopeBinding::parse(name, actions)?),
+                None if actions.is_some() => return Err(LuaError::RuntimeError("overlay: `actions` requires `scope`".into())),
+                None => None,
+            };
             let node = opts.get::<mlua::AnyUserData>("layout")
                 .map_err(|_| LuaError::external("overlay: missing `layout = <smelt.ui.Node>`"))?;
             let overlay = mount_layout(lua, node, None, opts.get("on_close")?, |resolved| {
                 let layout = resolved.borrow::<super::overlay_layout::LuaUiLayout>()?;
-                let id = crate::lua::with_ui_host(|host| host.open_overlay(opts, &layout.0))?
-                    .map_err(|e| LuaError::RuntimeError(format!("overlay: {e}")))?;
+                let id = crate::lua::with_ui_host(|host| host.open_overlay(opts, &layout.0))??;
                 Ok(Some(LuaOverlay { id }))
             })?.expect("opening an overlay always returns its handle");
-            let overlay_id = overlay.id;
-
             if let Some(scope) = scope {
-                super::keymap::install_scope(
-                    lua,
-                    crate::smelt_edit::ScopeOwner::Overlay(overlay_id),
-                    scope,
-                    actions,
-                )?;
+                scope.install(lua, crate::smelt_edit::ScopeOwner::Overlay(overlay.id))?;
             }
-
-            Ok(LuaOverlay { id: overlay_id })
+            Ok(overlay)
         },
     )?;
 

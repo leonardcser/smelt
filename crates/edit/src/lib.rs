@@ -523,10 +523,6 @@ pub struct DockedSurfaceConfig {
     pub min_height: Option<Constraint>,
     pub max_height: Option<Constraint>,
     pub resize: ResizeConfig,
-    /// Rows kept available to surrounding content when `height` is `Fit`.
-    pub fit_reserved_rows: u16,
-    /// Rows a `Fit` surface may take before it honors `fit_reserved_rows`.
-    pub fit_min_rows: u16,
     pub blocks_agent: bool,
 }
 
@@ -539,8 +535,6 @@ pub struct DockedSurface {
     max_height: Option<Constraint>,
     height_override: Option<u16>,
     resize: ResizeConfig,
-    fit_reserved_rows: u16,
-    fit_min_rows: u16,
     expanded: bool,
     modal: ModalId,
     resolved_rect: Option<Rect>,
@@ -1041,43 +1035,6 @@ impl Ui {
         )
     }
 
-    /// Measure a layout containing a virtual list. Its buffer only contains
-    /// the materialized slice, not the logical number of visible rows.
-    pub fn measure_list_layout(
-        &self,
-        tree: &LayoutTree,
-        cap: (u16, u16),
-        list: WinId,
-        rows: u16,
-    ) -> (u16, Rect) {
-        struct ListSizer<'a> {
-            base: UiLeafSizer<'a>,
-            list: PaintId,
-            rows: u16,
-        }
-        impl layout::LeafSizer for ListSizer<'_> {
-            fn leaf_natural_size(&self, id: PaintId, cap: (u16, u16)) -> (u16, u16) {
-                let (width, height) = self.base.leaf_natural_size(id, cap);
-                (width, if id == self.list { self.rows } else { height })
-            }
-        }
-        let sizer = ListSizer {
-            base: UiLeafSizer {
-                wins: &self.wins,
-                bufs: &self.bufs,
-            },
-            list: list.into(),
-            rows,
-        };
-        let (_, height) = tree.natural_size_with(cap, &sizer);
-        let area = Rect::new(0, 0, cap.0, height);
-        (
-            height,
-            tree.leaf_rect(list.into(), area, &sizer)
-                .unwrap_or_default(),
-        )
-    }
-
     fn resolve_splits(&self) -> HashMap<WinId, Rect> {
         let sizer = UiLeafSizer {
             wins: &self.wins,
@@ -1139,16 +1096,16 @@ impl Ui {
         )
     }
 
-    /// Resolve mounted windows' content widths and heights in one layout pass.
+    /// Resolve mounted windows' content widths and rectangles in one layout pass.
     /// The snapshot is valid until layout, content measurements, or gutters change.
-    pub fn resolved_win_sizes(&self) -> HashMap<WinId, (u16, u16)> {
+    pub fn resolved_win_geometry(&self) -> HashMap<WinId, (u16, Rect)> {
         self.resolve_scene()
             .layouts()
             .flat_map(|layout| layout.leaves())
             .filter_map(|(id, rect)| {
                 let win = WinId(id.0);
                 self.win_content_width_at(win, rect.width)
-                    .map(|width| (win, (width, rect.height)))
+                    .map(|width| (win, (width, rect)))
             })
             .collect()
     }
@@ -1271,9 +1228,18 @@ impl Ui {
             .any(|win| win.native_scratch() == Some(id))
     }
 
+    /// Observe destruction, not temporary unmounting. Each UI generation
+    /// installs its own observer so candidate cleanup cannot touch live state.
+    pub fn on_window_removed(&mut self, release: impl Fn(WinId) + 'static) {
+        self.callbacks.window_removed = Some(Box::new(release));
+    }
+
     fn remove_window(&mut self, id: WinId) {
         self.named_wins.unbind_by_id(id);
         if let Some(win) = self.wins.remove(&id) {
+            if let Some(release) = &self.callbacks.window_removed {
+                release(id);
+            }
             for buf in win.retained_buffers() {
                 self.release_buf(buf);
             }
@@ -1347,16 +1313,6 @@ impl Ui {
         let id = self.named_wins.lookup(name)?;
         self.declare(|declared| declared.wins.insert(id));
         Some(id)
-    }
-
-    pub fn reopen_named_overlay(&mut self, name: &str) -> Option<(OverlayId, &mut Overlay)> {
-        let id = self.named_overlays.lookup(name)?;
-        self.declare(|declared| declared.overlays.insert(id));
-        let ov = self
-            .overlays
-            .iter_mut()
-            .find_map(|(oid, ov)| (*oid == id).then_some(ov))?;
-        Some((id, ov))
     }
 
     /// Retire every Lua resource the loading generation did not declare:
@@ -1457,8 +1413,6 @@ impl Ui {
                 max_height: config.max_height,
                 height_override: None,
                 resize: config.resize,
-                fit_reserved_rows: config.fit_reserved_rows,
-                fit_min_rows: config.fit_min_rows,
                 expanded: false,
                 modal,
                 resolved_rect: None,
@@ -1528,34 +1482,36 @@ impl Ui {
         )
     }
 
-    /// Resolve the surface's current height policy against the terminal and its content.
-    pub fn docked_surface_height(&mut self, id: ContainerId) -> Option<Constraint> {
-        let surface = self.docked_surface(id)?.clone();
-        if surface.expanded {
-            return Some(Constraint::Fill);
-        }
-        let term = self.surface.terminal_size();
-        self.render_docked_surface_leaves(id)?;
+    /// Measure the drawer for its parent. A manual resize overrides automatic bounds.
+    pub fn docked_surface_height(
+        &self,
+        id: ContainerId,
+        term: (u16, u16),
+        fit_cap: u16,
+    ) -> Option<u16> {
+        let surface = self.docked_surface(id)?;
         if let Some(height) = surface.height_override {
-            return Some(Constraint::Length(height.clamp(1, term.1.max(1))));
+            return Some(height.clamp(1, term.1.max(1)));
         }
         let sizer = UiLeafSizer {
             wins: &self.wins,
             bufs: &self.bufs,
         };
         let natural = surface.layout.natural_size_with(term, &sizer).1;
-        let mut height = resolve_constraint(surface.height, term.1, natural);
+        // Explicit percentages are relative to the terminal, then clipped to
+        // the composer's available space. Fit uses the actual parent budget.
+        let screen_rows = self.surface.terminal_size().1;
+        let mut height = resolve_constraint(surface.height, screen_rows, natural);
         if surface.height == Constraint::Fit {
-            let unreserved = term.1.saturating_sub(surface.fit_reserved_rows);
-            height = height.min(unreserved.max(surface.fit_min_rows));
+            height = height.min(fit_cap);
         }
         if let Some(max_height) = surface.max_height {
-            height = height.min(resolve_constraint(max_height, term.1, natural));
+            height = height.min(resolve_constraint(max_height, screen_rows, natural));
         }
         if let Some(min_height) = surface.min_height {
-            height = height.max(resolve_constraint(min_height, term.1, natural));
+            height = height.max(resolve_constraint(min_height, screen_rows, natural));
         }
-        Some(Constraint::Length(height.clamp(1, term.1.max(1))))
+        Some(height.clamp(1, term.1.max(1)))
     }
 
     pub fn docked_surface_toggle_expanded(&mut self, id: ContainerId) -> bool {
@@ -1677,10 +1633,13 @@ impl Ui {
             .find_map(|(id, modal)| modal.contains(win).then_some(*id))
     }
 
+    pub fn modal_blocks_agent(&self, id: ModalId) -> bool {
+        self.modal(id).is_some_and(|modal| modal.blocks_agent)
+    }
+
     pub fn active_modal_blocks_agent(&self) -> bool {
         self.active_modal()
-            .and_then(|id| self.modal(id))
-            .is_some_and(|modal| modal.blocks_agent)
+            .is_some_and(|id| self.modal_blocks_agent(id))
     }
 
     pub fn active_modal_owner(&self) -> Option<ModalOwner> {
@@ -1702,11 +1661,24 @@ impl Ui {
     /// Replace the presentation, not the caller's windows. A detached window
     /// retains its cursor and buffer, but no longer has screen coordinates.
     pub fn set_overlay_layout(&mut self, id: OverlayId, layout: LayoutTree) {
+        self.update_overlay(id, |overlay| overlay.set_layout(layout));
+    }
+
+    /// A named overlay keeps its identity and user resize, not omitted options.
+    pub fn redeclare_overlay(&mut self, id: OverlayId, mut next: Overlay) {
+        self.declare(|declared| declared.overlays.insert(id));
+        self.update_overlay(id, |overlay| {
+            next.size_override = overlay.size_override;
+            *overlay = next;
+        });
+    }
+
+    fn update_overlay(&mut self, id: OverlayId, update: impl FnOnce(&mut Overlay)) {
         let Some(overlay) = self.overlay_mut(id) else {
             return;
         };
         let previous = overlay.layout.leaves_in_order();
-        overlay.set_layout(layout);
+        update(overlay);
         for leaf in previous {
             let win = WinId(leaf.0);
             if !self.layout_trees().any(|tree| tree.contains_leaf(win)) {
@@ -2178,15 +2150,22 @@ impl Ui {
     /// Returns z-ordered (lowest first) overlay rects. Overlays whose anchor
     /// cannot resolve (missing cursor / missing Win target) are silently skipped.
     fn resolve_overlays(&self) -> Vec<(OverlayId, Rect, &Overlay)> {
-        self.resolve_overlays_with_rects(&self.resolve_splits())
+        let root = self.splits().resolve(self.surface.area(), self);
+        let rects = root
+            .leaves()
+            .map(|(id, rect)| (WinId(id.0), rect))
+            .collect();
+        self.resolve_overlays_with_rects(&rects, &root)
     }
 
     fn resolve_overlays_with_rects(
         &self,
         split_rects: &HashMap<WinId, Rect>,
+        root: &layout::ResolvedLayout,
     ) -> Vec<(OverlayId, Rect, &Overlay)> {
         let (term_w, term_h) = self.surface.terminal_size();
-        let ctx = overlay::AnchorContext {
+        let mut ctx = overlay::AnchorContext {
+            region: None,
             term_width: term_w,
             term_height: term_h,
             cursor: self.caret,
@@ -2194,8 +2173,17 @@ impl Ui {
         };
         let mut out = Vec::with_capacity(self.overlays.len());
         for (id, ov) in self.overlays_in_z_order() {
+            ctx.region = ov.anchor.region(root, self.surface.area());
+            // A modal must stay reachable even if its target was omitted.
+            if ctx.region.is_none()
+                && ov.modal
+                && matches!(ov.anchor, Anchor::Region { .. } | Anchor::Popup { .. })
+            {
+                ctx.region = Some(self.surface.area());
+            }
             let size = ov.size_override.unwrap_or_else(|| {
-                resolve_overlay_size(ov, overlay_extent(ov, (term_w, term_h), split_rects), self)
+                let extent = ctx.region.map_or((term_w, term_h), |r| (r.width, r.height));
+                resolve_overlay_size(ov, extent, self)
             });
             if let Some(rect) = overlay::resolve_anchor(&ov.anchor, size, &ctx) {
                 out.push((id, rect, ov));
@@ -2399,6 +2387,7 @@ impl Ui {
             Some(ScopeOwner::Win(win)),
             Some(ScopeOwner::Panel(win)),
             self.modal_for_leaf(win).map(ScopeOwner::Modal),
+            self.overlay_for_input(win).map(ScopeOwner::Overlay),
             self.overlay_for_leaf(win).map(ScopeOwner::Overlay),
         ]
         .into_iter()
@@ -2544,6 +2533,19 @@ impl Ui {
         self.refresh_docked_surface_rects();
     }
 
+    /// Resize against the same region used by the compositor, even when
+    /// calculating the next size before the terminal surface has changed.
+    fn overlay_extent_at(&self, anchor: &Anchor, term: (u16, u16)) -> (u16, u16) {
+        if !matches!(anchor, Anchor::Region { .. } | Anchor::Popup { .. }) {
+            return term;
+        }
+        let area = Rect::new(0, 0, term.0, term.1);
+        let root = self.splits().resolve(area, self);
+        anchor
+            .region(&root, area)
+            .map_or(term, |r| (r.width, r.height))
+    }
+
     fn reflow_overlay_size_overrides(&mut self, old_term: (u16, u16), new_term: (u16, u16)) {
         let updates: Vec<(OverlayId, (u16, u16))> = {
             let sizer = UiLeafSizer {
@@ -2554,17 +2556,19 @@ impl Ui {
                 .iter()
                 .filter_map(|(id, ov)| {
                     let (override_w, override_h) = ov.size_override?;
-                    let old_declared = resolve_overlay_size(ov, old_term, &sizer);
-                    let new_declared = resolve_overlay_size(ov, new_term, &sizer);
+                    let old_extent = self.overlay_extent_at(&ov.anchor, old_term);
+                    let new_extent = self.overlay_extent_at(&ov.anchor, new_term);
+                    let old_declared = resolve_overlay_size(ov, old_extent, &sizer);
+                    let new_declared = resolve_overlay_size(ov, new_extent, &sizer);
                     let next_w = if override_w == old_declared.0 {
                         new_declared.0
                     } else {
-                        override_w.min(new_term.0)
+                        override_w.min(new_extent.0)
                     };
                     let next_h = if override_h == old_declared.1 {
                         new_declared.1
                     } else {
-                        override_h.min(available_extent(ov, new_term).1)
+                        override_h.min(available_extent(ov, new_extent).1)
                     };
                     let next = (next_w, next_h);
                     (next != (override_w, override_h)).then_some((*id, next))
@@ -2669,6 +2673,15 @@ impl Ui {
         }
         self.focus = Some(win);
         true
+    }
+
+    /// The topmost overlay borrowing this input, in paint order.
+    pub fn overlay_for_input(&self, win: WinId) -> Option<OverlayId> {
+        self.overlays
+            .iter()
+            .filter(|(_, ov)| ov.input == Some(win))
+            .max_by_key(|(_, ov)| ov.z)
+            .map(|(id, _)| *id)
     }
 
     /// Returns the `OverlayId` of the open overlay whose layout contains `win`, if any.
@@ -4531,10 +4544,9 @@ fn anchor_after_resize(
 ) -> crate::Anchor {
     match anchor {
         crate::Anchor::ScreenBottom { .. }
-            if edges.north && !edges.east && !edges.south && !edges.west =>
-        {
-            anchor
-        }
+        | crate::Anchor::Region {
+            attach: Align::S, ..
+        } if edges.north && !edges.east && !edges.south && !edges.west => anchor,
         _ => crate::Anchor::ScreenAt {
             row: top,
             col: left,
@@ -4593,22 +4605,6 @@ pub fn resolve_constraint(
         Min(n) => natural_axis.max(n).min(term_axis),
         Fill | Grow => term_axis,
         Fit | Ratio(_, _) => natural_axis.min(term_axis),
-    }
-}
-
-/// The extent an overlay's size resolves against: the terminal, narrowed to
-/// the anchor window's width for an overlay that sets
-/// [`Overlay::anchor_width`]. A missing anchor window leaves the terminal's.
-fn overlay_extent(
-    overlay: &Overlay,
-    term: (u16, u16),
-    split_rects: &HashMap<WinId, Rect>,
-) -> (u16, u16) {
-    match &overlay.anchor {
-        crate::Anchor::Win { target, .. } if overlay.anchor_width => split_rects
-            .get(&WinId(target.0))
-            .map_or(term, |r| (r.width.min(term.0), term.1)),
-        _ => term,
     }
 }
 
@@ -5486,14 +5482,14 @@ mod tests {
 
         for (width, height) in [(80, 24), (30, 12), (2, 4)] {
             ui.set_terminal_size(width, height);
-            let sizes = ui.resolved_win_sizes();
+            let sizes = ui.resolved_win_geometry();
             assert!(!sizes.contains_key(&hidden));
             ui.render(&mut std::io::sink()).unwrap();
             for win in [root, overlay, decoration] {
                 let viewport = ui.win(win).unwrap().viewport.unwrap();
                 assert_eq!(
                     sizes.get(&win),
-                    Some(&(viewport.content_width, viewport.rect.height)),
+                    Some(&(viewport.content_width, viewport.rect)),
                     "{win:?} at {width}x{height}"
                 );
                 assert_eq!(ui.win_content_width(win), Some(viewport.content_width));
@@ -5620,34 +5616,24 @@ mod tests {
     }
 
     #[test]
-    fn anchor_width_overlay_sizes_against_its_window() {
+    fn popup_fits_below_a_region_at_the_top_of_the_screen() {
         let mut ui = make_ui();
-        let target = WinId(999);
-        let buf = ui.buf_create(BufCreateOpts::default());
-        assert!(ui.win_open_split_at(target, buf, WindowConfig::default()));
-        ui.set_layout(LayoutTree::hbox(vec![
-            (Constraint::Length(30), LayoutTree::leaf(target)),
+        let mut region = LayoutTree::vbox(Vec::new());
+        region.chrome_mut().region = Some("input".into());
+        let row = LayoutTree::hbox(vec![
+            (Constraint::Length(50), LayoutTree::vbox(Vec::new())),
+            (Constraint::Fill, region),
+        ]);
+        ui.set_layout(LayoutTree::vbox(vec![
+            (Constraint::Length(3), row),
             (Constraint::Fill, LayoutTree::vbox(Vec::new())),
         ]));
-        let anchor = crate::Anchor::Win {
-            target: target.into(),
-            attach: crate::Align::NW,
-            row_offset: 0,
-            col_offset: 0,
+        let anchor = Anchor::Popup {
+            target: "input".into(),
+            fallback: None,
         };
-        let full = |anchor_width| {
-            sized_overlay(1, 1, anchor.clone())
-                .with_width(Constraint::Percentage(100))
-                .with_anchor_width(anchor_width)
-        };
-        let width_of = |ui: &Ui| ui.resolve_overlays()[0].1.width;
-
-        let wide = ui.overlay_open(full(false));
-        assert_eq!(width_of(&ui), 80);
-        ui.overlay_close(wide);
-
-        ui.overlay_open(full(true));
-        assert_eq!(width_of(&ui), 30);
+        let id = ui.overlay_open(sized_overlay(80, 6, anchor));
+        assert_eq!(ui.resolved_overlay_rect(id), Some(Rect::new(50, 3, 30, 6)));
     }
 
     #[test]
@@ -5826,8 +5812,6 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                fit_reserved_rows: 0,
-                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );
@@ -5882,8 +5866,6 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                fit_reserved_rows: 0,
-                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );
@@ -5917,8 +5899,6 @@ mod tests {
                 min_height: None,
                 max_height: None,
                 resize: ResizeConfig::none(),
-                fit_reserved_rows: 0,
-                fit_min_rows: 1,
                 blocks_agent: false,
             },
         );

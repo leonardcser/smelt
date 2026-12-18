@@ -211,7 +211,6 @@ fn bring_up_error(
 struct LuaTuiGeneration {
     ui: crate::smelt_edit::Ui,
     paint_registry: crate::lua::paint::PaintRegistry,
-    picker_state: std::collections::HashMap<crate::smelt_edit::WinId, crate::picker::PickerState>,
     placeholders: crate::app::PlaceholderState,
 }
 
@@ -425,8 +424,7 @@ impl TuiApp {
     }
 
     pub(crate) fn drain_idle_work(&mut self) -> bool {
-        let mut did_work = self.dismiss_expired_notification();
-        did_work |= self.expire_pending_keymap_chord();
+        let mut did_work = self.expire_pending_keymap_chord();
         did_work |= self.flush_settled_runtime_sync();
         did_work |= self.poll_managed_auth();
         did_work |= self.poll_project_request();
@@ -628,7 +626,7 @@ impl TuiApp {
             }),
         };
         if result.is_ok() {
-            self.dismiss_operation_notification(&NotificationOperation::CwdChange);
+            self.dismiss_operation_notification(NotificationOperation::CwdChange);
         }
         if let CwdOwner::Tool {
             invocation,
@@ -758,9 +756,6 @@ impl TuiApp {
             generation.remove_callback(callback);
         }
         staged_tui.paint_registry.finish_lua_generation();
-        staged_tui
-            .picker_state
-            .retain(|win, _| staged_tui.ui.win(*win).is_some());
         staged_tui.placeholders.retain_windows(&staged_tui.ui);
         let staged_cwd = match plan.cwd {
             Some(commit) => Some(
@@ -798,7 +793,7 @@ impl TuiApp {
         }
         self.commit_lua_generation(generation);
         self.commit_lua_tui_candidate(staged_tui);
-        self.dismiss_notification_for_workspace_change();
+        self.invalidate_notices(super::NoticeInvalidation::Workspace);
         for error in errors {
             self.notify_workspace_error_sticky(error);
         }
@@ -1201,28 +1196,6 @@ impl TuiApp {
         self.loading_lua.is_some()
     }
 
-    /// Run `swap`, which replaces the UI in effect, and move the toast into
-    /// the UI it installs. A toast is host state that outlives Lua
-    /// generations, and only the UI in effect holds its window: a toast
-    /// raised or replaced while another UI is staged would otherwise point at
-    /// a window the next UI lacks or leave an orphan behind in it.
-    fn swap_ui_carrying_notification<R>(&mut self, swap: impl FnOnce(&mut Self) -> R) -> R {
-        let notification = self.overlays.take_notification();
-        if let Some(notification) = &notification {
-            self.close_overlay_leaf(notification.win);
-        }
-        let swapped = swap(self);
-        if let Some(notification) = notification {
-            self.open_notification(
-                notification.kind,
-                &notification.summary,
-                notification.lifetime,
-                notification.scope,
-            );
-        }
-        swapped
-    }
-
     /// Stage the TUI state a candidate declares into, so its module bodies
     /// can declare buffers, windows, overlays, paint slots, callbacks and
     /// theme without any change showing before the Lua transaction commits.
@@ -1235,49 +1208,38 @@ impl TuiApp {
         &mut self,
         candidate: &std::sync::Arc<crate::lua::LuaShared>,
     ) -> LuaTuiGeneration {
-        self.swap_ui_carrying_notification(|app| {
-            let mut candidate_ui = app.ui.begin_lua_generation();
-            let theme = candidate.appearance().current();
-            candidate_ui.set_theme(theme);
-            let candidate_paint_registry = app.paint_registry.begin_lua_generation();
-            let candidate_placeholders = app.prompt.begin_lua_placeholders(&mut candidate_ui);
-            let candidate_pickers = app.overlays.pickers().clone();
-            app.loading_lua = Some(std::sync::Arc::clone(candidate));
-
-            LuaTuiGeneration {
-                ui: std::mem::replace(&mut app.ui, candidate_ui),
-                paint_registry: std::mem::replace(
-                    &mut app.paint_registry,
-                    candidate_paint_registry,
-                ),
-                picker_state: app.overlays.swap_pickers(candidate_pickers),
-                placeholders: app.prompt.swap_lua_placeholders(candidate_placeholders),
-            }
-        })
+        let mut candidate_ui = self.ui.begin_lua_generation();
+        candidate.bind_window_lifetimes(&mut candidate_ui);
+        let candidate_paint_registry = self.paint_registry.begin_lua_generation();
+        let candidate_placeholders = self.prompt.begin_lua_placeholders(&mut candidate_ui);
+        candidate_ui.set_theme(candidate.appearance().current());
+        self.loading_lua = Some(std::sync::Arc::clone(candidate));
+        LuaTuiGeneration {
+            ui: std::mem::replace(&mut self.ui, candidate_ui),
+            paint_registry: std::mem::replace(&mut self.paint_registry, candidate_paint_registry),
+            placeholders: self.prompt.swap_lua_placeholders(candidate_placeholders),
+        }
     }
 
     /// Restore the committed TUI state after candidate evaluation and return
     /// the isolated candidate state for either commit or discard.
     fn finish_lua_tui_candidate(&mut self, committed: LuaTuiGeneration) -> LuaTuiGeneration {
         self.loading_lua = None;
-        let candidate = self.swap_ui_carrying_notification(|app| LuaTuiGeneration {
-            ui: std::mem::replace(&mut app.ui, committed.ui),
-            paint_registry: std::mem::replace(&mut app.paint_registry, committed.paint_registry),
-            picker_state: app.overlays.swap_pickers(committed.picker_state),
-            placeholders: app.prompt.swap_lua_placeholders(committed.placeholders),
-        });
+        let candidate = LuaTuiGeneration {
+            ui: std::mem::replace(&mut self.ui, committed.ui),
+            paint_registry: std::mem::replace(&mut self.paint_registry, committed.paint_registry),
+            placeholders: self.prompt.swap_lua_placeholders(committed.placeholders),
+        };
         self.sync_prompt_placeholder_display();
         candidate
     }
 
     fn commit_lua_tui_candidate(&mut self, mut candidate: LuaTuiGeneration) {
-        self.swap_ui_carrying_notification(|app| {
-            candidate.ui.adopt_host_callbacks(&mut app.ui);
-            app.ui = candidate.ui;
-            app.paint_registry = candidate.paint_registry;
-            app.overlays.swap_pickers(candidate.picker_state);
-            app.prompt.swap_lua_placeholders(candidate.placeholders);
-        });
+        candidate.ui.adopt_host_callbacks(&mut self.ui);
+        self.ui = candidate.ui;
+        self.cancel_unconfirmed_preview();
+        self.paint_registry = candidate.paint_registry;
+        self.prompt.swap_lua_placeholders(candidate.placeholders);
         if self
             .hovered_leaf
             .is_some_and(|leaf| self.ui.win(leaf).is_none())

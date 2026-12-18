@@ -49,6 +49,18 @@ Add or replace named middleware around a renderer part (default `root`).
 Later extensions run first and delegate with `next(block, ctx)`. Names are
 scoped to the part. The returned `Reg` removes only this registration instance.
 
+## `smelt.transcript.focus`
+
+```lua
+fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Focus the transcript for reading. Keep the current view when scrolled back, or land on the last line when following output. Returns false when focus cannot move there.
+
 ## `smelt.transcript.fold`
 
 ```lua

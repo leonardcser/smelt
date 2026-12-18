@@ -102,11 +102,13 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/sqlite.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
+    BootstrapChunk::ui("bootstrap/session_appearance.lua"),
     BootstrapChunk::host("bootstrap/model.lua"),
     BootstrapChunk::host("transcript/defaults.lua"),
     BootstrapChunk::host("transcript.lua"),
     BootstrapChunk::host("ui/catalog.lua"),
     BootstrapChunk::ui("keymaps.lua"),
+    BootstrapChunk::ui("pane_navigation.lua"),
     BootstrapChunk::ui("ui/sources.lua"),
     BootstrapChunk::ui("ui/presentation.lua"),
     BootstrapChunk::ui("ui/widgets.lua"),
@@ -124,6 +126,10 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("banner.lua"),
     BootstrapChunk::ui("tips.lua"),
     BootstrapChunk::ui("reasoning_source.lua"),
+    BootstrapChunk::ui("widgets/attachment_preview.lua"),
+    BootstrapChunk::ui("widgets/toasts.lua"),
+    BootstrapChunk::ui("widgets/shell.lua"),
+    BootstrapChunk::ui("widgets/command_line.lua"),
     BootstrapChunk::ui("prompt_chrome.lua"),
     BootstrapChunk::ui("statusline.lua"),
     BootstrapChunk::ui("headerline.lua"),
@@ -175,13 +181,6 @@ pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.which_key",
     "smelt.plugins.workspace",
 ];
-
-/// Command metadata used by command-line completion UIs.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandCompletionItem {
-    pub name: String,
-    pub description: Option<String>,
-}
 
 /// Outcome of dispatching a keymap chord.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1488,6 +1487,21 @@ impl LuaRuntime {
             .is_ok_and(|map| map.resolve(frames, chord).is_some())
     }
 
+    /// Resolve the current sequence and its suffixes under one registry lock.
+    pub fn match_chord(
+        &self,
+        frames: &[super::keymaps::Frame<'_>],
+        tokens: &[String],
+    ) -> Option<crate::keymap::ChordMatch> {
+        let map = self.shared.keymaps.lock().ok()?;
+        crate::keymap::match_chord(tokens, |seq| {
+            (
+                map.resolve(frames, seq).is_some(),
+                map.has_longer(frames, seq),
+            )
+        })
+    }
+
     /// Whether `sequence` is a strict prefix of a binding in `frames`.
     pub fn chord_has_longer(&self, frames: &[super::keymaps::Frame<'_>], sequence: &str) -> bool {
         self.shared
@@ -1616,25 +1630,6 @@ impl LuaRuntime {
             .map(|m| {
                 let mut v: Vec<String> = m.keys().cloned().collect();
                 v.sort();
-                v
-            })
-            .unwrap_or_default()
-    }
-
-    pub fn command_completion_items(&self) -> Vec<CommandCompletionItem> {
-        self.shared
-            .commands
-            .lock()
-            .map(|m| {
-                let mut v: Vec<CommandCompletionItem> = m
-                    .iter()
-                    .filter(|(_, cmd)| !cmd.hidden)
-                    .map(|(name, cmd)| CommandCompletionItem {
-                        name: name.clone(),
-                        description: cmd.description.clone(),
-                    })
-                    .collect();
-                v.sort_by(|a, b| a.name.cmp(&b.name));
                 v
             })
             .unwrap_or_default()

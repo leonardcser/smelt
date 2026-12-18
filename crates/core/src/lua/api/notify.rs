@@ -14,7 +14,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "notify",
-        "Notices for the user. Each call appends the body to `smelt.messages` and shows a summary: a one-line toast above the prompt in the TUI, a line on stderr headless, and in the chat of an editor that runs smelt over ACP (warnings and errors only). The optional `source` arg tags the entry in `/messages` (defaults to `\"lua\"`).",
+        "Each notice adds its full body to `smelt.messages`. The optional `source` tags the entry in `/messages` (default `\"lua\"`). Headless prints a line on stderr; ACP forwards warnings and errors to the chat.\n\nThe TUI emits `notice` for every occurrence, even when history folds repeats. Handlers receive `{ kind, source, body, sticky, scope, operation?, session_id? }`. The bundled controller displays a one-line toast. Call `smelt.notify.toasts:remove()` to replace it with your own `smelt.events.on(\"notice\", handler)`. This does not change logging. `smelt.messages.append` only logs.\n\n`notice_invalidated` reports `{ scope, operation?, session_id? }` on workspace or session replacement, session loading (`session_loading`), turn start (`turn`), or recovery of a specific `operation`. Match both operation and session id for persistence errors. `docked_dialog` is a boolean state signal. `input_activity` fires before dispatch of non-Esc keys in the main UI.",
         Tier::Host,
     )?;
     for (name, kind, doc) in [

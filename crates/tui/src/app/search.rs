@@ -9,7 +9,6 @@ use crate::app::TuiApp;
 use crate::smelt_edit::{
     BufId, Buffer, DisplayRow, DocPosition, DocRange, RowIndex, TextRange, WinId, Window,
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 // Search scans bounded display-row windows so large row-backed documents do not
 // need to concatenate or materialize the whole transcript at once.
@@ -156,6 +155,8 @@ struct SearchPreviewAnchor {
 
 #[derive(Clone, Debug)]
 struct LiveSearchState {
+    /// Stable across revisions of one query; worker generations change on every edit.
+    preview_id: u64,
     generation: u64,
     target: WinId,
     target_buf: BufId,
@@ -227,14 +228,6 @@ impl SearchState {
 }
 
 impl TuiApp {
-    pub(crate) fn open_search_input(&mut self, direction: SearchDirection) -> bool {
-        let Some(target) = self.search_target() else {
-            return false;
-        };
-        self.open_search_cmdline(target, direction);
-        true
-    }
-
     pub(crate) fn clear_search(&mut self) {
         self.pending_transcript_search = None;
         let Some(session) = self.overlays.take_search_session() else {
@@ -344,15 +337,33 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn begin_live_search(&mut self, target: WinId, direction: SearchDirection) {
-        let Some(original) = self.capture_search_preview_anchor(target) else {
-            return;
+    pub(crate) fn start_search_preview(&mut self, backward: bool) -> Option<u64> {
+        let target = self.search_target()?;
+        let direction = if backward {
+            SearchDirection::Backward
+        } else {
+            SearchDirection::Forward
         };
+        self.begin_live_search(target, direction)
+    }
+
+    pub(crate) fn search_preview_target(&self, id: u64) -> Option<(WinId, SearchDirection)> {
+        let live = self.overlays.search_state().live.as_ref()?;
+        (live.preview_id == id
+            && !live.confirmed
+            && self.ui.win(live.target)?.buf == live.target_buf
+            && live.context == self.transcript_search_context())
+        .then_some((live.target, live.direction))
+    }
+
+    fn begin_live_search(&mut self, target: WinId, direction: SearchDirection) -> Option<u64> {
+        let original = self.capture_search_preview_anchor(target)?;
         self.clear_search();
         let context = self.transcript_search_context();
         let search = self.overlays.search_state_mut();
         let generation = search.cancel_worker();
         search.live = Some(LiveSearchState {
+            preview_id: generation,
             generation,
             target,
             target_buf: original.target_buf,
@@ -363,6 +374,7 @@ impl TuiApp {
             confirmed: false,
             original,
         });
+        Some(generation)
     }
 
     pub(crate) fn update_live_search(
@@ -572,6 +584,9 @@ impl TuiApp {
             return;
         };
         if live.target != target || live.direction != direction || live.query != query {
+            search.cancel_worker();
+            search.live = None;
+            search.dirty_text = None;
             self.submit_search(target, direction, query);
             return;
         }
@@ -598,36 +613,22 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn handle_search_key_for_target(&mut self, target: WinId, k: KeyEvent) -> bool {
-        if !self
-            .ui
-            .win(target)
-            .is_some_and(Window::plain_keys_are_commands)
+    pub(crate) fn search_active(&self, target: WinId) -> bool {
+        self.overlays
+            .search_session()
+            .is_some_and(|session| session.target == target)
+            || matches!(self.pending_transcript_search, Some(PendingTranscriptSearch::Navigate { target: pending, .. }) if pending == target)
+    }
+
+    pub(super) fn cancel_unconfirmed_preview(&mut self) {
+        if self
+            .overlays
+            .search_state()
+            .live
+            .as_ref()
+            .is_some_and(|live| !live.confirmed)
         {
-            return false;
-        }
-        match (k.code, k.modifiers) {
-            (KeyCode::Esc, _)
-                if self
-                    .overlays
-                    .search_session()
-                    .is_some_and(|session| session.target == target)
-                    || matches!(self.pending_transcript_search, Some(PendingTranscriptSearch::Navigate { target: pending, .. }) if pending == target) =>
-            {
-                self.clear_search();
-                true
-            }
-            (KeyCode::Char('n'), KeyModifiers::NONE) => self.repeat_search(target, false),
-            (KeyCode::Char('N'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.repeat_search(target, true)
-            }
-            (KeyCode::Char('*'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.search_word_under_cursor(target, SearchDirection::Forward)
-            }
-            (KeyCode::Char('#'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                self.search_word_under_cursor(target, SearchDirection::Backward)
-            }
-            _ => false,
+            self.cancel_live_search(true);
         }
     }
 
@@ -730,7 +731,11 @@ impl TuiApp {
 
     /// Vim `*` / `#`: search for the word under the cursor as a whole word, or
     /// the next one on its row, and move to its next (`*`) or previous (`#`) occurrence.
-    fn search_word_under_cursor(&mut self, target: WinId, direction: SearchDirection) -> bool {
+    pub(crate) fn search_word_under_cursor(
+        &mut self,
+        target: WinId,
+        direction: SearchDirection,
+    ) -> bool {
         let Some(cursor) = self.search_origin(target) else {
             return false;
         };
@@ -875,7 +880,7 @@ impl TuiApp {
         }
     }
 
-    fn repeat_search(&mut self, target: WinId, reverse: bool) -> bool {
+    pub(crate) fn repeat_search(&mut self, target: WinId, reverse: bool) -> bool {
         // A repeat still waiting on its match counts this press too, so each
         // press moves one match once the transcript loads.
         let step = if reverse { -1 } else { 1 };
@@ -1093,14 +1098,9 @@ impl TuiApp {
     }
 
     fn search_target(&self) -> Option<WinId> {
-        let focused = self.ui.focus();
-        let content =
-            (self.app_focus == crate::app::AppFocus::Content).then_some(crate::app::TRANSCRIPT_WIN);
-        [focused, content].into_iter().flatten().find(|&win| {
-            self.ui
-                .win(win)
-                .is_some_and(|w| w.supports_search() && w.plain_keys_are_commands())
-        })
+        self.ui
+            .focus()
+            .filter(|&win| self.ui.win(win).is_some_and(Window::supports_search))
     }
 
     /// Finds the next literal, display-row-local match. Queries containing `\n`

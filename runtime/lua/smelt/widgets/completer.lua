@@ -62,15 +62,11 @@ function smelt.prompt.acquire()
   clear_manual_tab_binding()
   lock_count = lock_count + 1
   __smelt_internal.prompt.clear_inline()
-  local released = false
-  local reg = smelt.reg.new(function()
-    if released then return false end
-    released = true
-    lock_count = math.max(0, lock_count - 1)
-    if lock_count == 0 then M._recompute() end
-    return true
+  return smelt.reg.new(function()
+    lock_count = lock_count - 1
+    -- A completer releasing its own lock must not refilter the closing view.
+    if lock_count == 0 and not current then M._recompute() end
   end)
-  return reg
 end
 
 -- True while at least one `smelt.prompt.acquire()` lock is outstanding.
@@ -86,26 +82,6 @@ end
 ---@type fun(): boolean
 function smelt.prompt.is_available()
   return not smelt.prompt.is_modal() and not __smelt_internal.prompt.__dialog_open()
-end
-
-local function rank_items(all, query)
-  if query == "" then
-    local out = {}
-    for i = 1, #all do out[i] = all[i] end
-    return out
-  end
-  local order = smelt.fuzzy.rank(all, query)
-  local out = {}
-  for i, idx in ipairs(order) do out[i] = all[idx] end
-  return out
-end
-
-local function precompute_hay(items)
-  for _, it in ipairs(items) do
-    if not it._hay then
-      it._hay = (it.label or "") .. " " .. (it.description or "") .. " " .. (it.search_terms or "")
-    end
-  end
 end
 
 local provider = require("smelt.widgets.provider_rows")
@@ -154,10 +130,9 @@ local function candidate_rows(match, text, show_message)
     local rows, normalized = provider.normalize(result, { show_message = show_message })
     return rows, nil, normalized, key
   end
-  local items = spec.items(anchor, text, cpos) or {}
-  precompute_hay(items)
+  local filter = provider.filter(spec.items(anchor, text, cpos) or {})
   local query = spec.query(text, anchor, cpos)
-  return rank_items(items, query), items, nil, tostring(query)
+  return filter(query), filter, nil, tostring(query)
 end
 
 -- Bundled detectors may request only the token. A match always carries
@@ -209,7 +184,6 @@ local function close_current()
   cancel_pending_open()
   if not current then return end
   current.controller:close()
-  if current.lock_reg then current.lock_reg:remove() end
   current = nil
 end
 
@@ -220,13 +194,13 @@ local function accept_item(spec, item, anchor, action)
   if not ok then smelt.notify.error("completer accept: " .. tostring(err)) end
 end
 
-local function activate_current(spec, anchor, rows, items, result, query_key)
+local function activate_current(spec, anchor, rows, filter, result, query_key)
   cancel_pending_open()
   local controller = __smelt_internal.picker.controller({ on_dismiss = close_current, on_select = spec.on_select })
   local view = provider.open(controller, spec, rows, result, refilter)
   local self = {
-    spec = spec, controller = controller, view = view, lock_reg = smelt.prompt.acquire(),
-    text = smelt.prompt.text(), anchor = anchor, items = items,
+    spec = spec, controller = controller, view = view,
+    text = smelt.prompt.text(), anchor = anchor, filter = filter,
   }
   current = self
   controller._sync = function()
@@ -247,9 +221,9 @@ local function schedule_pending_open(spec, anchor)
     local cpos = smelt.prompt.cursor()
     local match = detect(spec, cpos)
     if not match or match.anchor ~= anchor then return cancel_pending_open() end
-    local rows, items, result, query_key = candidate_rows(match, smelt.prompt.text(), show_message)
+    local rows, filter, result, query_key = candidate_rows(match, smelt.prompt.text(), show_message)
     if #rows > 0 then
-      activate_current(spec, anchor, rows, items, result, query_key)
+      activate_current(spec, anchor, rows, filter, result, query_key)
     elseif not provider.is_loading(result) then
       cancel_pending_open()
     end
@@ -260,11 +234,11 @@ end
 
 local function open_for(match, manual)
   local spec, anchor = match.spec, match.anchor
-  local view, items, result, query_key = candidate_rows(match, smelt.prompt.text(), false)
+  local view, filter, result, query_key = candidate_rows(match, smelt.prompt.text(), false)
   if manual and #view == 1 and spec.accept_single ~= false and not view[1]._synthetic then
     accept_item(spec, view[1], anchor, "tab")
   elseif #view > 0 then
-    activate_current(spec, anchor, view, items, result, query_key)
+    activate_current(spec, anchor, view, filter, result, query_key)
   elseif provider.is_loading(result) then
     schedule_pending_open(spec, anchor)
   end
@@ -288,7 +262,7 @@ local function refilter_body()
     rows, _, result, key = candidate_rows(match, text, true)
   else
     local query = cur.spec.query(text, cur.anchor, cpos)
-    rows, key = rank_items(cur.items, query), tostring(query)
+    rows, key = cur.filter(query), tostring(query)
   end
   cur.view:update(rows, result, key)
 end

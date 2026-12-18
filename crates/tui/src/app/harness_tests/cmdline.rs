@@ -1,6 +1,48 @@
 use super::*;
 
 #[test]
+fn removing_command_line_releases_the_input_and_bindings_for_a_plugin() {
+    let mut app = TestApp::builder().with_vim(true).build();
+    register_cmdline_test_commands(&mut app);
+    app.press(KeyCode::Esc);
+    app.type_text(":zzban");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.state().picker_count, 1);
+    app.run_lua_result(
+        r#"
+        smelt.cmd.command_line:remove()
+        smelt.keymap.set('n', ':', function()
+            local input = smelt.input.new({prefix = 'run ', pad_left = 4})
+            local overlay = smelt.overlay.new({
+                layout = smelt.ui.leaf(input:win()), modal = true, border = false,
+                anchor = 'dock_top', height = 1, width = '100%',
+            })
+            input:on('submit', function()
+                local text = input:text()
+                overlay:close()
+                smelt.cmd.run(':' .. text)
+            end)
+        end)
+        smelt.cmd.register('replacetest', function() ran = true end)
+    "#,
+    )
+    .unwrap();
+    assert!(!app.state().cmdline_open);
+    assert_eq!(app.state().picker_count, 0);
+    app.type_char('/');
+    assert!(!app.state().cmdline_open);
+    app.type_text(":replacetest");
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.lines().next().unwrap().contains("run replacetest"),
+        "{frame}"
+    );
+    app.press(KeyCode::Enter);
+    app.run_lua_result("assert(ran)").unwrap();
+    assert!(app.state().focused_overlay.is_none());
+}
+
+#[test]
 fn cmdline_completion_stays_hidden_until_tab() {
     let mut app = TestApp::builder().with_vim(true).build();
     register_cmdline_test_commands(&mut app);
@@ -67,12 +109,7 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
     app.type_text("zz");
     app.press(KeyCode::Tab);
 
-    let leaf = app
-        .overlays_probe()
-        .picker_leaves()
-        .into_iter()
-        .next()
-        .expect("cmdline completion picker opens");
+    let leaf = completion_leaf(&app).expect("cmdline completion picker opens");
     let lines = picker_buffer_lines(&app, leaf);
     assert!(lines.iter().any(|line| line.starts_with(' ')));
     assert!(
@@ -86,7 +123,10 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
         .ui_probe()
         .paint_rect(crate::smelt_edit::PaintId::from(leaf))
         .expect("picker rect");
-    let cmdline = app.well_known_probe().cmdline.expect("cmdline win");
+    let cmdline = app
+        .ui_probe()
+        .named_win("smelt.command_line")
+        .expect("cmdline win");
     let cmdline_rect = app
         .ui_probe()
         .paint_rect(crate::smelt_edit::PaintId::from(cmdline))
@@ -98,19 +138,16 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
 fn cmdline_up_down_use_history_when_completion_closed() {
     let mut app = TestApp::builder().with_vim(true).build();
     register_cmdline_test_commands(&mut app);
-    app.push_cmdline_history(
-        crate::app::cmdline_history::CommandHistoryKind::Command,
-        "older-command".to_string(),
-    );
-
     app.press(KeyCode::Esc);
+    app.type_text(":zzband");
+    app.press(KeyCode::Enter);
     app.press(KeyCode::Char(':'));
     app.type_text("zz");
 
     app.press(KeyCode::Up);
     let state = app.state();
     assert_eq!(state.picker_count, 0);
-    assert_eq!(state.cmdline_text, "older-command");
+    assert_eq!(state.cmdline_text, "zzband");
 
     app.press(KeyCode::Down);
     let state = app.state();
@@ -121,12 +158,9 @@ fn cmdline_up_down_use_history_when_completion_closed() {
 fn cmdline_completion_cycles_through_matches_and_typed_text() {
     let mut app = TestApp::builder().with_vim(true).build();
     register_cmdline_test_commands(&mut app);
-    app.push_cmdline_history(
-        crate::app::cmdline_history::CommandHistoryKind::Command,
-        "older-command".to_string(),
-    );
-
     app.press(KeyCode::Esc);
+    app.type_text(":zzband");
+    app.press(KeyCode::Enter);
     app.press(KeyCode::Char(':'));
     app.type_text("zzban");
     app.press(KeyCode::Tab);
@@ -177,8 +211,16 @@ fn cmdline_completion_accepts_with_ctrl_y_and_reverts_with_ctrl_e() {
     assert_eq!(state.cmdline_text, shown);
 }
 
+fn completion_leaf(app: &TestApp) -> Option<WinId> {
+    let ui = app.ui_probe();
+    let overlay = ui.named_overlay("smelt.command_matches")?;
+    ui.iter_wins()
+        .find_map(|(id, _)| (ui.overlay_for_leaf(id) == Some(overlay)).then_some(id))
+}
+
 fn cmdline_completion_selected(app: &TestApp) -> Option<usize> {
-    app.overlays_probe().cmdline_completion_selected()
+    let win = app.ui_probe().win(completion_leaf(app)?)?;
+    (!win.config().row_highlights.is_empty()).then(|| win.cursor_row() as usize)
 }
 
 fn register_cmdline_test_commands(app: &mut TestApp) {

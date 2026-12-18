@@ -2,7 +2,8 @@
 
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
-use smelt_core::lua::doc::Tier;
+use smelt_core::lua::doc::{record_class, visibility_for_type, Tier};
+use smelt_core::lua::lua_type::{LuaClassDecl, LuaType};
 use smelt_core::lua::module::LuaMod;
 
 /// Vim mode string literal.
@@ -26,6 +27,28 @@ impl LuaVimMode {
             LuaVimMode::Visual => "visual",
             LuaVimMode::VisualLine => "visual_line",
         }
+    }
+}
+
+struct LuaSearch(u64);
+
+impl LuaType for LuaSearch {
+    fn lua_type() -> String {
+        "smelt.vim.Search".into()
+    }
+}
+
+impl mlua::UserData for LuaSearch {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method("preview", |_, this, query: String| {
+            crate::lua::with_ui_host(|host| host.preview_search(this.0, query))
+        });
+        methods.add_method("confirm", |_, this, query: String| {
+            crate::lua::with_ui_host(|host| host.finish_search_preview(this.0, Some(query)))
+        });
+        methods.add_method("cancel", |_, this, ()| {
+            crate::lua::with_ui_host(|host| host.finish_search_preview(this.0, None))
+        });
     }
 }
 
@@ -57,6 +80,46 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             crate::lua::with_agent_host(|host| host.set_focused_vim_mode(target))?;
             Ok(())
         },
+    )?;
+    m.fn_(
+        "command_mode",
+        "True when the focused window treats printable keys as commands and Vim isn't waiting for a follow-up key.",
+        &[],
+        |_, ()| crate::lua::with_ui_host(|host| host.command_mode()),
+    )?;
+    m.fn_(
+        "search_active",
+        "True if a search is installed or navigation is pending in the focused window.",
+        &[],
+        |_, ()| crate::lua::with_ui_host(|host| host.search_active()),
+    )?;
+    m.live_only_fn(
+        "repeat_search",
+        "Move to the next match in the focused window, reversing the search direction when requested. Returns whether the request was handled.",
+        &["reverse"],
+        |_, reverse: Option<bool>| crate::lua::with_ui_host(|host| host.repeat_search(reverse.unwrap_or(false))),
+    )?;
+    m.live_only_fn(
+        "search_word",
+        "Search for the whole word at or after the cursor. Returns whether a search started. Pass true for backward search.",
+        &["backward"],
+        |_, backward: Option<bool>| crate::lua::with_ui_host(|host| host.search_word(backward.unwrap_or(false))),
+    )?;
+    record_class(LuaClassDecl {
+        name: "smelt.vim.Search",
+        visibility: visibility_for_type("smelt.vim.Search"),
+        doc: "Live literal search bound to its original document and cursor. Methods return false once replaced, confirmed or cancelled.",
+        fields: smelt_core::class_methods! {
+            "preview" => fn(query: String) -> bool, "Preview matches from the original position. Supersedes older pending results.",
+            "confirm" => fn(query: String) -> bool, "Commit the final query and keep its highlights. An empty query cancels.",
+            "cancel" => fn() -> bool, "Cancel pending work and restore the original view.",
+        },
+    });
+    m.live_only_fn(
+        "begin_search",
+        "Begin an incremental search before moving focus into a search input. Returns nil if no searchable view is active. Pass true to search backward.",
+        &["backward"],
+        |_, backward: Option<bool>| Ok(crate::lua::with_ui_host(|host| host.start_search_preview(backward.unwrap_or(false)))?.map(LuaSearch)),
     )?;
     m.live_only_fn(
         "clear_search",

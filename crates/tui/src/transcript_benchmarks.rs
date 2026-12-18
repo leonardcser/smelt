@@ -19,10 +19,106 @@ fn transcript_total_rows(app: &TestApp) -> crate::smelt_edit::RowIndex {
     win.scroll_row_total(buf)
 }
 
+#[derive(Default)]
+struct UiFrames {
+    timings: Vec<f64>,
+    allocs: u64,
+    bytes: u64,
+}
+
+impl UiFrames {
+    fn measure(&mut self, warmup: bool, frame: impl FnOnce()) {
+        let before = smelt_perf::alloc::thread_snapshot();
+        let start = std::time::Instant::now();
+        frame();
+        let elapsed = elapsed_ms(start.elapsed());
+        let after = smelt_perf::alloc::thread_snapshot();
+        if !warmup {
+            self.timings.push(elapsed);
+            self.allocs += after.0 - before.0;
+            self.bytes += after.1 - before.1;
+        }
+    }
+
+    fn report(&self, case: &str) {
+        let samples = self.timings.len();
+        let stats = Stats::from(&self.timings);
+        println!(
+            "DEFAULT_UI,{case},{samples},{:.6},{:.6},{:.1},{:.1}",
+            stats.p50,
+            stats.p95,
+            self.allocs as f64 / samples as f64,
+            self.bytes as f64 / samples as f64
+        );
+    }
+}
+
+fn benchmark_picker_frames(count: usize, samples: usize) {
+    let mut app = TestApp::builder()
+        .with_ephemeral(true)
+        .with_vim(false)
+        .build();
+    app.set_terminal_size(120, 40);
+    app.render_silent();
+    app.run_lua_result(&format!(
+        r#"
+        local rows = {{}}
+        for i = 1, {count} do rows[i] = {{ label = 'item ' .. i, description = 'choice' }} end
+        function open_picker()
+            choices = smelt.picker.new({{ items = rows, placement = 'prompt_docked' }})
+        end
+    "#
+    ))
+    .unwrap();
+    let [mut open, mut near, mut wrap, mut filter] = std::array::from_fn(|_| UiFrames::default());
+    for i in 0..samples + 8 {
+        let warmup = i < 8;
+        open.measure(warmup, || {
+            app.run_lua_result("open_picker()").unwrap();
+            app.render_silent();
+        });
+        // The best match is at the bottom. Return to it after each move.
+        for (frames, key, back, expected) in [
+            (&mut near, KeyCode::Up, KeyCode::Down, 2),
+            (&mut wrap, KeyCode::Down, KeyCode::Up, count),
+        ] {
+            frames.measure(warmup, || {
+                app.press(key);
+                app.render_silent();
+            });
+            assert_eq!(
+                app.eval_lua::<String>("return choices:selected().label")
+                    .unwrap(),
+                format!("item {expected}")
+            );
+            app.press(back);
+            app.render_silent();
+        }
+        filter.measure(warmup, || {
+            app.type_char('3');
+            app.render_silent();
+        });
+        app.run_lua_result("assert(choices:selected().label:find('3'))")
+            .unwrap();
+        app.press(KeyCode::Esc);
+        app.render_silent();
+        assert!(!app.has_pickers());
+    }
+    for (case, frames) in [
+        ("open", open),
+        ("near", near),
+        ("wrap", wrap),
+        ("first-filter", filter),
+    ] {
+        frames.report(&format!("picker-{case}-{count}"));
+    }
+}
+
 #[test]
 #[ignore = "run with cargo xtask bench-transcript-layout"]
 fn default_ui_frame_benchmark_suite() {
     let samples = env_positive_usize("SMELT_UI_BENCH_SAMPLES", 1000);
+    smelt_perf::alloc::set_enabled(true);
     for case in ["idle", "typing", "streaming", "scrolling"] {
         let mut app = TestApp::builder()
             .with_ephemeral(true)
@@ -52,9 +148,7 @@ fn default_ui_frame_benchmark_suite() {
         if case == "scrolling" {
             app.pin_transcript_scroll(150);
         }
-        let mut timings = Vec::with_capacity(samples);
-        let (mut allocs, mut bytes) = (0, 0);
-        smelt_perf::alloc::set_enabled(true);
+        let mut frames = UiFrames::default();
         for i in 0..samples + 32 {
             app.clock.advance(std::time::Duration::from_millis(16));
             app.tui
@@ -66,42 +160,35 @@ fn default_ui_frame_benchmark_suite() {
                     protocol::clock::unix_time_ms(app.clock.as_ref()),
                 )
                 .unwrap();
-            let before = smelt_perf::alloc::thread_snapshot();
-            let start = std::time::Instant::now();
-            app.tick_timers();
-            match case {
-                "typing" if i % 2 == 0 => app.type_char('a'),
-                "typing" => app.press(KeyCode::Backspace),
-                "streaming" => app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
-                    TurnEvent::TextDelta {
-                        delta: "streamed text ".into(),
-                    },
-                ))),
-                "scrolling" => {
-                    use crossterm::event::{Event, MouseEvent, MouseEventKind};
-                    let rect = app.tui.layout.transcript;
-                    app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
-                        kind: if i % 2 == 0 {
-                            MouseEventKind::ScrollUp
-                        } else {
-                            MouseEventKind::ScrollDown
+            frames.measure(i < 32, || {
+                app.tick_timers();
+                match case {
+                    "typing" if i % 2 == 0 => app.type_char('a'),
+                    "typing" => app.press(KeyCode::Backspace),
+                    "streaming" => app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
+                        TurnEvent::TextDelta {
+                            delta: "streamed text ".into(),
                         },
-                        column: rect.x + 2,
-                        row: rect.y + 2,
-                        modifiers: KeyModifiers::NONE,
-                    })));
+                    ))),
+                    "scrolling" => {
+                        use crossterm::event::{Event, MouseEvent, MouseEventKind};
+                        let rect = app.tui.layout.transcript;
+                        app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+                            kind: if i % 2 == 0 {
+                                MouseEventKind::ScrollUp
+                            } else {
+                                MouseEventKind::ScrollDown
+                            },
+                            column: rect.x + 2,
+                            row: rect.y + 2,
+                            modifiers: KeyModifiers::NONE,
+                        })));
+                    }
+                    "idle" => {}
+                    _ => unreachable!(),
                 }
-                "idle" => {}
-                _ => unreachable!(),
-            }
-            app.render_silent();
-            let elapsed = elapsed_ms(start.elapsed());
-            let after = smelt_perf::alloc::thread_snapshot();
-            if i >= 32 {
-                timings.push(elapsed);
-                allocs += after.0 - before.0;
-                bytes += after.1 - before.1;
-            }
+                app.render_silent();
+            });
         }
         if case == "streaming" {
             assert!(app.streaming_state().text);
@@ -110,14 +197,10 @@ fn default_ui_frame_benchmark_suite() {
             let viewport = app.transcript_window();
             assert!(viewport.scroll_top > 0 && !viewport.following_tail);
         }
-        let stats = Stats::from(&timings);
-        println!(
-            "DEFAULT_UI,{case},{samples},{:.6},{:.6},{:.1},{:.1}",
-            stats.p50,
-            stats.p95,
-            allocs as f64 / samples as f64,
-            bytes as f64 / samples as f64
-        );
+        frames.report(case);
+    }
+    for count in [30, 10_000] {
+        benchmark_picker_frames(count, samples.min(100));
     }
 }
 
@@ -4920,11 +5003,7 @@ fn run_submit_hot_paths(
     });
     let Some(started) = started else {
         print_hot_path_perf(submit.operation, &submit_snapshot);
-        let notification = app
-            .tui
-            .overlays
-            .notification()
-            .map(|notification| notification.summary.as_str());
+        let notification = app.toast().map(|notification| notification.summary);
         panic!(
             "submit_enter did not dispatch StartTurn; notification={notification:?}; action_count={}",
             app.actions().len()
@@ -6368,9 +6447,8 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
             app.render_silent();
         }));
         app.press(key);
-        app.render_silent();
         assert!(
-            app.ui_probe().named_overlay("inspector").is_some(),
+            app.render_to_frame().text().contains("─ inspector ─"),
             "{key:?} should open the inspector"
         );
         samples.push(scaling_measure(&mut app, reps, |app, _| {

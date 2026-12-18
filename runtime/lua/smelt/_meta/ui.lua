@@ -68,6 +68,10 @@ ui.presentation = nil
 ---@type fun(ratio: number, opts?: { width?: integer, boxed?: boolean, filled_style?: smelt.Style|string, empty_style?: smelt.Style|string }): smelt.Span[]
 ui.progress = nil
 
+--- Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).
+---@type fun(name: string, node: smelt.ui.Node): smelt.ui.Node
+ui.region = nil
+
 --- Hide earlier sources and the built-in until the returned registration is removed.
 ---@type fun(target: string, name: string): smelt.Reg
 ui.remove = nil

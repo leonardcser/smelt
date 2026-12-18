@@ -35,8 +35,7 @@ theme.list = nil
 ---@type fun(color: any, layer: smelt.theme.Layer?): table
 theme.rgb = nil
 
---- Return the session's appearance overrides, set by `smelt.theme.set_session`, `/theme` and `/color`.
----@see smelt.theme.set_session
+--- Return a copy of the appearance choices made by `/theme` and `/color`.
 ---@type fun(): smelt.theme.Session
 theme.session = nil
 
@@ -44,9 +43,16 @@ theme.session = nil
 ---@type fun(group: string, style: smelt.theme.StyleDecl): nil
 theme.set = nil
 
---- Replace the session's appearance overrides with `overrides`; a field left out clears that override. `theme` names a bundled colorscheme that replaces the config's whole theme, and `tint` colors the slug pill, prompt bars and statusline separator over whichever theme shows. The overrides last for the session and show over the theme every Lua generation declares, whatever order config, `ready` handlers and reloads change it in. Raises on an unknown colorscheme or color, changing nothing.
+--- Atomically replace the style layer above the config theme. `spec` optionally replaces the base colorscheme. `patches` maps group names to partial styles; omitted properties track the underlying theme. References resolve at installation. The layer survives reload. Replacing it clears the choices made with `set_session`. Pass nil and an empty table to clear it.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(overrides: smelt.theme.Session): nil
+---@type fun(spec: smelt.theme.ThemeSpec?, patches: table<string, smelt.Style | string>): nil
+theme.set_layer = nil
+
+--- Replace session appearance. Omitted fields clear previous choices.
+--- Overrides survive reload and take precedence over config and ready hooks.
+--- A successful reload reapplies the active tint using the new `tint_groups`.
+--- Invalid colors or themes leave the previous choices intact.
+---@type fun(overrides: smelt.theme.Session)
 theme.set_session = nil
 
 --- Return a fresh copy of colorscheme `name`'s ThemeSpec, by module slug or
@@ -55,5 +61,10 @@ theme.set_session = nil
 ---@see smelt.theme.apply
 ---@type fun(name: string): smelt.theme.ThemeSpec
 theme.spec = nil
+
+--- Map the session accent to partial highlight styles. Replace this function to
+--- choose which groups `/color` affects.
+---@type fun(color: integer|string|number[]): table<string, smelt.Style>
+theme.tint_groups = nil
 
 return theme

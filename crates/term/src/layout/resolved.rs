@@ -252,6 +252,18 @@ impl ResolvedLayout {
         })
     }
 
+    /// Outer bounds of a named region in this layout pass, including its frame.
+    pub fn region(&self, name: &str) -> Option<Rect> {
+        self.operations.iter().find_map(|op| match op {
+            LayoutPaintOp::Chrome { area, chrome, .. }
+                if chrome.region.as_deref() == Some(name) =>
+            {
+                Some(*area)
+            }
+            _ => None,
+        })
+    }
+
     pub fn leaf_rect(&self, id: PaintId) -> Option<Rect> {
         self.leaves.get(&id).map(|leaf| leaf.rect)
     }

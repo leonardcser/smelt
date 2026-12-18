@@ -1,9 +1,25 @@
 use super::*;
 
+fn open_test_picker(app: &mut TestApp, spec: &str) -> WinId {
+    app.run_lua_result(&format!("choices = smelt.picker.new({{{spec}}})"))
+        .unwrap();
+    app.ui_probe()
+        .iter_wins()
+        .map(|(id, _)| id)
+        .find(|&win| app.has_picker(win))
+        .expect("picker leaf")
+}
+
+fn open_long_prompt_picker(app: &mut TestApp) -> WinId {
+    app.run_lua_result("rows = {}; for i = 1, 40 do rows[i] = 'item ' .. i end")
+        .unwrap();
+    open_test_picker(app, "items = rows, placement = 'prompt_docked'")
+}
+
 #[test]
 fn picker_open_focuses_overlay() {
     let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["one", "two", "three"], 0);
+    let leaf = open_test_picker(&mut app, "items = {'one','two','three'}");
     let s = app.state();
     assert!(s.focused_overlay.is_some());
     assert_eq!(app.ui_probe().focus(), Some(leaf));
@@ -32,19 +48,13 @@ fn prompt_picker_ctrl_c_dismisses_before_idle_quit() {
         "#,
     ));
     drive_lua_tasks(&mut app);
-    assert!(
-        app.overlays_probe().has_pickers(),
-        "prompt picker should open"
-    );
+    assert!(app.has_pickers(), "prompt picker should open");
 
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
     drive_lua_tasks(&mut app);
 
     assert!(!app.quit_requested(), "first Ctrl-C should not quit");
-    assert!(
-        !app.overlays_probe().has_pickers(),
-        "first Ctrl-C should dismiss picker"
-    );
+    assert!(!app.has_pickers(), "first Ctrl-C should dismiss picker");
     assert!(app.run_lua(r#"assert(_G.prompt_picker_dismissed == true)"#));
     assert!(app.run_lua(r#"assert(_G.prompt_picker_on_dismiss == 1)"#));
 
@@ -73,7 +83,7 @@ fn cancelling_a_prompt_picker_restores_the_draft_with_attachments_and_cursor() {
     )
     .unwrap();
     drive_lua_tasks(&mut app);
-    assert!(app.overlays_probe().has_pickers());
+    assert!(app.has_pickers());
     app.type_text("filter");
     app.press(KeyCode::Esc);
     drive_lua_tasks(&mut app);
@@ -81,6 +91,32 @@ fn cancelling_a_prompt_picker_restores_the_draft_with_attachments_and_cursor() {
     assert_eq!(app.eval_lua::<i64>("return smelt.prompt.cursor()"), Ok(3));
     app.press_mod(KeyCode::Char('z'), KeyModifiers::SUPER);
     assert_eq!(app.prompt_source(), before_last_word);
+    app.assert_invariants();
+}
+
+#[test]
+fn plugin_draft_restore_is_one_shot_and_session_bound() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.type_text("draft");
+    app.run_lua_result(
+        r#"
+        local restore = smelt.prompt.save_draft()
+        smelt.prompt.set_text('query')
+        assert(restore() and smelt.prompt.text() == 'draft')
+        smelt.prompt.set_text('updated')
+        assert(not restore() and smelt.prompt.text() == 'updated')
+        _G.restore_previous = smelt.prompt.save_draft()
+    "#,
+    )
+    .unwrap();
+    app.reset_session();
+    app.run_lua_result(
+        r#"
+        smelt.prompt.set_text('new session')
+        assert(not restore_previous() and smelt.prompt.text() == 'new session')
+    "#,
+    )
+    .unwrap();
     app.assert_invariants();
 }
 
@@ -107,18 +143,12 @@ fn prompt_picker_esc_fires_on_dismiss() {
         "#,
     ));
     drive_lua_tasks(&mut app);
-    assert!(
-        app.overlays_probe().has_pickers(),
-        "prompt picker should open"
-    );
+    assert!(app.has_pickers(), "prompt picker should open");
 
     app.press(KeyCode::Esc);
     drive_lua_tasks(&mut app);
 
-    assert!(
-        !app.overlays_probe().has_pickers(),
-        "Esc should dismiss picker"
-    );
+    assert!(!app.has_pickers(), "Esc should dismiss picker");
     assert!(app.run_lua(r#"assert(_G.prompt_picker_esc_dismissed == true)"#));
     assert!(app.run_lua(r#"assert(_G.prompt_picker_esc_on_dismiss == 1)"#));
 }
@@ -157,7 +187,7 @@ fn command_picker_ignores_leftover_prompt_text() {
         "#,
     ));
     drive_lua_tasks(&mut app);
-    assert!(app.overlays_probe().has_pickers());
+    assert!(app.has_pickers());
     assert!(app.run_lua(r#"assert(smelt.prompt.text() == "")"#));
 }
 
@@ -184,19 +214,13 @@ fn floating_picker_ctrl_c_dismisses_before_idle_quit() {
         "#,
     ));
     drive_lua_tasks(&mut app);
-    assert!(
-        app.overlays_probe().has_pickers(),
-        "floating picker should open"
-    );
+    assert!(app.has_pickers(), "floating picker should open");
 
     app.press_mod(KeyCode::Char('c'), KeyModifiers::CONTROL);
     drive_lua_tasks(&mut app);
 
     assert!(!app.quit_requested(), "first Ctrl-C should not quit");
-    assert!(
-        !app.overlays_probe().has_pickers(),
-        "first Ctrl-C should dismiss picker"
-    );
+    assert!(!app.has_pickers(), "first Ctrl-C should dismiss picker");
     assert!(app.run_lua(r#"assert(_G.floating_picker_dismissed == true)"#));
     assert!(app.run_lua(r#"assert(_G.floating_picker_on_dismiss == 1)"#));
 
@@ -244,9 +268,43 @@ fn floating_picker_accepts_original_string_item_and_reports_selection() {
 }
 
 #[test]
+fn floating_picker_formats_a_bounded_slice_and_accepts_the_original_distant_item() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        calls = 0
+        local items = setmetatable({}, {
+            __len = function() return 1000000 end,
+            __index = function(_, i) return { id = i } end,
+        })
+        choices = smelt.picker.new({
+            items = items,
+            render = function(item)
+                calls = calls + 1
+                return 'row ' .. item.id
+            end,
+        })
+        choices:move(899999)
+    "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("row 900000"), "{frame}");
+    app.run_lua_result(
+        r#"
+        assert(calls < 300, calls)
+        choices:submit()
+        assert(choices:wait().item.id == 900000)
+    "#,
+    )
+    .unwrap();
+    assert!(!app.has_pickers());
+}
+
+#[test]
 fn picker_open_renders_items_into_buffer() {
     let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["alpha", "beta", "gamma"], 0);
+    let leaf = open_test_picker(&mut app, "items = {'alpha','beta','gamma'}");
     let lines = picker_buffer_lines(&app, leaf);
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("alpha"));
@@ -255,51 +313,40 @@ fn picker_open_renders_items_into_buffer() {
 }
 
 #[test]
-fn picker_set_items_replaces_buffer_contents() {
+fn picker_move_updates_cursor() {
     let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["foo", "bar"], 0);
-    let new_items: Vec<_> = ["x", "y", "z"]
-        .iter()
-        .map(|s| crate::picker::PickerItem::new(*s))
-        .collect();
-    app.set_picker_items(leaf, new_items, 0);
-    let lines = picker_buffer_lines(&app, leaf);
-    assert_eq!(lines.len(), 3);
-    assert!(lines[0].contains("x"));
-    assert!(lines[2].contains("z"));
-}
-
-#[test]
-fn picker_set_selected_moves_cursor() {
-    let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["a", "b", "c", "d"], 0);
+    let leaf = open_test_picker(&mut app, "items = {'a','b','c','d'}");
     let initial_cpos = app.ui_probe().win(leaf).map(|w| w.cpos()).unwrap_or(0);
 
-    app.set_picker_selected(leaf, 2);
+    app.run_lua_result("choices:move(2); assert(choices:selected() == 'c')")
+        .unwrap();
     let new_cpos = app.ui_probe().win(leaf).map(|w| w.cpos()).unwrap_or(0);
     assert_ne!(initial_cpos, new_cpos, "cursor moved with selection");
 }
 
 #[test]
-fn picker_wheel_pans_viewport_when_unfocused() {
-    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+fn prompt_picker_accepts_the_visible_cursor_after_external_navigation() {
     let mut app = TestApp::builder().build();
-    let items: Vec<crate::picker::PickerItem> = (0..40)
-        .map(|i| crate::picker::PickerItem::new(format!("item {i}")))
-        .collect();
-    let leaf = app
-        .open_picker(
-            items,
-            0,
-            crate::picker::PickerPlacement::ScreenCenter,
-            false, // non-focusable: focus stays on prompt
-            false,
-        )
-        .expect("picker leaf created");
+    open_long_prompt_picker(&mut app);
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        choices:win():set_cursor(2)
+        assert(choices:selected() == 'item 39')
+        choices:submit()
+        local result = choices:wait()
+        assert(result.index == 39 and result.item == 'item 39')
+    "#,
+    )
+    .unwrap();
+}
 
-    // Render to populate the viewport.
+#[test]
+fn picker_wheel_pans_viewport_when_unfocused() {
+    let mut app = TestApp::builder().build();
+    let leaf = open_long_prompt_picker(&mut app);
     app.render();
-    assert_eq!(app.ui_probe().win(leaf).map(|w| w.scroll_top()), Some(0));
+    assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
 
     let leaf_rect = app
         .paint_rect(crate::smelt_edit::PaintId::from(leaf))
@@ -308,53 +355,65 @@ fn picker_wheel_pans_viewport_when_unfocused() {
     let row = leaf_rect.y + 1;
     let col = leaf_rect.x + 1;
 
-    let scroll = MouseEvent {
-        kind: MouseEventKind::ScrollDown,
-        row,
-        column: col,
-        modifiers: crossterm::event::KeyModifiers::empty(),
-    };
-    let _ = scroll; // silence unused-warning if path below ignores it
-    let _ = MouseButton::Left;
-
     let pre_scroll = app.ui_probe().win(leaf).unwrap().scroll_top();
-    let _ = app.scroll_at(col, row, 3);
+    // The best match starts at the bottom, nearest the prompt.
+    app.scroll_at(col, row, -3);
     let post_scroll = app.ui_probe().win(leaf).unwrap().scroll_top();
     assert!(
-        post_scroll > pre_scroll,
+        post_scroll < pre_scroll,
         "wheel over unfocused picker must pan scroll_top (pre={pre_scroll}, post={post_scroll})",
     );
 }
 
 #[test]
-fn picker_forget_drops_state() {
+fn picker_dismiss_releases_window() {
     let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["a", "b"], 0);
-    assert!(app.overlays_probe().has_picker(leaf));
-
-    app.forget_picker(leaf);
-    assert!(!app.overlays_probe().has_picker(leaf));
+    let leaf = open_test_picker(&mut app, "items = {'a','b'}");
+    app.press(KeyCode::Esc);
+    assert!(app.ui_probe().win(leaf).is_none());
+    app.run_lua_result("assert(choices:win() == nil)").unwrap();
 }
 
 #[test]
-fn picker_filter_workflow_via_set_items() {
+fn prompt_picker_opens_a_page_then_searches_all_items() {
     let mut app = TestApp::builder().build();
-    let leaf = open_test_picker(&mut app, &["apple", "apricot", "banana", "cherry"], 0);
+    app.run_lua_result(
+        r#"
+        reads = 0
+        local items = setmetatable({}, {
+            __len = function() return 1000 end,
+            __index = function(_, i)
+                if i > 1000 then return end
+                reads = reads + 1
+                return i == 1000 and 'needle' or 'row ' .. i
+            end,
+        })
+        choices = smelt.picker.new({ placement = 'prompt_docked', items = items })
+        "#,
+    )
+    .unwrap();
+    assert!(app.render_to_frame().text().contains("row 1"));
+    app.run_lua_result("assert(reads < 100, reads)").unwrap();
+    app.type_text("ndl");
+    assert!(app.render_to_frame().text().contains("needle"));
+    app.press(KeyCode::Enter);
+    app.run_lua_result("assert(choices:wait().index == 1000)")
+        .unwrap();
+}
+
+#[test]
+fn picker_filters_as_the_user_types() {
+    let mut app = TestApp::builder().build();
+    let leaf = open_test_picker(
+        &mut app,
+        "placement = 'prompt_docked', items = {'apple','apricot','banana','cherry'}",
+    );
     assert_eq!(picker_buffer_lines(&app, leaf).len(), 4);
-
-    // Simulate "filter as user types": narrow set_items, then narrow again.
-    let filtered: Vec<_> = ["apple", "apricot"]
-        .iter()
-        .map(|s| crate::picker::PickerItem::new(*s))
-        .collect();
-    app.set_picker_items(leaf, filtered, 0);
+    app.type_text("ap");
+    app.render_silent();
     assert_eq!(picker_buffer_lines(&app, leaf).len(), 2);
-
-    let single: Vec<_> = ["apple"]
-        .iter()
-        .map(|s| crate::picker::PickerItem::new(*s))
-        .collect();
-    app.set_picker_items(leaf, single, 0);
+    app.type_char('p');
+    app.render_silent();
     let lines = picker_buffer_lines(&app, leaf);
     assert_eq!(lines.len(), 1);
     assert!(lines[0].contains("apple"));
@@ -365,18 +424,7 @@ fn prompt_docked_picker_clamps_height_to_headroom() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 6);
 
-    let items: Vec<crate::picker::PickerItem> = (0..40)
-        .map(|i| crate::picker::PickerItem::new(format!("item {i}")))
-        .collect();
-    let leaf = app
-        .open_picker(
-            items,
-            0,
-            crate::picker::PickerPlacement::PromptDocked { max_rows: 8 },
-            false,
-            false,
-        )
-        .expect("picker leaf created");
+    let leaf = open_long_prompt_picker(&mut app);
 
     app.render();
 
@@ -403,22 +451,46 @@ fn prompt_docked_picker_clamps_height_to_headroom() {
 }
 
 #[test]
+fn prompt_popups_follow_custom_chrome_instead_of_detached_bars() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 24);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.source('screen', 'root', function()
+            local input = ui.region('prompt', ui.frame(ui.leaf(smelt.prompt.win), { padding = 1 }))
+            return ui.vbox({
+                { ui.leaf(smelt.prompt.top.win), height = 1 },
+                { ui.leaf(smelt.prompt.aux.win), height = 1 },
+                { ui.leaf(smelt.transcript.win), height = 'fill' },
+                { input, height = 3 },
+            })
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.tui.notify("custom notice".into());
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.lines().nth(20).unwrap().contains("custom notice"),
+        "{frame}"
+    );
+    let leaf = open_test_picker(&mut app, "placement = 'prompt_docked', items = {'first'}");
+    app.render_silent();
+    let picker = app.paint_rect(leaf.into()).unwrap();
+    assert_eq!(
+        (picker.x, picker.width, picker.y + picker.height),
+        (0, 80, 21)
+    );
+}
+
+#[test]
 fn prompt_docked_picker_relayouts_on_resize() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(80, 24);
 
-    let items: Vec<crate::picker::PickerItem> = (0..40)
-        .map(|i| crate::picker::PickerItem::new(format!("item {i}")))
-        .collect();
-    let leaf = app
-        .open_picker(
-            items,
-            0,
-            crate::picker::PickerPlacement::PromptDocked { max_rows: 8 },
-            false,
-            false,
-        )
-        .expect("picker leaf created");
+    let leaf = open_long_prompt_picker(&mut app);
 
     app.render();
     let tall_rect = app
@@ -454,10 +526,7 @@ fn theme_picker_previews_on_input_and_confirms_selection() {
     app.type_text("/theme");
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
-    assert!(
-        app.overlays_probe().has_pickers(),
-        "theme picker should open"
-    );
+    assert!(app.has_pickers(), "theme picker should open");
     app.run_lua_result("assert(smelt.theme.session().theme == nil)")
         .unwrap();
     app.type_text("default");
@@ -494,7 +563,7 @@ fn color_default_previews_cancels_and_restores_custom_colors() {
         app.type_text("/color");
         app.press(KeyCode::Enter);
         drive_lua_tasks(app);
-        assert!(app.overlays_probe().has_pickers());
+        assert!(app.has_pickers());
     };
     open(&mut app);
     app.press(KeyCode::Up);
@@ -635,6 +704,39 @@ fn prompt_picker_polls_until_ready_and_stops_on_close() {
         "#,
     )
     .unwrap();
+}
+
+#[test]
+fn prompt_picker_keeps_the_best_match_nearest_a_moving_input() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        at_top = ui.source('screen', 'root', function()
+            return ui.vbox({
+                { ui.leaf(smelt.prompt.win), height = 1 },
+                { ui.leaf(smelt.transcript.win), height = 'fill' },
+            })
+        end)
+        choices = smelt.picker.new({
+            placement = 'prompt_docked', items = { 'alpha', 'beta', 'gamma' },
+        })
+    "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(frame.lines().nth(1).unwrap().contains("alpha"), "{frame}");
+    app.press(KeyCode::Down);
+    app.run_lua_result("assert(choices:selected() == 'beta'); at_top:remove()")
+        .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.find("beta").unwrap() < frame.find("alpha").unwrap(),
+        "{frame}"
+    );
+    app.press(KeyCode::Up);
+    app.run_lua_result("assert(choices:selected() == 'gamma'); choices:close()")
+        .unwrap();
 }
 
 #[test]

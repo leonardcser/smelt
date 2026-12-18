@@ -7,6 +7,19 @@
 ---@class smelt.win
 local win = {}
 
+--- Return the window with keyboard focus, or nil if no window is focused.
+---@type fun(): smelt.win.Win?
+win.current = nil
+
+--- Move focus within the active modal or floating window. `next` and `prev` cycle in layout order; `up`, `down`, `left` and `right` pick the nearest focusable window on that side. Returns false if no target exists.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(direction: string): boolean
+win.move_focus = nil
+
+--- Remove the default Ctrl-W navigation and resizing bindings with `smelt.win.navigation:remove()`.
+---@type smelt.Reg
+win.navigation = nil
+
 --- Open a split window over `buf` and return a `Win` userdata. `opts.name` opts the window into hot-reload survival: while a window of that name is open, the call returns it, now showing `buf` and declared by these options alone, with any left out back at their defaults, and keeps its view (scroll, cursor, size) when `buf` is the buffer it already shows. A Lua reload retires every window the new config does not declare again; an unnamed window is never redeclared, so each generation builds its own. `opts.surface = "editable_text"|"readonly_text"|"selectable_text"|"inert"|"list"|"list_inert"` sets the leaf interaction role. An `editable_text` window edits multi-line text as the prompt does, with the keys of keymap scope `editor`, Vim when `opts.vim_enabled` is true, and undo up to the buffer's `undo` limit. Each edit fires `text_changed` with the text, and Enter outside Vim Insert mode fires `submit`. `opts.gutter = "line_numbers"` numbers every line of an `editable_text` window, and the rows a document stamps with line numbers elsewhere. `opts.hide_cursor = true` suppresses the block caret while keeping the leaf focusable. `opts.kind = "list"` marks the window as a navigable list leaf in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope("list", actions)` replaces them. `opts.cursor` is the 1-based row a new list starts on (default 1). A redeclaration applies `kind` too; `cursor` only places a new window's cursor. Use `smelt.input.new` for text inputs. `opts.pad_left` / `opts.pad_right` inset the content. `opts.scrollbar` (default `true`) reserves the rightmost column for an overflow scrollbar. This column counts toward `pad_right` even when the content fits. Set both `scrollbar = false` and `pad_right = 0` to use the last cell for text. `opts.scroll_past_end = true` lets overflowing content scroll until its last row is at the top; tail-follow still keeps the last row at the bottom. `opts.style` accepts a shared style value layered over `Normal` as the window's base style. `opts.prefix` paints text into the left padding and `opts.placeholder` shows a dim suggestion while the buffer is empty (see `Win:configure`). `Win:configure(opts)` changes these later.
 ---@see smelt.input.new
 ---@type fun(buf: smelt.buf.Buf, opts: table?): smelt.win.Win?

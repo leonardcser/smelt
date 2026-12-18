@@ -539,7 +539,7 @@ impl TestApp {
 
     /// Snapshot the public-facing state at this instant.
     pub fn state(&self) -> AppSnapshot {
-        let cmdline_open = self.tui.well_known.cmdline.is_some();
+        let cmdline_open = self.tui.ui.named_win("smelt.command_line").is_some();
         let cmdline_text = if cmdline_open {
             cmdline_text(&self.tui)
         } else {
@@ -564,13 +564,13 @@ impl TestApp {
             cmdline_text,
             focused_overlay: self.tui.ui.focused_overlay(),
             active_modal: self.tui.ui.active_modal(),
-            picker_count: self.tui.overlays.picker_count(),
+            picker_count: self.picker_count(),
             prompt_text,
             queued_inputs: self.tui.prompt.queued_texts(),
             agent_running: self.tui.agent_is_running(),
             term_focused: self.tui.terminal_is_focused(),
             quit_requested: self.quit,
-            notification: self.tui.notification_win(),
+            notification: self.notification_win(),
             pending_quit: self.tui.pending_quit,
         }
     }

@@ -847,7 +847,7 @@ mod tests {
         assert!(is_error && content.contains("did not apply"), "{content}");
         assert!(!app.cwd_change_pending());
         assert_eq!(app.core_probe().env.cwd(), original_cwd);
-        assert!(app.overlays_probe().notification().is_none());
+        assert!(app.toast().is_none());
     }
 
     #[test]

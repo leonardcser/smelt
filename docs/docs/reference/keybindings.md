@@ -349,6 +349,25 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | --- | ---- | ------ | ----------- |
     | `u` | normal | `upgrade` | Install the newest release |
 
+??? note "`command_line` - Command and search input"
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `ctrl+y` | all | `accept` | Keep completion |
+    | `ctrl+c` | all | `cancel` | Cancel completion or input |
+    | `esc` | all | `cancel` | Cancel completion or input |
+    | `backspace` | all | `close_empty` | Close empty input |
+    | `ctrl+w` | all | `close_empty` | Close empty input |
+    | `tab` | all | `complete` | Complete a command |
+    | `down` | all | `next` | Next history entry or match |
+    | `ctrl+j` | all | `next_match` | Next match |
+    | `ctrl+n` | all | `next_match` | Next match |
+    | `up` | all | `previous` | Previous history entry or match |
+    | `ctrl+k` | all | `previous_match` | Previous match |
+    | `ctrl+p` | all | `previous_match` | Previous match |
+    | `shift+tab` | all | `previous_match` | Previous match |
+    | `ctrl+e` | all | `revert` | Restore query |
+
 ??? note "`confirm` - Tool approval dialog"
 
     Extends `dialog`.
@@ -683,6 +702,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
     | `ctrl+right` | insert | `` | Accept the next part of the suggestion |
+    | `esc` | all | `` | Dismiss notice |
     | `esc` | insert | `` | Dismiss the suggestion |
     | `tab` | insert | `` | Accept the suggestion |
     | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt in $EDITOR |
@@ -789,6 +809,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
     | `enter` | all | `` | inspect transcript image |
+    | `esc` | all | `` | Dismiss notice |
     | - | - | `fold_all` | Fold every block |
     | - | - | `fold_close` | Fold the block under the cursor |
     | - | - | `fold_open` | Unfold the block under the cursor |

@@ -612,13 +612,17 @@ function smelt.prompt.node(opts)
     queue_rows = math.min(queue_rows, math.max(queue_min, opts.max_rows - fixed - input_rows))
   end
   local ui = smelt.ui
-  local node = ui.vbox({
-    { height = aux_rows, aux_node },
+  local body = ui.vbox({
     { height = queue_rows, queue_node },
     { height = top_rows, top_node },
     -- A fitting parent must not rewrap the entire input to measure this leaf.
     { height = input_rows, ui.leaf(smelt.prompt.win, { size = { 0, input_rows } }) },
     { height = bottom_rows, bottom_node },
   })
-  return node, aux_rows + queue_rows + top_rows + input_rows + bottom_rows
+  -- Popups may cover the auxiliary row, but not the queue or input.
+  local rows = queue_rows + top_rows + input_rows + bottom_rows
+  return ui.vbox({
+    { height = aux_rows, aux_node },
+    { height = rows, ui.region("prompt", body) },
+  }), aux_rows + rows
 end

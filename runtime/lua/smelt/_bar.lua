@@ -728,10 +728,7 @@ local function release_view(bar, view)
   clear_press(view)
   if view == bar.source_view then return end
   if view.owner then view.owner:remove()
-  elseif view.win then
-    view.win:set_renderer(nil)
-    view.win:close()
-  end
+  elseif view.win then view.win:close() end
 end
 
 local function build_view(bar, factory)

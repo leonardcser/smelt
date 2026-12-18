@@ -1,14 +1,8 @@
-use std::collections::HashMap;
-
-use super::attachment_preview::AttachmentPreview;
-use super::cmdline::{CmdlineCompleter, CmdlineCompletionItem, CmdlineMode, CmdlineState};
-use super::cmdline_history::CommandHistoryKind;
 use super::search::{SearchBackend, SearchSession, SearchState};
 use super::transcript::TranscriptSearchMatch;
-use super::{DeferredDialog, DeferredDialogs, Notification, ShellPanel, SuspendedNotification};
+use super::{DeferredDialog, DeferredDialogs};
 use crate::commands::{ExecEvent, ExecHandle, ShellSink};
-use crate::picker::PickerState;
-use crate::smelt_edit::{DocRange, TextRange, WinId};
+use crate::smelt_edit::{DocRange, TextRange};
 
 /// Owns transient overlay state and process execution associated with overlays.
 ///
@@ -18,14 +12,11 @@ use crate::smelt_edit::{DocRange, TextRange, WinId};
 #[derive(Default)]
 pub(crate) struct OverlayRuntime {
     execution: Option<ExecHandle>,
-    shell_panel: Option<ShellPanel>,
-    notification: Option<Notification>,
-    suspended_notification: Option<SuspendedNotification>,
-    cmdline: CmdlineState,
+    shell_id: u64,
     search: SearchState,
-    pickers: HashMap<WinId, PickerState>,
     deferred_dialogs: DeferredDialogs,
-    attachment_preview: Option<AttachmentPreview>,
+    /// Each approval is actionable only from the modal that opened for it.
+    pub(crate) approvals: std::collections::HashMap<crate::smelt_edit::ModalOwner, u64>,
 }
 
 impl OverlayRuntime {
@@ -41,228 +32,58 @@ impl OverlayRuntime {
         self.execution.as_ref().map(|handle| handle.sink)
     }
 
-    pub(crate) fn execution_uses_sink(&self, sink: ShellSink) -> bool {
-        self.execution_sink() == Some(sink)
+    pub(crate) fn next_shell_id(&mut self) -> u64 {
+        self.shell_id += 1;
+        self.shell_id
+    }
+
+    pub(crate) fn shell_id(&self) -> u64 {
+        self.shell_id
     }
 
     pub(crate) fn cancel_execution(&mut self) -> bool {
-        let Some(handle) = self.execution.take() else {
+        // Keep receiving through the terminal event, including the final
+        // bounded output and the supervisor's actual termination reason.
+        let Some(handle) = self.execution.as_ref() else {
             return false;
         };
+        if handle.kill.is_cancelled() {
+            return false;
+        }
         handle.kill.cancel();
         true
     }
 
-    pub(crate) fn cancel_execution_for_sink(&mut self, sink: ShellSink) -> bool {
-        if !self.execution_uses_sink(sink) {
-            return false;
-        }
-        self.cancel_execution()
+    pub(crate) fn cancel_shell(&mut self, id: u64) -> bool {
+        self.shell_id == id
+            && self.execution_sink() == Some(ShellSink::Command)
+            && self.cancel_execution()
     }
 
     pub(crate) async fn next_execution_event(&mut self) -> Option<ExecEvent> {
-        match self.execution.as_mut() {
-            Some(handle) => handle.rx.recv().await,
-            None => std::future::pending().await,
+        let Some(handle) = self.execution.as_mut() else {
+            return std::future::pending().await;
+        };
+        let mut event = handle.rx.recv().await?;
+        // Cross into Lua once per burst, not per line. The final document
+        // supersedes any preview still queued when the process ends.
+        if let (ShellSink::Command, ExecEvent::Output(batch)) = (handle.sink, &mut event) {
+            while batch.len() < 64 * 1024 {
+                match handle.rx.try_recv() {
+                    Ok(ExecEvent::Output(line)) => {
+                        batch.push('\n');
+                        batch.push_str(&line);
+                    }
+                    Ok(done) => return Some(done),
+                    Err(_) => break,
+                }
+            }
         }
+        Some(event)
     }
 
     pub(crate) fn finish_execution(&mut self) {
         self.execution = None;
-    }
-
-    pub(crate) fn attachment_preview(&self) -> Option<&AttachmentPreview> {
-        self.attachment_preview.as_ref()
-    }
-
-    pub(crate) fn install_attachment_preview(&mut self, preview: AttachmentPreview) {
-        self.attachment_preview = Some(preview);
-    }
-
-    pub(crate) fn take_attachment_preview(&mut self) -> Option<AttachmentPreview> {
-        self.attachment_preview.take()
-    }
-
-    pub(crate) fn shell_panel(&self) -> Option<ShellPanel> {
-        self.shell_panel
-    }
-
-    pub(crate) fn install_shell_panel(&mut self, panel: ShellPanel) {
-        self.shell_panel = Some(panel);
-    }
-
-    pub(crate) fn take_shell_panel(&mut self) -> Option<ShellPanel> {
-        self.shell_panel.take()
-    }
-
-    pub(crate) fn clear_shell_panel(&mut self) {
-        self.shell_panel = None;
-    }
-
-    pub(crate) fn notification_is_visible(&self) -> bool {
-        self.notification.is_some()
-    }
-
-    pub(crate) fn notification(&self) -> Option<&Notification> {
-        self.notification.as_ref()
-    }
-
-    pub(crate) fn take_notification(&mut self) -> Option<Notification> {
-        self.notification.take()
-    }
-
-    pub(crate) fn install_notification(&mut self, notification: Notification) {
-        self.notification = Some(notification);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn notification_win(&self) -> Option<WinId> {
-        self.notification
-            .as_ref()
-            .map(|notification| notification.win)
-    }
-
-    pub(crate) fn notification_expiry_delay(
-        &self,
-        now: std::time::Instant,
-    ) -> Option<std::time::Duration> {
-        self.notification
-            .as_ref()
-            .and_then(|notification| notification.lifetime.expiry_delay(now))
-    }
-
-    pub(crate) fn notification_is_sticky(&self) -> Option<bool> {
-        self.notification
-            .as_ref()
-            .map(|notification| notification.lifetime.is_sticky())
-    }
-
-    pub(crate) fn notification_needs_render(
-        &mut self,
-        win: WinId,
-        width: usize,
-    ) -> Option<(smelt_core::messages::MessageKind, String)> {
-        let notification = self
-            .notification
-            .as_mut()
-            .filter(|notification| notification.win == win)?;
-        if notification.rendered_width == width {
-            return None;
-        }
-        notification.rendered_width = width;
-        Some((notification.kind, notification.summary.clone()))
-    }
-
-    pub(crate) fn suspended_notification(&self) -> Option<&SuspendedNotification> {
-        self.suspended_notification.as_ref()
-    }
-
-    pub(crate) fn take_suspended_notification(&mut self) -> Option<SuspendedNotification> {
-        self.suspended_notification.take()
-    }
-
-    pub(crate) fn install_suspended_notification(&mut self, notification: SuspendedNotification) {
-        self.suspended_notification = Some(notification);
-    }
-
-    pub(crate) fn clear_suspended_notification(&mut self) {
-        self.suspended_notification = None;
-    }
-
-    pub(crate) fn begin_cmdline(&mut self, mode: CmdlineMode) {
-        self.cmdline.mode = mode;
-        self.cmdline.completer = None;
-    }
-
-    pub(crate) fn cmdline_mode(&self) -> CmdlineMode {
-        self.cmdline.mode
-    }
-
-    pub(crate) fn reset_cmdline(&mut self) -> Option<WinId> {
-        let picker = self.dismiss_cmdline_completer();
-        self.cmdline.mode = CmdlineMode::Command;
-        picker
-    }
-
-    pub(crate) fn cmdline_completer_is_open(&self) -> bool {
-        self.cmdline.completer.is_some()
-    }
-
-    pub(crate) fn dismiss_cmdline_completer(&mut self) -> Option<WinId> {
-        self.cmdline
-            .completer
-            .take()
-            .map(|completer| completer.picker)
-    }
-
-    pub(crate) fn reset_cmdline_history_browse(&mut self) {
-        self.cmdline.history_browse = None;
-        self.cmdline.history_stash.clear();
-    }
-
-    pub(crate) fn matching_cmdline_history(&self, kind: CommandHistoryKind) -> Vec<String> {
-        self.cmdline.history.matching(kind)
-    }
-
-    pub(crate) fn cmdline_history_browse(&self) -> Option<usize> {
-        self.cmdline.history_browse
-    }
-
-    pub(crate) fn cmdline_history_stash(&self) -> &str {
-        &self.cmdline.history_stash
-    }
-
-    pub(crate) fn apply_cmdline_history_browse(&mut self, index: usize, stash: Option<String>) {
-        if let Some(stash) = stash {
-            self.cmdline.history_stash = stash;
-        }
-        self.cmdline.history_browse = Some(index);
-    }
-
-    pub(crate) fn restore_cmdline_history_stash(&mut self) {
-        self.reset_cmdline_history_browse();
-    }
-
-    pub(crate) fn push_cmdline_history(&mut self, kind: CommandHistoryKind, line: String) {
-        self.cmdline.history.push(kind, line);
-    }
-
-    pub(crate) fn install_cmdline_completer(
-        &mut self,
-        items: Vec<CmdlineCompletionItem>,
-        typed: String,
-        picker: WinId,
-    ) {
-        self.cmdline.completer = Some(CmdlineCompleter {
-            items,
-            typed,
-            selected: Some(0),
-            picker,
-        });
-    }
-
-    #[cfg(test)]
-    pub(crate) fn cmdline_completion_selected(&self) -> Option<usize> {
-        self.cmdline.completer.as_ref()?.selected
-    }
-
-    pub(crate) fn cmdline_completion_typed(&self) -> Option<String> {
-        Some(self.cmdline.completer.as_ref()?.typed.clone())
-    }
-
-    /// Step the completion selection; returns the picker, the new selection,
-    /// and the text the cmdline should show.
-    pub(crate) fn step_cmdline_completion(
-        &mut self,
-        delta: isize,
-    ) -> Option<(WinId, Option<usize>, String)> {
-        let completer = self.cmdline.completer.as_mut()?;
-        completer.step(delta);
-        Some((
-            completer.picker,
-            completer.selected,
-            completer.shown_text().to_string(),
-        ))
     }
 
     pub(super) fn search_state(&self) -> &SearchState {
@@ -367,59 +188,6 @@ impl OverlayRuntime {
         store: super::transcript_search::TranscriptSearchStore,
     ) {
         self.search.transcript_store = Some(store);
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn picker_count(&self) -> usize {
-        self.pickers.len()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn has_pickers(&self) -> bool {
-        !self.pickers.is_empty()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_picker(&self, leaf: WinId) -> bool {
-        self.pickers.contains_key(&leaf)
-    }
-
-    pub(crate) fn prompt_picker(&self) -> Option<&PickerState> {
-        self.pickers
-            .values()
-            .filter(|p| p.reversed)
-            .max_by_key(|p| p.overlay.0)
-    }
-
-    pub(crate) fn picker_leaves(&self) -> Vec<WinId> {
-        self.pickers.keys().copied().collect()
-    }
-
-    pub(crate) fn picker(&self, leaf: WinId) -> Option<&PickerState> {
-        self.pickers.get(&leaf)
-    }
-
-    pub(crate) fn take_picker(&mut self, leaf: WinId) -> Option<PickerState> {
-        self.pickers.remove(&leaf)
-    }
-
-    pub(crate) fn install_picker(&mut self, leaf: WinId, state: PickerState) {
-        self.pickers.insert(leaf, state);
-    }
-
-    pub(crate) fn forget_picker(&mut self, leaf: WinId) {
-        self.pickers.remove(&leaf);
-    }
-
-    pub(crate) fn pickers(&self) -> &HashMap<WinId, PickerState> {
-        &self.pickers
-    }
-
-    pub(crate) fn swap_pickers(
-        &mut self,
-        pickers: HashMap<WinId, PickerState>,
-    ) -> HashMap<WinId, PickerState> {
-        std::mem::replace(&mut self.pickers, pickers)
     }
 
     /// The next dialog the agent has waiting, if any.

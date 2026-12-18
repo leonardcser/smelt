@@ -1877,7 +1877,7 @@ impl TuiApp {
     pub(super) fn finish_session_replacement(&mut self) {
         self.core.session_control.reset();
         self.abandon_pending_turn_submission();
-        self.dismiss_notification_for_session_change();
+        self.invalidate_notices(super::NoticeInvalidation::Session);
         self.stop_shell_jobs();
     }
 
@@ -1974,11 +1974,11 @@ impl TuiApp {
         if cause.class == smelt_session::writer::PersistenceFailureClass::Ownership {
             let reason = "this session is already open in another window";
             self.conversation.mark_read_only(reason.into());
-            self.record_notice_with_lifetime(
+            self.record_scoped_notice(
                 smelt_core::messages::MessageKind::Info,
                 "smelt".into(),
                 format!("opened session read-only: {reason}"),
-                crate::app::NotificationLifetime::Sticky,
+                true,
                 crate::app::NotificationScope::Session(self.conversation.session().id.clone()),
             );
             if let Err(error) = self.conversation.wait_for_ownership(
@@ -3105,12 +3105,8 @@ mod checkpoint_tests {
 
         assert_eq!(app.tui.core.config.model_selection, previous);
         assert_eq!(app.tui.core.config.revision, revision);
-        assert!(app.tui.overlays.notification().is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Session(owner_session_id)
-                    if owner_session_id == &session_id
-            )
+        assert!(app.toast().is_some_and(|notification| {
+            notification.scope == "session" && notification.session_id == Some(session_id)
         }));
     }
 
@@ -3186,7 +3182,7 @@ mod checkpoint_tests {
 
         let target_id = session.id.clone();
         app.load_session(session);
-        let close_deadline_notice = app.tui.overlays.notification().is_some_and(|notice| {
+        let close_deadline_notice = app.toast().is_some_and(|notice| {
             notice.summary.contains("deadline") || notice.summary.contains("before session close")
         });
         assert_eq!(
@@ -3234,7 +3230,7 @@ mod checkpoint_tests {
         let target_id = session.id.clone();
 
         app.load_session(session);
-        let close_deadline_notice = app.tui.overlays.notification().is_some_and(|notice| {
+        let close_deadline_notice = app.toast().is_some_and(|notice| {
             notice.summary.contains("deadline") || notice.summary.contains("before session close")
         });
         assert_eq!(
@@ -3272,9 +3268,7 @@ mod checkpoint_tests {
         let retained_id = app.session_id();
         let retained_text = app.render_to_frame().text();
         let close_deadline_notice = app
-            .tui
-            .overlays
-            .notification()
+            .toast()
             .is_some_and(|notice| notice.summary.contains("did not finish in time"));
         let unflushed = app.session_document_has_unflushed_work();
         release.send(()).unwrap();
@@ -3480,9 +3474,9 @@ mod checkpoint_tests {
             Some(3)
         );
         assert!(
-            app.tui.overlays.notification().is_none(),
+            app.toast().is_none(),
             "display-only append should persist without error: {:?}",
-            app.tui.overlays.notification()
+            app.toast()
         );
 
         let reader = session_reader(&app, &id);
@@ -4160,9 +4154,9 @@ mod checkpoint_tests {
             "the second rewind keeps the first rewound prompt below"
         );
         assert!(
-            app.tui.overlays.notification().is_none(),
+            app.toast().is_none(),
             "repeated rewind should not report an error: {:?}",
-            app.tui.overlays.notification()
+            app.toast()
         );
     }
 
@@ -4424,7 +4418,7 @@ mod checkpoint_tests {
             }),
         ));
 
-        assert!(app.tui.overlays.notification().is_none());
+        assert!(app.toast().is_none());
         assert_eq!(
             app.tui
                 .session_history_range(submitted_history_idx..submitted_history_idx + 1)
@@ -5182,7 +5176,7 @@ mod checkpoint_tests {
         let running: Vec<String> = app.tui.core.jobs.list().into_iter().map(|j| j.id).collect();
         assert_eq!(running, vec![server]);
         assert_eq!(
-            app.tui.overlays.notification().map(|n| n.summary.as_str()),
+            app.toast().map(|n| n.summary).as_deref(),
             Some("rewind stopped 1 background task")
         );
         app.tui.stop_shell_jobs();
@@ -5211,7 +5205,7 @@ mod checkpoint_tests {
         app.rewind_to_history_index(Some(2), false);
 
         assert_eq!(
-            app.tui.overlays.notification().map(|n| n.summary.as_str()),
+            app.toast().map(|n| n.summary).as_deref(),
             Some("rewind stopped 1 background task")
         );
     }
@@ -5439,9 +5433,9 @@ mod checkpoint_tests {
             "newer save should converge after truncation: {outcome:?}"
         );
         assert!(
-            app.overlays_probe().notification().is_none(),
+            app.toast().is_none(),
             "save race should not surface a persistence failure: {:?}",
-            app.overlays_probe().notification()
+            app.toast()
         );
         let reader = session_reader(&app, &session_id);
         let state = reader.state().expect("read rewound session state");

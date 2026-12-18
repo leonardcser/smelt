@@ -6,7 +6,7 @@
 //! `runtime/lua/smelt/colorschemes/<name>.lua` return one and call
 //! `theme.apply("<name>")`.
 
-use crate::app::appearance::{Appearance, SessionAppearance, SessionTheme};
+use crate::app::appearance::{Appearance, ThemeLayer};
 use crate::theme::{StyleDecl, ThemeSpec};
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
@@ -162,89 +162,6 @@ fn update(lua: &Lua, change: impl FnOnce(&mut Appearance) -> Option<Arc<Theme>>)
     Ok(())
 }
 
-/// The session's appearance overrides, as `smelt.theme.session` returns them
-/// and `smelt.theme.set_session` takes them.
-struct LuaSessionAppearance(mlua::Table);
-
-impl smelt_core::lua::lua_type::LuaType for LuaSessionAppearance {
-    fn lua_type() -> String {
-        use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField};
-        smelt_core::lua::doc::record_class(LuaClassDecl {
-            name: "smelt.theme.Session",
-            visibility: smelt_core::lua::doc::visibility_for_type("smelt.theme.Session"),
-            doc: "Session appearance overrides. They last for the session and show over the theme every Lua generation declares.",
-            fields: vec![
-                LuaClassField {
-                    name: "theme",
-                    ty: "string".into(),
-                    optional: true,
-                    doc: "Bundled colorscheme, by module slug or display name as `smelt.theme.apply` takes it, that replaces the config's whole theme.",
-                },
-                LuaClassField {
-                    name: "tint",
-                    ty: crate::lua::parse::COLOR_TYPE.into(),
-                    optional: true,
-                    doc: "Color of the slug pill, prompt bars and statusline separator, over whichever theme shows. `nil` or `false` leaves them as the theme colors them.",
-                },
-            ],
-        });
-        "smelt.theme.Session".into()
-    }
-}
-
-impl mlua::FromLua for LuaSessionAppearance {
-    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
-        Ok(Self(mlua::Table::from_lua(value, lua)?))
-    }
-}
-
-impl mlua::IntoLua for LuaSessionAppearance {
-    fn into_lua(self, lua: &Lua) -> LuaResult<mlua::Value> {
-        self.0.into_lua(lua)
-    }
-}
-
-fn session_to_lua(lua: &Lua, session: &SessionAppearance) -> LuaResult<LuaSessionAppearance> {
-    let out = lua.create_table()?;
-    if let Some(theme) = &session.theme {
-        out.set("theme", theme.name.as_str())?;
-    }
-    if let Some(tint) = session.tint {
-        out.set("tint", crate::lua::parse::color_to_lua(lua, tint)?)?;
-    }
-    Ok(LuaSessionAppearance(out))
-}
-
-fn session_from_lua(
-    lua: &Lua,
-    overrides: LuaSessionAppearance,
-    is_light: bool,
-) -> LuaResult<SessionAppearance> {
-    let mut reader = smelt_core::lua::options::LuaOptions::new(overrides.0, "theme.session");
-    let name = reader.string("theme")?;
-    let tint = reader.get::<mlua::Value>("tint")?;
-    reader.finish()?;
-    // `false`, the terminal-default color elsewhere, clears the tint like nil.
-    let tint = match tint {
-        mlua::Value::Boolean(false) => None,
-        tint => crate::lua::parse::color_literal(&tint)
-            .map_err(|error| LuaError::RuntimeError(format!("theme.session.tint: {error}")))?,
-    };
-    let theme = match name {
-        Some(name) => {
-            let spec = named_spec(lua, &name)?;
-            let theme = crate::theme::compile(&spec, is_light)
-                .map_err(|error| LuaError::RuntimeError(format!("theme.session: {error}")))?;
-            Some(SessionTheme {
-                name,
-                theme: Arc::new(theme),
-            })
-        }
-        None => None,
-    };
-    Ok(SessionAppearance { theme, tint })
-}
-
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     crate::lua::parse::register_style_doc();
     let m = LuaMod::public(
@@ -291,24 +208,15 @@ sticks until the next `apply()` call. Session overrides from \
         },
     )?;
 
-    m.declaration_fn(
-        "session",
-        "Return the session's appearance overrides, set by `smelt.theme.set_session`, `/theme` and `/color`.",
-        &[],
-        |lua, ()| -> LuaResult<LuaSessionAppearance> {
-            let session = super::current_shared(lua)?.appearance().session();
-            session_to_lua(lua, &session)
-        },
-    )?;
-
     m.live_only_fn(
-        "set_session",
-        "Replace the session's appearance overrides with `overrides`; a field left out clears that override. `theme` names a bundled colorscheme that replaces the config's whole theme, and `tint` colors the slug pill, prompt bars and statusline separator over whichever theme shows. The overrides last for the session and show over the theme every Lua generation declares, whatever order config, `ready` handlers and reloads change it in. Raises on an unknown colorscheme or color, changing nothing.",
-        &["overrides"],
-        |lua, (overrides,): (LuaSessionAppearance,)| -> LuaResult<()> {
+        "set_layer",
+        "Atomically replace the style layer above the config theme. `spec` optionally replaces the base colorscheme. `patches` maps group names to partial styles; omitted properties track the underlying theme. References resolve at installation. The layer survives reload. Replacing it clears the choices made with `set_session`. Pass nil and an empty table to clear it.",
+        &["spec", "patches"],
+        |lua, (spec, patches): (Option<ThemeSpec>, std::collections::BTreeMap<String, crate::lua::parse::LuaStyle>)| -> LuaResult<()> {
             let is_light = super::current_shared(lua)?.appearance().base_is_light();
-            let session = session_from_lua(lua, overrides, is_light)?;
-            update(lua, |appearance| appearance.set_session(Arc::new(session)))
+            let theme = spec.map(|spec| crate::theme::compile(&spec, is_light).map(Arc::new))
+                .transpose().map_err(|error| LuaError::RuntimeError(format!("theme.set_layer: {error}")))?;
+            update(lua, |appearance| appearance.set_session(Arc::new(ThemeLayer { theme, patches })))
         },
     )?;
 

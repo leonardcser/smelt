@@ -1,22 +1,15 @@
-//! Lua → ui helpers: overlay open, picker construction, list/input window
-//! recipes.
-//!
-//! Overlay sizing is driven entirely by `opts.layout` - a `LayoutTree` built
-//! from `smelt.ui.leaf` / `.vbox` / `.hbox` / `.frame`. The overlay's outer size
-//! comes from `LayoutTree::natural_size_with` evaluated against the current
-//! terminal extent every frame; resize tracks automatically. To pin a width or
-//! height, wrap the inner tree in a one-slot vbox/hbox with a `Length(N)` /
-//! `Percentage(N)` constraint. Shared pointer and window resize operations
-//! write `Overlay::size_override`.
+//! Lower Lua layouts, mount overlays and decorations, and configure windows.
 
 use crate::app::TuiApp;
-use crate::smelt_edit::layout::PaintId;
+use crate::smelt_edit::layout::{Constraint, PaintId};
 use crate::smelt_edit::{
     add_signed_row, BodyDrag, Callback, CallbackResult, Decoration, DragConfig, LayoutTree,
     Overlay, Payload, ResizeConfig, RowIndex, WinEvent, WinId,
 };
 use crate::smelt_edit::{Align, Anchor, Corner};
 use crossterm::event::{KeyCode, KeyModifiers};
+use mlua::Error as LuaError;
+use smelt_core::lua::options::LuaOptions;
 
 /// Resolve a Lua-built layout description against host-owned windows, paints,
 /// and dialog stages. Window leaves are returned for first-frame pre-rendering.
@@ -36,7 +29,8 @@ pub(crate) fn build_layout_tree(
                 .map(crate::smelt_edit::DockedSurface::modal)
                 .ok_or_else(|| format!("layout references missing docked dialog {}", id.0))?;
             let tree = app
-                .docked_dialog_stage_layout(*id)
+                .ui
+                .docked_surface_layout(*id)
                 .ok_or_else(|| format!("layout references missing docked dialog {}", id.0))?;
             if let Some(leaves) = app.ui.modal_leaves(modal) {
                 window_leaves.extend_from_slice(leaves);
@@ -63,8 +57,17 @@ pub(crate) fn build_layout_tree(
             let child = build_layout_tree(app, child, window_leaves)?;
             // A frame directly around a bare leaf becomes the leaf's own chrome,
             // so title targets resolve to the framed window.
+            if let Some(region) = &chrome.region {
+                let mut tree = if child.chrome().region.is_some() {
+                    LayoutTree::frame(child)
+                } else {
+                    child
+                };
+                tree.chrome_mut().region = Some(region.clone());
+                return Ok(tree);
+            }
             let bare_leaf = matches!(&child, LayoutTree::Leaf { chrome, .. }
-                if chrome.border.is_none() && chrome.title.is_none() && chrome.padding == 0);
+                if chrome.border.is_none() && chrome.title.is_none() && chrome.padding == 0 && chrome.region.is_none());
             let mut tree = if bare_leaf {
                 child
             } else {
@@ -124,108 +127,53 @@ pub(crate) fn validate_split_mounts<'a>(
 
 pub(crate) fn open_overlay(
     app: &mut TuiApp,
-    opts: mlua::Table,
+    mut opts: LuaOptions,
     layout_node: &crate::lua::api::overlay_layout::LayoutNode,
-) -> Result<crate::smelt_edit::OverlayId, String> {
-    // Parse the full opts up front so a named re-open refreshes the whole
-    // layout (not just title/border) - structural edits to a plugin's
-    // overlay tree hot-reload in place. `size_override` on the existing
-    // overlay is left intact so user-resized panels stay resized.
-    let name: Option<String> = opts.get::<Option<String>>("name").ok().flatten();
-    let title = crate::lua::parse::title(opts.get::<mlua::Value>("title").ok(), &|group| {
-        app.ui.theme().lookup(group)
-    })
-    .map_err(|e| format!("overlay title: {e}"))?;
-    let (term_w, term_h) = app.ui.terminal_size();
-    let anchor = parse_overlay_anchor(&opts, term_w, term_h)?;
-    let reserve = match opts
-        .get::<mlua::Value>("reserve")
-        .map_err(|e| e.to_string())?
-    {
-        mlua::Value::Nil => false,
-        mlua::Value::Boolean(value) => value,
-        _ => return Err("overlay.reserve: expected boolean".into()),
-    };
+) -> mlua::Result<crate::smelt_edit::OverlayId> {
+    let name = opts.string("name")?;
+    let title = crate::lua::parse::title(opts.get("title")?, &|group| app.ui.theme().lookup(group))
+        .map_err(|e| LuaError::external(format!("overlay title: {e}")))?;
+    let anchor = parse_overlay_anchor(&mut opts)?;
+    let reserve = opts.boolean("reserve")?.unwrap_or(false);
     if reserve
         && !matches!(anchor, Anchor::Win { attach: Align::N | Align::NW | Align::NE, row_offset, .. } if row_offset >= 0)
     {
-        return Err(
-            "overlay.reserve requires a top-anchored window overlay with non-negative row_offset"
-                .into(),
-        );
+        return Err(LuaError::external(
+            "overlay.reserve requires a top-anchored window overlay with non-negative row_offset",
+        ));
     }
-    let border = crate::lua::parse::border(&opts).map_err(|e| format!("overlay border: {e}"))?;
-    let blocks_agent: bool = opts.get("blocks_agent").unwrap_or(false);
-    let transparent: bool = opts.get("transparent").unwrap_or(false);
-    let modal: bool = opts.get("modal").unwrap_or(!transparent);
-    let z: u16 = opts.get("z").unwrap_or(crate::content::layout::z::FLOATING);
-    let draggable = parse_drag_config(opts.get::<mlua::Value>("draggable").ok())?;
-    let resizable = parse_resize_config(opts.get::<mlua::Value>("resizable").ok())?;
+    let border = crate::lua::parse::border(opts.get("border")?)
+        .map_err(|e| LuaError::external(format!("overlay border: {e}")))?;
+    let blocks_agent = opts.boolean("blocks_agent")?.unwrap_or(false);
+    let transparent = opts.boolean("transparent")?.unwrap_or(false);
+    let input = opts
+        .get::<Option<crate::lua::api::win::LuaWin>>("input")?
+        .map(|win| win.id);
+    let modal = opts.boolean("modal")?.unwrap_or(false);
+    if let Some(win) = input {
+        if modal || !app.ui.win(win).is_some_and(|w| w.accepts_focus()) {
+            return Err(LuaError::external(
+                "overlay.input requires a focusable window and a non-modal overlay",
+            ));
+        }
+    }
+    let z = opts.integer("z")?.unwrap_or(Overlay::DEFAULT_Z);
+    let draggable = parse_drag_config(opts.get("draggable")?)?;
+    let resizable = parse_resize_config(opts.get("resizable")?)?;
     // The mouse passes through a transparent overlay, so it cannot be held
     // modal, dragged or resized.
     if transparent
         && (modal || draggable != DragConfig::none() || resizable != ResizeConfig::none())
     {
-        return Err(
-            "overlay.open: a transparent overlay cannot be modal, draggable or resizable".into(),
-        );
+        return Err(LuaError::external(
+            "overlay.open: a transparent overlay cannot be modal, draggable or resizable",
+        ));
     }
-    // `width`/`height` resolve the overlay rect per-frame against the
-    // terminal extent. Reuse the same constraint parser as `layout.vbox`
-    // items so `"70%"`, `"max:60"`, `"fit"`, integer cells, etc. all work.
-    // Default `Fit` sizes the overlay from its natural layout.
-    let width = parse_overlay_constraint(&opts, "width", "overlay.width")?;
-    let height = parse_overlay_constraint(&opts, "height", "overlay.height")?;
-    // `max_width`/`max_height` are optional upper bounds applied after the
-    // primary axis resolves. Lets `width = "fit"` + `max_width = "50%"`
-    // express "shrink to content, cap at 50% of terminal".
-    let max_width = parse_overlay_constraint_opt(&opts, "max_width", "overlay.max_width")?;
-    let max_height = parse_overlay_constraint_opt(&opts, "max_height", "overlay.max_height")?;
-    // `min_width`/`min_height` are the symmetric floors. Pairs with
-    // `height = "fit"` + `min_height = 2` to express "shrink to content,
-    // but never smaller than 2 cells".
-    let min_width = parse_overlay_constraint_opt(&opts, "min_width", "overlay.min_width")?;
-    let min_height = parse_overlay_constraint_opt(&opts, "min_height", "overlay.min_height")?;
+    let size = parse_size(&mut opts, "overlay")?;
+    opts.finish()?;
 
-    let mut window_leaves: Vec<WinId> = Vec::new();
-    let layout = build_layout_tree(app, layout_node, &mut window_leaves)?;
-
-    let replaced = name
-        .as_deref()
-        .and_then(|name| app.ui.named_overlay(name))
-        .and_then(|id| app.ui.overlay(id));
-    validate_split_mounts(
-        &layout,
-        app.ui
-            .layout_trees()
-            .filter(|tree| !replaced.is_some_and(|overlay| std::ptr::eq(*tree, &overlay.layout))),
-        |_| false,
-    )?;
-
-    if let Some(ref n) = name {
-        if let Some((id, ov)) = app.ui.reopen_named_overlay(n) {
-            ov.frame_border = border;
-            ov.frame_title = title;
-            ov.anchor = anchor;
-            ov.reserve = reserve;
-            ov.width = width;
-            ov.height = height;
-            ov.max_width = max_width;
-            ov.max_height = max_height;
-            ov.min_width = min_width;
-            ov.min_height = min_height;
-            ov.z = z;
-            ov.modal = modal;
-            ov.blocks_agent = blocks_agent;
-            ov.transparent = transparent;
-            ov.draggable = draggable;
-            ov.resizable = resizable;
-            app.ui.set_overlay_layout(id, layout);
-            return Ok(id);
-        }
-    }
-
-    prime_window_leaves(app, &window_leaves);
+    let existing = name.as_deref().and_then(|name| app.ui.named_overlay(name));
+    let layout = prepare_surface_layout(app, layout_node, existing).map_err(LuaError::external)?;
 
     let mut overlay = Overlay::new(layout, anchor)
         .with_owner(crate::smelt_edit::Owner::Lua)
@@ -236,27 +184,51 @@ pub(crate) fn open_overlay(
         .transparent(transparent)
         .drag_config(draggable)
         .resize_config(resizable)
-        .with_width(width)
-        .with_height(height)
-        .with_max_width(max_width)
-        .with_max_height(max_height)
-        .with_min_width(min_width)
-        .with_min_height(min_height);
+        .with_width(size.width)
+        .with_height(size.height)
+        .with_max_width(size.max_width)
+        .with_max_height(size.max_height)
+        .with_min_width(size.min_width)
+        .with_min_height(size.min_height);
+    overlay.input = input;
     overlay.reserve = reserve;
-    let id = app.ui.overlay_open(overlay);
-    if let Some(n) = name {
-        app.ui.name_overlay(n, id);
-    }
+    let id = if let Some(id) = existing {
+        app.ui.redeclare_overlay(id, overlay);
+        let released = app
+            .ui
+            .clear_scope(crate::smelt_edit::ScopeOwner::Overlay(id));
+        app.release_lua_callbacks(released);
+        id
+    } else {
+        let id = app.ui.overlay_open(overlay);
+        if let Some(name) = name {
+            app.ui.name_overlay(name, id);
+        }
+        id
+    };
     app.ui.prime_overlay_viewports();
     Ok(id)
 }
 
-/// First-frame prime: render every window leaf's buffer at its width so
-/// wrap-driven gutters and intra-frame paints have something to read.
-/// Subsequent frames hit the buffer's wrap cache.
-fn prime_window_leaves(app: &mut TuiApp, window_leaves: &[WinId]) {
+/// Check split ownership before priming window buffers for first-frame paints.
+/// A replacement may reuse splits in its own previous layout.
+fn prepare_surface_layout(
+    app: &mut TuiApp,
+    node: &crate::lua::api::overlay_layout::LayoutNode,
+    replacing: Option<crate::smelt_edit::OverlayId>,
+) -> Result<LayoutTree, String> {
+    let mut window_leaves = Vec::new();
+    let layout = build_layout_tree(app, node, &mut window_leaves)?;
+    let previous = replacing.and_then(|id| app.ui.overlay(id));
+    validate_split_mounts(
+        &layout,
+        app.ui
+            .layout_trees()
+            .filter(|tree| !previous.is_some_and(|overlay| std::ptr::eq(*tree, &overlay.layout))),
+        |_| false,
+    )?;
     let term_w = app.ui.terminal_size().0;
-    for &win_id in window_leaves {
+    for win_id in window_leaves {
         let content_w = app.ui.win_content_width(win_id).unwrap_or(term_w);
         if let Some(buf_id) = app.ui.win(win_id).map(|w| w.buf) {
             if let Some(buf) = app.ui.buf_mut(buf_id) {
@@ -264,6 +236,7 @@ fn prime_window_leaves(app: &mut TuiApp, window_leaves: &[WinId]) {
             }
         }
     }
+    Ok(layout)
 }
 
 /// Show `layout_node` in open overlay `id`, keeping its other options.
@@ -276,17 +249,7 @@ pub(crate) fn set_overlay_layout(
     if app.ui.overlay(id).is_none() {
         return Ok(false);
     }
-    let mut window_leaves = Vec::new();
-    let layout = build_layout_tree(app, layout_node, &mut window_leaves)?;
-    let current = app.ui.overlay(id).map(|overlay| &overlay.layout);
-    validate_split_mounts(
-        &layout,
-        app.ui
-            .layout_trees()
-            .filter(|tree| !current.is_some_and(|current| std::ptr::eq(*tree, current))),
-        |_| false,
-    )?;
-    prime_window_leaves(app, &window_leaves);
+    let layout = prepare_surface_layout(app, layout_node, Some(id))?;
     app.ui.set_overlay_layout(id, layout);
     app.ui.prime_overlay_viewports();
     Ok(true)
@@ -296,255 +259,202 @@ pub(crate) fn open_decoration(
     app: &mut TuiApp,
     owner: WinId,
     opts: mlua::Table,
-) -> Result<crate::smelt_edit::DecorationId, String> {
+) -> mlua::Result<crate::smelt_edit::DecorationId> {
+    let mut opts = LuaOptions::new(opts, "win:decorate");
     let layout_ud: mlua::AnyUserData = opts
         .get("layout")
-        .map_err(|_| "win:decorate: missing `layout = <smelt.ui.Node>`".to_string())?;
-    let layout_node = {
-        let borrowed = layout_ud
-            .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
-            .map_err(|e| format!("win:decorate: `layout` must be a smelt.ui.Node: {e}"))?;
-        borrowed.0.clone()
-    };
-    let align = crate::lua::parse::align(
-        opts.get::<String>("align").ok().as_deref(),
-        crate::smelt_edit::Align::Center,
-    )?;
-    let row_offset: i32 = opts.get("row_offset").unwrap_or(0);
-    let col_offset: i32 = opts.get("col_offset").unwrap_or(0);
-    let z: u16 = opts.get("z").unwrap_or(0);
-    let transparent: bool = opts.get("transparent").unwrap_or(false);
-    let width = parse_overlay_constraint(&opts, "width", "decoration.width")?;
-    let height = parse_overlay_constraint(&opts, "height", "decoration.height")?;
-    let max_width = parse_overlay_constraint_opt(&opts, "max_width", "decoration.max_width")?;
-    let max_height = parse_overlay_constraint_opt(&opts, "max_height", "decoration.max_height")?;
-    let min_width = parse_overlay_constraint_opt(&opts, "min_width", "decoration.min_width")?;
-    let min_height = parse_overlay_constraint_opt(&opts, "min_height", "decoration.min_height")?;
+        .map_err(|_| LuaError::external("win:decorate: missing `layout = <smelt.ui.Node>`"))?;
+    let layout_node = layout_ud
+        .borrow::<crate::lua::api::overlay_layout::LuaUiLayout>()
+        .map_err(|e| {
+            LuaError::external(format!(
+                "win:decorate: `layout` must be a smelt.ui.Node: {e}"
+            ))
+        })?;
+    let align = crate::lua::parse::align(opts.string("align")?.as_deref(), Align::Center)
+        .map_err(LuaError::external)?;
+    let row_offset = opts.integer("row_offset")?.unwrap_or(0);
+    let col_offset = opts.integer("col_offset")?.unwrap_or(0);
+    let z = opts.integer("z")?.unwrap_or(0);
+    let transparent = opts.boolean("transparent")?.unwrap_or(false);
+    let size = parse_size(&mut opts, "decoration")?;
+    opts.finish()?;
 
-    let mut window_leaves = Vec::new();
-    let layout = build_layout_tree(app, &layout_node, &mut window_leaves)?;
-    validate_split_mounts(&layout, app.ui.layout_trees(), |_| false)?;
-    let (term_w, _) = app.ui.terminal_size();
-    for &win_id in &window_leaves {
-        let content_w = app.ui.win_content_width(win_id).unwrap_or(term_w);
-        if let Some(buf_id) = app.ui.win(win_id).map(|w| w.buf) {
-            if let Some(buf) = app.ui.buf_mut(buf_id) {
-                buf.ensure_rendered_at(content_w);
-            }
-        }
-    }
+    let layout = prepare_surface_layout(app, &layout_node.0, None).map_err(LuaError::external)?;
 
     let decoration = Decoration::new(owner, layout)
         .with_owner(crate::smelt_edit::Owner::Lua)
         .with_align(align)
         .with_offset(row_offset, col_offset)
         .with_z(z)
-        .with_width(width)
-        .with_height(height)
-        .with_max_width(max_width)
-        .with_max_height(max_height)
-        .with_min_width(min_width)
-        .with_min_height(min_height)
+        .with_width(size.width)
+        .with_height(size.height)
+        .with_max_width(size.max_width)
+        .with_max_height(size.max_height)
+        .with_min_width(size.min_width)
+        .with_min_height(size.min_height)
         .transparent(transparent);
     let id = app.ui.decoration_open(decoration);
     app.ui.prime_decoration_viewports();
     Ok(id)
 }
 
-fn parse_drag_config(raw: Option<mlua::Value>) -> Result<DragConfig, String> {
-    match raw.unwrap_or(mlua::Value::Nil) {
-        mlua::Value::Nil => Ok(DragConfig::none()),
+fn parse_drag_config(raw: mlua::Value) -> mlua::Result<DragConfig> {
+    match raw {
+        mlua::Value::Nil | mlua::Value::Boolean(false) => Ok(DragConfig::none()),
         mlua::Value::Boolean(true) => Ok(DragConfig::floating()),
-        mlua::Value::Boolean(false) => Ok(DragConfig::none()),
         mlua::Value::Table(t) => {
-            let title = t.get("title").unwrap_or(false);
-            let body = match t.get::<mlua::Value>("body").unwrap_or(mlua::Value::Nil) {
+            let mut opts = LuaOptions::new(t, "overlay.draggable");
+            let title = opts.boolean("title")?.unwrap_or(false);
+            let body = match opts.get::<mlua::Value>("body")? {
                 mlua::Value::Nil | mlua::Value::Boolean(false) => BodyDrag::Never,
                 mlua::Value::Boolean(true) => BodyDrag::Always,
                 mlua::Value::String(s) if s.to_str().ok().as_deref() == Some("inert") => {
                     BodyDrag::Inert
                 }
                 other => {
-                    return Err(format!(
+                    return Err(LuaError::external(format!(
                         "overlay.draggable.body must be boolean or 'inert', got {}",
                         other.type_name()
-                    ));
+                    )));
                 }
             };
+            opts.finish()?;
             Ok(DragConfig { title, body })
         }
-        other => Err(format!(
+        other => Err(LuaError::external(format!(
             "overlay.draggable must be boolean or table, got {}",
             other.type_name()
-        )),
+        ))),
     }
 }
 
-fn parse_resize_config(raw: Option<mlua::Value>) -> Result<ResizeConfig, String> {
-    match raw.unwrap_or(mlua::Value::Nil) {
-        mlua::Value::Nil => Ok(ResizeConfig::none()),
+fn parse_resize_config(raw: mlua::Value) -> mlua::Result<ResizeConfig> {
+    match raw {
+        mlua::Value::Nil | mlua::Value::Boolean(false) => Ok(ResizeConfig::none()),
         mlua::Value::Boolean(true) => Ok(ResizeConfig::floating()),
-        mlua::Value::Boolean(false) => Ok(ResizeConfig::none()),
-        mlua::Value::Table(t) => Ok(ResizeConfig {
-            top: t.get("top").unwrap_or(false),
-            right: t.get("right").unwrap_or(false),
-            bottom: t.get("bottom").unwrap_or(false),
-            left: t.get("left").unwrap_or(false),
-            corners: t.get("corners").unwrap_or(false),
-        }),
-        other => Err(format!(
+        mlua::Value::Table(t) => {
+            let mut opts = LuaOptions::new(t, "overlay.resizable");
+            let config = ResizeConfig {
+                top: opts.boolean("top")?.unwrap_or(false),
+                right: opts.boolean("right")?.unwrap_or(false),
+                bottom: opts.boolean("bottom")?.unwrap_or(false),
+                left: opts.boolean("left")?.unwrap_or(false),
+                corners: opts.boolean("corners")?.unwrap_or(false),
+            };
+            opts.finish()?;
+            Ok(config)
+        }
+        other => Err(LuaError::external(format!(
             "overlay.resizable must be boolean or table, got {}",
             other.type_name()
-        )),
+        ))),
     }
 }
 
-/// Read `opts[key]` as a `Constraint` for the overlay's width or height.
-/// Missing/`nil` defaults to `Fit` (read the layout's natural size on that
-/// axis - back-compat with the original `natural_size_with` path). Any
-/// shape accepted by `crate::lua::parse::constraint` is supported here.
-fn parse_overlay_constraint(
-    opts: &mlua::Table,
-    key: &str,
-    ctx: &str,
-) -> Result<crate::smelt_edit::layout::Constraint, String> {
-    let v: Option<mlua::Value> = opts.get(key).ok();
-    if matches!(v, None | Some(mlua::Value::Nil)) {
-        return Ok(crate::smelt_edit::layout::Constraint::Fit);
-    }
-    crate::lua::parse::constraint(v, ctx)
+struct SurfaceSize {
+    width: Constraint,
+    height: Constraint,
+    min_width: Option<Constraint>,
+    min_height: Option<Constraint>,
+    max_width: Option<Constraint>,
+    max_height: Option<Constraint>,
 }
 
-/// Twin of [`parse_overlay_constraint`] that returns `None` for absent /
-/// `nil` values instead of defaulting to `Fit`. Used by `max_width` and
-/// `max_height` where "unset" means "no cap" rather than "fit".
-fn parse_overlay_constraint_opt(
-    opts: &mlua::Table,
-    key: &str,
-    ctx: &str,
-) -> Result<Option<crate::smelt_edit::layout::Constraint>, String> {
-    let v: Option<mlua::Value> = opts.get(key).ok();
-    if matches!(v, None | Some(mlua::Value::Nil)) {
-        return Ok(None);
-    }
-    crate::lua::parse::constraint(v, ctx).map(Some)
+fn parse_size(opts: &mut LuaOptions, context: &str) -> mlua::Result<SurfaceSize> {
+    let mut read = |key| {
+        opts.get::<Option<mlua::Value>>(key)?
+            .map(|value| {
+                crate::lua::parse::constraint(Some(value), &format!("{context}.{key}"))
+                    .map_err(LuaError::external)
+            })
+            .transpose()
+    };
+    Ok(SurfaceSize {
+        width: read("width")?.unwrap_or(Constraint::Fit),
+        height: read("height")?.unwrap_or(Constraint::Fit),
+        min_width: read("min_width")?,
+        min_height: read("min_height")?,
+        max_width: read("max_width")?,
+        max_height: read("max_height")?,
+    })
 }
 
-/// Accept `target = <integer>` or `target = <Win userdata>`. Used by the
-/// `anchor = "win"` / `"win_center"` paths so callers can hand the window
-/// handle straight through without an explicit `.id` accessor.
-fn parse_win_target(opts: &mlua::Table) -> Result<u64, String> {
-    let raw: mlua::Value = opts
-        .get("target")
-        .map_err(|e| format!("anchor = 'win' requires target = <win or win_id>: {e}"))?;
+fn parse_win_target(raw: mlua::Value) -> mlua::Result<WinId> {
     match raw {
-        mlua::Value::Integer(n) if n >= 0 => Ok(n as u64),
-        mlua::Value::Number(n) if n >= 0.0 => Ok(n as u64),
-        mlua::Value::UserData(ud) => ud
-            .borrow::<crate::lua::api::win::LuaWin>()
-            .map(|w| w.id.0)
-            .map_err(|e| format!("anchor = 'win': target userdata is not a Win: {e}")),
-        other => Err(format!(
+        mlua::Value::Integer(n) if n >= 0 => Ok(WinId(n as u64)),
+        mlua::Value::UserData(ud) => Ok(ud.borrow::<crate::lua::api::win::LuaWin>()?.id),
+        other => Err(LuaError::external(format!(
             "anchor = 'win': target must be a Win handle or integer id, got {}",
             other.type_name()
-        )),
+        ))),
     }
 }
 
-/// Parse `opts.anchor` (plus anchor-specific extras) directly into a
-/// `smelt_edit::Anchor`. The four dock variants resolve to literal screen
-/// edges; the host has no `statusline` concept anymore, so plugins that
-/// want their overlay to clear the Lua-allocated statusline pass the
-/// statusline's row count via `opts.above_rows` (typically computed
-/// from `smelt.statusline.win:rect().height`):
-///
-/// ```lua
-/// local sl = smelt.statusline.win
-/// smelt.overlay.new({
-///   anchor = "dock_bottom",
-///   above_rows = (sl and sl:rect() or {}).height or 0,
-///   ...
-/// })
-/// ```
-fn parse_overlay_anchor(opts: &mlua::Table, term_w: u16, term_h: u16) -> Result<Anchor, String> {
-    match opts.get::<String>("anchor").ok().as_deref() {
-        Some("dock_bottom") | None => {
-            let above_rows: u16 = opts.get("above_rows").unwrap_or(0);
-            Ok(Anchor::ScreenBottom { above_rows })
-        }
-        Some("dock_top") => Ok(Anchor::ScreenAt {
+/// Region anchors retain their target name, not a snapshot of its geometry.
+fn parse_overlay_anchor(opts: &mut LuaOptions) -> mlua::Result<Anchor> {
+    let attach = |opts: &mut LuaOptions| {
+        crate::lua::parse::align(opts.string("attach")?.as_deref(), Align::NW)
+            .map_err(LuaError::external)
+    };
+    match opts.string("anchor")?.as_deref() {
+        Some("dock_bottom") | None => Ok(Anchor::ScreenBottom {
+            above_rows: opts.integer("above_rows")?.unwrap_or(0),
+        }),
+        Some("dock_top" | "dock_left") => Ok(Anchor::ScreenInset {
             row: 0,
             col: 0,
             corner: Corner::NW,
         }),
-        Some("dock_left") => Ok(Anchor::ScreenAt {
+        Some("dock_right") => Ok(Anchor::ScreenInset {
             row: 0,
             col: 0,
-            corner: Corner::NW,
-        }),
-        Some("dock_right") => Ok(Anchor::ScreenAt {
-            row: 0,
-            col: term_w.saturating_sub(1) as i32,
             corner: Corner::NE,
         }),
         Some("center") => Ok(Anchor::ScreenCenter),
-        Some("screen_at") => {
-            let corner =
-                crate::lua::parse::corner(opts.get::<String>("corner").ok().as_deref(), Corner::NW);
-            let row: u16 = opts.get("row").unwrap_or(0);
-            let col: u16 = opts.get("col").unwrap_or(0);
-            let abs_row = match corner {
-                Corner::NW | Corner::NE => row as i32,
-                Corner::SW | Corner::SE => term_h.saturating_sub(1) as i32 - row as i32,
-            };
-            let abs_col = match corner {
-                Corner::NW | Corner::SW => col as i32,
-                Corner::NE | Corner::SE => term_w.saturating_sub(1) as i32 - col as i32,
-            };
-            Ok(Anchor::ScreenAt {
-                row: abs_row,
-                col: abs_col,
-                corner,
-            })
+        Some("cursor") => Ok(Anchor::Cursor {
+            corner: crate::lua::parse::corner(opts.string("corner")?.as_deref())?,
+            row_offset: opts.integer("row_offset")?.unwrap_or(0),
+            col_offset: opts.integer("col_offset")?.unwrap_or(0),
+        }),
+        Some("screen_at") => Ok(Anchor::ScreenInset {
+            row: opts.integer("row")?.unwrap_or(0),
+            col: opts.integer("col")?.unwrap_or(0),
+            corner: crate::lua::parse::corner(opts.string("corner")?.as_deref())?,
+        }),
+        Some(kind @ ("region" | "popup")) => {
+            let target = opts.string("target")?.filter(|s| !s.is_empty())
+                .ok_or_else(|| LuaError::external("overlay target: expected a non-empty region name"))?.into();
+            if kind == "popup" {
+                let fallback = opts.get::<Option<crate::lua::api::win::LuaWin>>("fallback")
+                    .map_err(|e| LuaError::external(format!("popup fallback: {e}")))?
+                    .map(|win| win.id);
+                return Ok(Anchor::Popup { target, fallback });
+            }
+            Ok(Anchor::Region { target, attach: attach(opts)? })
         }
-        Some("win") => {
-            let target_id: u64 = parse_win_target(opts)?;
-            let target = PaintId::from(WinId(target_id));
-            // `attach` selects one of nine alignment points inside the
-            // target rect (`nw|n|ne|w|center|e|sw|s|se`); the same point on
-            // the overlay rect is mapped to it. Defaults to `nw`.
-            let attach =
-                crate::lua::parse::align(opts.get::<String>("attach").ok().as_deref(), Align::NW)?;
-            let row_offset: i32 = opts.get("row_offset").unwrap_or(0);
-            let col_offset: i32 = opts.get("col_offset").unwrap_or(0);
-            Ok(Anchor::Win {
-                target,
-                attach,
-                row_offset,
-                col_offset,
-            })
-        }
-        Some(other) => Err(format!(
-            "overlay anchor: unknown '{other}' (expected dock_bottom|dock_top|dock_left|dock_right|center|screen_at|win)"
-        )),
+        Some("win") => Ok(Anchor::Win {
+            target: PaintId::from(parse_win_target(opts.get("target")?)?),
+            attach: attach(opts)?,
+            row_offset: opts.integer("row_offset")?.unwrap_or(0),
+            col_offset: opts.integer("col_offset")?.unwrap_or(0),
+        }),
+        Some(other) => Err(LuaError::external(format!(
+            "overlay anchor: unknown '{other}' (expected dock_bottom|dock_top|dock_left|dock_right|center|cursor|screen_at|win|region|popup)"
+        ))),
     }
 }
 
-/// Fire `Submit` on list `leaf` with its selected row.
-pub(crate) fn submit_list(app: &mut TuiApp, leaf: WinId) {
+/// Fire `Submit` on `leaf` with its selected row.
+pub(crate) fn submit_row(app: &mut TuiApp, leaf: WinId) {
     let Some(index) = app.ui.win(leaf).map(|w| w.cursor_abs_row() as usize) else {
         return;
     };
-    let lua = &app.lua;
-    let mut lua_invoke =
-        |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
     app.ui.fire_win_event(
         leaf,
         WinEvent::Submit,
         Payload::Selection { index },
-        &mut lua_invoke,
+        &mut app.lua.ui_callback(),
     );
 }
 
@@ -578,20 +488,16 @@ fn scroll_to_show(scroll: RowIndex, target: RowIndex, height: Option<u16>) -> Ro
 /// actually moved. Used by both the absolute (`set_cursor_row`) and relative
 /// (`move_cursor`) entry points.
 fn apply_cursor(app: &mut TuiApp, leaf: WinId, target: RowIndex) {
-    let buf_id = match app.ui.win(leaf) {
-        Some(w) => w.buf,
-        None => return,
+    let Some(win) = app.ui.win(leaf) else { return };
+    let buf_id = win.buf;
+    let Some(buf) = app.ui.buf(buf_id) else {
+        return;
     };
-    let line_count = app
-        .ui
-        .win(leaf)
-        .and_then(|win| win.row_source())
-        .map(|source| source.snapshot().total_rows)
-        .unwrap_or_else(|| {
-            app.ui
-                .buf(buf_id)
-                .map_or(0, |buf| buf.line_count() as RowIndex)
-        });
+    let line_count = if win.row_source().is_some() || win.has_current_materialized_rows(buf) {
+        win.scroll_row_total(buf)
+    } else {
+        buf.line_count() as RowIndex
+    };
     if line_count == 0 {
         return;
     }
@@ -615,18 +521,13 @@ fn apply_cursor(app: &mut TuiApp, leaf: WinId, target: RowIndex) {
 
 /// Emit `SelectionChanged` for list `leaf`, now at `row`.
 pub(crate) fn fire_selection_changed(app: &mut TuiApp, leaf: WinId, row: RowIndex) {
-    let lua = &app.lua;
-    let mut lua_invoke =
-        |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
     app.ui.fire_win_event(
         leaf,
         crate::smelt_edit::WinEvent::SelectionChanged,
         crate::smelt_edit::Payload::Selection {
             index: row as usize,
         },
-        &mut lua_invoke,
+        &mut app.lua.ui_callback(),
     );
 }
 
@@ -817,18 +718,13 @@ pub(crate) fn submit_input(app: &mut TuiApp, leaf: WinId) {
 }
 
 fn fire_input_event(app: &mut TuiApp, leaf: WinId, event: WinEvent, content: String) {
-    let lua = &app.lua;
-    let mut lua_invoke =
-        |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
     app.ui.fire_win_event(
         leaf,
         event,
         Payload::Text {
             content: content.into(),
         },
-        &mut lua_invoke,
+        &mut app.lua.ui_callback(),
     );
 }
 
@@ -882,107 +778,4 @@ fn apply_input_edit(
         win.set_selection_anchor(edit.selection_anchor().filter(|_| !new.is_empty()));
     }
     (new != old).then_some(new)
-}
-
-// ── Picker ───────────────────────────────────────────────────────────
-
-pub(crate) fn open_picker(app: &mut TuiApp, opts: mlua::Table) -> Result<WinId, String> {
-    let items_tbl: mlua::Table = opts
-        .get("items")
-        .map_err(|e| format!("picker items: {e}"))?;
-    let mut items: Vec<crate::picker::PickerItem> = Vec::new();
-    for pair in items_tbl.sequence_values::<mlua::Value>() {
-        let v = pair.map_err(|e| format!("picker item: {e}"))?;
-        items.push(parse_picker_item(app, &v)?);
-    }
-    if items.is_empty() {
-        return Err("items must be non-empty".into());
-    }
-
-    let placement_str: String = opts
-        .get("placement")
-        .ok()
-        .unwrap_or_else(|| "center".to_string());
-    let placement = match placement_str.as_str() {
-        "bottom" => crate::picker::PickerPlacement::ScreenBottom,
-        "cursor" => crate::picker::PickerPlacement::Cursor,
-        "prompt_docked" => crate::picker::PickerPlacement::PromptDocked { max_rows: 8 },
-        _ => crate::picker::PickerPlacement::ScreenCenter,
-    };
-    // prompt_docked is non-focusable (keys flow to the prompt); other placements own dispatch.
-    let focusable = !matches!(
-        placement,
-        crate::picker::PickerPlacement::PromptDocked { .. }
-    );
-
-    let leaf = opts
-        .get::<crate::lua::api::win::LuaWin>("list")
-        .map_err(|e| e.to_string())?
-        .id;
-    let node = opts
-        .get::<crate::lua::api::overlay_layout::LuaUiLayout>("layout")
-        .map_err(|e| e.to_string())?;
-    let mut windows = Vec::new();
-    let tree = build_layout_tree(app, &node.0, &mut windows)?;
-    if windows.iter().filter(|&&w| w == leaf).count() != 1 {
-        return Err("layout must contain the picker list exactly once".into());
-    }
-    validate_split_mounts(&tree, app.ui.layout_trees(), |_| false)?;
-    crate::picker::open(
-        app,
-        items,
-        0,
-        placement,
-        crate::picker::PickerOptions {
-            layout: Some(crate::picker::PickerLayout { leaf, tree }),
-            focusable,
-            blocks_agent: false,
-            owned_by: crate::smelt_edit::Owner::Lua,
-        },
-    )
-    .ok_or_else(|| "failed to create overlay".to_string())
-}
-
-// ── Helpers ──────────────────────────────────────────────────────────
-
-pub(crate) fn parse_picker_item(
-    app: &TuiApp,
-    v: &mlua::Value,
-) -> Result<crate::picker::PickerItem, String> {
-    match v {
-        mlua::Value::String(s) => Ok(crate::picker::PickerItem::new(
-            s.to_string_lossy().to_string(),
-        )),
-        mlua::Value::Table(t) => {
-            let label: String = t
-                .get("label")
-                .map_err(|e| format!("picker item.label: {e}"))?;
-            let mut item = crate::picker::PickerItem::new(label);
-            item.current = matches!(
-                t.get::<mlua::Value>("current"),
-                Ok(mlua::Value::Boolean(true))
-            );
-            if let Ok(desc) = t.get::<String>("description") {
-                item = item.with_description(desc);
-            }
-            if let Some(prefix) = t.get::<Option<String>>("prefix").ok().flatten() {
-                item = item.with_prefix(prefix);
-            }
-            let groups = |name: &str| app.ui.theme().lookup(name);
-            let style = |key: &str| {
-                let value = t
-                    .get::<mlua::Value>(key)
-                    .map_err(|e| format!("picker item.{key}: {e}"))?;
-                crate::lua::parse::resolved_style(value, &groups)
-                    .map_err(|e| format!("picker item.{key}: {e}"))
-            };
-            Ok(item
-                .with_prefix_style(style("prefix_style")?)
-                .with_label_style(style("label_style")?))
-        }
-        other => Err(format!(
-            "picker item: expected string or table, got {}",
-            other.type_name()
-        )),
-    }
 }

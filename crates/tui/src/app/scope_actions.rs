@@ -46,22 +46,6 @@ impl TuiApp {
                 EventOutcome::Redraw
             }
             NativeAction::Fold(fold) => self.fold_transcript(fold),
-            NativeAction::ListStep(rows) => {
-                crate::lua::ui_ops::move_cursor(self, win, rows);
-                EventOutcome::Noop
-            }
-            NativeAction::ListFirst => {
-                crate::lua::ui_ops::set_cursor_row(self, win, 0);
-                EventOutcome::Noop
-            }
-            NativeAction::ListLast => {
-                crate::lua::ui_ops::set_cursor_row(self, win, crate::smelt_edit::RowIndex::MAX);
-                EventOutcome::Noop
-            }
-            NativeAction::ListSubmit => {
-                crate::lua::ui_ops::submit_list(self, win);
-                EventOutcome::Noop
-            }
             NativeAction::Edit(command) => {
                 crate::lua::ui_ops::edit_input(self, win, command);
                 EventOutcome::Noop

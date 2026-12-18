@@ -139,6 +139,7 @@ pub(crate) fn parse_keybind(spec: &str) -> Option<crate::smelt_edit::KeyBind> {
         "enter" | "return" | "cr" => KeyCode::Enter,
         "esc" | "escape" => KeyCode::Esc,
         "space" => KeyCode::Char(' '),
+        "lt" => KeyCode::Char('<'),
         "up" => KeyCode::Up,
         "down" => KeyCode::Down,
         "left" => KeyCode::Left,
@@ -214,7 +215,11 @@ pub(crate) fn canonicalize_chord_sequence_with_leader(
 /// Format an internal canonical chord sequence for user-facing introspection.
 pub(crate) fn display_chord_sequence(chord: &str) -> String {
     smelt_core::keymap::chord_tokens(chord)
-        .map(|token| if token == " " { "<space>" } else { token })
+        .map(|token| match token {
+            " " => "<space>",
+            "<" => "<lt>",
+            _ => token,
+        })
         .collect()
 }
 
@@ -454,6 +459,15 @@ impl LuaShared {
         }
     }
 
+    pub(crate) fn bind_window_lifetimes(&self, ui: &mut crate::smelt_edit::Ui) {
+        let owner = Arc::downgrade(&self.core);
+        ui.on_window_removed(move |win| {
+            if let Some(shared) = owner.upgrade() {
+                shared.win_renderers.lock().unwrap().remove(&win.0);
+            }
+        });
+    }
+
     pub(crate) fn appearance(
         &self,
     ) -> std::sync::MutexGuard<'_, crate::app::appearance::Appearance> {
@@ -594,8 +608,37 @@ impl LuaExecution {
         }
     }
 
-    pub(crate) fn fire_confirm_open(&self, handle_id: u64) {
-        invoke_confirm_open(&self.core, handle_id);
+    pub(crate) fn defer_dialog(&self) -> bool {
+        let result = (|| {
+            let smelt: mlua::Table = self.core.lua.globals().get("smelt")?;
+            let dialog: mlua::Table = smelt.get("dialog")?;
+            dialog.get::<mlua::Function>("defer")?.call::<bool>(())
+        })();
+        result.unwrap_or_else(|error| {
+            // A broken preference must not strand a pending decision. The
+            // modal focus and accidental-key guards still apply.
+            self.core
+                .record_error(format!("smelt.dialog.defer: {error}"));
+            false
+        })
+    }
+
+    pub(crate) fn fire_confirm_open(
+        &self,
+        request: std::rc::Rc<smelt_core::signals::ConfirmRequested>,
+    ) -> bool {
+        let result: mlua::Result<()> = (|| {
+            let smelt: mlua::Table = self.core.lua.globals().get("smelt")?;
+            let confirm: mlua::Table = smelt.get("confirm")?;
+            let open: mlua::Function = confirm.get("open")?;
+            open.call(api::confirm::LuaRequest(request))
+        })();
+        if let Err(error) = result {
+            self.core
+                .record_error(format!("smelt.confirm.open: {error}"));
+            return false;
+        }
+        true
     }
 
     /// Whether the user's request to quit goes through: see
@@ -1030,18 +1073,6 @@ impl LuaLoadManifest {
             files: runtime.loaded_config_files(),
             target_cwd: target_cwd.map(std::path::Path::to_path_buf),
         }
-    }
-}
-
-fn invoke_confirm_open(core: &smelt_core::lua::LuaRuntime, handle_id: u64) {
-    let result: mlua::Result<()> = (|| {
-        let smelt: mlua::Table = core.lua.globals().get("smelt")?;
-        let confirm: mlua::Table = smelt.get("confirm")?;
-        let open: mlua::Function = confirm.get("open")?;
-        open.call::<()>(handle_id)
-    })();
-    if let Err(error) = result {
-        core.record_error(format!("smelt.confirm.open: {error}"));
     }
 }
 
@@ -3280,7 +3311,7 @@ mod tests {
                         assert(not ok and tostring(err):find(message, 1, true), tostring(err))
                     end
                     rejects("unknown group: Missing", smelt.theme.apply, { groups = { Normal = "Missing" } })
-                    rejects("smelt.theme.set_session requires an active terminal UI", smelt.theme.set_session, {})
+                    rejects("smelt.theme.set_layer requires an active terminal UI", smelt.theme.set_layer, nil, {})
                     rejects("requires an active terminal UI", smelt.prompt.cursor)
                     local buf = smelt.buf.new()
                     rejects("requires an active terminal UI", buf.set_readonly, buf, true)

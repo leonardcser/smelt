@@ -2575,10 +2575,10 @@ impl Window {
     /// this leaf takes the cursor (e.g. when focus lands here, or when a drag
     /// ends here).
     pub fn jump_to_row(&mut self, buf: &Buffer, row: RowIndex, viewport_rows: u16) {
-        if let Some(source) = self.row_source() {
+        if self.row_source().is_some() || self.has_current_materialized_rows(buf) {
             let mut state = self.document_view_state();
             state.cursor = DocPosition {
-                row: row.min(source.snapshot().total_rows.saturating_sub(1)),
+                row: row.min(self.scroll_row_total(buf).saturating_sub(1)),
                 byte_col: 0,
             };
             state.preferred_cell_col = Some(0);

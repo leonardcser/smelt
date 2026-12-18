@@ -17,6 +17,6 @@ expression: frame.text()
  ctrl+q / ctrl+enter  send the prompt to the current turn
  ctrl+x ctrl+e        edit the prompt in $EDITOR
  cmd+v                paste an image from the clipboard
+ esc                  dismiss notice
  ctrl+right           accept the next part of the
-                      suggestion
  ○ read                              tab all keys  esc close

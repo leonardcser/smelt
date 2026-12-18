@@ -153,6 +153,16 @@ Types: [`smelt.Style`](types.md#smeltstyle), [`smelt.Span`](types.md#smeltspan)
 Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
 Width counts the inner cells (default 20); `boxed = false` omits the edges.
 
+## `smelt.ui.region`
+
+```lua
+fun(name: string, node: smelt.ui.Node): smelt.ui.Node
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).
+
 ## `smelt.ui.remove`
 
 ```lua

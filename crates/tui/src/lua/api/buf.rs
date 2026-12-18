@@ -241,6 +241,33 @@ impl mlua::UserData for LuaBuf {
             },
         );
 
+        methods.add_method(
+            "append_lines",
+            |_, this, (lines, limit): (Vec<String>, Option<usize>)| {
+                if this.id == crate::app::PROMPT_EDIT_BUF || limit == Some(0) {
+                    return Err(LuaError::external(
+                        "append_lines requires a non-prompt buffer and a positive limit",
+                    ));
+                }
+                crate::lua::with_ui_host(|host| {
+                    host.with_ui(|ui| {
+                        let Some(buf) = ui.buf_mut(this.id) else {
+                            return;
+                        };
+                        let count = buf.line_count();
+                        let empty = count == 1 && buf.get_line(0) == Some("");
+                        buf.set_lines(if empty { 0 } else { count }, count, lines);
+                        if let Some(limit) = limit {
+                            let overflow = buf.line_count().saturating_sub(limit);
+                            if overflow != 0 {
+                                buf.set_lines(0, overflow, Vec::new());
+                            }
+                        }
+                    })
+                })
+            },
+        );
+
         // ── line(idx) - single line read, 1-based ──────────────────
         methods.add_method("line", |_, this, idx: u64| -> LuaResult<Option<String>> {
             let line0 = match idx.checked_sub(1) {
@@ -333,6 +360,7 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
             "set_source" => fn(text: String) -> LuaBuf, "Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.",
             "lines" => fn() -> Option<Vec<String>>, "Return the buffer's lines as strings, or `nil` if the buffer is gone.",
             "set_lines" => fn(lines: mlua::Table) -> LuaBuf, "Replace every line and return the handle for chaining. Each line is a string or a `smelt.Span` list (`{ { text, style?, syntax? }, ... }`). The built-in prompt buffer takes string lines only; they are joined with `\\n` and installed through `smelt.prompt.set_text` semantics.",
+            "append_lines" => fn(lines: Vec<String>, limit: Option<usize>) -> (), "Append plain rows without reading the buffer back into Lua. A single empty row is treated as empty. With a positive limit, retain only the last `limit` rows. Not available on the prompt.",
             "line" => fn(idx: u64) -> Option<String>, "Read a single line by 1-based index. `nil` if out of range or the buffer is gone.",
             "readonly" => fn() -> bool, "Whether UI editing operations are blocked on this buffer.",
             "set_readonly" => fn(readonly: bool) -> LuaBuf, "Set the readonly flag and return the handle for chaining.",
@@ -523,11 +551,11 @@ fn set_styled_lines(id: crate::smelt_edit::BufId, lines: &[Vec<Span>]) -> LuaRes
     crate::lua::with_ui_host(|host| {
         host.with_ui(|ui| {
             let theme_snap = ui.theme().clone();
-            let width = smelt_view::term_width() as u16;
             let Some(buf) = ui.buf_mut(id) else {
                 return;
             };
-            let mut sink = LineBuilder::replacing(buf, &theme_snap, width).logical_rows();
+            // Windows wrap logical lines at paint time, independently of terminal size.
+            let mut sink = LineBuilder::replacing(buf, &theme_snap, 0).logical_rows();
             for spans in lines {
                 for span in spans {
                     sink.push(None, span.style);

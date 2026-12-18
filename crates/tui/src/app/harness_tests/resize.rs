@@ -645,6 +645,31 @@ fn removing_a_captured_split_restores_content_dragging() {
 }
 
 #[test]
+fn dragging_a_split_rewraps_the_prompt_without_a_terminal_resize() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 32);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        local split = ui.split('horizontal', { size = 75, resize = 'cells' })
+        local notes = ui.text({text = 'notes'})
+        ui.source('screen', 'body', function(ctx)
+            return split:layout(ctx.parts.center, ui.leaf(notes))
+        end)
+        smelt.prompt.set_text(string.rep('x', 65))
+    "#,
+    )
+    .unwrap();
+    paint(&mut app);
+    let prompt = |app: &TestApp| app.split_rect(crate::app::PROMPT_WIN).unwrap();
+    assert_eq!(prompt(&app).height, 1);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 75, 4);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 50, 4);
+    assert_eq!(prompt(&app).width, 50);
+    assert_eq!(prompt(&app).height, 2);
+}
+
+#[test]
 fn screen_split_drag_keeps_right_width_and_panel_constraints() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(120, 30);

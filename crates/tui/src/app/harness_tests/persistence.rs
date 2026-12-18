@@ -789,18 +789,12 @@ fn wait_for_session_load(app: &mut TestApp, id: &str) {
     app.wait_for_session_lifecycle();
 }
 
-fn has_sticky_session_save_failure(app: &TestApp, session_id: &str) -> bool {
-    app.overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.lifetime.is_sticky()
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Operation(
-                        crate::app::NotificationOperation::SessionPersistence(owner_session_id)
-                    ) if owner_session_id == session_id
-                )
-        })
+fn has_sticky_session_save_failure(app: &mut TestApp, session_id: &str) -> bool {
+    app.toast().is_some_and(|notification| {
+        notification.sticky
+            && notification.operation.as_deref() == Some("session_persistence")
+            && notification.session_id.as_deref() == Some(session_id)
+    })
 }
 
 fn retry_persistence_via_lua(app: &mut TestApp) -> bool {
@@ -910,16 +904,16 @@ fn session_save_notification_dismissal_uses_typed_scope() {
     ));
     app.dismiss_session_save_failure_notification(&session_id);
     assert!(
-        app.overlays_probe().notification().is_some(),
+        app.toast().is_some(),
         "matching copy without persistence scope must remain visible"
     );
 
     app.notify_session_save_failure(&session_id, "database busy");
     app.dismiss_session_save_failure_notification("another-session");
-    assert!(has_sticky_session_save_failure(&app, &session_id));
+    assert!(has_sticky_session_save_failure(&mut app, &session_id));
 
     app.dismiss_session_save_failure_notification(&session_id);
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 }
 
 #[test]
@@ -1193,12 +1187,12 @@ fn a_record_inserted_before_a_resumed_window_saves_at_its_index() {
     assert!(
         !app.session_document_has_unflushed_work(),
         "shifted record save was not acknowledged: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
     assert!(
-        !has_sticky_session_save_failure(&app, &session_id),
+        !has_sticky_session_save_failure(&mut app, &session_id),
         "shifted record save failed: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
     assert_eq!(
         app.conversation_probe().transcript().record_total_count(),
@@ -1262,15 +1256,15 @@ fn record_resave_preserves_semantic_history_links() {
         HistoryItem::note(note.clone()),
         app.history_note_to_block(&note),
     );
-    assert!(!has_sticky_session_save_failure(&app, &session_id));
+    assert!(!has_sticky_session_save_failure(&mut app, &session_id));
 
     app.require_full_transcript_record_rewrite_for_harness();
     app.save_session_and_flush();
 
     assert!(
-        !has_sticky_session_save_failure(&app, &session_id),
+        !has_sticky_session_save_failure(&mut app, &session_id),
         "record resave must preserve semantic origins: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
 }
 
@@ -1302,9 +1296,9 @@ fn delivery_session_accepts_persisted_follow_up() {
     resumed.save_session_and_flush();
 
     assert!(
-        !has_sticky_session_save_failure(&resumed, &session_id),
+        !has_sticky_session_save_failure(&mut resumed, &session_id),
         "follow-up save failed: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     assert!(!resumed.session_is_read_only());
     assert!(loaded_session(&resumed, &session_id)
@@ -1448,7 +1442,7 @@ fn blocked_save_requires_explicit_retry() {
 
     app.save_session_and_flush();
     assert!(app.session_document_has_unflushed_work());
-    assert!(has_sticky_session_save_failure(&app, &session_id));
+    assert!(has_sticky_session_save_failure(&mut app, &session_id));
 
     assert!(retry_persistence_via_lua(&mut app));
     let outcome = app.flush_persist();
@@ -1483,10 +1477,9 @@ fn environmental_failures_remain_dirty_until_explicit_retry() {
         app.save_session_and_flush();
 
         assert!(app.session_document_has_unflushed_work());
-        assert!(has_sticky_session_save_failure(&app, &session_id));
+        assert!(has_sticky_session_save_failure(&mut app, &session_id));
         assert!(app
-            .overlays_probe()
-            .notification()
+            .toast()
             .is_some_and(|notification| notification.summary.contains(message)));
         assert_eq!(loaded_session(&app, &session_id).history.len(), index + 1);
 
@@ -1620,8 +1613,7 @@ fn failed_submit_save_is_written_once_after_explicit_retry() {
     assert_eq!(submitted(&mut app), 1);
     let _ = app.flush_persist();
     assert!(app
-        .overlays_probe()
-        .notification()
+        .toast()
         .is_some_and(|notification| notification.summary.contains("/retry-save")));
 
     app.type_text("/retry-save");
@@ -1680,7 +1672,7 @@ fn shutdown_keeps_permanent_storage_failure_visible_and_dirty() {
     app.save_session_and_flush();
 
     assert!(app.session_document_has_unflushed_work());
-    assert!(app.overlays_probe().notification().is_some());
+    assert!(app.toast().is_some());
     assert!(smelt_session::SessionStorage::in_state_dir()
         .reader(&session_id)
         .is_err());
@@ -1764,7 +1756,7 @@ fn sparse_fork_publishes_a_complete_destination() {
     assert!(
         resumed.load_session_by_id(&session_id),
         "source branch should load: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
 
     resumed.fork_session();
@@ -1774,7 +1766,7 @@ fn sparse_fork_publishes_a_complete_destination() {
         fork_id,
         session_id,
         "fork should become active: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     let reader = session_reader(&fork_id);
     let stored = reader.state().unwrap();
@@ -1798,7 +1790,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
     assert!(
         resumed.load_session_by_id(&source_id),
         "source branch should load: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     resumed.fork_session();
     let fork_id = resumed.session_snapshot().id.clone();
@@ -1806,7 +1798,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
         fork_id,
         source_id,
         "fork should become active: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     let source_head = session_reader(&source_id).head().unwrap();
     resumed.session_append_history(HistoryItem::user(Content::text("fork only")));
@@ -1824,7 +1816,7 @@ fn branch_switching_resumes_each_branch_at_its_exact_root() {
     assert!(
         resumed.load_session_by_id(&fork_id),
         "fork branch should load: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     assert_eq!(resumed.session_snapshot().id, fork_id);
     assert_eq!(resumed.session_message_count(), 2);
@@ -1843,7 +1835,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
     assert!(
         resumed.load_session_by_id(&source_id),
         "source branch should load: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     resumed.fork_session();
     let fork_id = resumed.session_snapshot().id.clone();
@@ -1851,7 +1843,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
         fork_id,
         source_id,
         "fork should become active: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     resumed
         .set_lua_string_global("SOURCE_SESSION_ID", source_id.clone())
@@ -1938,9 +1930,9 @@ fn current_compacted_read_only_session_forks_without_loading_or_cloning_history(
     let fork_id = app.session_snapshot().id.clone();
     assert_ne!(fork_id, source_id);
     assert!(
-        !has_sticky_session_save_failure(&app, &fork_id),
+        !has_sticky_session_save_failure(&mut app, &fork_id),
         "fork failed to save: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
     let fork = session_reader(&fork_id);
     let fork_state = fork.state().unwrap();
@@ -2112,9 +2104,9 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
     resumed.cancel();
     resumed.save_session_and_flush();
     assert!(
-        resumed.overlays_probe().notification().is_none(),
+        resumed.toast().is_none(),
         "sparse record save should not surface an integrity failure: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
     drop(resumed);
 
@@ -2140,9 +2132,9 @@ fn record_resume_interrupt_save_compacts_and_appends_again() {
     });
     resumed.save_session_and_flush();
     assert!(
-        resumed.overlays_probe().notification().is_none(),
+        resumed.toast().is_none(),
         "dense append save failed: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
 
     let reader = session_reader(&session_id);
@@ -2173,10 +2165,7 @@ fn store_backed_resume_preserves_context_token_identity() {
     assert!(
         resumed.load_session_by_id(&session_id),
         "resume failed: {:?}",
-        resumed
-            .overlays_probe()
-            .notification()
-            .map(|notification| notification.summary.as_str())
+        resumed.toast().map(|notification| notification.summary)
     );
     assert_eq!(resumed.session_snapshot().id, session_id);
     let identity = resumed.active_context_token_identity();
@@ -2688,10 +2677,7 @@ fn store_backed_resume_restores_tool_calls_for_model_history() {
     assert!(
         resumed.load_session_by_id(&session_id),
         "resume failed: {:?}",
-        resumed
-            .overlays_probe()
-            .notification()
-            .map(|notification| notification.summary.as_str())
+        resumed.toast().map(|notification| notification.summary)
     );
 
     assert_eq!(resumed.session_snapshot().id, session_id);
@@ -2722,10 +2708,7 @@ fn repeated_store_backed_resume_cycles_preserve_all_history() {
         assert!(
             resumed.load_session_by_id(&session_id),
             "cycle {cycle} resume failed: {:?}",
-            resumed
-                .overlays_probe()
-                .notification()
-                .map(|notification| notification.summary.as_str())
+            resumed.toast().map(|notification| notification.summary)
         );
         assert_eq!(resumed.session_snapshot().id, session_id);
         assert!(resumed.conversation_probe().has_live_session());
@@ -2759,9 +2742,7 @@ fn wait_for_fork(app: &mut TestApp, source_id: &str) -> String {
             assert!(
                 std::time::Instant::now() < deadline,
                 "fork did not complete: {:?}",
-                app.overlays_probe()
-                    .notification()
-                    .map(|notice| &notice.summary)
+                app.toast().map(|notice| notice.summary)
             );
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -2890,9 +2871,7 @@ fn resuming_fork_while_parent_has_active_writer_is_writable() {
     assert!(
         !fork.session_is_read_only(),
         "fork opened read-only while only its parent is owned: {:?}",
-        fork.overlays_probe()
-            .notification()
-            .map(|notice| &notice.summary)
+        fork.toast().map(|notice| notice.summary)
     );
 
     for (app, text) in [(&mut parent, "parent suffix"), (&mut fork, "fork suffix")] {
@@ -2928,14 +2907,11 @@ fn resuming_fork_while_parent_has_active_writer_is_writable() {
     assert!(
         reader.load_session_by_id(&fork_id),
         "{:?}",
-        reader
-            .overlays_probe()
-            .notification()
-            .map(|notice| &notice.summary)
+        reader.toast().map(|notice| notice.summary)
     );
     assert!(reader.session_is_read_only());
     assert_eq!(
-        reader.overlays_probe().notification().unwrap().kind,
+        reader.toast().unwrap().kind,
         smelt_core::messages::MessageKind::Info,
         "a second window on the same fork must remain read-only"
     );
@@ -2957,28 +2933,22 @@ fn resuming_session_with_active_writer_is_read_only() {
     assert!(reader.session_is_read_only());
     assert_eq!(reader.session_message_count(), 1);
     assert_eq!(
-        reader.overlays_probe().notification().unwrap().kind,
+        reader.toast().unwrap().kind,
         smelt_core::messages::MessageKind::Info,
         "opening a busy session read-only is informational"
     );
     assert_eq!(
-        reader.overlays_probe().notification().unwrap().summary,
+        reader.toast().unwrap().summary,
         "opened session read-only: this session is already open in another window"
     );
-    assert!(reader
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.lifetime.is_sticky()
-                && notification
-                    .summary
-                    .starts_with("opened session read-only:")
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Session(owner_session_id)
-                        if owner_session_id == &session_id
-                )
-        }));
+    assert!(reader.toast().is_some_and(|notification| {
+        notification.sticky
+            && notification
+                .summary
+                .starts_with("opened session read-only:")
+            && notification.scope == "session"
+            && notification.session_id == Some(session_id.clone())
+    }));
 
     let result = reader.apply_history_append_to_history(&HistoryAppend::append(HistoryItem::user(
         Content::text("read-only mutation"),
@@ -3020,7 +2990,7 @@ fn read_only_session_becomes_writable_after_owner_closes() {
     wait_for_ownership_recovery(&mut reader);
     assert_eq!(reader.prompt_source(), "draft survives takeover");
     assert_eq!(reader.session_message_count(), 2);
-    assert!(reader.overlays_probe().notification().is_none());
+    assert!(reader.toast().is_none());
     reader.press(crossterm::event::KeyCode::Enter);
     reader.wait_for_turn_dispatch();
     assert!(reader.current_turn_id().is_some());
@@ -3266,8 +3236,7 @@ fn resuming_session_with_writer_io_failure_still_reports_an_error() {
     assert!(reader.load_session_by_id(&session_id));
     assert!(reader.session_is_read_only());
     assert_eq!(reader.session_message_count(), 1);
-    let overlays = reader.overlays_probe();
-    let notice = overlays.notification().unwrap();
+    let notice = reader.toast().unwrap();
     assert_eq!(notice.kind, smelt_core::messages::MessageKind::Error);
     assert!(notice
         .summary
@@ -3289,14 +3258,11 @@ fn loading_writable_session_clears_prior_ownership_conflict_notification() {
         .unwrap();
     assert!(reader.run_lua("smelt.session.load(_G.__owned_session_id)"));
     wait_for_session_load(&mut reader, &owned_session_id);
-    assert!(reader
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification
-                .summary
-                .starts_with("opened session read-only:")
-        }));
+    assert!(reader.toast().is_some_and(|notification| {
+        notification
+            .summary
+            .starts_with("opened session read-only:")
+    }));
     assert!(reader.lua_messages_contain("opened session read-only:"));
 
     reader
@@ -3307,7 +3273,7 @@ fn loading_writable_session_clears_prior_ownership_conflict_notification() {
 
     assert_eq!(reader.session_snapshot().id, writable_session_id);
     assert!(!reader.session_is_read_only());
-    assert!(reader.overlays_probe().notification().is_none());
+    assert!(reader.toast().is_none());
     assert!(reader.lua_messages_contain("opened session read-only:"));
 }
 
@@ -3319,21 +3285,13 @@ fn successful_session_load_clears_load_failure_notification() {
 
     app.load_session_by_id("missing-session");
     assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Operation(
-                    crate::app::NotificationOperation::SessionLoad
-                )
-            )
-        }));
+        .toast()
+        .is_some_and(|notification| { notification.operation.as_deref() == Some("session_load") }));
 
     app.load_session_by_id(&session_id);
 
     assert_eq!(app.session_snapshot().id, session_id);
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 }
 
 #[test]
@@ -3346,15 +3304,9 @@ fn successful_session_load_preserves_workspace_notification() {
     app.load_session_by_id(&session_id);
 
     assert_eq!(app.session_snapshot().id, session_id);
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Workspace
-            ) && notification.summary == "workspace failure"
-        }));
+    assert!(app.toast().is_some_and(|notification| {
+        notification.scope == "workspace" && notification.summary == "workspace failure"
+    }));
 }
 
 #[test]
@@ -3376,23 +3328,17 @@ fn session_switch_dismisses_suspended_ownership_conflict_notification() {
         })
         "#,
     ));
-    assert!(reader
-        .overlays_probe()
-        .suspended_notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Session(owner_session_id)
-                    if owner_session_id == &owned_session_id
-            )
-        }));
+    assert!(reader.notification_win().is_none());
+    assert!(reader.toast().is_some_and(|notification| {
+        notification.scope == "session" && notification.session_id == Some(owned_session_id)
+    }));
 
     reader.load_session_by_id(&writable_session_id);
 
     assert_eq!(reader.session_snapshot().id, writable_session_id);
     assert!(!reader.session_is_read_only());
-    assert!(reader.overlays_probe().notification().is_none());
-    assert!(reader.overlays_probe().suspended_notification().is_none());
+    assert!(reader.toast().is_none());
+    assert!(reader.notification_win().is_none());
 }
 
 #[test]
@@ -3413,19 +3359,13 @@ fn loading_another_owned_session_replaces_warning_with_target_session_scope() {
 
     assert_eq!(reader.session_snapshot().id, second_id);
     assert!(reader.session_is_read_only());
-    assert!(reader
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification
-                .summary
-                .starts_with("opened session read-only:")
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Session(owner_session_id)
-                        if owner_session_id == &second_id
-                )
-        }));
+    assert!(reader.toast().is_some_and(|notification| {
+        notification
+            .summary
+            .starts_with("opened session read-only:")
+            && notification.scope == "session"
+            && notification.session_id == Some(second_id)
+    }));
 }
 
 #[test]
@@ -3436,10 +3376,7 @@ fn ownership_loss_moves_session_to_read_only_and_keeps_document_dirty() {
     assert!(
         resumed.load_session_by_id(&session_id),
         "resume failed: {:?}",
-        resumed
-            .overlays_probe()
-            .notification()
-            .map(|notification| notification.summary.as_str())
+        resumed.toast().map(|notification| notification.summary)
     );
     assert!(!resumed.session_is_read_only());
     resumed.inject_commit_failure(smelt_store::StoreError::Owned {
@@ -3453,7 +3390,7 @@ fn ownership_loss_moves_session_to_read_only_and_keeps_document_dirty() {
 
     assert!(resumed.session_is_read_only());
     assert!(resumed.session_document_has_unflushed_work());
-    assert!(has_sticky_session_save_failure(&resumed, &session_id));
+    assert!(has_sticky_session_save_failure(&mut resumed, &session_id));
 }
 
 #[test]
@@ -3464,10 +3401,7 @@ fn ownership_loss_with_dirty_state_can_fork_to_a_writable_session() {
     assert!(
         resumed.load_session_by_id(&session_id),
         "resume failed: {:?}",
-        resumed
-            .overlays_probe()
-            .notification()
-            .map(|notification| notification.summary.as_str())
+        resumed.toast().map(|notification| notification.summary)
     );
     resumed.start_turn(42);
     resumed.feed_one(SourceEvent::engine(EngineEvent::Turn(
@@ -3575,7 +3509,7 @@ fn live_save_restarts_at_stored_prefix_when_dirty_marker_skips_missing_row() {
     resumed.flush_persist();
 
     assert!(
-        resumed.overlays_probe().notification().is_none(),
+        resumed.toast().is_none(),
         "save should not surface a prefix-exceeds-stored integrity error"
     );
     let live = resumed
@@ -3723,9 +3657,9 @@ async fn pre_request_compaction_append_save_resume_keeps_canonical_history() {
     app.save_session_and_flush();
 
     assert!(
-        app.overlays_probe().notification().is_none(),
+        app.toast().is_none(),
         "compacted append should save without a side-table bounds error: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
     assert_eq!(app.session_message_count(), compacted_prefix_len + 2);
     let session_id = app.session_snapshot().id.clone();
@@ -3951,9 +3885,9 @@ fn live_rewind_below_checkpoint_then_next_append_saves_without_bad_checkpoint() 
     assert!(!resumed.tui.pending_session_save);
 
     assert!(
-        resumed.overlays_probe().notification().is_none(),
+        resumed.toast().is_none(),
         "save after rewind should not surface a checkpoint/history integrity error: {:?}",
-        resumed.overlays_probe().notification()
+        resumed.toast()
     );
 }
 
@@ -3972,7 +3906,7 @@ fn in_flight_live_save_then_rewind_flushes_without_bad_prefix() {
     resumed.save_session_and_flush();
 
     assert!(
-        resumed.overlays_probe().notification().is_none(),
+        resumed.toast().is_none(),
         "rewind after an in-flight live save should not surface a save error"
     );
     let loaded = loaded_session(&resumed, &session_id);
@@ -4063,9 +3997,9 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
     app.save_session_and_flush();
 
     assert!(
-        !has_sticky_session_save_failure(&app, &session_id),
+        !has_sticky_session_save_failure(&mut app, &session_id),
         "rebuilt transcript failed to save: {:?}",
-        app.overlays_probe().notification()
+        app.toast()
     );
     let order = app
         .conversation_probe()

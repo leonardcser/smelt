@@ -52,7 +52,7 @@ pub(crate) fn parse_command_line(line: &str) -> ParsedCommand<'_> {
         if let Some(rest) = body.strip_prefix('!') {
             return ParsedCommand::Shell {
                 script: smelt_buffer::text::trim_start_whitespace(rest),
-                sink: ShellSink::Overlay,
+                sink: ShellSink::Command,
             };
         }
         let (name, arg) = split_name_arg(body);

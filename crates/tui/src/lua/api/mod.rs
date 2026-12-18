@@ -1,6 +1,7 @@
 //! UiHost-tier Lua API bindings (require a terminal UI context).
 //! Host-tier bindings are registered first via `smelt_core::lua::api::register_host_api`.
 
+mod attachment;
 mod buf;
 pub(crate) mod confirm;
 mod dialog;
@@ -13,7 +14,6 @@ mod model;
 mod overlay;
 pub(crate) mod overlay_layout;
 mod paint;
-mod picker;
 mod prompt;
 mod references;
 mod session;
@@ -185,10 +185,14 @@ impl LuaRuntime {
         dialog::register(lua, &smelt)?;
         engine::register(lua, &smelt)?;
         overlay::register(lua, &smelt)?;
-        picker::register(lua, &smelt)?;
+        record_module_doc(
+            "smelt.picker",
+            "Pickers: choose one item from a list. `smelt.picker.new(spec)` opens a picker and returns a `smelt.picker.Picker`; `picker:wait()` yields for the choice. UiHost-only.",
+            ApiVisibility::Public,
+        );
         work::register(lua, &smelt)?;
         prompt::register(lua, &smelt)?;
-        confirm::register(lua, &smelt, shared)?;
+        confirm::register(lua, &smelt)?;
         layout::register(lua, &smelt, shared)?;
         paint::register(lua, &smelt, shared)?;
         history::register(lua, &smelt, shared)?;
@@ -204,9 +208,16 @@ impl LuaRuntime {
         // Cross-cutting UiHost-tier additions to host modules.
         let cmd_tbl: mlua::Table = smelt.get("cmd")?;
         let command_shared = Arc::clone(shared);
-        LuaMod::extend(lua, cmd_tbl, "smelt.cmd", Tier::UiHost).live_only_fn(
+        let cmd = LuaMod::extend(lua, cmd_tbl, "smelt.cmd", Tier::UiHost);
+        cmd.live_only_fn(
+            "cancel_shell",
+            "Cancel the supervised `:!` job identified by a `shell` event. Returns false if the job already ended or a different command is running.",
+            &["id"],
+            |_, id: u64| crate::lua::with_ui_host(|host| host.cancel_shell(id)),
+        )?;
+        cmd.live_only_fn(
             "run",
-            "Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.",
+            "Schedule a slash command (with or without `/`), Ex command (`:`), or supervised shell command. `!command` appends to the transcript. `:!command` emits `shell` events with an `id` and a `kind`: `start` includes `command`, `output` includes live `text`, and `exit` includes bounded final `text`, optional `exit_code` and `termination` (exited, signaled, oom, stopped or failed). The app executes the command after the current Lua callback returns.",
             &["line"],
             move |_, line: String| -> LuaResult<()> {
                 command_shared

@@ -76,21 +76,23 @@ impl LuaRuntime {
         Some((func, mlua::Value::Table(payload_table)))
     }
 
-    /// Queue an invocation from inside `ui.dispatch_event` / `ui.fire_win_event`.
-    /// The ui dispatcher holds `&mut Ui`, so Lua cannot be called immediately - it would
-    /// collide with the borrow. The host drains the queue after the ui call returns.
-    pub(crate) fn queue_invocation(
+    /// Queue callbacks while the dispatcher borrows `Ui`. The host drains
+    /// them once Lua can safely borrow the UI again.
+    pub(crate) fn ui_callback(
         &self,
-        handle: crate::smelt_edit::LuaHandle,
-        win: crate::smelt_edit::WinId,
-        payload: &crate::smelt_edit::Payload,
-    ) {
-        if let Ok(mut q) = self.shared.pending_invocations.lock() {
-            q.push_back(crate::lua::PendingInvocation {
-                handle,
-                win,
-                payload: payload.clone(),
-            });
+    ) -> impl FnMut(
+        crate::smelt_edit::LuaHandle,
+        crate::smelt_edit::WinId,
+        &crate::smelt_edit::Payload,
+    ) + '_ {
+        move |handle, win, payload| {
+            if let Ok(mut q) = self.shared.pending_invocations.lock() {
+                q.push_back(crate::lua::PendingInvocation {
+                    handle,
+                    win,
+                    payload: payload.clone(),
+                });
+            }
         }
     }
 

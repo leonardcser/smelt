@@ -66,17 +66,26 @@ smelt.overlay.new({
 
 **Anchor** decides where the overlay lives:
 
-| Anchor                                | Placement                                                                            |
-| ------------------------------------- | ------------------------------------------------------------------------------------ |
-| `dock_bottom` (default)               | Docked above the statusline                                                          |
-| `dock_top`, `dock_left`, `dock_right` | Docked to that edge (statusline row stays reserved)                                  |
-| `center`                              | Centered on screen                                                                   |
-| `screen_at`                           | Absolute; pair with `corner`, `row`, `col`                                           |
-| `win`                                 | Attached to another window; pair with `target`, `attach`, `row_offset`, `col_offset` |
+| Anchor                                | Placement                                                                              |
+| ------------------------------------- | -------------------------------------------------------------------------------------- |
+| `dock_bottom` (default)               | Bottom screen edge, optionally inset by `above_rows`                                   |
+| `dock_top`, `dock_left`, `dock_right` | Docked to that screen edge                                                             |
+| `center`                              | Centered on screen                                                                     |
+| `screen_at`                           | Inset from `corner` by `row` and `col`, including after a resize                       |
+| `cursor`                              | Follow the caret with optional `corner`, `row_offset` and `col_offset`                 |
+| `region`                              | Inside a [named region](#anchoring-overlays-to-layout-regions); use `target`, `attach` |
+| `popup`                               | Above a named `target`, or below a target at the top edge                              |
+| `win`                                 | Attached to another window; pair with `target`, `attach`, `row_offset`, `col_offset`   |
 
-**Size**: `width` and `height` are fixed; `max_width` and `max_height` shrink to
-fit up to a cap. Don't set both fixed and max on one axis. Values are a number of
-cells, a percentage string like `"50%"`, or `"fill"`.
+**Size**: set `width` and `height` in cells, as a percentage like `"50%"`,
+or use `"fill"` or `"fit"` (the default). Use `max_width` and `max_height` to
+cap the result. Percentages use the screen, or the available area for `region`
+and `popup` anchors.
+
+Reopening a named overlay keeps its identity and any size the user set.
+Omitted options return to their defaults, including the keymap scope. To change
+only the layout, call `overlay:set_layout(node)`. Unknown options and fields
+that don't apply to the chosen anchor raise an error.
 
 ## Dialogs
 
@@ -123,13 +132,49 @@ callback, `smelt.dialog.current()` returns the top modal. For read-only views,
 `scope = "dialog.view"` adds `q` to close; `"dialog.viewer"` also adds `?`.
 
 Sheets and short reports (`height = "fit"` or `max_height`) dock at the prompt.
-Lists and views start at 100% height above the statusline. Drag the top edge to
-resize, or set `resizable = false` to lock the height.
+Lists and views start at 100% height in the `workspace` region, leaving the
+bars visible. Drag the top edge to resize, or set `resizable = false` to lock
+the height. Use `placement = "page"` to show a sheet there too.
 
 Call `dialog:detail(spec)` with fresh windows to keep the browser's height.
 Esc restores the list and scroll position. Docked and embedded lists open a
 separate modal. For live updates, return a timer from `on_show`. It stops
 when the page hides and restarts on return.
+
+### When an agent can interrupt
+
+`smelt.dialog.defer()` postpones both questions and permission prompts. The
+bundled function waits for 1500 ms of keyboard inactivity if you have a draft.
+The host checks again while a request waits. Keep the function cheap and avoid
+side effects. For example, wait for a pause even if the prompt is empty:
+
+```lua
+function smelt.dialog.defer()
+  local idle = smelt.terminal.key_idle_ms()
+  return idle ~= nil and idle < 2000
+end
+```
+
+If `defer` raises an error, smelt reports it and skips that delay. User-owned
+modals, focused viewers and pickers still keep focus. An opening key guard
+protects against accidental choices when control changes hands.
+
+### Replace the approval dialog
+
+Override `smelt.confirm.open(request)` to present tool permissions. Read
+`request:info()` for this request's `handle_id`, tool name, arguments, access,
+path and scope. Unlike the `confirm_requested` signal, this snapshot stays
+with the request even if another one opens. `request:preview(width)` renders
+the tool preview into a read-only buffer or returns `nil` when unavailable.
+
+Open a new `blocks_agent = true` modal before returning. From its actions, call
+`request:resolve(decision, message)` and close the dialog on success. Decisions
+are `"yes"`, `"no"`, `"session"` or, only with a scope, `"session_path"`. A
+handle works once, only from its own active modal and after the opening key
+guard expires. An error, missing modal or close without a choice denies the
+call. Subscribe to `confirm_resolved` and close on the matching `handle_id`
+too: a mode change can settle a request while its dialog is open. Remove the
+subscription in `on_close`.
 
 ### Extend a layout
 
@@ -362,7 +407,24 @@ and padding; leaves, boxes and splits take none.
 keys are `Ctrl-W >`, `<`, `+`, `-` and `=`. In an overlay with several focusable
 windows, `Ctrl-W w` / `W` (or `p`) cycle focus and `Ctrl-W h`/`j`/`k`/`l` move
 to the nearest window on that side. With no window that way, focus returns to
-the pane under the overlay.
+the pane under the overlay. Modal focus still cannot leave its dialog.
+
+`smelt.win.navigation:remove()` removes these bindings and their 750 ms timeout.
+Use `smelt.win.current()` for the focused leaf, `smelt.win.move_focus(direction)`
+to navigate inside an overlay, and `smelt.transcript.focus()` to read a transcript
+at its current scroll position or at the end when following output. For example:
+
+```lua
+smelt.win.navigation:remove()
+smelt.keymap.timeout("<C-w>", 1000)
+smelt.keymap.set("", "<C-w>l", function()
+  if not smelt.win.move_focus("right") then smelt.prompt.win:focus() end
+end)
+smelt.keymap.set("", "<C-w><lt>", function()
+  local win = smelt.win.current()
+  if win then win:resize("width", -2) end
+end)
+```
 
 When a frame directly wraps a leaf, a title span with an `id` is a button:
 pressing it fires the framed window's `press` event with `title = id`, so tabs
@@ -415,15 +477,107 @@ end)
 `ctx.rows` carries the measured heights of `headerline` and `statusline`
 at the root, and `prompt` in the center. Reuse them to reserve those rows
 on short terminals. `body` offers `left`, `center` and `right`. `center` offers `transcript`,
-`prompt` and their before/after slots, or just `dialog` during a docked
-interaction. Keep the active dialog exactly once. Use `ctx.next()` to wrap
-the whole stage, optionally passing adjusted `ctx.data` for smaller dimensions:
+`prompt` and their before/after slots. During a docked interaction it offers
+`transcript` and `dialog` separately. Keep the active dialog exactly once.
+`ctx.rows.dialog` is the suggested height, including manual resizing. Use
+`ctx.data.dialog_expanded` to choose a different layout on expansion:
+
+```lua
+smelt.ui.source("screen", "center", function(ctx)
+  local p = ctx.parts
+  if not p.dialog or ctx.data.term_w < 100 then return ctx.next() end
+  if ctx.data.dialog_expanded then return p.dialog end
+  return smelt.ui.hbox({
+    { p.transcript, width = "40%" },
+    { p.dialog, width = "fill" },
+  })
+end)
+```
+
+Use `ctx.next()` to wrap the whole stage, optionally passing adjusted
+`ctx.data` for smaller dimensions:
 
 ```lua
 smelt.ui.source("screen", "center", function(ctx)
   return smelt.ui.frame(ctx.next(), { border = "rounded" })
 end)
 ```
+
+## Anchoring overlays to layout regions
+
+Use `ui.region(name, node)` to mark a screen subtree without adding rows or
+padding. An overlay follows the region's current bounds, even when the layout
+changes after the overlay opens. For example, place an indicator over the
+bottom right of the workspace, clear of the statusline wherever you move it:
+
+```lua
+local ui = smelt.ui
+smelt.overlay.new({
+  anchor = "region", target = "workspace", attach = "se",
+  layout = ui.leaf(ui.text({ text = "Indexing" })), modal = false,
+})
+```
+
+The default `screen.root` parts include the `workspace` region on `body`.
+`smelt.prompt.node()` marks `prompt` around the queue, bars and editor, leaving
+its auxiliary row free for popups. If you build your own prompt, wrap its input
+group in `ui.region("prompt", group)` to position completions and notices.
+Without that region they follow the input window itself.
+
+Use `anchor = "popup"` to fit above a region, or below one at the top of
+the screen. Percentages use the available area. Region names must be unique
+within the mounted screen. A missing or empty region hides a non-modal overlay
+until it returns. For a popup you can supply `fallback = smelt.prompt.win`
+to follow a window instead. A modal falls back to the screen so it stays reachable.
+
+## Replace notices
+
+`smelt.notify` logs each message, then the TUI emits a `notice` event. The
+bundled toast is one subscriber. Remove it in your config to choose how to
+show notices, without changing callers or `/messages`. For example, show the
+latest notice for three seconds at the top of the screen:
+
+```lua
+smelt.notify.toasts:remove()
+local overlay, timer
+smelt.events.on("notice", function(n)
+  if timer then timer:remove() end
+  if overlay then overlay:close() end
+  local text = n.source .. ": " .. n.body:match("^[^\r\n]*")
+  overlay = smelt.overlay.new({
+    layout = smelt.ui.leaf(smelt.ui.text({ text = text, wrap = false })),
+    anchor = "dock_top", width = "100%", height = 1, border = false, modal = false,
+  })
+  timer = smelt.timer.after(3000, function()
+    overlay:close()
+    overlay, timer = nil, nil
+  end)
+end)
+```
+
+Each event includes the full `body`, even when consecutive repeats share one
+log entry. The bundled `widgets/toasts.lua` also uses `kind`, `sticky`, `scope`,
+`operation` and `session_id` to style notices and retire errors when the
+matching operation recovers. See `notice_invalidated` in `smelt.notify`.
+
+## Attachment and shell views
+
+To replace the picture above the prompt, call
+`smelt.prompt.attachment_preview:remove()` and observe the `prompt_attachment`
+signal. Its `row` and `col` are zero-based screen cells at the painted caret,
+including during a mouse press. It becomes `nil` when the caret leaves the
+attachment. Find the matching `image:key()` in `smelt.prompt.attachments()`.
+`image:fit(48, 12, "bottom")` returns a picture or `nil`. `picture:size()`
+returns its width and height. Show `picture:buffer()` in a window with the
+`inert` surface. Use `image:prewarm` with the same arguments to prepare the
+picture in the background.
+
+`smelt.cmd.shell_panel:remove()` removes the viewer for `:!command`, not the
+shell supervisor. Subscribe to the `shell` event before running a command.
+Track its `id` from `start` through `output` batches to `exit`. Replace the
+live preview with the final `text` on exit. `smelt.cmd.cancel_shell(id)`
+only stops that execution, so closing an old viewer cannot stop a later job.
+Prompt `!command` output belongs to the transcript instead.
 
 ## Text editors
 
@@ -486,6 +640,48 @@ The bundled `smelt.plugins.diff` plugin, built from
 [`smelt.diff_viewer`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/diff_viewer),
 shows the full pattern with a file tree, folding and refresh.
 
+## Command entry and live search
+
+`smelt.cmd.command_line:remove()` closes the bundled input and removes its
+normal-mode bindings for `:`, `/`, `?`, `n`, `N`, `*`, `#` and search dismissal.
+The default controller in `smelt.widgets.command_line` uses `smelt.input.new`
+for editing. It keeps separate histories for commands, shell escapes and each
+search direction. Tab ranks visible entries from `smelt.cmd.list()` and cycles
+through a `smelt.list` plus the original text. Use `smelt.cmd.run(":" .. text)`
+after closing your input so commands like `:close` target the previous view.
+
+Start a search **before** moving focus into the input. The handle stays bound to
+that document. A new search supersedes the old one, so late callbacks cannot
+change a newer search. For example, replace the controller with a forward-only
+search at the top of the screen:
+
+```lua
+smelt.cmd.command_line:remove()
+smelt.keymap.set("n", "/", function()
+  if not smelt.vim.command_mode() then return false end
+  local search = smelt.vim.begin_search()
+  if not search then return false end
+  local input = smelt.input.new({ prefix = "/", pad_left = 1 })
+  local overlay = smelt.overlay.new({
+    layout = smelt.ui.leaf(input:win()), modal = true, border = false,
+    anchor = "dock_top", height = 1, width = "100%",
+    on_close = function() search:cancel() end,
+  })
+  input:on("change", function() search:preview(input:text()) end)
+  input:on("submit", function()
+    search:confirm(input:text())
+    overlay:close()
+  end)
+  input:key("<Esc>", function() overlay:close() end)
+end)
+```
+
+Use `smelt.vim.repeat_search(true)` to step against the search direction,
+`smelt.vim.search_word()` to start a whole-word search and
+`smelt.vim.clear_search()` to drop highlights. The editor handles matching,
+Unicode positions, restoring the original view on cancellation and loading
+matches from transcript history.
+
 ## Pickers
 
 `smelt.picker.new(spec)` opens a picker of strings or
@@ -494,7 +690,13 @@ to mark a value with a check without moving the cursor. `picker:wait()` returns
 `{ index, item, action }` or `nil` on dismissal.
 
 With `placement = "prompt_docked"`, typing filters items with `smelt.fuzzy.rank`.
+The first result sits closest to the input, even with the prompt at the top.
+Arrow keys move in screen order. `picker:move(1)` always selects the next result.
 Dismissing the picker restores the draft, attachments, cursor and undo history.
+For a custom picker that borrows the prompt, take `local lock = smelt.prompt.acquire()`
+and `local restore = smelt.prompt.save_draft()` before editing. Call `restore()` on
+cancel, then `lock:remove()` on either cancel or submit. A restore works only once
+and cannot overwrite a draft in a different session.
 
 ```lua
 smelt.spawn(function()
@@ -547,7 +749,12 @@ an open picker. Movement is in result order, even when the best match is
 at the bottom. A panel in a named picker gets the controller as `ctx.data`.
 
 `picker:win()` is `nil` until the first rows load. Don't rewrite the backing
-buffer: the picker fills it as the user scrolls.
+buffer: the picker fills it as the user scrolls. The bundled picker uses
+`smelt.list` and an ordinary `smelt.overlay`. Set `input = some_window` on a
+non-modal overlay to borrow that window's focus. The overlay's keymap scope
+then follows the input's own scope. A click outside both sends `dismiss` to
+the overlay. A popup can use `anchor = "cursor"` with `row_offset = 1` to
+follow the caret instead of a screen region.
 
 For a different picker frontend, put an input and a list in a dialog. The
 list's `render(item, width)` returns a `{ text, marks }` or `{ spans }` row.
@@ -575,6 +782,32 @@ smelt.dialog.new({
   height = 10,
   on_submit = function(dialog) dialog:resolve(list:selected()) end,
 })
+```
+
+### Virtual rows
+
+`smelt.list` formats only the viewport and a small margin. A renderer can be
+called again when a row returns to view. Keep it free of side effects. Filters
+still scan the source. For an already indexed source, supply a sequence with
+`__len` and `__index` and omit the filter. `list:cursor()` always returns the
+logical index, even when `reverse = function(win) ... end` changes the display
+order. `anchor = "bottom"` independently pads a short list at the top.
+
+For a custom view, project rows into a scratch buffer from a retained window
+renderer. The requested range is inclusive. Buffer rows and marks are local
+to that range. Window cursor and scroll positions are absolute.
+
+```lua
+local buf = smelt.buf.new()
+local win = smelt.win.new(buf, { kind = "list", wrap = false })
+win:set_renderer(function()
+  win:project_rows(1000000, function(first, last)
+    local lines = {}
+    for i = first, last do lines[#lines + 1] = "Row " .. i end
+    buf:set_lines(lines)
+  end)
+end)
+smelt.dialog.new({ panels = { { win } }, height = 12 })
 ```
 
 ## Window events and marks

@@ -11,6 +11,18 @@ description: "Vim state: the mode of the focused vim-enabled surface and the hig
 
 Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.
 
+## `smelt.vim.begin_search`
+
+```lua
+fun(backward: boolean?): smelt.vim.Search?
+```
+
+Types: [`smelt.vim.Search`](types.md#smeltvimsearch)
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Begin an incremental search before moving focus into a search input. Returns nil if no searchable view is active. Pass true to search backward.
+
 ## `smelt.vim.clear_search`
 
 ```lua
@@ -21,6 +33,14 @@ fun(): nil
 
 End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.
 
+## `smelt.vim.command_mode`
+
+```lua
+fun(): boolean
+```
+
+True when the focused window treats printable keys as commands and Vim isn't waiting for a follow-up key.
+
 ## `smelt.vim.mode`
 
 ```lua
@@ -30,6 +50,34 @@ fun(): smelt.vim.Mode?
 Types: [`smelt.vim.Mode`](types.md#smeltvimmode)
 
 Return the vim mode of the focused surface, or `nil` if it isn't vim-enabled.
+
+## `smelt.vim.repeat_search`
+
+```lua
+fun(reverse: boolean?): boolean
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Move to the next match in the focused window, reversing the search direction when requested. Returns whether the request was handled.
+
+## `smelt.vim.search_active`
+
+```lua
+fun(): boolean
+```
+
+True if a search is installed or navigation is pending in the focused window.
+
+## `smelt.vim.search_word`
+
+```lua
+fun(backward: boolean?): boolean
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Search for the whole word at or after the cursor. Returns whether a search started. Pass true for backward search.
 
 ## `smelt.vim.set_mode`
 

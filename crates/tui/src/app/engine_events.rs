@@ -630,17 +630,14 @@ impl TuiApp {
                     &mut pending,
                     arrived_at,
                 );
+                self.dispatch_scoped_control(
+                    result.control,
+                    &mut pending,
+                    Some(Origin::NativeSession),
+                );
                 self.native_ui.pending = pending;
-                self.dispatch_native_control(result.control);
             }
         }
-    }
-
-    /// Applies what an event of the native session's own work asks for.
-    pub(super) fn dispatch_native_control(&mut self, control: SessionControl) {
-        let mut pending = std::mem::take(&mut self.native_ui.pending);
-        self.dispatch_scoped_control(control, &mut pending, Origin::NativeSession);
-        self.native_ui.pending = pending;
     }
 
     fn preserve_submitted_item_in_history_update(

@@ -1,10 +1,40 @@
--- Row helpers for async search providers used by completers and prompt
+-- Row helpers for local candidates and async providers used by completers and prompt
 -- pickers. A provider returns `{ items, searching?, scanning?, message?, status? }`
 -- or a plain row list. Loading messages are caller-controlled so UIs can delay
 -- them or keep stale rows.
 
-local picker_rows = require("smelt.widgets.picker_rows")
 local M = {}
+
+-- Build search keys only on the first query. Keep them with this candidate
+-- set, not on the caller's items, which may be reused across refreshes.
+local function search_keys(items)
+  local keys = {}
+  for i, item in ipairs(items) do
+    keys[i] = type(item) == "string" and item
+      or item._hay or ((item.label or "") .. " " .. (item.description or "") .. " " .. (item.search_terms or ""))
+  end
+  return keys
+end
+
+function M.filter(items, rank)
+  local keys
+  return function(query)
+    if query == "" and not rank then return items, nil end
+    local order = smelt.perf.time("picker:rank", function()
+      if rank then return rank(items, query) or {} end
+      keys = keys or search_keys(items)
+      return smelt.fuzzy.rank(keys, query)
+    end)
+    local rows, indices = {}, {}
+    for _, idx in ipairs(order) do
+      if type(idx) == "number" and items[idx] then
+        rows[#rows + 1] = items[idx]
+        indices[#indices + 1] = idx
+      end
+    end
+    return rows, indices
+  end
+end
 
 -- True while a provider is still loading.
 function M.is_loading(result)
@@ -79,9 +109,11 @@ end
 -- Both prompt-docked pickers use the same navigation, selection and polling.
 -- The caller owns the query and decides what accepting a row does.
 function M.open(picker, spec, rows, result, refresh, selected)
-  local handle = picker:_open(picker_rows(rows, spec), "prompt_docked")
-  local view = { selected = selected or 1 }
-  if selected then handle:set_selected(selected) end
+  local list = picker:_open(rows, "prompt_docked", spec)
+  -- Release the prompt last, after polling stops and any draft is restored.
+  picker:_add(smelt.prompt.acquire())
+  local view = {}
+  if selected then list:set_cursor(selected) end
   local timer
   local function poll(state)
     if not M.is_loading(state) then
@@ -93,40 +125,34 @@ function M.open(picker, spec, rows, result, refresh, selected)
   end
   poll(result)
 
-  local function select()
-    local item = rows[view.selected]
-    picker:_select(item and not item._synthetic and item or nil)
-  end
-
   function view:bind(query, accept)
     self.query = query
     local function choose(action)
-      local item = rows[self.selected]
+      local index = list:cursor()
+      local item = rows[index]
       if item and item._synthetic then return end
-      accept(action, item, self.selected)
+      accept(action, item, index)
     end
-    picker:_bind(-1, function(delta)
+    picker:_bind(function(delta)
       local n = #rows
       if n == 0 then return end
-      self.selected = ((self.selected - 1 + delta) % n) + 1
-      handle:set_selected(self.selected)
-      select()
+      list:set_cursor(((list:cursor() - 1 + delta) % n) + 1)
+      picker:_select()
     end, function() choose("enter") end, function() choose("tab") end)
-    select()
+    picker:_select()
   end
 
-  function view:update(next_rows, state, query, fallback)
+  function view:update(next_rows, state, query, keep_position)
     poll(state)
     if M.should_keep_stale_rows(state, next_rows, rows) then return end
     -- Compare against the query that produced the visible rows, even after a stale refresh.
     local index = 1
     if query == self.query then
-      index = position(next_rows, rows[self.selected], spec.item_key or M.item_key) or fallback or 1
+      local cursor = list:cursor()
+      index = position(next_rows, rows[cursor], spec.item_key or M.item_key) or (keep_position and cursor) or 1
     end
-    self.selected = math.max(1, math.min(index, #next_rows))
     rows, self.query = next_rows, query
-    handle:set_items(picker_rows(rows, spec), self.selected)
-    select()
+    picker:_set_items(rows, index)
   end
   return view
 end

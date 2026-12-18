@@ -22,6 +22,16 @@ Types: [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 Return the topmost modal dialog, or nil. Pass a name to find that dialog
 or viewer even when embedded in a screen slot and not focused.
 
+## `smelt.dialog.defer`
+
+```lua
+fun(): boolean
+```
+
+Return true to postpone an agent question or tool approval. This check
+runs again while a request waits. Keep it fast and free of side effects.
+A user-owned modal or focused viewer always keeps the keyboard.
+
 ## `smelt.dialog.menu`
 
 ```lua

@@ -125,7 +125,7 @@ impl Natural for LuaSizerNatural {
 pub(crate) enum LayoutNode {
     /// Expanded at mount, before borrowing the host to validate the tree.
     Slot(String, Option<mlua::Table>),
-    /// Opaque host-owned transcript-dialog stage placed by the main layout composer.
+    /// Required docked surface. Its siblings are chosen by the screen composer.
     DialogStage { id: crate::smelt_edit::ContainerId },
     /// A window/paint id leaf. Resolution to `WinId` vs `PaintId` happens at
     /// `overlay.open` time via `resolve_leaf_id`.
@@ -210,28 +210,31 @@ impl LayoutNode {
         Ok(true)
     }
 
-    pub(crate) fn dialog_stage_counts(
+    pub(crate) fn validate_screen(
         &self,
-        active: Option<crate::smelt_edit::ContainerId>,
-    ) -> (usize, usize) {
-        match self {
-            Self::DialogStage { id } => (usize::from(active == Some(*id)), 1),
-            Self::Leaf { .. } | Self::Slot(..) => (0, 0),
-            Self::Frame { child, .. } => child.dialog_stage_counts(active),
-            Self::Split { children, .. } => {
-                let (a, b) = children[0].dialog_stage_counts(active);
-                let (c, d) = children[1].dialog_stage_counts(active);
-                (a + c, b + d)
-            }
-            Self::Container { items, .. } => {
-                items
-                    .iter()
-                    .fold((0, 0), |(active_count, total_count), item| {
-                        let (item_active, item_total) = item.node.dialog_stage_counts(active);
-                        (active_count + item_active, total_count + item_total)
-                    })
+        dialog: Option<crate::smelt_edit::ContainerId>,
+    ) -> Result<(), String> {
+        let mut regions = std::collections::HashSet::new();
+        let mut required = dialog;
+        for node in self.nodes() {
+            match node {
+                Self::Frame { chrome, .. } => {
+                    if let Some(name) = &chrome.region {
+                        if !regions.insert(name) {
+                            return Err(format!("screen region '{name}' may only be mounted once"));
+                        }
+                    }
+                }
+                Self::DialogStage { id } if required.take() != Some(*id) => {
+                    return Err("screen composer included a stale or duplicate dialog stage".into());
+                }
+                _ => {}
             }
         }
+        if required.is_some() {
+            return Err("screen composer omitted the active dialog stage".into());
+        }
+        Ok(())
     }
 }
 
@@ -241,8 +244,9 @@ pub(crate) enum ContainerKind {
     Hbox,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct FrameChrome {
+    pub region: Option<Arc<str>>,
     pub border: Option<Border>,
     pub title: Option<crate::smelt_edit::layout::Title>,
     pub padding: u16,
@@ -585,15 +589,11 @@ fn parse_frame_chrome(
     ctx: &str,
 ) -> Result<FrameChrome, String> {
     let Some(t) = opts else {
-        return Ok(FrameChrome {
-            border: None,
-            title: None,
-            padding: 0,
-        });
+        return Ok(FrameChrome::default());
     };
-    let border = match t.get::<mlua::Value>("border").ok() {
-        None | Some(mlua::Value::Nil) => None,
-        _ => crate::lua::parse::border(t).map_err(|e| format!("{ctx}.border: {e}"))?,
+    let border = match t.get::<mlua::Value>("border").map_err(|e| e.to_string())? {
+        mlua::Value::Nil => None,
+        value => crate::lua::parse::border(value).map_err(|e| format!("{ctx}.border: {e}"))?,
     };
     let title = crate::lua::parse::title(
         t.get::<mlua::Value>("title").ok(),
@@ -602,6 +602,7 @@ fn parse_frame_chrome(
     .map_err(|e| format!("{ctx}.title: {e}"))?;
     let padding = t.get::<u16>("padding").unwrap_or(0);
     Ok(FrameChrome {
+        region: None,
         border,
         title,
         padding,
@@ -661,6 +662,19 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
             let raw_id = resolve_leaf_target(&target)?;
             let natural = parse_size(opts.as_ref(), "smelt.ui.leaf")?;
             Ok(LuaUiLayout(LayoutNode::Leaf { raw_id, natural }))
+        },
+    )?;
+
+    m.declaration_fn(
+        "region",
+        "Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).",
+        &["name", "node"],
+        |_, (name, node): (String, LuaUiLayout)| -> LuaResult<LuaUiLayout> {
+            if name.is_empty() {
+                return Err(LuaError::external("smelt.ui.region: expected a non-empty name"));
+            }
+            let chrome = FrameChrome { region: Some(name.into()), ..Default::default() };
+            Ok(LuaUiLayout(LayoutNode::Frame { child: Box::new(node.0), chrome }))
         },
     )?;
 

@@ -4,7 +4,6 @@ use crate::app::transcript_scroll_trace::{
     TranscriptProjectionTargetTrace, TranscriptRecordTraceRange, TranscriptScrollIntent,
     TranscriptScrollTraceFrame, TranscriptTraceAnchor,
 };
-use crate::app::TuiApp;
 use crate::smelt_edit::RowIndex;
 use protocol::TurnEvent;
 
@@ -360,16 +359,21 @@ fn auxiliary_draft_callbacks_respect_a_dead_guard() {
 }
 
 #[test]
-fn notification_highlight_uses_terminal_width_for_unicode() {
+fn notification_fits_unicode_in_terminal_cells() {
     let summary = "besta\u{308}tigt 日本 👩\u{200d}💻";
-    let (line, _, _, msg_start, msg_end) =
-        TuiApp::notification_parts(smelt_core::messages::MessageKind::Info, summary, 80);
-
-    assert!(line.trim_end().ends_with(summary));
-    assert_eq!(
-        msg_end - msg_start,
-        smelt_buffer::cell_width::text_width_u16(summary)
-    );
+    let mut app = TestApp::builder().build();
+    let width = smelt_buffer::cell_width::text_width_u16(summary) + 7;
+    app.set_terminal_size(width, 24);
+    app.notify_error(summary.to_owned());
+    let text = |app: &mut TestApp| {
+        app.render_silent();
+        let win = app.notification_win().unwrap();
+        let id = app.ui_probe().win(win).unwrap().buf;
+        app.ui_probe().buf(id).unwrap().full_text().into_owned()
+    };
+    assert_eq!(text(&mut app), format!("  × {summary}"));
+    app.set_terminal_size(width - 1, 24);
+    assert_eq!(text(&mut app), "  × besta\u{308}tigt 日本 …");
 }
 
 #[test]
@@ -3268,7 +3272,7 @@ fn slow_double_escape_is_two_single_escapes() {
     app.start_turn(1);
 
     app.press(KeyCode::Esc);
-    app.feed_one(SourceEvent::Tick(crate::app::ESC_CHORD_TIMEOUT_MS + 1));
+    app.feed_one(SourceEvent::Tick(501));
     app.press(KeyCode::Esc);
 
     assert!(app.agent_running(), "expired Esc prefix must not cancel");
@@ -3310,7 +3314,8 @@ fn timed_notification_expires_after_ttl() {
     app.notify_error("transient error".into());
     assert!(app.state().notification.is_some());
 
-    app.feed_one(SourceEvent::Tick(crate::app::NOTIFICATION_TTL_MS + 1));
+    app.feed_one(SourceEvent::Tick(5001));
+    app.tick_timers();
 
     assert!(app.state().notification.is_none());
 }
@@ -3360,11 +3365,9 @@ fn lua_tool_watchdog_timeout_is_reported_only_as_tool_result() {
             )
     )));
     assert!(
-        app.overlays_probe().notification().is_none(),
+        app.toast().is_none(),
         "tool timeout also opened a notification: {:?}",
-        app.overlays_probe()
-            .notification()
-            .map(|notification| &notification.summary)
+        app.toast()
     );
 }
 
@@ -3376,7 +3379,8 @@ fn sticky_notification_waits_for_escape() {
     let notification = app.state().notification;
     assert!(notification.is_some());
 
-    app.feed_one(SourceEvent::Tick(crate::app::NOTIFICATION_TTL_MS + 1));
+    app.feed_one(SourceEvent::Tick(5001));
+    app.tick_timers();
     assert_eq!(app.state().notification, notification);
 
     app.type_char('x');
@@ -9737,10 +9741,7 @@ fn lua_examples_load_as_init_lua_and_render_without_errors() {
         app.set_terminal_size(100, 20);
         app.fire_launch_ready();
         let frame = app.render_to_frame();
-        let notification = app
-            .overlays_probe()
-            .notification()
-            .map(|n| n.summary.clone());
+        let notification = app.toast().map(|n| n.summary);
         assert_eq!(notification, None, "{name}.lua\n{}", frame.text());
     }
 }

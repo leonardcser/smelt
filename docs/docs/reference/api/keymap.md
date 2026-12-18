@@ -70,12 +70,12 @@ Return the mode keys look bindings up in now: `"n"`, `"i"` or `"v"`. It is the V
 ## `smelt.keymap.on_action`
 
 ```lua
-fun(scope: string, action: string, handler: fun(value: table): boolean?): smelt.Reg
+fun(scope: string, action: string, handler: fun(value: table): boolean?, opts: table?): smelt.Reg
 ```
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
-Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.
+Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. With `{ fallback = true }`, run only when the scope owner supplies no implementation for this action. Call `:remove()` to unregister.
 
 ## `smelt.keymap.prefixes`
 
@@ -126,6 +126,16 @@ fun(leader: string): nil
 ```
 
 Set the `<leader>` expansion for subsequent keymap registrations. `leader` must be one canonicalizable key token, e.g. `<space>` or a single backslash (`\`). Existing keymaps keep the expansion they were registered with.
+
+## `smelt.keymap.timeout`
+
+```lua
+fun(key: string, ms: integer): smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+Expire chords starting with `key` after `ms` milliseconds from the first press. Applies across scopes. Replaces the previous timeout for this key. Without a timeout an unfinished chord waits until completed or cancelled.
 
 ## `smelt.keymap.unset`
 

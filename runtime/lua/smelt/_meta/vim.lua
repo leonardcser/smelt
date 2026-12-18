@@ -7,14 +7,37 @@
 ---@class smelt.vim
 local vim = {}
 
+--- Begin an incremental search before moving focus into a search input. Returns nil if no searchable view is active. Pass true to search backward.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(backward: boolean?): smelt.vim.Search?
+vim.begin_search = nil
+
 --- End the active `/` or `?` search and remove its highlights from the searched window, like `:nohlsearch`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 vim.clear_search = nil
 
+--- True when the focused window treats printable keys as commands and Vim isn't waiting for a follow-up key.
+---@type fun(): boolean
+vim.command_mode = nil
+
 --- Return the vim mode of the focused surface, or `nil` if it isn't vim-enabled.
 ---@type fun(): smelt.vim.Mode?
 vim.mode = nil
+
+--- Move to the next match in the focused window, reversing the search direction when requested. Returns whether the request was handled.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(reverse: boolean?): boolean
+vim.repeat_search = nil
+
+--- True if a search is installed or navigation is pending in the focused window.
+---@type fun(): boolean
+vim.search_active = nil
+
+--- Search for the whole word at or after the cursor. Returns whether a search started. Pass true for backward search.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(backward: boolean?): boolean
+vim.search_word = nil
 
 --- Switch the vim mode of the focused vim-enabled window. Raises on unknown values.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.

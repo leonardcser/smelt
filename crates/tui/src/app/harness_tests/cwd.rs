@@ -783,7 +783,7 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 
     app.notify_application_error_sticky("application failure".into());
     app.set_lua_string_global(
@@ -794,15 +794,9 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Application
-            ) && notification.summary == "application failure"
-        }));
+    assert!(app.toast().is_some_and(|notification| {
+        notification.scope == "application" && notification.summary == "application failure"
+    }));
 }
 
 #[test]
@@ -832,16 +826,8 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     assert_eq!(app.lua_probe().id, original_generation);
     assert_eq!(std::env::current_dir().unwrap(), original_process_cwd);
     assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Operation(
-                    crate::app::NotificationOperation::CwdChange
-                )
-            )
-        }));
+        .toast()
+        .is_some_and(|notification| { notification.operation.as_deref() == Some("cwd_change") }));
 
     std::fs::write(
         &init,
@@ -857,13 +843,10 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     assert_eq!(std::env::current_dir().unwrap(), target);
     assert_eq!(std::env::var_os("PWD").as_deref(), Some(target.as_os_str()));
     assert_eq!(app.lua_probe().id, original_generation.wrapping_add(1));
-    assert!(!app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.summary.starts_with("cwd change:")
-                || notification.summary.starts_with("session cwd unavailable:")
-        }));
+    assert!(!app.toast().is_some_and(|notification| {
+        notification.summary.starts_with("cwd change:")
+            || notification.summary.starts_with("session cwd unavailable:")
+    }));
     assert!(app
         .lua_probe()
         .command_names_handle()
@@ -979,25 +962,17 @@ fn loading_session_restores_persisted_cwd() {
         std::env::var_os("PWD").as_deref(),
         Some(fallback_path.as_os_str())
     );
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            notification.summary.contains("session cwd unavailable")
-                && matches!(
-                    &notification.scope,
-                    crate::app::NotificationScope::Operation(
-                        crate::app::NotificationOperation::CwdChange
-                    )
-                )
-        }));
+    assert!(app.toast().is_some_and(|notification| {
+        notification.summary.contains("session cwd unavailable")
+            && notification.operation.as_deref() == Some("cwd_change")
+    }));
 
     app.set_lua_string_global("__fallback_cwd", fallback)
         .unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd))"));
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 }
 
 #[test]
@@ -1010,10 +985,10 @@ fn a_replaced_cwd_change_reports_no_error() {
 
     app.tui.change_cwd(first.path().to_path_buf()).unwrap();
     app.tui.change_cwd(second.path().to_path_buf()).unwrap();
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.core_probe().env.cwd(), target);
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
 }

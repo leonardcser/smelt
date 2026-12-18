@@ -150,9 +150,6 @@ impl TestApp {
     }
 
     fn force_prompt_keyboard_focus(&mut self) {
-        if self.tui.well_known.cmdline.is_some() {
-            self.tui.close_cmdline();
-        }
         while self.tui.close_active_modal() {}
         while let Some(overlay) = self.tui.ui.focused_overlay() {
             self.tui.close_overlay(overlay);
@@ -160,11 +157,10 @@ impl TestApp {
         // Prompt-docked pickers own the prompt through Lua registrations on
         // the prompt window, not through overlay focus. Reloading drops those
         // registrations before the probe installs its own clean prompt state.
-        if self.tui.overlays.has_pickers() {
+        if self.has_pickers() {
             self.reload_lua();
         }
         self.tui.timers.pending_chord = None;
-        self.tui.timers.pending_pane_chord = None;
         self.tui.ui.cancel_pointer_interaction();
         self.tui.app_focus = AppFocus::Prompt;
         self.tui.set_terminal_focus(true);
@@ -323,7 +319,7 @@ impl TestApp {
         // Prompt-docked pickers can open from pending Lua tasks after the
         // probe's initial cleanup. Reloading drops their prompt keymaps while
         // leaving the prediction placeholder intact for the oracle below.
-        if self.tui.overlays.has_pickers() {
+        if self.has_pickers() {
             self.reload_lua();
         }
         self.tui.app_focus = AppFocus::Prompt;
@@ -352,7 +348,7 @@ impl TestApp {
             assert_eq!(
                 actual_cpos,
                 idx + 1,
-                "prompt cursor did not advance after typing {ch:?} in probe variant {variant}; cpos_before_render {}, prompt_text {:?}, app_focus {:?}, overlay {:?}, cmdline {}, agent {}, pending_chord {}, pending_pane_chord {}, overlay_count {}, picker_count {}",
+                "prompt cursor did not advance after typing {ch:?} in probe variant {variant}; cpos_before_render {}, prompt_text {:?}, app_focus {:?}, overlay {:?}, cmdline {}, agent {}, pending_chord {}, overlay_count {}, picker_count {}",
                 cpos_before_render,
                 state.prompt_text,
                 state.app_focus,
@@ -360,9 +356,8 @@ impl TestApp {
                 state.cmdline_open,
                 state.agent_running,
                 self.tui.timers.pending_chord.is_some(),
-                self.tui.timers.pending_pane_chord.is_some(),
                 self.tui.ui.overlay_count(),
-                self.tui.overlays.picker_count(),
+                self.picker_count(),
             );
         }
         assert_eq!(self.state().prompt_text, "ab");

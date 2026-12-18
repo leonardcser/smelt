@@ -4,7 +4,6 @@
 //! snaps offsets through `smelt_buffer::text` so stale positions never panic on
 //! UTF-8 boundaries.
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use smelt_buffer::attached::AttachedTextMut;
 use smelt_buffer::text;
 use smelt_buffer::undo::{UndoGroup, UndoHistory};
@@ -16,21 +15,6 @@ pub(crate) struct LineEdit {
     text: String,
     cursor: usize,
     selection_anchor: Option<usize>,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct LineInputKeyBinding {
-    pub(crate) bind: crate::smelt_edit::KeyBind,
-    pub(crate) command: EditCommand,
-}
-
-impl LineInputKeyBinding {
-    fn new(code: KeyCode, mods: KeyModifiers, command: EditCommand) -> LineInputKeyBinding {
-        LineInputKeyBinding {
-            bind: crate::smelt_edit::KeyBind { code, mods },
-            command,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,74 +250,6 @@ impl LineEdit {
     fn next_word_boundary(&self) -> usize {
         word_end_after(&self.text, self.cursor, CharClass::Word)
     }
-}
-
-pub(crate) fn default_key_bindings() -> Vec<LineInputKeyBinding> {
-    use EditCommand as E;
-    use KeyCode as K;
-    use KeyModifiers as M;
-
-    vec![
-        LineInputKeyBinding::new(K::Backspace, M::NONE, E::Backspace),
-        LineInputKeyBinding::new(K::Backspace, M::ALT, E::DeleteWordBack),
-        LineInputKeyBinding::new(K::Backspace, M::CONTROL, E::DeleteWordBack),
-        LineInputKeyBinding::new(K::Delete, M::NONE, E::Delete),
-        LineInputKeyBinding::new(K::Delete, M::ALT, E::DeleteWordForward),
-        LineInputKeyBinding::new(K::Delete, M::CONTROL, E::DeleteWordForward),
-        LineInputKeyBinding::new(K::Left, M::NONE, E::MoveLeft { select: false }),
-        LineInputKeyBinding::new(K::Left, M::SHIFT, E::MoveLeft { select: true }),
-        LineInputKeyBinding::new(K::Left, M::ALT, E::MoveWordLeft { select: false }),
-        LineInputKeyBinding::new(K::Left, M::ALT | M::SHIFT, E::MoveWordLeft { select: true }),
-        LineInputKeyBinding::new(K::Left, M::CONTROL, E::MoveWordLeft { select: false }),
-        LineInputKeyBinding::new(
-            K::Left,
-            M::CONTROL | M::SHIFT,
-            E::MoveWordLeft { select: true },
-        ),
-        LineInputKeyBinding::new(K::Right, M::NONE, E::MoveRight { select: false }),
-        LineInputKeyBinding::new(K::Right, M::SHIFT, E::MoveRight { select: true }),
-        LineInputKeyBinding::new(K::Right, M::ALT, E::MoveWordRight { select: false }),
-        LineInputKeyBinding::new(
-            K::Right,
-            M::ALT | M::SHIFT,
-            E::MoveWordRight { select: true },
-        ),
-        LineInputKeyBinding::new(K::Right, M::CONTROL, E::MoveWordRight { select: false }),
-        LineInputKeyBinding::new(
-            K::Right,
-            M::CONTROL | M::SHIFT,
-            E::MoveWordRight { select: true },
-        ),
-        LineInputKeyBinding::new(K::Home, M::NONE, E::MoveHome { select: false }),
-        LineInputKeyBinding::new(K::Home, M::SHIFT, E::MoveHome { select: true }),
-        LineInputKeyBinding::new(K::End, M::NONE, E::MoveEnd { select: false }),
-        LineInputKeyBinding::new(K::End, M::SHIFT, E::MoveEnd { select: true }),
-        LineInputKeyBinding::new(K::Char('a'), M::CONTROL, E::MoveHome { select: false }),
-        LineInputKeyBinding::new(K::Char('e'), M::CONTROL, E::MoveEnd { select: false }),
-        LineInputKeyBinding::new(K::Char('w'), M::CONTROL, E::DeleteWordBack),
-        LineInputKeyBinding::new(K::Char('u'), M::CONTROL, E::DeleteToStart),
-        LineInputKeyBinding::new(K::Char('k'), M::CONTROL, E::DeleteToEnd),
-        LineInputKeyBinding::new(K::Char('a'), M::SUPER, E::SelectAll),
-        LineInputKeyBinding::new(K::Char('z'), M::SUPER, E::Undo),
-        LineInputKeyBinding::new(K::Char('_'), M::CONTROL, E::Undo),
-        LineInputKeyBinding::new(K::Char('z'), M::SUPER | M::SHIFT, E::Redo),
-        LineInputKeyBinding::new(K::Char('Z'), M::SUPER, E::Redo),
-    ]
-}
-
-pub(crate) fn command_for_key(k: KeyEvent) -> Option<EditCommand> {
-    let text_mods = k.modifiers & (KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER);
-    if let KeyCode::Char(c) = k.code {
-        if text_mods == KeyModifiers::NONE {
-            return Some(EditCommand::InsertChar(c));
-        }
-    }
-
-    let bind = crate::smelt_edit::KeyBind::new(k.code, k.modifiers);
-    default_key_bindings()
-        .into_iter()
-        .find(|entry| entry.bind == bind)
-        .map(|entry| entry.command)
 }
 
 pub(crate) fn normalize_single_line(input: &str) -> String {

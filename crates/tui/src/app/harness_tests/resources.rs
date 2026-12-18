@@ -2526,17 +2526,15 @@ fn ctrl_w_pane_chord_expires_after_tick_past_window() {
     let mut app = TestApp::builder().build();
     app.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
     assert!(
-        app.timers_probe().pending_pane_chord.is_some(),
+        app.timers_probe().pending_chord.is_some(),
         "Ctrl-W arms the pane chord"
     );
 
-    // 1000ms > PANE_CHORD_WINDOW (750ms).
-    app.feed_one(SourceEvent::Tick(1000));
-    // Follow-up key after expiry: handler drops the pending chord and
-    // returns None so the key falls through to normal dispatch.
+    app.feed_one(SourceEvent::Tick(750));
     app.press(KeyCode::Char('j'));
+    assert_eq!(app.state().prompt_text, "j");
     assert!(
-        app.timers_probe().pending_pane_chord.is_none(),
+        app.timers_probe().pending_chord.is_none(),
         "expired pane chord should be cleared on the next key"
     );
 }
@@ -2568,8 +2566,10 @@ fn missing_credentials_error_follows_the_selected_model() {
 
     app.apply_model("keyed/model", true);
     assert!(app.lua_messages_contain("required for API authentication"));
+    app.settle_lua();
     assert!(app.notification_win().is_some());
 
     app.apply_model(&plain_key, true);
+    app.settle_lua();
     assert!(app.notification_win().is_none());
 }

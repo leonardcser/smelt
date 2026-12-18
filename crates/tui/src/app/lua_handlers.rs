@@ -25,7 +25,11 @@ impl TuiApp {
         match crate::commands::run_command_with_context(
             self,
             &normalized,
-            crate::commands::CommandContext::lua(),
+            if trimmed.starts_with(':') {
+                crate::commands::CommandContext::cmdline()
+            } else {
+                crate::commands::CommandContext::lua()
+            },
         ) {
             crate::app::CommandAction::Exec(handle) => {
                 self.overlays.install_execution(handle);

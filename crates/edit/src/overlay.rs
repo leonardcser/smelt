@@ -52,6 +52,8 @@ pub enum Anchor {
     ScreenCenter,
     /// Absolute screen position; `corner` is placed at `(row, col)`.
     ScreenAt { row: i32, col: i32, corner: Corner },
+    /// Inward offsets from a screen corner, retained through resizes.
+    ScreenInset { row: u16, col: u16, corner: Corner },
     /// Anchored to the text cursor; flips to the opposite corner on screen overflow.
     Cursor {
         corner: Corner,
@@ -71,8 +73,51 @@ pub enum Anchor {
         row_offset: i32,
         col_offset: i32,
     },
+    /// Size and align within a named area of the root layout.
+    Region {
+        target: std::sync::Arc<str>,
+        attach: Align,
+    },
+    /// Float above a region, or below when it touches the top edge. A
+    /// fallback leaf lets a popup follow a bare input without a wrapper.
+    Popup {
+        target: std::sync::Arc<str>,
+        fallback: Option<WinId>,
+    },
     /// Docked to the bottom of the screen; height clamps to `term_h - above_rows`.
     ScreenBottom { above_rows: u16 },
+}
+
+impl Anchor {
+    pub(crate) fn region(
+        &self,
+        root: &crate::layout::ResolvedLayout,
+        screen: Rect,
+    ) -> Option<Rect> {
+        let visible = |r: &Rect| r.width > 0 && r.height > 0;
+        match self {
+            Self::Region { target, .. } => root.region(target).filter(visible),
+            Self::Popup { target, fallback } => {
+                let r = root
+                    .region(target)
+                    .filter(visible)
+                    .or_else(|| root.leaf_rect((*fallback)?.into()).filter(visible))?;
+                if r.y > 0 {
+                    Some(Rect::new(r.x, 0, r.width, r.y))
+                } else {
+                    // Even a full-height target leaves an interactive popup one row.
+                    let top = r.height.min(screen.height.saturating_sub(1));
+                    Some(Rect::new(
+                        r.x,
+                        top,
+                        r.width,
+                        screen.height.saturating_sub(top),
+                    ))
+                }
+            }
+            _ => None,
+        }
+    }
 }
 
 /// Stable handle for an overlay. Distinct from `WinId` to avoid chrome/content hit collision.
@@ -342,17 +387,13 @@ pub struct Overlay {
     pub owned_by: crate::Owner,
     pub layout: LayoutTree,
     pub anchor: Anchor,
+    /// An external input window whose focus activates this overlay's scope.
+    pub input: Option<WinId>,
     /// Keep navigation targets below this top-anchored overlay in its owner.
     pub reserve: bool,
-    /// How wide the overlay rect is along the horizontal axis. Resolved
-    /// against the terminal width every frame, or the anchor window's with
-    /// [`Self::anchor_width`]. Default `Fit` reads the layout's natural
-    /// width - back-compat with the original `natural_size_with` path.
+    /// Resolved against the terminal or target region every frame.
+    /// Default `Fit` reads the layout's natural width.
     pub width: Constraint,
-    /// When true and the anchor is a window, [`Self::width`] and its bounds
-    /// resolve against that window's width instead of the terminal's, so the
-    /// overlay narrows and widens with the window as the layout changes.
-    pub anchor_width: bool,
     /// Vertical-axis twin of [`Self::width`].
     pub height: Constraint,
     /// Optional cap applied after [`Self::width`] resolves. Lets a caller
@@ -401,9 +442,9 @@ impl Overlay {
             owned_by: crate::Owner::Host,
             layout,
             anchor,
+            input: None,
             reserve: false,
             width: Constraint::Fit,
-            anchor_width: false,
             height: Constraint::Fit,
             max_width: None,
             max_height: None,
@@ -507,11 +548,6 @@ impl Overlay {
         self
     }
 
-    pub fn with_anchor_width(mut self, b: bool) -> Self {
-        self.anchor_width = b;
-        self
-    }
-
     pub fn with_height(mut self, h: Constraint) -> Self {
         self.height = h;
         self
@@ -544,6 +580,7 @@ pub struct AnchorContext<'a> {
     pub term_height: u16,
     pub cursor: Option<(u16, u16)>,
     pub win_rects: &'a HashMap<WinId, Rect>,
+    pub region: Option<Rect>,
 }
 
 /// Resolve an anchor + overlay size to a clamped screen rect.
@@ -556,6 +593,22 @@ pub fn resolve_anchor(anchor: &Anchor, size: (u16, u16), ctx: &AnchorContext<'_>
     let h = h.min(term_h);
     let (top, left) = match anchor {
         Anchor::ScreenCenter => (term_h.saturating_sub(h) / 2, term_w.saturating_sub(w) / 2),
+        Anchor::ScreenInset { row, col, corner } => {
+            let (row, col) = (i32::from(*row), i32::from(*col));
+            let (align, dy, dx) = match corner {
+                Corner::NW => (Align::NW, row, col),
+                Corner::NE => (Align::NE, row, -col),
+                Corner::SW => (Align::SW, -row, col),
+                Corner::SE => (Align::SE, -row, -col),
+            };
+            return Some(resolve_owner_anchor(
+                Rect::new(0, 0, term_w, term_h),
+                size,
+                align,
+                dy,
+                dx,
+            ));
+        }
         Anchor::ScreenAt { row, col, corner } => {
             let (r, c) = corner_to_topleft(*corner, *row, *col, w, h);
             (clamp_axis(r, term_h, h), clamp_axis(c, term_w, w))
@@ -613,6 +666,14 @@ pub fn resolve_anchor(anchor: &Anchor, size: (u16, u16), ctx: &AnchorContext<'_>
             let r = target_y - align_y(*attach, h) + row_offset;
             let c = target_x - align_x(*attach, w) + col_offset;
             (clamp_axis(r, term_h, h), clamp_axis(c, term_w, w))
+        }
+        Anchor::Region { attach, .. } => {
+            return Some(resolve_owner_anchor(ctx.region?, size, *attach, 0, 0));
+        }
+        Anchor::Popup { .. } => {
+            let area = ctx.region?;
+            let attach = if area.y == 0 { Align::SW } else { Align::NW };
+            return Some(resolve_owner_anchor(area, size, attach, 0, 0));
         }
         Anchor::ScreenBottom { above_rows } => {
             let avail_h = term_h.saturating_sub(*above_rows);
@@ -718,6 +779,7 @@ mod tests {
             term_width: w,
             term_height: h,
             cursor: None,
+            region: None,
             win_rects,
         }
     }

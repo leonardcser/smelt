@@ -109,8 +109,8 @@ impl smelt_core::host::LuaHost for Session {
         true
     }
 
-    fn show_notice(&mut self, kind: MessageKind, body: &str) {
-        self.notice(kind, body.to_owned());
+    fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
+        self.notice(notice.kind, notice.body);
     }
 }
 

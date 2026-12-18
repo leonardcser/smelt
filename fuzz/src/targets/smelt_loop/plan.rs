@@ -713,6 +713,9 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
         app.feed_one_within_budget(ev, AllocBudget::DEFAULT);
     }
     if settles_turn_lifecycle {
+        // Let turn-end hooks finish their history reads before a deferred
+        // reload retires the generation that issues the prediction request.
+        app.drive_lua_tasks();
         // Submitted turns and queued follow-ups dispatch only after persistence
         // is durable. Keep that work outside the event budget and settle it
         // before a later macro can install a synthetic turn.

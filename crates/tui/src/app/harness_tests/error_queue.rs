@@ -67,10 +67,7 @@ fn context_limit_error_points_at_compact() {
         },
     )));
 
-    let summary = app
-        .overlays_probe()
-        .notification()
-        .map(|notification| notification.summary.clone());
+    let summary = app.toast().map(|notification| notification.summary);
     assert_eq!(
         summary.as_deref(),
         Some("Context limit reached. Run /compact to retry.")

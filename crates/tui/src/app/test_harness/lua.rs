@@ -9,6 +9,7 @@ impl TestApp {
     pub fn reload_lua(&mut self) {
         self.tui.reload_lua();
         self.wait_for_workspace();
+        self.drain_signals_pending();
     }
 
     pub fn schedule_lua_reload(&mut self) -> bool {
@@ -176,6 +177,7 @@ impl TestApp {
     pub(crate) fn reload_lua_config(&mut self) {
         self.tui.schedule_lua_config_reload();
         self.wait_for_workspace();
+        self.drain_signals_pending();
     }
 
     pub(crate) fn apply_lua_command(&mut self, command: &str) {
@@ -569,6 +571,10 @@ impl TestApp {
     /// baseline.
     pub fn assert_no_handle_leak_across_failed_reload(&mut self, init_path: &std::path::Path) {
         let original = std::fs::read(init_path).unwrap_or_default();
+        // A failed candidate reports a sticky error in the live generation.
+        // Include that renderer in both sides of the resource comparison.
+        self.notify_workspace_error_sticky("testing failed reload".into());
+        self.drain_signals_pending();
         let generation = self.tui.core.lua_generation;
         let named_resources = self.named_resource_counts();
         self.tui.lua.lua.gc_collect().ok();

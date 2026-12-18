@@ -488,7 +488,7 @@ fn picker_presentation_keeps_navigation_and_original_items() {
         app.press(KeyCode::Enter);
         drive_lua_tasks(&mut app);
         assert_eq!(app.eval_lua::<u32>("return picked.item.id").unwrap(), 9);
-        assert!(!app.overlays_probe().has_pickers());
+        assert!(!app.has_pickers());
         app.assert_invariants();
     }
 }
@@ -831,6 +831,74 @@ fn screen_parts_reorder_bars_and_preserve_delegated_geometry() {
     drive_lua_tasks(&mut app);
     assert!(app.render_to_frame().text().contains("stats"));
     app.press(KeyCode::Esc);
+    app.assert_invariants();
+}
+
+#[test]
+fn overlays_follow_screen_regions_through_replacement_and_resize() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 30);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        local function show(target)
+            return smelt.overlay.new({
+                layout = ui.leaf(ui.text({ text = target })),
+                anchor = 'region', target = target, attach = 'se', modal = false,
+                width = '50%', height = 3,
+            })
+        end
+        test_overlay = show('custom')
+        local workspace = show('workspace')
+        local corner = smelt.overlay.new({
+            layout = ui.leaf(ui.text({ text = 'corner' })), modal = false,
+            anchor = 'screen_at', corner = 'se', row = 2, col = 4, width = 8, height = 1,
+        })
+        ui.source('screen', 'root', function(ctx)
+            local p = ctx.parts
+            return ui.vbox({
+                { p.statusline, height = 2 },
+                { ui.region('custom', ui.frame(p.body, {padding = 2})), height = 'fill' },
+                { p.headerline, height = 3 },
+            })
+        end)
+        function check_regions(w, h)
+            local inset = corner:rect()
+            assert(inset.x == w - 12 and inset.y == h - 3)
+            local outer, body = test_overlay:rect(), workspace:rect()
+            assert(outer.width == w // 2 and outer.x + outer.width == w and outer.y == h - 6)
+            assert(body.width == (w - 4) // 2 and body.x + body.width == w - 2 and body.y == h - 8)
+        end
+    "#,
+    )
+    .unwrap();
+    for (width, height) in [(100, 30), (83, 23)] {
+        app.set_terminal_size(width, height);
+        app.render_silent();
+        app.run_lua_result(&format!("check_regions({width}, {height})"))
+            .unwrap();
+    }
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        modal = smelt.overlay.new({
+            layout = ui.leaf(ui.text({ text = 'decision' })), modal = true,
+            anchor = 'region', target = 'custom', width = '100%', height = '100%',
+        })
+        duplicate = ui.source('screen', 'root', function(ctx)
+            return ui.region('custom', ctx.next())
+        end)
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        "assert(test_overlay:rect() == nil and modal:rect().height == 23); duplicate:remove()",
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result("check_regions(83, 23); assert(modal:rect().height == 18); modal:close()")
+        .unwrap();
     app.assert_invariants();
 }
 

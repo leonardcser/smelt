@@ -1,6 +1,6 @@
 //! Native keymap scopes: the scopes whose actions Rust implements. Windows
 //! carry them as base scopes (`smelt_edit::Ui::set_base_scope`), and
-//! `runtime/lua/smelt/keymaps.lua` and `list.lua` declare their actions and
+//! `runtime/lua/smelt/keymaps.lua` declares their actions and
 //! default keys, so users rebind them like any other scope.
 
 use crate::line_input::EditCommand;
@@ -126,15 +126,6 @@ const PROMPT_ACTIONS: &[(&str, TextAction)] = &[
     ("paste_image", TextAction::Paste),
 ];
 
-pub(crate) const LIST_STEPS: [(&str, isize); 6] = [
-    ("prev", -1),
-    ("next", 1),
-    ("page_up", -10),
-    ("page_down", 10),
-    ("half_up", -5),
-    ("half_down", 5),
-];
-
 /// Line editing actions of text inputs (scope `input`).
 fn input_edit(action: &str) -> Option<EditCommand> {
     use EditCommand as E;
@@ -191,11 +182,6 @@ pub(crate) enum NativeAction {
     LeaveTranscript,
     /// Transcript: fold or unfold blocks.
     Fold(Fold),
-    /// List: move the selection by rows.
-    ListStep(isize),
-    ListFirst,
-    ListLast,
-    ListSubmit,
     /// Input: edit the line.
     Edit(EditCommand),
     InputSubmit,
@@ -231,15 +217,6 @@ pub(crate) fn native_action(scope: &str, action: &str) -> Option<NativeAction> {
             "unfold_all" => Some(NativeAction::Fold(Fold::OpenAll)),
             "fold_all" => Some(NativeAction::Fold(Fold::CloseAll)),
             _ => text(VIEWER_ACTIONS, action).map(NativeAction::View),
-        },
-        "list" => match action {
-            "first" => Some(NativeAction::ListFirst),
-            "last" => Some(NativeAction::ListLast),
-            "submit" => Some(NativeAction::ListSubmit),
-            _ => LIST_STEPS
-                .iter()
-                .find(|(name, _)| *name == action)
-                .map(|(_, rows)| NativeAction::ListStep(*rows)),
         },
         "input" => match action {
             "submit" => Some(NativeAction::InputSubmit),

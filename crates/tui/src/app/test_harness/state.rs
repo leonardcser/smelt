@@ -1,6 +1,47 @@
 use super::*;
 
+#[derive(Debug)]
+pub(crate) struct Toast {
+    pub summary: String,
+    pub kind: smelt_core::messages::MessageKind,
+    pub sticky: bool,
+    pub scope: String,
+    pub operation: Option<String>,
+    pub session_id: Option<String>,
+}
+
 impl TestApp {
+    fn picker_overlays(&self) -> std::collections::HashSet<crate::smelt_edit::OverlayId> {
+        use crate::smelt_edit::ScopeOwner;
+        let ui = &self.tui.ui;
+        ui.iter_wins()
+            .filter_map(|(id, _)| ui.overlay_for_leaf(id))
+            .filter(|id| {
+                matches!(
+                    ui.scope_name(ScopeOwner::Overlay(*id)),
+                    Some("picker" | "picker.prompt")
+                )
+            })
+            .collect()
+    }
+
+    pub(super) fn picker_count(&self) -> usize {
+        self.picker_overlays().len()
+            + usize::from(self.tui.ui.named_overlay("smelt.command_matches").is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_picker(&self, win: WinId) -> bool {
+        self.tui
+            .ui
+            .overlay_for_leaf(win)
+            .is_some_and(|id| self.picker_overlays().contains(&id))
+    }
+
+    pub(crate) fn has_pickers(&self) -> bool {
+        self.picker_count() > 0
+    }
+
     pub fn builder() -> TestAppBuilder {
         TestAppBuilder::default()
     }
@@ -789,7 +830,6 @@ impl TestApp {
         if win.selection_anchor().is_some()
             || win.effective_endpoint() != win.cpos()
             || (!allow_pending_chord && self.tui.timers.pending_chord.is_some())
-            || self.tui.timers.pending_pane_chord.is_some()
         {
             return false;
         }
@@ -973,15 +1013,34 @@ impl TestApp {
     }
 
     pub(crate) fn notification_win(&self) -> Option<WinId> {
-        self.tui.overlays.notification_win()
+        self.tui.ui.named_win("smelt.toast")
+    }
+
+    /// Observe the bundled controller after delivery, including a paused toast.
+    pub(crate) fn toast(&mut self) -> Option<Toast> {
+        self.tui.drain_signals_pending();
+        let item = self
+            .eval_lua::<Option<mlua::Table>>("return smelt.state.get('smelt.toasts').current")
+            .unwrap()?;
+        Some(Toast {
+            summary: item.get("summary").unwrap(),
+            kind: smelt_core::messages::MessageKind::parse(&item.get::<String>("kind").unwrap())
+                .unwrap(),
+            sticky: item.get("sticky").unwrap(),
+            scope: item.get("scope").unwrap(),
+            operation: item.get("operation").unwrap(),
+            session_id: item.get("session_id").unwrap(),
+        })
     }
 
     pub(crate) fn notify_error(&mut self, message: String) {
         self.tui.notify_error(message);
+        self.tui.drain_signals_pending();
     }
 
     pub(crate) fn notify_application_error_sticky(&mut self, message: String) {
         self.tui.notify_application_error_sticky(message);
+        self.tui.drain_signals_pending();
     }
 
     pub(crate) fn notify_workspace_error_sticky(&mut self, message: String) {
@@ -990,10 +1049,6 @@ impl TestApp {
 
     pub(crate) fn notify_session_error_sticky(&mut self, message: String) {
         self.tui.notify_session_error_sticky(message);
-    }
-
-    pub(crate) fn dismiss_expired_notification(&mut self) -> bool {
-        self.tui.dismiss_expired_notification()
     }
 
     pub(crate) fn recheck_open_confirm(&mut self, handle_id: u64) -> bool {
@@ -1197,14 +1252,6 @@ impl TestApp {
             .conversation
             .rewind_history(index, truncate, identity)
             .expect("prepare harness rewind count");
-    }
-
-    pub(crate) fn push_cmdline_history(
-        &mut self,
-        kind: crate::app::cmdline_history::CommandHistoryKind,
-        command: String,
-    ) {
-        self.tui.overlays.push_cmdline_history(kind, command);
     }
 
     pub(crate) fn session_set_checkpoint(

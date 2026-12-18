@@ -826,7 +826,13 @@ impl TuiApp {
         }
         let applying_deferred_layout = self.lua.shared().take_layout_refresh();
         let (term_w, term_h) = self.ui.terminal_size();
-        let wrapped_rows = self.measure_prompt_input_rows(term_w);
+        // Reuse the last solved width. A sidebar or frame can make the
+        // editor much narrower than the terminal, even on an unchanged screen.
+        let width = match self.layout.prompt.width {
+            0 => term_w,
+            width => width,
+        };
+        let wrapped_rows = self.measure_prompt_input_rows(width);
         // Auto-height keeps the transcript usable; a deliberate manual resize
         // can claim more room for prompt review without taking the full screen.
         let input_rows = self.prompt.resolve_height(wrapped_rows, term_h);
@@ -848,7 +854,7 @@ impl TuiApp {
         }
         let tree = self
             .invoke_lua_layout_composer(term_w, term_h, input_rows)
-            .unwrap_or_else(|| self.fallback_main_layout(term_w, term_h, input_rows));
+            .unwrap_or_else(|| self.fallback_main_layout(input_rows));
         let previous_transcript_rect = self.layout.transcript;
         let transcript_was_pinned_to_tail = self
             .window_scroll_snapshot(crate::app::TRANSCRIPT_WIN)
@@ -858,18 +864,6 @@ impl TuiApp {
                     .is_some_and(|win| scroll.is_pinned_to_tail(win))
             });
         self.ui.set_layout(tree);
-        // A toast restored inside a Lua callback can precede the deferred
-        // prompt layout. Resolve its anchor again against the mounted chrome.
-        if let Some(id) = self
-            .overlays
-            .notification()
-            .and_then(|notification| self.ui.overlay_for_leaf(notification.win))
-        {
-            let anchor = layout::anchor_for_prompt_toast(&self.ui);
-            if let Some(overlay) = self.ui.overlay_mut(id) {
-                overlay.anchor = anchor;
-            }
-        }
         let next_layout = layout::LayoutState::from_ui(&self.ui);
         let transcript_viewport_resized = next_layout.transcript.width
             != previous_transcript_rect.width
@@ -878,10 +872,14 @@ impl TuiApp {
             self.transcript_win_mut().follow_tail();
         }
         self.layout = next_layout;
+        let solved_width = self.layout.prompt.width;
+        if solved_width > 0 && solved_width != width {
+            let wrapped = self.measure_prompt_input_rows(solved_width);
+            if self.prompt.resolve_height(wrapped, term_h) != input_rows {
+                self.lua.shared().request_layout_refresh();
+            }
+        }
         self.main_layout_inputs = Some(layout_inputs);
-        // Prompt-docked pickers size themselves to the headroom above the
-        // prompt chrome; recompute them whenever the main layout changes.
-        crate::picker::sync_layouts(self);
         if let Some(focus) = self.lua.shared().take_focus_after_layout() {
             self.focus_window(focus);
         }
@@ -1009,26 +1007,13 @@ impl TuiApp {
         // prepare pass still materializes other row-backed windows and applies search.
         let prepared_frame = {
             let _p = smelt_perf::perf::begin("compositor:prepare");
-            let overlays = &mut self.overlays;
-            let search_session = overlays
+            let search_session = self
+                .overlays
                 .search_session()
                 .map(crate::app::search::SearchRenderSession::from);
             self.ui.prepare_frame(
                 prepared_transcript,
-                |ui, request| {
-                    let width = request.content_width as usize;
-                    if let Some((kind, summary)) =
-                        overlays.notification_needs_render(request.win, width)
-                    {
-                        crate::app::TuiApp::write_notification_buf(
-                            ui,
-                            request.buf,
-                            kind,
-                            &summary,
-                            width,
-                        );
-                    }
-                },
+                |_, _| {},
                 |ui, request| {
                     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
                     let (Some(win), Some(buf)) = (win, buf) else {
@@ -1135,7 +1120,6 @@ impl TuiApp {
         }
 
         self.finalize_layer_rects();
-        self.sync_attachment_preview(has_prompt_cursor);
         prepared_transcript
     }
 
@@ -1371,12 +1355,9 @@ impl TuiApp {
     }
 
     /// Compute which pane owns the cursor this frame.
-    /// Cmdline/modal/overlay focus steals it; terminal-unfocused suppresses it.
+    /// Modal or overlay focus steals it; terminal-unfocused suppresses it.
     fn compute_cursor_ownership(&self) -> (bool, bool) {
-        let transient_ui_owns_cursor =
-            self.ui.focused_overlay().is_some() || self.ui.focused_modal().is_some();
-        let cmdline_active = self.well_known.cmdline.is_some();
-        let suppress = cmdline_active || transient_ui_owns_cursor;
+        let suppress = self.ui.focused_overlay().is_some() || self.ui.focused_modal().is_some();
         let has_prompt_cursor = !suppress
             && self.platform.terminal_is_focused()
             && matches!(self.app_focus, crate::app::AppFocus::Prompt);
@@ -1432,29 +1413,14 @@ impl TuiApp {
         }
     }
 
-    fn fallback_main_layout(
-        &mut self,
-        _term_w: u16,
-        _term_h: u16,
-        prompt_input_rows: u16,
-    ) -> crate::smelt_edit::LayoutTree {
-        let content = if let Some(id) = self.active_docked_dialog() {
-            self.docked_dialog_stage_layout(id)
+    fn fallback_main_layout(&mut self, prompt_input_rows: u16) -> crate::smelt_edit::LayoutTree {
+        if let Some(id) = self.active_docked_dialog() {
+            self.ui
+                .docked_surface_layout(id)
                 .unwrap_or_else(|| crate::smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN))
         } else {
             layout::seed_layout_tree(prompt_input_rows)
-        };
-
-        let Some(statusline) = self.ui.named_win("smelt.statusline") else {
-            return content;
-        };
-        crate::smelt_edit::LayoutTree::vbox(vec![
-            (crate::smelt_edit::Constraint::Fill, content),
-            (
-                crate::smelt_edit::Constraint::Length(1),
-                crate::smelt_edit::LayoutTree::leaf(statusline),
-            ),
-        ])
+        }
     }
 
     /// Ask the active runtime to compose the screen. Reject invalid trees
@@ -1480,23 +1446,39 @@ impl TuiApp {
                     crate::lua::api::overlay_layout::LayoutNode::DialogStage { id },
                 ))
                 .ok()?;
-            let _ = state.set("dialog", layout);
+            state.set("dialog", layout).ok()?;
+            let surface = self.ui.docked_surface(id)?;
+            state.set("dialog_expanded", surface.expanded()).ok()?;
+            state
+                .set(
+                    "dialog_blocks_agent",
+                    self.ui.modal_blocks_agent(surface.modal()),
+                )
+                .ok()?;
         }
         let result: mlua::Result<(mlua::AnyUserData, mlua::Function)> =
-            crate::lua::scope_app(self, move || func.call((state,)));
-        let (ud, finish) = match result {
-            Ok(result) => result,
-            Err(e) => {
-                self.record_lua_error(format!("screen composer: {e}"));
-                return None;
+            crate::lua::scope_app(self, || func.call(state.clone()));
+        match result {
+            Ok((ud, finish)) => {
+                let tree = self.resolve_main_layout(ud, dialog);
+                if let Err(e) = crate::lua::scope_app(self, || finish.call::<()>(tree.is_some())) {
+                    self.record_lua_error(format!("screen cleanup: {e}"));
+                }
+                if tree.is_some() {
+                    return tree;
+                }
             }
-        };
-        let tree = self.resolve_main_layout(ud, dialog);
-        let accepted = tree.is_some();
-        if let Err(e) = crate::lua::scope_app(self, move || finish.call::<()>(accepted)) {
-            self.record_lua_error(format!("screen cleanup: {e}"));
+            Err(e) => self.record_lua_error(format!("screen composer: {e}")),
         }
-        tree
+        // Bypass user composition so a rejected layout can't strand an approval.
+        let fallback = smelt_core::lua::module::internal_api_function(
+            self.lua.lua(),
+            "smelt.ui",
+            "fallback_screen",
+        )
+        .ok()?;
+        let ud = crate::lua::scope_app(self, || fallback.call(state)).ok()?;
+        self.resolve_main_layout(ud, dialog)
     }
 
     fn resolve_main_layout(
@@ -1509,22 +1491,9 @@ impl TuiApp {
             .ok()?
             .0
             .clone();
-        let (active_stage_count, total_stage_count) = node.dialog_stage_counts(dialog);
-        match dialog {
-            Some(_) if active_stage_count != 1 || total_stage_count != 1 => {
-                self.record_lua_error(format!(
-                    "screen composer must include only the active dialog stage exactly once (found {active_stage_count} active, {total_stage_count} total); using the safe fallback layout"
-                ));
-                return None;
-            }
-            None if total_stage_count != 0 => {
-                self.record_lua_error(
-                    "screen composer included a dialog stage when no dialog is active; using the safe fallback layout"
-                        .into(),
-                );
-                return None;
-            }
-            Some(_) | None => {}
+        if let Err(e) = node.validate_screen(dialog) {
+            self.record_lua_error(format!("{e}; using the safe fallback layout"));
+            return None;
         }
 
         let mut window_leaves: Vec<crate::smelt_edit::WinId> = Vec::new();
@@ -1535,6 +1504,19 @@ impl TuiApp {
                     self.ui.layout_trees().skip(1),
                     |_| false,
                 )?;
+                if let Some(id) = dialog {
+                    let (width, height) = self.ui.terminal_size();
+                    let screen = layout::Rect::new(0, 0, width, height);
+                    if width > 0
+                        && height > 0
+                        && !tree
+                            .resolve(screen, &self.ui)
+                            .containers()
+                            .any(|(key, rect)| key == id && rect.width > 0 && rect.height > 0)
+                    {
+                        return Err("screen composer must leave room for the active dialog".into());
+                    }
+                }
                 Ok(tree)
             });
         match layout {
@@ -1574,7 +1556,7 @@ impl TuiApp {
                 let _perf = smelt_perf::perf::begin("compositor:prepare_committed_transcript_view");
                 app.prepare_committed_transcript_view(has_transcript_cursor)
             };
-            app.publish_view_signals();
+            app.publish_view_signals(has_prompt_cursor);
             app.drain_signals_pending();
             let _perf = smelt_perf::perf::begin("compositor:lua_renderers");
             app.dispatch_lua_renderers(None);
@@ -1604,30 +1586,36 @@ impl TuiApp {
             if guard.is_empty() {
                 return;
             }
-            let sizes = self.ui.resolved_win_sizes();
+            let bounds = self.ui.resolved_win_geometry();
             let mut entries = Vec::new();
-            guard.retain(|raw_id, renderer| {
-                let win_id = crate::smelt_edit::WinId(*raw_id);
-                let Some(&size) = sizes.get(&win_id) else {
-                    if self.ui.win(win_id).is_none() {
-                        return false;
-                    }
+            for (&raw_id, renderer) in guard.iter_mut() {
+                let win_id = crate::smelt_edit::WinId(raw_id);
+                let Some(&(width, rect)) = bounds.get(&win_id) else {
                     renderer.dirty = true;
-                    renderer.rendered_size = None;
-                    return true;
+                    renderer.rendered_geometry = None;
+                    continue;
                 };
-                if windows.is_some_and(|windows| !windows.contains(&win_id))
-                    || (!renderer.dirty && renderer.rendered_size == Some(size))
-                {
-                    return true;
+                if windows.is_some_and(|windows| !windows.contains(&win_id)) {
+                    continue;
+                }
+                let geometry = [width, rect.x, rect.y, rect.width, rect.height];
+                if !renderer.dirty && renderer.rendered_geometry == Some(geometry) {
+                    let missing_rows = self.ui.win(win_id).is_some_and(|win| {
+                        win.row_source().is_none()
+                            && win.materialized_rows().is_some_and(|rows| {
+                                !rows.covers_viewport(win.scroll_top(), rect.height)
+                            })
+                    });
+                    if !missing_rows {
+                        continue;
+                    }
                 }
                 renderer.dirty = false;
-                renderer.rendered_size = Some(size);
+                renderer.rendered_geometry = Some(geometry);
                 if let Ok(function) = lua.registry_value::<mlua::Function>(&renderer.handle.key) {
                     entries.push((win_id, function));
                 }
-                true
-            });
+            }
             entries
         };
         for (win_id, function) in entries {
@@ -1698,6 +1686,26 @@ mod tests {
             smelt_perf::alloc::set_enabled(enabled);
             assert_eq!(after, before, "unchanged height measurement allocated");
         }
+    }
+
+    #[test]
+    fn prompt_height_tracks_the_width_of_its_column() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.set_terminal_size(100, 32);
+        app.run_lua_result(
+            r#"
+            smelt.prompt.set_text(string.rep('x', 88))
+            side = smelt.ui.source('screen.right', 'notes', function()
+                return smelt.ui.text({text = 'notes'})
+            end, {height = 'fill'})
+        "#,
+        )
+        .unwrap();
+        app.render_silent();
+        assert_eq!(app.split_rect(crate::app::PROMPT_WIN).unwrap().height, 2);
+        app.run_lua_result("side:remove()").unwrap();
+        app.render_silent();
+        assert_eq!(app.split_rect(crate::app::PROMPT_WIN).unwrap().height, 1);
     }
 
     #[test]

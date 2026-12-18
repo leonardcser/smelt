@@ -20,7 +20,7 @@ pub(crate) enum CommandSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShellSink {
     Transcript,
-    Overlay,
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,7 +123,7 @@ impl CommandEffect {
         match parsed {
             ParsedCommand::Shell { script, sink } => {
                 let sink = match (ctx.source, sink) {
-                    (CommandSource::Prompt, ShellSink::Overlay) => ShellSink::Transcript,
+                    (CommandSource::Prompt, ShellSink::Command) => ShellSink::Transcript,
                     _ => sink,
                 };
                 Self::StartShell {
@@ -166,33 +166,12 @@ pub(crate) fn run_command_with_context(
     app.apply_command_effect(effect)
 }
 
-enum CloseTarget {
-    Cmdline,
-    ShellPanel,
-    Overlay(crate::smelt_edit::OverlayId),
-}
-
 enum ModeNotePolicy {
     Append,
     Suppress,
 }
 
 impl TuiApp {
-    fn focused_close_target(&self) -> Option<CloseTarget> {
-        if self.cmdline_is_focused() {
-            return Some(CloseTarget::Cmdline);
-        }
-        let overlay = self.ui.focused_overlay()?;
-        if self
-            .overlays
-            .shell_panel()
-            .is_some_and(|panel| panel.overlay == overlay)
-        {
-            return Some(CloseTarget::ShellPanel);
-        }
-        Some(CloseTarget::Overlay(overlay))
-    }
-
     pub(crate) fn apply_command_effect(&mut self, effect: CommandEffect) -> CommandAction {
         match effect {
             CommandEffect::Continue => CommandAction::Continue,
@@ -282,18 +261,11 @@ impl TuiApp {
     }
 
     pub(crate) fn close_focused_context(&mut self) -> bool {
-        match self.focused_close_target() {
-            Some(CloseTarget::Cmdline) => {
-                self.close_cmdline();
-                true
-            }
-            Some(CloseTarget::ShellPanel) => self.close_shell_panel_and_stop_job(),
-            Some(CloseTarget::Overlay(overlay)) => {
-                self.close_overlay(overlay);
-                true
-            }
-            None => false,
-        }
+        let Some(overlay) = self.ui.focused_overlay() else {
+            return false;
+        };
+        self.close_overlay(overlay);
+        true
     }
 
     /// Run after committing the submitted prompt so handlers can open prompt-owned UI.
@@ -413,7 +385,7 @@ impl TuiApp {
                 self.start_exec(cmd.to_string());
                 self.publish_input_submit(format!("!{cmd}"));
             }
-            ShellSink::Overlay => self.open_shell_panel(cmd),
+            ShellSink::Command => self.publish_shell_start(cmd),
         }
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
@@ -480,7 +452,7 @@ impl TuiApp {
         self.core
             .startup_overrides
             .apply_to_active_model(&mut active);
-        self.dismiss_operation_notification(&NotificationOperation::ModelCredentials);
+        self.dismiss_operation_notification(NotificationOperation::ModelCredentials);
         let api_key = self
             .resolve_api_key_for_env(&active.api_key_env, NotificationOperation::ModelCredentials);
         if api_key.is_none() {
@@ -1943,10 +1915,10 @@ mod tests {
     }
 
     #[test]
-    fn ex_bang_parses_as_overlay_shell() {
+    fn ex_bang_parses_as_command_shell() {
         assert_eq!(
             parse_command_line(":!echo hi"),
-            shell("echo hi", ShellSink::Overlay)
+            shell("echo hi", ShellSink::Command)
         );
     }
 

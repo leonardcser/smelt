@@ -1,14 +1,7 @@
 use std::time::Duration;
 
-use super::{
-    DeferredDialog, NotificationLifetime, SessionControl, SuspendedNotification,
-    SuspendedNotificationLifetime, TuiApp,
-};
+use super::{DeferredDialog, SessionControl, TuiApp};
 use smelt_harness::session_host::dispatch::Origin;
-
-/// Rows a dialog that blocks the agent takes on a short terminal before it
-/// leaves any to the transcript: enough for a plain approval.
-const DECISION_ROWS: u16 = 10;
 
 impl TuiApp {
     pub(crate) fn open_docked_dialog(
@@ -38,7 +31,6 @@ impl TuiApp {
         } else {
             crate::smelt_edit::ResizeConfig::none()
         };
-        let first_dialog = self.ui.active_docked_surface().is_none();
         let (id, modal) = self.ui.docked_surface_open(
             tree,
             leaves,
@@ -47,37 +39,45 @@ impl TuiApp {
                 min_height,
                 max_height,
                 resize,
-                fit_reserved_rows: crate::app::DOCKED_DIALOG_TRANSCRIPT_ROWS.saturating_add(1),
-                // A decision the agent waits for shows before the transcript.
-                fit_min_rows: if blocks_agent { DECISION_ROWS } else { 1 },
                 blocks_agent,
             },
         );
-        if first_dialog {
-            self.suspend_notification_for_dialog();
-        }
+        self.core.signals.publish_if_changed("docked_dialog", true);
         self.refresh_main_layout();
         self.ui.focus_active_modal();
         Ok((id, modal))
     }
 
-    /// Whether a dialog the agent opens has to wait: the user is typing a
-    /// prompt, or reads a view or picker they opened.
-    pub(crate) fn agent_dialogs_wait(&self) -> bool {
-        let typing = self.typed_within_confirm_defer() && !self.prompt_buf().source().is_empty();
+    /// Never displace a user-owned focus scope, including a picker borrowing
+    /// another window's input.
+    fn user_owns_focus(&self) -> bool {
         let own_modal = self.ui.active_modal().is_some() && !self.modal_blocks_agent();
         let own_overlay = self
             .ui
             .focused_overlay()
             .and_then(|id| self.ui.overlay(id))
             .is_some_and(|overlay| !overlay.blocks_agent);
-        typing || own_modal || own_overlay || self.overlays.prompt_picker().is_some()
+        own_modal
+            || own_overlay
+            || self
+                .ui
+                .focus()
+                .and_then(|win| self.ui.overlay_for_input(win))
+                .is_some()
     }
 
     /// Unlike parallel approvals, a new question or a queued dialog waits
     /// for the current agent decision to finish too.
-    pub(crate) fn ready_for_question(&self) -> bool {
+    pub(crate) fn can_focus_question(&mut self) -> bool {
         !self.modal_blocks_agent() && !self.agent_dialogs_wait()
+    }
+
+    pub(crate) fn agent_dialogs_wait(&mut self) -> bool {
+        if self.user_owns_focus() {
+            return true;
+        }
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, || lua.defer_dialog()) || self.user_owns_focus()
     }
 
     /// Open the dialogs the agent has waiting, one at a time, once the user is
@@ -88,22 +88,22 @@ impl TuiApp {
                 .deferred_dialogs_mut()
                 .cancel_origin(Origin::Turn);
         }
-        while self.overlays.deferred_dialog().is_some() && self.ready_for_question() {
+        while self.overlays.deferred_dialog().is_some() && self.can_focus_question() {
             match self.overlays.deferred_dialogs_mut().pop() {
                 Some(DeferredDialog::Confirm { request, origin }) => {
                     let control = SessionControl::NeedsConfirm(request);
                     match origin {
                         Origin::Turn => {
-                            let end = self
-                                .with_dispatched_turn(|app, turn| {
-                                    app.dispatch_control(control, turn)
-                                })
-                                .expect("a deferred approval belongs to the active turn");
-                            if let SessionControl::End(end) = end {
-                                self.discard_turn(end);
-                            }
+                            self.with_dispatched_turn(|app, turn| {
+                                app.dispatch_scoped_control(control, &mut turn.pending, None);
+                            })
+                            .expect("a deferred approval belongs to the active turn");
                         }
-                        Origin::NativeSession => self.dispatch_native_control(control),
+                        Origin::NativeSession => {
+                            let mut pending = std::mem::take(&mut self.native_ui.pending);
+                            self.dispatch_scoped_control(control, &mut pending, None);
+                            self.native_ui.pending = pending;
+                        }
                     }
                 }
                 Some(DeferredDialog::Lua { open, .. }) => {
@@ -144,6 +144,7 @@ impl TuiApp {
             .modal_leaves(dialog.modal())
             .unwrap_or_default()
             .to_vec();
+        self.release_approval(crate::smelt_edit::ModalOwner::Docked(id));
         let released = self.ui.modal_close(dialog.modal());
         self.release_lua_callbacks(released);
 
@@ -158,9 +159,9 @@ impl TuiApp {
         if self.ui.focus().is_none() && !self.ui.focus_active_modal() {
             self.ui.set_focus(self.app_focus.win());
         }
-        if self.ui.active_docked_surface().is_none() {
-            self.resume_notification_after_dialog();
-        }
+        self.core
+            .signals
+            .publish_if_changed("docked_dialog", self.ui.active_docked_surface().is_some());
     }
 
     pub(crate) fn toggle_docked_dialog_expanded(&mut self, id: crate::smelt_edit::ContainerId) {
@@ -177,27 +178,6 @@ impl TuiApp {
         self.ui.active_docked_surface().is_some()
     }
 
-    /// Build the canonical transcript-dialog stage placed by the root composer.
-    pub(crate) fn docked_dialog_stage_layout(
-        &mut self,
-        id: crate::smelt_edit::ContainerId,
-    ) -> Option<crate::smelt_edit::LayoutTree> {
-        let transcript_height = if self.ui.docked_surface(id)?.expanded() {
-            crate::smelt_edit::Constraint::Length(crate::app::DOCKED_DIALOG_TRANSCRIPT_ROWS)
-        } else {
-            crate::smelt_edit::Constraint::Fill
-        };
-        let dialog_height = self.ui.docked_surface_height(id)?;
-        let dialog = self.ui.docked_surface_layout(id)?;
-        Some(crate::smelt_edit::LayoutTree::vbox(vec![
-            (
-                transcript_height,
-                crate::smelt_edit::LayoutTree::leaf(crate::app::TRANSCRIPT_WIN),
-            ),
-            (dialog_height, dialog),
-        ]))
-    }
-
     pub(crate) fn close_active_modal(&mut self) -> bool {
         let Some(owner) = self.ui.active_modal_owner() else {
             return false;
@@ -207,49 +187,5 @@ impl TuiApp {
             crate::smelt_edit::ModalOwner::Overlay(overlay) => self.close_overlay(overlay),
         }
         true
-    }
-
-    fn suspend_notification_for_dialog(&mut self) {
-        let Some(notification) = self.overlays.take_notification() else {
-            return;
-        };
-        let now = self.core.clock.instant_now();
-        let lifetime = match notification.lifetime {
-            NotificationLifetime::Timed { expires_at } => {
-                SuspendedNotificationLifetime::Timed(expires_at.saturating_duration_since(now))
-            }
-            NotificationLifetime::Sticky => SuspendedNotificationLifetime::Sticky,
-        };
-        self.close_overlay_leaf(notification.win);
-        self.overlays
-            .install_suspended_notification(SuspendedNotification {
-                lifetime,
-                kind: notification.kind,
-                summary: notification.summary,
-                scope: notification.scope,
-            });
-    }
-
-    fn resume_notification_after_dialog(&mut self) {
-        let Some(notification) = self.overlays.take_suspended_notification() else {
-            return;
-        };
-        let lifetime = match notification.lifetime {
-            SuspendedNotificationLifetime::Timed(remaining) => {
-                if remaining == Duration::ZERO {
-                    return;
-                }
-                NotificationLifetime::Timed {
-                    expires_at: self.core.clock.instant_now() + remaining,
-                }
-            }
-            SuspendedNotificationLifetime::Sticky => NotificationLifetime::Sticky,
-        };
-        self.open_notification(
-            notification.kind,
-            &notification.summary,
-            lifetime,
-            notification.scope,
-        );
     }
 }

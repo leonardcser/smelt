@@ -95,22 +95,15 @@ local function header_lines(req)
   return lines
 end
 
--- Drive the bundled tool-permission confirm dialog for `handle_id`.
--- Reads the matching request out of the `confirm_requested` signal, builds
--- the header + preview + option leaves, dispatches the user's choice
--- through the bundled host bridge. Bails when no matching request is active
--- (e.g. a newer prompt has superseded it). The host calls this
--- override point; plugins may replace it but should not invoke it directly.
----@type fun(handle_id: string): nil
-function smelt.confirm.open(handle_id)
-  -- Bail if the signal doesn't match this handle; a newer request may have
-  -- replaced it before this dialog opened.
-  local req = smelt.signal.get("confirm_requested")
-  if not req or req.handle_id ~= handle_id then return end
+--- Open a blocking modal for `confirm_requested`. Override this function to
+--- replace the dialog. Use `request:resolve` from its actions. Returning without
+--- a new blocking modal or closing without a decision denies the request.
+---@type fun(request: smelt.confirm.Request): smelt.dialog.Dialog?
+function smelt.confirm.open(request)
+  local req = request:info()
 
-  local preview_buf = smelt.buf.new({ readonly = true })
-  __smelt_internal.confirm.__render_preview(preview_buf, handle_id, frame.body_width("sheet", { blocks_agent = true }))
-  local first_preview = preview_buf:line(1)
+  local preview_buf = request:preview(frame.body_width("sheet", { blocks_agent = true }))
+  local first_preview = preview_buf and preview_buf:line(1)
   local has_preview = first_preview ~= nil and first_preview ~= ""
 
   local items, decisions = build_options(req)
@@ -129,11 +122,9 @@ function smelt.confirm.open(handle_id)
   })
   local reason_leaf = reason:win()
 
-  local resolved = false
+  local handle
   local function close_with(idx, message)
-    if resolved then return end
-    resolved = true
-    __smelt_internal.confirm.__resolve(handle_id, decisions[idx] or "no", message)
+    if request:resolve(decisions[idx] or "no", message) then handle:close() end
   end
 
   local function current_reason()
@@ -146,8 +137,6 @@ function smelt.confirm.open(handle_id)
     preview = preview_leaf,
     on_submit = function(index)
       close_with(index, current_reason())
-      local dialog = smelt.dialog.current()
-      if dialog then dialog:close() end
     end,
   })
   local options_leaf = options:win()
@@ -188,7 +177,7 @@ function smelt.confirm.open(handle_id)
   rows[#rows + 1] = kit.spaced(smelt.ui.leaf(reason_leaf))
 
   local resolved_reg
-  local handle = smelt.dialog.new({
+  handle = smelt.dialog.new({
     name = TARGET,
     kind = "sheet",
     title = options:title(),
@@ -205,10 +194,7 @@ function smelt.confirm.open(handle_id)
     actions = {
       cycle_mode = function() smelt.mode.cycle() end,
     },
-    on_dismiss = function(dialog)
-      close_with(DENY, nil)
-      dialog:close()
-    end,
+    on_dismiss = function() close_with(DENY, nil) end,
   })
 
   -- The preview is laid out at the terminal width and carries its own
@@ -238,8 +224,7 @@ function smelt.confirm.open(handle_id)
   end)
 
   resolved_reg = smelt.events.on("confirm_resolved", function(event)
-    if event.handle_id == handle_id then
-      resolved = true
+    if event.handle_id == req.handle_id then
       handle:close()
     end
   end)

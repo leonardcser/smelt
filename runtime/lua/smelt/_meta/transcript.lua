@@ -24,6 +24,12 @@ transcript.display_field_at_row = nil
 transcript.extend_renderer = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Focus the transcript for reading. Keep the current view when scrolled back, or land on the last line when following output. Returns false when focus cannot move there.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): boolean
+transcript.focus = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at absolute display row `n` (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(target: any, action: string): boolean

@@ -102,9 +102,7 @@ pub enum LuaOp {
     /// picks a live buf; if the pool is empty, the op no-ops.
     WinNew { buf_idx: u8, name_slot: Option<u8> },
 
-    /// `smelt.overlay.new({ layout = ..., name = ..., keymap_count = N })`.
-    /// Picks a layout shape; `keymap_count % 3` overlay-scoped bindings
-    /// are attached. Exercises overlay keymap registration + cleanup.
+    /// Open a layout with `keymap_count % 3` overlay-scoped actions.
     OverlayNew {
         layout: ArbLayout,
         name_slot: Option<u8>,
@@ -691,15 +689,16 @@ fn emit_overlay_new(out: &mut String, layout: &ArbLayout, name_slot: Option<u8>,
         emit_lua_string(out, &n);
         out.push('\n');
     }
-    let km = (keymap_count as usize) % 3;
-    if km > 0 {
-        out.push_str("  opts.keymaps = {\n");
-        for (chord, _, _) in &CHORDS[..km] {
+    let count = usize::from(keymap_count % 3);
+    if count > 0 {
+        out.push_str(&format!("  opts.scope = 'fuzz.overlay.{count}'\n"));
+        out.push_str("  opts.actions = {}\n  local spec = { actions = {}, keys = {} }\n");
+        for (i, (chord, _, _)) in CHORDS[..count].iter().enumerate() {
             out.push_str(&format!(
-                "    {{ key = \"{chord}\", on_press = function() end }},\n"
+                "  spec.actions.hit{i} = 'Hit {i}'\n  spec.keys[#spec.keys+1] = {{ '', '{chord}', 'hit{i}' }}\n  opts.actions.hit{i} = function() end\n"
             ));
         }
-        out.push_str("  }\n");
+        out.push_str("  smelt.keymap.scope(opts.scope, spec)\n");
     }
     out.push_str("  local ok, v = pcall(smelt.overlay.new, opts)\n");
     out.push_str("  if ok and v then __fuzz.overlays[#__fuzz.overlays+1] = v end\nend)()\n");
@@ -721,7 +720,9 @@ fn emit_remove(out: &mut String, kind: u8, idx: u8) {
     out.push_str("  if n == 0 then return end\n");
     out.push_str(&format!("  local i = ({idx} % n) + 1\n"));
     out.push_str(&format!("  local h = __fuzz.{pool}[i]\n"));
-    out.push_str("  if h and h.remove then pcall(h.remove, h) end\n");
+    out.push_str(
+        "  local remove = h and (h.close or h.remove)\n  if remove then pcall(remove, h) end\n",
+    );
     out.push_str(&format!("  table.remove(__fuzz.{pool}, i)\n"));
     out.push_str("end)()\n");
 }
@@ -929,15 +930,19 @@ fn emit_api_recipe(out: &mut String, kind: u8) {
   local p = smelt.paint.new(function(slice, _ctx)
     if slice and slice.put then slice:put(0, 0, "r", nil) end
   end, { name = "fuzz.recipe.paint" })
+  smelt.keymap.scope("fuzz.recipe", {
+    actions = { hit = "Hit" }, keys = { { "", "<C-r>", "hit" } },
+  })
   local ov = smelt.overlay.new({
     name = "fuzz.recipe.overlay",
     anchor = "screen_at", corner = "nw", row = 1, col = 1, width = 12, height = 3,
     layout = smelt.ui.leaf(w),
-    keymaps = { { key = "<C-r>", on_press = function() smelt.state.get("fuzz.recipe").hit = true end } },
+    scope = "fuzz.recipe",
+    actions = { hit = function() smelt.state.get("fuzz.recipe").hit = true end },
   })
   if p and p.rect then p:rect() end
   if w and w.content_width then w:content_width() end
-  if ov and ov.remove then ov:remove() end
+  ov:close()
 end))
 "#,
         ),

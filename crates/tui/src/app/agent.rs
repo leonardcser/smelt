@@ -249,7 +249,7 @@ impl TuiApp {
 
     fn prepare_user_visible_turn(&mut self) {
         let _perf = smelt_perf::perf::begin("agent:prepare_visible_turn");
-        self.dismiss_notification_for_turn_start();
+        self.invalidate_notices(super::NoticeInvalidation::Turn);
         self.clear_prompt_prediction();
         self.platform.set_sleep_inhibited(true);
         self.begin_turn();
@@ -1575,6 +1575,23 @@ impl TuiApp {
         }
     }
 
+    fn deny_unanswered(&mut self, id: u64, pending: Option<&mut Vec<PendingTool>>) {
+        if let Some(entry) = self.core.confirms.get(id) {
+            self.resolve_confirm_by_policy(&entry.req.clone(), false, Some(id), pending);
+        }
+    }
+
+    /// A modal closed without a decision, including plugin teardown. Deny only
+    /// this invocation, without cancelling unrelated parallel calls.
+    pub(crate) fn release_approval(&mut self, owner: crate::smelt_edit::ModalOwner) {
+        if self.lua_candidate_loading() {
+            return;
+        }
+        if let Some(id) = self.overlays.approvals.remove(&owner) {
+            self.deny_unanswered(id, None);
+        }
+    }
+
     /// Run the permission policy again on every open confirm, resolving the
     /// ones it now allows or denies.
     pub(crate) fn recheck_open_confirms(&mut self) {
@@ -1618,14 +1635,16 @@ impl TuiApp {
         ctrl: SessionControl,
         turn: &mut TurnState,
     ) -> SessionControl {
-        self.dispatch_scoped_control(ctrl, &mut turn.pending, Origin::Turn)
+        self.dispatch_scoped_control(ctrl, &mut turn.pending, Some(Origin::Turn))
     }
 
-    pub(crate) fn dispatch_scoped_control(
+    /// A queued request has already won focus. Recheck permissions, but don't
+    /// consult a stateful interruption preference twice or requeue it.
+    pub(super) fn dispatch_scoped_control(
         &mut self,
         ctrl: SessionControl,
         pending: &mut Vec<PendingTool>,
-        origin: Origin,
+        defer_origin: Option<Origin>,
     ) -> SessionControl {
         match ctrl {
             SessionControl::Continue | SessionControl::End(_) => ctrl,
@@ -1651,14 +1670,14 @@ impl TuiApp {
                 }
 
                 self.set_active_status(req.invocation_id, ToolStatus::Confirm);
-                if self.agent_dialogs_wait() {
+                if let Some(origin) = defer_origin.filter(|_| self.agent_dialogs_wait()) {
                     self.overlays
                         .deferred_dialogs_mut()
                         .push_confirm(req, origin);
                     return SessionControl::Continue;
                 }
 
-                let snapshot = smelt_core::signals::ConfirmRequested {
+                let mut snapshot = smelt_core::signals::ConfirmRequested {
                     handle_id: 0,
                     tool_name: protocol::displayed_tool_name(
                         req.provider.as_deref(),
@@ -1677,16 +1696,27 @@ impl TuiApp {
                 };
                 let scope = target.and_then(|target| target.scope);
                 let handle_id = self.core.confirms.register(*req, scope);
-                self.core.signals.set_dyn(
-                    "confirm_requested",
-                    std::rc::Rc::new(smelt_core::signals::ConfirmRequested {
-                        handle_id,
-                        ..snapshot
-                    }),
-                );
+                snapshot.handle_id = handle_id;
+                let snapshot = std::rc::Rc::new(snapshot);
+                self.core
+                    .signals
+                    .set_dyn("confirm_requested", snapshot.clone());
                 self.guard_dialog_keys();
                 let lua = self.lua.execution();
-                crate::lua::scope_app(self, move || lua.fire_confirm_open(handle_id));
+                let previous = self.ui.active_modal_owner();
+                let opened = crate::lua::scope_app(self, move || lua.fire_confirm_open(snapshot));
+                let owner = self.ui.active_modal_owner().filter(|owner| {
+                    Some(*owner) != previous && !self.overlays.approvals.contains_key(owner)
+                });
+                if let Some(owner) = owner.filter(|_| opened && self.modal_blocks_agent()) {
+                    self.overlays.approvals.insert(owner, handle_id);
+                } else {
+                    // Never leave the engine waiting for an absent or broken approval UI.
+                    self.deny_unanswered(handle_id, Some(pending));
+                    if owner.is_some() {
+                        self.close_active_modal();
+                    }
+                }
                 SessionControl::Continue
             }
         }
@@ -1899,11 +1929,11 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui
             .notify_turn_error_sticky("rate limit exceeded".to_string());
-        assert!(app.tui.notification_win().is_some());
+        assert!(app.toast().is_some());
 
         app.start_submitted_turn("try again");
 
-        assert!(app.tui.notification_win().is_none());
+        assert!(app.toast().is_none());
     }
 
     #[test]
@@ -1916,7 +1946,7 @@ mod tests {
 
         app.start_submitted_turn("try again");
 
-        assert!(app.tui.notification_win().is_none());
+        assert!(app.toast().is_none());
     }
 
     #[test]
@@ -1928,12 +1958,10 @@ mod tests {
 
         app.start_submitted_turn("try again");
 
-        assert!(app.tui.overlays.notification().is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Session(owner_session_id)
-                    if owner_session_id == &session_id
-            ) && notification.summary == "session failure"
+        assert!(app.toast().is_some_and(|notification| {
+            notification.scope == "session"
+                && notification.session_id == Some(session_id)
+                && notification.summary == "session failure"
         }));
     }
 
@@ -1945,11 +1973,8 @@ mod tests {
 
         app.start_submitted_turn("try again");
 
-        assert!(app.tui.overlays.notification().is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Application
-            ) && notification.summary == "application failure"
+        assert!(app.toast().is_some_and(|notification| {
+            notification.scope == "application" && notification.summary == "application failure"
         }));
     }
 
@@ -1961,7 +1986,7 @@ mod tests {
         app.wait_for_turn_dispatch();
         app.tui
             .notify_turn_error_sticky("quota exceeded".to_string());
-        assert!(app.tui.notification_win().is_some());
+        assert!(app.toast().is_some());
 
         // Stored history is read off-thread, so the turn may be returned
         // only once the read finishes.
@@ -1974,7 +1999,7 @@ mod tests {
         );
         app.wait_for_turn_dispatch();
 
-        assert!(app.tui.notification_win().is_none());
+        assert!(app.toast().is_none());
     }
 
     #[test]
@@ -2762,23 +2787,14 @@ mod tests {
             .eval_lua::<()>("smelt.session.set_title('blocked while opening')")
             .unwrap();
         assert_eq!(resumed.tui.conversation.session().title, title);
-        assert!(resumed
-            .overlays_probe()
-            .notification()
-            .unwrap()
-            .summary
-            .contains("still opening"));
+        assert!(resumed.toast().unwrap().summary.contains("still opening"));
         resumed.wait_for_session_lifecycle();
 
         assert_eq!(
-            resumed.tui.conversation.session().id,
+            resumed.session_id(),
             session_id,
             "resume failed: {:?}",
-            resumed
-                .tui
-                .overlays
-                .notification()
-                .map(|notification| notification.summary.as_str())
+            resumed.toast()
         );
         assert!(!resumed.agent_running());
         assert!(resumed.actions().iter().all(|action| !matches!(

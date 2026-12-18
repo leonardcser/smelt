@@ -791,12 +791,12 @@ fn start_stalled_web_search(app: &mut TestApp) {
     }));
 }
 
-fn assert_no_cancellation_error(app: &TestApp) {
-    let notification = app.overlays_probe().notification();
+fn assert_no_cancellation_error(app: &mut TestApp) {
+    let notification = app.toast();
     assert!(
         notification.is_none(),
         "intentional cancellation reported an error: {:?}",
-        notification.map(|notification| &notification.summary)
+        notification.map(|notification| notification.summary)
     );
 }
 
@@ -809,7 +809,7 @@ fn esc_esc_cancelling_web_search_does_not_report_an_error() {
     app.press(KeyCode::Esc);
     drive_lua_tasks(&mut app);
 
-    assert_no_cancellation_error(&app);
+    assert_no_cancellation_error(&mut app);
 }
 
 #[test]
@@ -823,7 +823,7 @@ fn queued_submit_cancelling_web_search_does_not_report_an_error() {
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
 
-    assert_no_cancellation_error(&app);
+    assert_no_cancellation_error(&mut app);
 }
 
 #[test]
@@ -1737,7 +1737,7 @@ fn prompt_docked_picker_does_not_get_tail_clobbered_on_first_render() {
         .filter_map(|id| app.ui_probe().overlay(id))
         .filter_map(|ov| ov.layout.leaves_in_order().into_iter().next())
         .map(|p| WinId(p.0))
-        .find(|&win| app.overlays_probe().has_picker(win))
+        .find(|&win| app.has_picker(win))
         .expect("a prompt-docked picker overlay should be open after /pick");
 
     let win = app.ui_probe().win(leaf).expect("picker leaf alive");
@@ -2721,17 +2721,14 @@ fn rewind_to_slash_text_then_enter_closes_picker() {
     app.render();
     assert_eq!(app.state().prompt_text, "/rwcmd");
     assert!(
-        app.overlays_probe().has_pickers(),
+        app.has_pickers(),
         "restored slash text should open the picker"
     );
 
     app.press(KeyCode::Enter);
     app.feed_one(SourceEvent::LuaWakeup);
     app.render();
-    assert!(
-        !app.overlays_probe().has_pickers(),
-        "Enter must close the picker"
-    );
+    assert!(!app.has_pickers(), "Enter must close the picker");
 }
 
 #[test]
@@ -3921,7 +3918,7 @@ fn autocomplete_ranks_only_workspace_matches_and_forgets_them_on_reset() {
     assert_eq!(app.prompt_source(), "@lib/history.rs ");
     let before = app.session_id();
     app.reset_session();
-    assert_ne!(app.session_id(), before);
+    assert_ne!(app.session_id(), before, "reset failed: {:?}", app.toast());
     app.drive_lua_tasks();
     app.type_text("@his");
     app.press(KeyCode::Tab);

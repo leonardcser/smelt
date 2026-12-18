@@ -504,6 +504,111 @@ pub struct PromptSubmit {
     pub modal: bool,
 }
 
+/// One supervised command-line shell execution. Live output is a preview;
+/// the terminal event carries the supervisor's bounded final document.
+#[derive(Debug)]
+pub enum ShellEvent {
+    Start {
+        id: u64,
+        command: String,
+    },
+    Output {
+        id: u64,
+        text: String,
+    },
+    Exit {
+        id: u64,
+        text: String,
+        exit_code: Option<i32>,
+        termination: Option<protocol::JobTermination>,
+    },
+}
+
+/// The same identity accompanies both a failure and its recovery.
+#[derive(Debug)]
+pub enum NotificationOperation {
+    CwdChange,
+    SessionLoad,
+    SessionPersistence(String),
+    TurnStart,
+    ModelCredentials,
+}
+
+#[derive(Debug)]
+pub enum NotificationScope {
+    Application,
+    Workspace,
+    Transient,
+    Session(String),
+    Turn,
+    Operation(NotificationOperation),
+}
+
+/// Lifecycle boundaries, not instructions about which visible notice to hide.
+#[derive(Debug)]
+pub enum NoticeInvalidation {
+    Workspace,
+    SessionLoading,
+    Session,
+    Turn,
+    Operation(NotificationOperation),
+}
+
+impl NotificationOperation {
+    fn project(&self, t: &mlua::Table) {
+        let operation = match self {
+            Self::CwdChange => "cwd_change",
+            Self::SessionLoad => "session_load",
+            Self::SessionPersistence(id) => {
+                let _ = t.set("session_id", id.as_str());
+                "session_persistence"
+            }
+            Self::TurnStart => "turn_start",
+            Self::ModelCredentials => "model_credentials",
+        };
+        let _ = t.set("scope", "operation");
+        let _ = t.set("operation", operation);
+    }
+}
+
+impl NotificationScope {
+    fn project(&self, t: &mlua::Table) {
+        let scope = match self {
+            Self::Application => "application",
+            Self::Workspace => return NoticeInvalidation::Workspace.project(t),
+            Self::Transient => "transient",
+            Self::Session(id) => {
+                let _ = t.set("session_id", id.as_str());
+                return NoticeInvalidation::Session.project(t);
+            }
+            Self::Turn => return NoticeInvalidation::Turn.project(t),
+            Self::Operation(op) => return op.project(t),
+        };
+        let _ = t.set("scope", scope);
+    }
+}
+
+impl NoticeInvalidation {
+    fn project(&self, t: &mlua::Table) {
+        let scope = match self {
+            Self::Workspace => "workspace",
+            Self::SessionLoading => "session_loading",
+            Self::Session => "session",
+            Self::Turn => "turn",
+            Self::Operation(op) => return op.project(t),
+        };
+        let _ = t.set("scope", scope);
+    }
+}
+
+/// One delivery, independent of consecutive repeats folded by the message log.
+#[derive(Debug)]
+pub struct NoticeEvent {
+    pub notice: crate::messages::Notice,
+    pub sticky: bool,
+    pub scope: NotificationScope,
+}
+
 /// Payload for the `split_resized` event. `size` is the preferred split size
 /// as `split:size()` returns it: integer cells or a `ratio:N/M` string.
 #[derive(Debug, Clone)]
@@ -540,6 +645,30 @@ pub struct ConfirmRequested {
     pub scope: Option<String>,
 }
 
+impl ConfirmRequested {
+    /// Both observers and the opener see independent copies of this snapshot.
+    pub fn to_lua(&self, lua: &mlua::Lua) -> mlua::Result<mlua::Table> {
+        let t = lua.create_table()?;
+        t.set("handle_id", self.handle_id)?;
+        t.set("tool_name", self.tool_name.as_str())?;
+        t.set(
+            "summary",
+            crate::lua::styled_lines_to_lua(lua, &self.summary)?,
+        )?;
+        t.set("access", self.access.as_str())?;
+        t.set("path", self.path.as_deref())?;
+        t.set("intent", self.intent)?;
+        t.set("protected", self.protected)?;
+        t.set("scope", self.scope.as_deref())?;
+        let args = lua.create_table()?;
+        for (key, value) in &self.args {
+            args.set(key.as_str(), crate::lua::value::from_json(lua, value)?)?;
+        }
+        t.set("args", args)?;
+        Ok(t)
+    }
+}
+
 /// Single entry in the `work_busy` signal payload. One per live
 /// `smelt.work.busy` token, projected newest-last as
 /// `{ id, label }` Lua tables. `id` is the monotonic token id returned
@@ -548,6 +677,15 @@ pub struct ConfirmRequested {
 pub struct WorkBusyEntry {
     pub id: u64,
     pub label: String,
+}
+
+/// The image at the painted prompt caret and its zero-based screen cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AttachmentPosition {
+    pub key: u64,
+    pub row: u16,
+    pub col: u16,
+    pub screen: (u16, u16),
 }
 
 /// Payload for the `cursor_pos` signal. Tracks the focused window's
@@ -625,16 +763,20 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("cwd_root"),
     state("cwd_worktree"),
     state("cwd_worktree_path"),
+    state("docked_dialog"),
     state("fast_mode"),
     event("history"),
     state("history_epoch"),
+    event("input_activity"),
     state("input_epoch"),
     event("input_submit"),
     state("keymap_pending"),
     state("mode"),
     state("model"),
-    state("notification_visible"),
+    event("notice"),
+    event("notice_invalidated"),
     state("pending_interaction"),
+    state("prompt_attachment"),
     state("prompt_queue_revision"),
     state("prompt_resize_active"),
     state("prompt_stashed"),
@@ -648,6 +790,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("session_started"),
     state("session_slug"),
     state("session_title"),
+    event("shell"),
     event("split_resized"),
     event("stream_delta"),
     event("stream_phase"),
@@ -661,7 +804,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("turn_error"),
     event("turn_start"),
     event("unload"),
-    event("view_notice"),
     state("viewport_pos"),
     state("vim_mode"),
     state("vim_pending_input"),
@@ -742,6 +884,20 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.register_lua_projector::<u64, _>(|n, _| mlua::Value::Integer(*n as i64));
     signals.register_lua_projector::<u8, _>(|n, _| mlua::Value::Integer(*n as i64));
     signals.register_lua_projector::<f64, _>(|n, _| mlua::Value::Number(*n));
+    signals.register_lua_projector::<Option<AttachmentPosition>, _>(|position, lua| {
+        let Some(pos) = position else {
+            return mlua::Value::Nil;
+        };
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let _ = t.set("key", pos.key as i64);
+        let _ = t.set("row", pos.row);
+        let _ = t.set("col", pos.col);
+        let _ = t.set("width", pos.screen.0);
+        let _ = t.set("height", pos.screen.1);
+        mlua::Value::Table(t)
+    });
     signals.register_lua_projector::<CursorPos, _>(|p, lua| {
         let Ok(t) = lua.create_table() else {
             return mlua::Value::Nil;
@@ -871,6 +1027,53 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         let _ = t.set("modal", s.modal);
         mlua::Value::Table(t)
     });
+    signals.register_lua_projector::<NoticeInvalidation, _>(|event, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        event.project(&t);
+        mlua::Value::Table(t)
+    });
+    signals.register_lua_projector::<NoticeEvent, _>(|event, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let _ = t.set("kind", event.notice.kind.as_str());
+        let _ = t.set("source", event.notice.source.as_str());
+        let _ = t.set("body", event.notice.body.as_str());
+        let _ = t.set("sticky", event.sticky);
+        event.scope.project(&t);
+        mlua::Value::Table(t)
+    });
+    signals.register_lua_projector::<ShellEvent, _>(|event, lua| {
+        let Ok(t) = lua.create_table() else {
+            return mlua::Value::Nil;
+        };
+        let (id, kind) = match event {
+            ShellEvent::Start { id, command } => {
+                let _ = t.set("command", command.as_str());
+                (id, "start")
+            }
+            ShellEvent::Output { id, text } => {
+                let _ = t.set("text", text.as_str());
+                (id, "output")
+            }
+            ShellEvent::Exit {
+                id,
+                text,
+                exit_code,
+                termination,
+            } => {
+                let _ = t.set("text", text.as_str());
+                let _ = t.set("exit_code", *exit_code);
+                let _ = t.set("termination", termination.map(|end| end.as_str()));
+                (id, "exit")
+            }
+        };
+        let _ = t.set("kind", kind);
+        let _ = t.set("id", *id);
+        mlua::Value::Table(t)
+    });
     signals.register_lua_projector::<SplitResized, _>(|s, lua| {
         let Ok(t) = lua.create_table() else {
             return mlua::Value::Nil;
@@ -907,31 +1110,10 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         }
         mlua::Value::Table(t)
     });
-    signals.register_lua_projector::<ConfirmRequested, _>(|r, lua| {
-        let Ok(t) = lua.create_table() else {
-            return mlua::Value::Nil;
-        };
-        let _ = t.set("handle_id", r.handle_id);
-        let _ = t.set("tool_name", r.tool_name.as_str());
-        let _ = t.set(
-            "summary",
-            crate::lua::styled_lines_to_lua(lua, &r.summary)
-                .map_or(mlua::Value::Nil, mlua::Value::Table),
-        );
-        let _ = t.set("access", r.access.as_str());
-        let _ = t.set("path", r.path.as_deref());
-        let _ = t.set("intent", r.intent);
-        let _ = t.set("protected", r.protected);
-        let _ = t.set("scope", r.scope.as_deref());
-        if let Ok(args) = lua.create_table() {
-            for (k, v) in &r.args {
-                if let Ok(lv) = crate::lua::value::from_json(lua, v) {
-                    let _ = args.set(k.as_str(), lv);
-                }
-            }
-            let _ = t.set("args", args);
-        }
-        mlua::Value::Table(t)
+    signals.register_lua_projector::<ConfirmRequested, _>(|request, lua| {
+        request
+            .to_lua(lua)
+            .map_or(mlua::Value::Nil, mlua::Value::Table)
     });
 
     signals.declare("vim_mode", seeds.vim_mode);
@@ -965,7 +1147,8 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         "pending_interaction",
         None::<crate::public_status::PublicReason>,
     );
-    signals.declare("notification_visible", false);
+    signals.declare("docked_dialog", false);
+    signals.declare("prompt_attachment", None::<AttachmentPosition>);
     signals.declare("prompt_queue_revision", 0u64);
     signals.declare("prompt_resize_active", false);
     signals.declare("prompt_stashed", false);

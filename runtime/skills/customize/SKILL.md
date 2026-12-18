@@ -733,7 +733,6 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.lsp` - Generic stdio Language Server Protocol client.
 - `smelt.mcp` - Config-time MCP server registration.
 - `smelt.messages` - Persistent message log with full bodies and tracebacks.
-- `smelt.notify` - Notices for the user.
 - `smelt.os` - Environment and system primitives: environment variables, platform, cwd, executable path, opening URLs.
 - `smelt.path` - Pure path arithmetic: normalize, join, relative, expand, display, etc.
 - `smelt.perf` - Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples.
@@ -785,6 +784,7 @@ Use the generated Lua API reference for complete signatures and types.
 - `smelt.engine` - LLM engine state, auxiliary asks, and request and response hooks.
 - `smelt.mode` - Agent modes.
 - `smelt.model` - Model selector.
+- `smelt.notify` - Each notice adds its full body to `smelt.messages`.
 - `smelt.permissions` - Decide which agent tool calls run, ask, or are denied.
 - `smelt.prompt` - The main editable input surface: win handle, text get/set, and cursor control.
 - `smelt.reasoning` - Reasoning-effort selector.

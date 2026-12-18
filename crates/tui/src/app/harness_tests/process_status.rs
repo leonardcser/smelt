@@ -168,9 +168,7 @@ async fn public_status_completed_survives_focus_until_next_turn() {
     assert_eq!(app.public_status_state_reason().0, PublicState::Busy);
     assert!(!app.tui.core.session_control.is_completed(&session));
     assert!(app
-        .tui
-        .overlays
-        .notification()
+        .toast()
         .is_some_and(|notice| notice.summary.contains("session completion not applied")));
 }
 

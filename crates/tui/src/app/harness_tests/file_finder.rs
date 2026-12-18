@@ -694,44 +694,33 @@ fn code_search_benchmark() {
     println!("  corpus: {} MiB", bytes >> 20);
     // The last query stays open for browsing below.
     for query in ["fn ", "unwrap()", "LineDecoration", "zzzz_no_match", "self"] {
-        // The input box's text, without the preview beside it.
-        let input_row = |frame: &str| {
-            let prefix = format!("│ {query}");
-            frame
-                .lines()
-                .map(|row| row.trim_start())
-                .find(|row| row.starts_with(&prefix))
-                .and_then(|row| row.split("││").next())
-                .unwrap_or_default()
-                .to_string()
-        };
         app.run_lua_result("smelt.cmd.run('search')").unwrap();
         wait_for_frame(&mut app, "type to search");
         let start = std::time::Instant::now();
         let mut first = None;
         app.type_text(query);
-        let frame = loop {
+        let counter = loop {
             app.feed_one(SourceEvent::LuaWakeup);
             let frame = app.advance_animation(1).text();
             if first.is_none() && frame.contains(".rs:") {
                 first = Some(start.elapsed());
             }
-            let counter = input_row(&frame);
-            if counter.contains("match") && !counter.contains('%') {
-                break frame;
+            // Read the completed count beside the query, not the preview.
+            if let Some(count) = frame
+                .lines()
+                .filter_map(|row| row.trim_start().strip_prefix(query))
+                .filter_map(|row| row.split('│').next())
+                .find(|row| row.contains("match") && !row.contains('%'))
+            {
+                break count.trim().to_owned();
             }
             assert!(start.elapsed() < Duration::from_secs(30), "{frame}");
         };
-        let counter = input_row(&frame);
         println!(
             "  search {query:<16} first row {:>9}  done {:>9.2?}  {}",
             first.map_or("-".to_string(), |first| format!("{first:.2?}")),
             start.elapsed(),
             counter
-                .trim_end_matches(['│', ' '])
-                .rsplit("  ")
-                .next()
-                .unwrap_or_default()
         );
         if query != "self" {
             app.press(KeyCode::Esc);

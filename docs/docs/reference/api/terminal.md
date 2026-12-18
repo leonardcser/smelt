@@ -53,6 +53,14 @@ fun(): boolean
 
 Return true when the smelt terminal window currently has OS focus.
 
+## `smelt.terminal.key_idle_ms`
+
+```lua
+fun(): integer?
+```
+
+Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.
+
 ## `smelt.terminal.open_editor`
 
 ```lua

@@ -1,37 +1,24 @@
 //! Each Lua generation declares a theme over the terminal default. Only the
 //! default and the session picks from `/theme` and `/color` survive a reload.
 
-use smelt_core::style::Color;
+use crate::lua::parse::LuaStyle;
 use smelt_core::theme::Theme;
 use std::sync::Arc;
 
-/// A colorscheme picked for the session.
-pub(crate) struct SessionTheme {
-    pub(crate) name: String,
-    pub(crate) theme: Arc<Theme>,
-}
-
-/// Appearance picks that last for the session, across Lua reloads.
+/// Compiled layer that survives Lua reloads.
 #[derive(Default)]
-pub(crate) struct SessionAppearance {
-    /// Replaces the generation's whole theme.
-    pub(crate) theme: Option<SessionTheme>,
-    /// Recolors the slug pill, prompt bars and statusline separator.
-    pub(crate) tint: Option<Color>,
+pub(crate) struct ThemeLayer {
+    pub(crate) theme: Option<Arc<Theme>>,
+    pub(crate) patches: std::collections::BTreeMap<String, LuaStyle>,
 }
 
-impl SessionAppearance {
+impl ThemeLayer {
     /// The theme to show over `generation`.
     fn over(&self, generation: &Arc<Theme>) -> Arc<Theme> {
-        let mut theme = self
-            .theme
-            .as_ref()
-            .map_or(generation, |session| &session.theme)
-            .clone();
-        if let Some(tint) = self.tint {
-            let theme = Arc::make_mut(&mut theme);
-            theme.set("SmeltSlug", theme.get("SmeltSlug").bg(tint));
-            theme.set("SmeltSeparator", theme.get("SmeltSeparator").fg(tint));
+        let mut theme = self.theme.as_ref().unwrap_or(generation).clone();
+        for (group, patch) in &self.patches {
+            let base = theme.lookup(group).unwrap_or_default();
+            Arc::make_mut(&mut theme).set(group, patch.apply(base));
         }
         theme
     }
@@ -40,7 +27,7 @@ impl SessionAppearance {
 pub(crate) struct Appearance {
     base: Arc<Theme>,
     declared: Arc<Theme>,
-    session: Arc<SessionAppearance>,
+    session: Arc<ThemeLayer>,
     /// The snapshot shared by Lua, the UI and its buffers.
     current: Arc<Theme>,
 }
@@ -52,7 +39,7 @@ impl Default for Appearance {
 }
 
 impl Appearance {
-    fn new(base: Arc<Theme>, session: Arc<SessionAppearance>) -> Self {
+    fn new(base: Arc<Theme>, session: Arc<ThemeLayer>) -> Self {
         Self {
             current: session.over(&base),
             declared: base.clone(),
@@ -108,12 +95,12 @@ impl Appearance {
         Some(self.current())
     }
 
-    pub(crate) fn session(&self) -> Arc<SessionAppearance> {
+    pub(crate) fn session(&self) -> Arc<ThemeLayer> {
         self.session.clone()
     }
 
     /// Return a fresh snapshot only if the session picks changed.
-    pub(crate) fn set_session(&mut self, session: Arc<SessionAppearance>) -> Option<Arc<Theme>> {
+    pub(crate) fn set_session(&mut self, session: Arc<ThemeLayer>) -> Option<Arc<Theme>> {
         if Arc::ptr_eq(&self.session, &session) {
             return None;
         }

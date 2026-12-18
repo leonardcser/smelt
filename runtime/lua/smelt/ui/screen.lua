@@ -15,8 +15,15 @@ local above, below = destination("transcript.before"), destination("transcript.a
 local before, after = destination("prompt.before"), destination("prompt.after")
 
 local function center_parts(state)
-  -- The dialog stage owns the transcript and replaces the entire prompt.
-  if state.dialog then return { dialog = state.dialog } end
+  if state.dialog then
+    -- Leave context above the drawer, but give an approval room on short screens.
+    local reserve = 5
+    local decision = state.dialog_blocks_agent and 10 or 1
+    local cap = math.max(decision, state.term_h - reserve)
+    local height = __smelt_internal.dialog.height(state.term_w, state.term_h, cap)
+    if state.dialog_expanded then height = math.max(1, cap) end
+    return { dialog = state.dialog, transcript = ui.leaf(smelt.transcript.win) }, { dialog = height }
+  end
   local prompt, rows = smelt.prompt.node({ input_rows = state.prompt_input_rows, max_rows = state.term_h - 2 })
   return {
     before_transcript = above, transcript = ui.leaf(smelt.transcript.win), after_transcript = below,
@@ -26,7 +33,12 @@ end
 
 local function center(ctx)
   local p = ctx.parts
-  if p.dialog then return p.dialog end
+  if p.dialog then
+    return ui.vbox({
+      { p.transcript, height = "fill" },
+      { p.dialog, height = ctx.rows.dialog },
+    })
+  end
   return ui.vbox({
     { p.before_transcript, height = "fit" },
     { p.transcript, height = "min:2" },
@@ -69,7 +81,7 @@ local function root_parts(state)
   local inner = setmetatable({ term_h = math.max(0, state.term_h - header_rows - status_rows) }, { __index = state })
   return {
     top = top, headerline = header, statusline = status, bottom = bottom,
-    body = compose("body", { data = inner, parts = body_parts }),
+    body = ui.region("workspace", compose("body", { data = inner, parts = body_parts })),
   }, { headerline = header_rows, statusline = status_rows }
 end
 
@@ -82,6 +94,20 @@ local function root(ctx)
     { p.body, height = "min:6" },
     { p.statusline, height = ctx.rows.statusline },
     { p.bottom, height = "fit" },
+  })
+end
+
+-- A rejected composer must not hide a decision or its key hints. Use only
+-- retained leaves here, without mounting slots from the failed screen.
+function internal.fallback_screen(state)
+  local status, rows = smelt.statusline:node()
+  local body = state.dialog or ui.vbox({
+    { ui.leaf(smelt.transcript.win), height = "fill" },
+    { ui.leaf(smelt.prompt.win), height = state.prompt_input_rows },
+  })
+  return ui.vbox({
+    { body, height = "min:1" },
+    { status, height = math.min(rows, math.max(0, state.term_h - 1)) },
   })
 end
 

@@ -503,7 +503,6 @@ impl PromptState {
             ops::replace_selection_for_insert(ctx);
         }
         let attachment = Attachment::image(label, data_url);
-        crate::app::attachment_preview::prewarm(attachment.clone());
         self.insert_attachment(ctx, attachment);
     }
 

@@ -239,6 +239,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     m.fn_(
+        "key_idle_ms",
+        "Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.",
+        &[],
+        |_, ()| crate::lua::with_platform_host(|host| host.key_idle_ms()),
+    )?;
+
+    m.fn_(
         "idle_ms",
         "Return milliseconds since the user last pressed a key, pasted or used the mouse in this terminal, or since smelt started.",
         &[],

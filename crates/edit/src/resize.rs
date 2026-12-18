@@ -47,7 +47,7 @@ impl Ui {
             .map(|(id, rect)| (WinId(id.0), rect))
             .collect();
         let overlays = self
-            .resolve_overlays_with_rects(&rects)
+            .resolve_overlays_with_rects(&rects, &root)
             .into_iter()
             .map(|(id, rect, overlay)| ResolvedOverlay {
                 id,
@@ -198,12 +198,17 @@ impl Ui {
                 let Some(index) = self.overlays.iter().position(|(oid, _)| *oid == id) else {
                     return;
                 };
-                let bounds =
-                    overlay_resize_bounds(&self.overlays[index].1, self.terminal_size(), self);
+                let overlay = &self.overlays[index].1;
+                let extent = self.overlay_extent_at(&overlay.anchor, self.terminal_size());
+                let bounds = overlay_resize_bounds(overlay, extent, self);
                 let (top, left, w, h) = resize_chrome_geometry(rect, edges, dx, dy, bounds);
                 let overlay = &mut self.overlays[index].1;
                 overlay.size_override = Some((w, h));
                 overlay.anchor = anchor_after_resize(overlay.anchor.clone(), edges, top, left);
+                // Resize listeners can recompose the overlay before the next paint.
+                if self.listens_for(WinEvent::Resized) {
+                    self.prime_overlay_viewports();
+                }
             }
             ChromeOwner::Container(id) => {
                 let Some(bounds) = self.docked_surface_resize_bounds(id) else {

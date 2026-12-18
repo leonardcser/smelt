@@ -737,6 +737,26 @@ fn overlay_reservations_combine_geometry_with_numeric_minimum() {
 }
 
 #[test]
+fn closing_an_overlay_releases_renderers_before_the_next_frame() {
+    let mut app = TestApp::builder().build();
+    let before = app.tui.lua.shared().win_renderers.lock().unwrap().len();
+    app.run_lua_result(
+        r#"
+        local win = smelt.win.new(smelt.buf.new())
+        local overlay = smelt.overlay.new({ layout = smelt.ui.leaf(win) })
+        win:set_renderer(function() end)
+        overlay:close()
+        assert(not pcall(win.set_renderer, win, function() end))
+    "#,
+    )
+    .unwrap();
+    assert_eq!(
+        app.tui.lua.shared().win_renderers.lock().unwrap().len(),
+        before
+    );
+}
+
+#[test]
 fn closed_view_renderers_do_not_accumulate_across_frames() {
     let mut app = TestApp::builder().build();
     app.render_silent();
@@ -1051,6 +1071,39 @@ fn overlay_set_layout_keeps_the_frame_and_never_reopens_a_closed_overlay() {
 }
 
 #[test]
+fn invalid_overlay_options_leave_new_and_named_views_untouched() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local layout = smelt.ui.leaf(smelt.win.new(smelt.buf.new()))
+        smelt.overlay.new({ name = 'live', layout = layout, title = 'original' })
+        for _, options in ipairs({
+            { modal = 'false' }, { z = -1 }, { widht = 4 },
+            { anchor = 'screen_at', corner = 'middle' },
+            { anchor = 'region', target = 42 }, { resizable = { top = 'yes' } },
+            { anchor = 'center', above_rows = 2 }, { scope = '' },
+            { scope = 'test', actions = { submit = false } },
+            { scope = 'test', actions = { [1] = function() end } },
+        }) do
+            options.layout, options.title = layout, 'replacement'
+            for _, name in ipairs({'live', 'fresh'}) do
+                options.name = name
+                assert(not pcall(smelt.overlay.new, options))
+            end
+        end
+    "#,
+    )
+    .unwrap();
+    assert!(app.ui_probe().named_overlay("fresh").is_none());
+    let id = app.ui_probe().named_overlay("live").unwrap();
+    let overlay = app.ui_probe().overlay(id).unwrap();
+    assert_eq!(
+        overlay.layout.chrome().title.as_ref().unwrap().text(),
+        "original"
+    );
+}
+
+#[test]
 fn named_overlay_open_refreshes_title_in_place() {
     let mut app = TestApp::builder().build();
 
@@ -1061,6 +1114,7 @@ fn named_overlay_open_refreshes_title_in_place() {
             smelt.overlay.new({
                 name = "perf_panel",
                 title = "old title",
+                scope = "panel",
                 anchor = "screen_at",
                 corner = "ne",
                 row = 0, col = 0,
@@ -1081,6 +1135,9 @@ fn named_overlay_open_refreshes_title_in_place() {
         .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
         .unwrap_or_default();
     assert_eq!(title1, "old title");
+    let owner = crate::smelt_edit::ScopeOwner::Overlay(id1);
+    assert_eq!(app.ui_probe().scope_name(owner), Some("panel"));
+    app.tui.ui.overlay_mut(id1).unwrap().size_override = Some((32, 8));
 
     app.run_lua_result(
         r#"
@@ -1110,6 +1167,11 @@ fn named_overlay_open_refreshes_title_in_place() {
         .and_then(|ov| ov.layout.chrome().title.as_ref().map(|title| title.text()))
         .unwrap_or_default();
     assert_eq!(title2, "new title", "title should refresh in place");
+    assert_eq!(app.ui_probe().scope_name(owner), None);
+    assert_eq!(
+        app.ui_probe().overlay(id2).unwrap().size_override,
+        Some((32, 8))
+    );
 }
 
 #[test]

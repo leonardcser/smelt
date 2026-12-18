@@ -10,6 +10,7 @@ use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_buffer::source_marks::SourceMark;
 use smelt_core::lua::doc::Tier;
+use smelt_core::lua::lua_type::LuaCallback;
 use smelt_core::lua::module::LuaMod;
 
 /// Options of `smelt.prompt.mark(ns, start, opts)`: give `virt_text` or
@@ -76,6 +77,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "The main editable input surface: win handle, text get/set, and cursor control. UiHost-only.",
         Tier::UiHost,
     )?;
+    super::attachment::register(&m)?;
     m.value(
         "win",
         "The prompt input window. Attach behaviour with `win:key(...)` and `win:on(...)`, and restyle it with `win:configure(...)`.",
@@ -106,19 +108,26 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_else(|| lua.create_string(""))
         },
     )?;
-    m.private_fn("__save_draft", &[], |lua, ()| {
-        let mut draft = Some(crate::lua::with_conversation_host(|host| {
-            host.prompt_draft()
-        })?);
-        lua.create_function_mut(move |_, ()| {
-            if let Some(draft) = draft.take() {
+    m.live_only_fn(
+        "save_draft",
+        "Capture the draft, attachments, cursor and undo history without changing the prompt or the user's stash. Call the returned function to restore once. It returns false after use or if the session changed.",
+        &[],
+        |lua, ()| -> LuaResult<LuaCallback<(), bool>> {
+            let (epoch, draft) = crate::lua::with_conversation_host(|host| {
+                (host.session_epoch(), host.prompt_draft())
+            })?;
+            let mut draft = Some(draft);
+            let restore = lua.create_function_mut(move |_, ()| {
+                let Some(draft) = draft.take() else { return Ok(false) };
                 crate::lua::with_conversation_host(|host| {
-                    host.edit_prompt(|prompt, ctx| prompt.restore_draft(ctx, draft))
-                })?;
-            }
-            Ok(())
-        })
-    })?;
+                    if host.session_epoch() != epoch { return false; }
+                    host.edit_prompt(|prompt, ctx| prompt.restore_draft(ctx, draft));
+                    true
+                })
+            })?;
+            LuaCallback::from_lua(LuaValue::Function(restore), lua)
+        },
+    )?;
     m.private_fn("__dialog_open", &[], |_, ()| {
         crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.active_modal().is_some()))
     })?;

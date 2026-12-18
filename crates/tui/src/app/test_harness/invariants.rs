@@ -279,11 +279,7 @@ impl TestApp {
             }
         }
 
-        // Notification overlay's WinId, when set, must still resolve.
-        // `dismiss_notification` and `open_notification` always pair the
-        // notification state with the underlying overlay leaf; if they ever
-        // get out of sync, the next render walks a dead window.
-        if let Some(win) = self.tui.notification_win() {
+        if let Some(win) = self.notification_win() {
             assert!(
                 self.tui.ui.win(win).is_some(),
                 "notification points at dead window {win:?}",

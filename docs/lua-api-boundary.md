@@ -30,6 +30,21 @@ Bundled plugins use the public API whenever external plugins have the same
 need. Private capabilities are limited to runtime commit, rollback, scope, and
 teardown work that user code must not invoke.
 
+### Replaceable application UI
+
+The bundled controllers use the same primitives as plugins. A replacement
+can remove `smelt.notify.toasts`, `smelt.prompt.attachment_preview`,
+`smelt.cmd.shell_panel`, `smelt.cmd.command_line` or `smelt.win.navigation`
+with `:remove()`. Lists and pickers use ordinary buffers, windows and scopes.
+The renderer materializes only visible rows and overscan. Session appearance
+uses `smelt.theme.set_layer`; Lua chooses which groups a tint patches.
+
+The host owns delivery and safety, not the choice of widget. It supervises
+shell jobs, validates image bounds, tracks search targets and guards modal
+focus. `smelt.confirm.open` receives a decision handle for one request.
+A public event ID cannot resolve it. A broken or missing approval UI denies
+the call. See the [UI guide](docs/extend/ui.md) for replacement examples.
+
 ## Runtime tiers
 
 `Host` functions work in core and headless runtimes. `UiHost` functions require

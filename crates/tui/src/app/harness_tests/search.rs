@@ -8,6 +8,30 @@ fn searchable_transcript_app() -> TestApp {
     app
 }
 
+#[test]
+fn search_preview_handles_keep_their_identity_across_edits_and_reject_stale_updates() {
+    let mut app = searchable_transcript_app();
+    app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+        content: "first match and second match".into(),
+    });
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        local first = assert(smelt.vim.begin_search())
+        assert(first:preview('fir'))
+        assert(first:preview('first'))
+        local second = assert(smelt.vim.begin_search(true))
+        assert(not first:cancel())
+        assert(not first:confirm('first'))
+        assert(second:preview('second'))
+        assert(second:confirm('second'))
+        assert(not second:cancel())
+    "#,
+    )
+    .unwrap();
+    wait_for_search_query(&mut app, "second");
+}
+
 fn sparse_display_only_search_app() -> TestApp {
     const COUNT: u64 = 1000;
     sparse_search_app(COUNT, |idx| match idx {
@@ -377,8 +401,7 @@ fn transcript_search_paste_and_history_changes_preview_live() {
     app.type_char('g');
     app.type_char('g');
     app.type_char('/');
-    app.tui
-        .cmdline_handle_event(crossterm::event::Event::Paste("row 090".into()));
+    app.feed_one(SourceEvent::Term(Event::Paste("row 090".into())));
     app.render_silent();
     let pasted_row = transcript_row_cursor_row(&app);
     assert!(pasted_row > 0);
@@ -1082,7 +1105,17 @@ fn overlay_viewer_search_targets_focused_overlay() {
     app.type_char('/');
     assert!(app.state().cmdline_open);
     app.type_text("gamma");
+    assert_eq!(app.state().cmdline_text, "gamma");
+    assert_eq!(
+        app.overlays_probe()
+            .search_session()
+            .map(|s| s.query.clone()),
+        Some("gamma".into()),
+        "{}",
+        app.render_to_frame().text()
+    );
     app.press(KeyCode::Enter);
+    assert!(!app.state().cmdline_open);
 
     let win = app.ui_probe().win(leaf).expect("overlay window");
     let buf = app.ui_probe().buf(win.buf).expect("overlay buffer");
@@ -1162,6 +1195,17 @@ fn vim_prompt_app(text: &str) -> TestApp {
     app.type_text("gg0");
     app.render_silent();
     app
+}
+
+#[test]
+fn reloading_during_a_search_restores_the_view_and_releases_the_input() {
+    let mut app = vim_prompt_app("before needle after");
+    app.type_text("/needle");
+    assert_eq!(app.prompt_cpos(), "before ".len());
+    app.reload_lua();
+    assert_eq!(app.prompt_cpos(), 0);
+    assert!(!app.state().cmdline_open);
+    assert!(app.overlays_probe().search_session().is_none());
 }
 
 #[test]

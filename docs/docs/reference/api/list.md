@@ -18,7 +18,7 @@ fun(move: fun(delta: integer)): table<string, fun()>
 ```
 
 Actions of the `list.nav` scope. Each calls `move(delta)` with the rows it
-moves the selection by, the same steps native lists use. Install them on
+moves the selection by, the same steps `list` uses. Install them on
 an input that drives a list: `input:scope("list.nav", smelt.list.nav(move))`.
 
 ## `smelt.list.new`

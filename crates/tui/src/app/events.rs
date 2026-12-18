@@ -2,13 +2,10 @@ use crate::app::{
     EventOutcome, PendingChordPolicy, PromptWorkState, QueueStage, QueuedInput, TuiApp,
 };
 
-use crate::app::lua_bridge::{KeymapChain, KeymapReach};
+use crate::app::lua_bridge::KeymapReach;
 use crate::input::{Action, PromptSubmission};
 use crate::smelt_edit::UiHost;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-
-const ESC_TOKEN: &str = "<Esc>";
-/// How long a second Ctrl+C after a prompt clear counts as the same press.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GlobalLuaKeymapRoute {
@@ -79,45 +76,6 @@ impl TuiApp {
             }
         }
 
-        // A pending pane chord owns its follow-up before local shortcuts or Vim.
-        if self.timers.pending_pane_chord.is_some() {
-            if let Some(outcome) = self.handle_pane_chord(&ev) {
-                return self.apply_event_outcome(outcome);
-            }
-        }
-
-        // Ctrl+C kills a focused shell-output command before modal dismiss sees it.
-        if self.shell_panel_is_focused()
-            && self
-                .overlays
-                .execution_uses_sink(crate::commands::ShellSink::Overlay)
-            && matches!(
-                ev,
-                Event::Key(KeyEvent {
-                    code: KeyCode::Char('c'),
-                    modifiers: KeyModifiers::CONTROL,
-                    ..
-                })
-            )
-        {
-            self.overlays.cancel_execution();
-            return false;
-        }
-
-        if self.shell_panel_is_focused()
-            && matches!(
-                ev,
-                Event::Key(KeyEvent {
-                    code: KeyCode::Esc | KeyCode::Char('q'),
-                    modifiers: KeyModifiers::NONE,
-                    ..
-                })
-            )
-        {
-            self.close_shell_panel_and_stop_job();
-            return false;
-        }
-
         // Overlay/modal focus: route keys through the focused leaf's keymap registry.
         // Mouse events fall through so wheel/scrollbar logic runs over the overlay rect.
         if self.ui.focused_overlay().is_some() || self.ui.active_modal().is_some() {
@@ -126,20 +84,6 @@ impl TuiApp {
                 return false;
             }
             if matches!(&ev, Event::Key(_) | Event::Paste(_)) {
-                // Cmdline owns its input end-to-end: text edit,
-                // history nav, completer cycling, and command exec
-                // all need `&mut TuiApp`, so the overlay leaf has no
-                // recipe and `cmdline_handle_event` runs every key/paste
-                // before the generic compositor dispatch. Returns
-                // `Some(true)` only when the run command resolved to
-                // Quit (propagated as the loop's quit signal).
-                if self.cmdline_is_focused() {
-                    if let Some(quit) = self.cmdline_handle_event(ev) {
-                        return quit;
-                    }
-                    // Swallow unclaimed input so split keymaps don't fire over an open cmdline.
-                    return false;
-                }
                 if let Event::Paste(data) = ev {
                     if matches!(
                         self.run_paste_fallback(data),
@@ -150,15 +94,6 @@ impl TuiApp {
                     return false;
                 }
                 let Event::Key(k) = ev else { unreachable!() };
-                if self.handle_focused_search_key(k) {
-                    return false;
-                }
-                if self.handle_search_open_before_window_dispatch(k) {
-                    return false;
-                }
-                if self.try_open_cmdline_for_key(k) {
-                    return false;
-                }
                 if matches!(self.run_key_cascade(k), crate::smelt_edit::Status::Consumed) {
                     self.flush_lua_callbacks();
                     return false;
@@ -172,8 +107,9 @@ impl TuiApp {
             // Mouse events fall through so wheel + scrollbar drag work on overlays.
         }
 
-        // Ctrl+C kills a running exec process.
-        if self.overlays.execution_is_running()
+        // Command views own their bindings. Only transcript jobs use the
+        // prompt's interrupt route.
+        if self.overlays.execution_sink() == Some(crate::commands::ShellSink::Transcript)
             && matches!(
                 ev,
                 Event::Key(KeyEvent {
@@ -382,72 +318,15 @@ impl TuiApp {
         }
     }
 
-    fn handle_focused_search_key(&mut self, k: KeyEvent) -> bool {
-        let Some(win) = self.ui.focus() else {
-            return false;
-        };
-        self.handle_search_key_for_target(win, k)
-    }
-
-    fn handle_search_open_before_window_dispatch(&mut self, k: KeyEvent) -> bool {
-        self.try_open_search_for_key(k)
-    }
-
-    fn focused_transient_owns_printable_keys(&self) -> bool {
-        if self.ui.focused_overlay().is_none() && self.ui.focused_modal().is_none() {
-            return false;
-        }
-        let Some(win) = self.ui.focus().and_then(|win| self.ui.win(win)) else {
-            return true;
-        };
-        !win.plain_keys_are_commands() || win.vim_has_pending_input()
-    }
-
-    pub(crate) fn try_open_cmdline_for_key(&mut self, k: KeyEvent) -> bool {
-        if !matches!(
-            (k.code, k.modifiers),
-            (KeyCode::Char(':'), KeyModifiers::NONE | KeyModifiers::SHIFT)
-        ) || self.focused_transient_owns_printable_keys()
-        {
-            return false;
-        }
-
-        self.open_cmdline();
-        true
-    }
-
-    pub(crate) fn try_open_search_for_key(&mut self, k: KeyEvent) -> bool {
-        let direction = match (k.code, k.modifiers) {
-            (KeyCode::Char('/'), KeyModifiers::NONE) => {
-                crate::app::search::SearchDirection::Forward
-            }
-            (KeyCode::Char('?'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                crate::app::search::SearchDirection::Backward
-            }
-            _ => return false,
-        };
-
-        if self.focused_transient_owns_printable_keys() {
-            return false;
-        }
-
-        self.open_search_input(direction)
-    }
-
     fn dispatch_window_lua_keymap(&mut self, key: KeyEvent) -> Option<EventOutcome> {
         if self.ui.focused_overlay().is_some() {
             return None;
         }
 
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
-        let result = self
-            .ui
-            .dispatch_event(crate::smelt_edit::Event::Key(key), &mut lua_invoke);
+        let result = self.ui.dispatch_event(
+            crate::smelt_edit::Event::Key(key),
+            &mut self.lua.ui_callback(),
+        );
         if matches!(result, crate::smelt_edit::Status::Consumed) {
             self.flush_lua_callbacks();
             return Some(EventOutcome::Noop);
@@ -456,24 +335,25 @@ impl TuiApp {
     }
 
     fn global_lua_keymap_route(&self, key: KeyEvent) -> GlobalLuaKeymapRoute {
-        if self.timers.pending_chord.is_some() {
-            return GlobalLuaKeymapRoute::Dispatch;
-        }
-
         let plain_esc = matches!(key.code, KeyCode::Esc) && key.modifiers == KeyModifiers::NONE;
         if !plain_esc {
             return GlobalLuaKeymapRoute::Dispatch;
         }
 
-        if self.focused_pane() == Some(crate::app::AppFocus::Prompt) {
-            // A docked picker owns the filter's keymap while the prompt
-            // remains focused. Dismiss it before leaving Vim insert mode.
-            if self.overlays.prompt_picker().is_some() {
-                return GlobalLuaKeymapRoute::Dispatch;
-            }
-            if self.prompt_escape_owned_by_vim() {
-                return GlobalLuaKeymapRoute::ObservePrefix;
-            }
+        // Give a popup borrowing the focused input a chance to dismiss
+        // before leaving the input's Vim insert mode.
+        if self
+            .ui
+            .focus()
+            .and_then(|win| self.ui.overlay_for_input(win))
+            .is_some()
+        {
+            return GlobalLuaKeymapRoute::Dispatch;
+        }
+        if self.focused_pane() == Some(crate::app::AppFocus::Prompt)
+            && self.prompt_escape_owned_by_vim()
+        {
+            return GlobalLuaKeymapRoute::ObservePrefix;
         }
 
         if matches!(
@@ -490,65 +370,88 @@ impl TuiApp {
         GlobalLuaKeymapRoute::Dispatch
     }
 
-    fn pending_lua_keymap_cancelled_by(
-        &self,
-        key: KeyEvent,
-        token: &str,
-        chain: &KeymapChain,
-    ) -> bool {
-        let Some(pending) = &self.timers.pending_chord else {
-            return false;
-        };
-        let cancel_key = matches!(key.code, KeyCode::Esc) && key.modifiers == KeyModifiers::NONE
-            || matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
-                && key.modifiers == KeyModifiers::CONTROL;
-        if !cancel_key {
-            return false;
-        }
-
-        let mut candidate = pending.tokens.concat();
-        candidate.push_str(token);
-        let frames = chain.frames();
-        !self.lua.chord_has_binding(&frames, &candidate)
-            && !self.lua.chord_has_longer(&frames, &candidate)
-    }
-
-    /// When `seq` runs a Lua binding, deliver the window events of the keys
-    /// typed before it first: see [`TuiApp::deliver_window_events`]. Keys
-    /// without a binding, such as a burst of motions, still report once per
-    /// batch. Returns the keymap chain around focus after the handlers ran.
-    fn deliver_window_events_before_binding(
+    /// A live chord owns its continuations. On a mismatch give the leaf its
+    /// normal priority before the matcher retries shorter suffixes.
+    fn dispatch_chord_or_leaf(
         &mut self,
-        chain: KeymapChain,
-        reach: KeymapReach,
-        seq: &str,
-    ) -> KeymapChain {
-        if !self.lua.chord_has_binding(&chain.frames(), seq) {
-            return chain;
+        key: KeyEvent,
+        leaf: fn(&mut Self, KeyEvent) -> Option<EventOutcome>,
+    ) -> Option<EventOutcome> {
+        self.expire_pending_keymap_chord();
+        let Some(mut pending) = self.timers.pending_chord.take() else {
+            return leaf(self, key);
+        };
+        let Some(token) = crate::lua::chord_string(key) else {
+            return leaf(self, key).or(Some(EventOutcome::Noop));
+        };
+        pending.tokens.push(token);
+        let chain = self.keymap_chain();
+        let matched = self.lua.match_chord(&chain.frames(), &pending.tokens);
+        let continuation = matched.as_ref().is_some_and(|m| m.skipped == 0);
+        if !continuation {
+            if let Some(outcome) = leaf(self, key) {
+                return Some(outcome);
+            }
+            if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE
+                || matches!(key.code, KeyCode::Char('c' | 'C'))
+                    && key.modifiers == KeyModifiers::CONTROL
+            {
+                return Some(EventOutcome::Noop);
+            }
         }
-        self.deliver_window_events();
-        self.keymap_chain().reach(reach)
+        let matched = matched?;
+        if matched.exact {
+            let ctx = [(
+                "vim_mode_at_chord_start",
+                pending
+                    .vim_mode_at_start
+                    .map(|m| crate::lua::LuaVimMode::from(m).label().to_owned())
+                    .unwrap_or_default(),
+            )];
+            if let Some(outcome) = self.run_lua_keymap(KeymapReach::All, &matched.sequence, &ctx) {
+                return Some(outcome);
+            }
+        }
+        if matched.longer {
+            if matched.skipped != 0 {
+                pending.tokens.drain(..matched.skipped);
+                pending.policy = self
+                    .pending_lua_chord_policy(&pending.tokens[0], self.core.clock.instant_now());
+            }
+            self.timers.pending_chord = Some(pending);
+            return Some(EventOutcome::Noop);
+        }
+        // An exact handler declined. Only the full chord went before the leaf.
+        if continuation {
+            leaf(self, key)
+        } else {
+            None
+        }
     }
 
-    /// Run the binding `seq` resolves to around focus. A native action comes
-    /// back for the caller to run.
+    /// Only flush window events for a bound key. Earlier motion events can
+    /// change focus, so resolve the binding around focus again after delivery.
     fn run_lua_keymap(
         &mut self,
-        chain: &KeymapChain,
+        reach: KeymapReach,
         seq: &str,
-    ) -> (
-        smelt_core::lua::runtime::KeymapResult,
-        Option<crate::app::lua_bridge::NativeCall>,
-    ) {
+        context: &[(&str, String)],
+    ) -> Option<EventOutcome> {
+        self.deliver_window_events();
+        let chain = self.keymap_chain().reach(reach);
         let lua = self.lua.execution();
         let frames = chain.frames();
         let mut native = None;
         let result = crate::lua::scope_app(self, || {
-            lua.run_keymap(&frames, seq, &[], &mut |frame, name| {
+            lua.run_keymap(&frames, seq, context, &mut |frame, name| {
                 chain.action(frame, name, |call| native = Some(call))
             })
         });
-        (result, native)
+        self.flush_lua_callbacks();
+        if let Some(call) = native {
+            return Some(self.run_native_action(call));
+        }
+        (result == smelt_core::lua::runtime::KeymapResult::Consumed).then_some(EventOutcome::Noop)
     }
 
     /// Run a single-key binding of the frames `reach` covers, without
@@ -561,14 +464,8 @@ impl TuiApp {
             return false;
         };
         let chain = self.keymap_chain().reach(reach);
-        let chain = self.deliver_window_events_before_binding(chain, reach, &token);
-        use smelt_core::lua::runtime::KeymapResult;
-        let (result, native) = self.run_lua_keymap(&chain, &token);
-        self.flush_lua_callbacks();
-        if let Some(call) = native {
-            self.run_native_action(call);
-        }
-        result == KeymapResult::Consumed
+        self.lua.chord_has_binding(&chain.frames(), &token)
+            && self.run_lua_keymap(reach, &token, &[]).is_some()
     }
 
     fn pending_lua_chord_policy(
@@ -576,120 +473,51 @@ impl TuiApp {
         first_token: &str,
         now: std::time::Instant,
     ) -> PendingChordPolicy {
-        match first_token {
-            ESC_TOKEN => PendingChordPolicy::Timed {
-                expires_at: now
-                    + std::time::Duration::from_millis(crate::app::ESC_CHORD_TIMEOUT_MS),
+        let timeout = self
+            .lua
+            .core_shared()
+            .keymaps
+            .lock()
+            .ok()
+            .and_then(|map| map.prefix_timeout(first_token));
+        match timeout {
+            Some(ms) => PendingChordPolicy::Timed {
+                expires_at: now + std::time::Duration::from_millis(ms.into()),
             },
-            _ => PendingChordPolicy::Sticky,
+            None => PendingChordPolicy::Sticky,
         }
     }
 
     /// Dispatch a key to the bindings of the frames `reach` covers, buffering
     /// multi-key chords.
     fn dispatch_lua_keymap(&mut self, key: KeyEvent, reach: KeymapReach) -> Option<EventOutcome> {
-        self.expire_pending_keymap_chord();
         let route = self.global_lua_keymap_route(key);
         if route == GlobalLuaKeymapRoute::Skip {
             return None;
         }
         let observe_prefix = route == GlobalLuaKeymapRoute::ObservePrefix;
 
-        let Some(token) = crate::lua::chord_string(key) else {
-            return self.timers.pending_chord.take().map(|_| EventOutcome::Noop);
-        };
-
-        let had_pending = self.timers.pending_chord.is_some();
+        let token = crate::lua::chord_string(key)?;
         let chain = self.keymap_chain().reach(reach);
-        if self.pending_lua_keymap_cancelled_by(key, &token, &chain) {
-            self.timers.pending_chord = None;
-            return Some(EventOutcome::Noop);
-        }
-        let sequence = match &self.timers.pending_chord {
-            Some(pending) => pending.tokens.concat() + &token,
-            None => token.clone(),
-        };
-        let chain = self.deliver_window_events_before_binding(chain, reach, &sequence);
-        use smelt_core::lua::runtime::KeymapResult;
-
-        // If no sequence is pending, try exact single-key bindings first. Once a
-        // prefix is pending, the next key belongs to that sequence before any
-        // single-key binding gets a chance, matching Vim's modal mapping feel.
+        let frames = chain.frames();
         // Observe-only keys seed prefixes without stealing the local key action.
-        if !had_pending && !observe_prefix {
-            let (result, native) = self.run_lua_keymap(&chain, &token);
-            self.flush_lua_callbacks();
-            if let Some(call) = native {
-                self.timers.pending_chord = None;
-                return Some(self.run_native_action(call));
-            }
-            if result == KeymapResult::Consumed {
-                self.timers.pending_chord = None;
-                return Some(EventOutcome::Noop);
+        if !observe_prefix && self.lua.chord_has_binding(&frames, &token) {
+            if let Some(outcome) = self.run_lua_keymap(reach, &token, &[]) {
+                return Some(outcome);
             }
         }
-
-        let now = self.core.clock.instant_now();
-        if self.timers.pending_chord.is_none() {
-            self.timers.pending_chord = Some(crate::app::PendingChord {
-                tokens: Vec::new(),
-                vim_mode_at_start: if self.prompt.vim_enabled(self.prompt_win()) {
-                    Some(self.prompt_win().vim_mode())
-                } else {
-                    None
-                },
-                policy: self.pending_lua_chord_policy(&token, now),
-            });
+        if !self.lua.chord_has_longer(&frames, &token) {
+            return None;
         }
-        let (mut tokens, vim_mode_at_start, policy, first_token_at_start) = {
-            let p = self.timers.pending_chord.take().unwrap();
-            let first = p.tokens.first().cloned();
-            (p.tokens, p.vim_mode_at_start, p.policy, first)
-        };
-        tokens.push(token);
-
-        let lua = self.lua.execution();
-        let mut oracle = LuaChordOracle {
-            lua: &lua,
-            chain: &chain,
-            frames: chain.frames(),
-            vim_mode_at_start,
-            native: None,
-        };
-        let outcome = crate::lua::scope_app(self, || {
-            smelt_core::keymap::match_chord(tokens, &mut oracle)
+        self.timers.pending_chord = Some(crate::app::PendingChord {
+            policy: self.pending_lua_chord_policy(&token, self.core.clock.instant_now()),
+            tokens: vec![token],
+            vim_mode_at_start: self
+                .prompt
+                .vim_enabled(self.prompt_win())
+                .then(|| self.prompt_win().vim_mode()),
         });
-        let native = oracle.native.take();
-        self.flush_lua_callbacks();
-        match outcome {
-            smelt_core::keymap::ChordOutcome::Consumed => Some(match native {
-                Some(call) => self.run_native_action(call),
-                None => EventOutcome::Noop,
-            }),
-            smelt_core::keymap::ChordOutcome::Pending { tokens } => {
-                if tokens.is_empty() {
-                    self.timers.pending_chord = None;
-                } else {
-                    let next_policy = if tokens.first() == first_token_at_start.as_ref() {
-                        policy
-                    } else {
-                        tokens
-                            .first()
-                            .map(|first| self.pending_lua_chord_policy(first, now))
-                            .unwrap_or(PendingChordPolicy::Sticky)
-                    };
-                    self.timers.pending_chord = Some(crate::app::PendingChord {
-                        tokens,
-                        vim_mode_at_start,
-                        policy: next_policy,
-                    });
-                    if !observe_prefix {
-                        return Some(EventOutcome::Noop);
-                    }
-                }
-                None
-            }
-        }
+        (!observe_prefix).then_some(EventOutcome::Noop)
     }
 
     // ── Idle event handler ───────────────────────────────────────────────
@@ -698,10 +526,10 @@ impl TuiApp {
     ///
     /// Returns `Some(outcome)` when consumed; `None` to continue with path-specific logic.
     ///
-    /// Dispatch priority: resize/mouse → notification dismissal → pending
-    /// prompt or transcript Vim input → content search opener → window keys
+    /// Dispatch priority: resize/mouse → pending
+    /// prompt or transcript Vim input → window keys
     /// (`win:key`) → keymap scopes, the native `prompt` or `transcript` scope
-    /// included, then global bindings → pane chords → cmdline `:` → content
+    /// included, then global bindings → content
     /// focus.
     fn dispatch_common(&mut self, ev: &Event, running: bool) -> Option<EventOutcome> {
         if let Event::Resize(w, h) = *ev {
@@ -712,8 +540,13 @@ impl TuiApp {
             return Some(self.handle_mouse(me));
         }
         if let Event::Key(k) = *ev {
-            if let Some(outcome) = self.handle_notification_key(k) {
-                return Some(outcome);
+            // Publish before dispatch: feedback raised by this very key must
+            // arrive after the activity, not be dismissed by it.
+            if k.code != KeyCode::Esc || k.modifiers != KeyModifiers::NONE {
+                self.core.signals.emit_dyn(
+                    "input_activity",
+                    std::rc::Rc::new(smelt_core::signals::EventStub),
+                );
             }
             if self.editor_vim_owns_key(k) {
                 self.dispatch_editor_event(ev);
@@ -727,48 +560,18 @@ impl TuiApp {
                     crate::app::AppFocus::Content => self.handle_event_app_history(&Event::Key(k)),
                 });
             }
-            if let Some(outcome) = self.return_to_prompt_for(ev, running) {
-                return Some(outcome);
-            }
-            if self.handle_focused_search_key(k) {
-                return Some(EventOutcome::Noop);
-            }
-            if self.handle_search_open_before_window_dispatch(k) {
-                return Some(EventOutcome::Noop);
-            }
-            if let Some(outcome) = self.dispatch_window_lua_keymap(k) {
+            if let Some(outcome) = self.dispatch_chord_or_leaf(k, Self::dispatch_window_lua_keymap)
+            {
                 return Some(outcome);
             }
             if let Some(outcome) = self.dispatch_lua_keymap(k, KeymapReach::All) {
                 return Some(outcome);
             }
         }
-        if matches!(ev, Event::Paste(_)) {
-            if let Some(outcome) = self.return_to_prompt_for(ev, running) {
-                return Some(outcome);
-            }
-        }
-        if let Some(outcome) = self.handle_pane_chord(ev) {
+        if let Some(outcome) = self.return_to_prompt_for(ev, running) {
             return Some(outcome);
         }
         let editor = self.focused_editor();
-        // `:` opens the cmdline unless in insert mode.
-        if let Event::Key(KeyEvent {
-            code: KeyCode::Char(':'),
-            modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
-            ..
-        }) = ev
-        {
-            let focused = match (editor, self.app_focus) {
-                (Some(win), _) => self.ui.win(win),
-                (None, crate::app::AppFocus::Prompt) => Some(self.prompt_win()),
-                (None, crate::app::AppFocus::Content) => Some(self.transcript_win()),
-            };
-            if focused.is_some_and(crate::smelt_edit::Window::plain_keys_are_commands) {
-                self.open_cmdline();
-                return Some(EventOutcome::Noop);
-            }
-        }
         // A focused plugin editor takes every other key and paste.
         if editor.is_some() && matches!(ev, Event::Key(_) | Event::Paste(_)) {
             self.dispatch_editor_event(ev);
@@ -780,9 +583,8 @@ impl TuiApp {
         None
     }
 
-    /// Without Vim, plain keys mean nothing on the focused transcript, so text
-    /// goes to the prompt and Esc just returns there. Search keys, `:` and
-    /// the user's own bindings still act on the transcript.
+    /// Without Vim, unhandled text on the transcript goes to the prompt.
+    /// A conditional keymap can decline a printable key by returning false.
     fn return_to_prompt_for(&mut self, ev: &Event, running: bool) -> Option<EventOutcome> {
         if self.focused_pane() != Some(crate::app::AppFocus::Content)
             || self.transcript_win().vim_enabled()
@@ -790,32 +592,19 @@ impl TuiApp {
         {
             return None;
         }
-        let mut types = true;
-        if let Event::Key(key) = ev {
-            let searching = self
-                .overlays
-                .search_session()
-                .is_some_and(|session| session.target == self.well_known.transcript);
-            types = match key.code {
-                KeyCode::Esc if key.modifiers == KeyModifiers::NONE && !searching => false,
-                KeyCode::Char('/' | '?' | ':') => return None,
-                KeyCode::Char('n' | 'N' | '*' | '#') if searching => return None,
+        let types = match ev {
+            Event::Paste(_) => true,
+            Event::Key(key) => match key.code {
+                KeyCode::Esc if key.modifiers == KeyModifiers::NONE => false,
                 KeyCode::Char(_)
                     if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
                 {
                     true
                 }
                 _ => return None,
-            };
-            let token = crate::lua::chord_string(*key)?;
-            let chain = self.keymap_chain().reach(KeymapReach::All);
-            let frames = chain.frames();
-            let bound = self.lua.chord_has_binding(&frames, &token)
-                || (types && self.lua.chord_has_longer(&frames, &token));
-            if bound {
-                return None;
-            }
-        }
+            },
+            _ => return None,
+        };
         self.focus_window(crate::app::PROMPT_WIN);
         Some(if types {
             self.dispatch_prompt_event_to_input(ev.clone(), running)
@@ -1086,23 +875,6 @@ impl TuiApp {
             .handle_event(&mut pctx, ev, false, &mut self.core.clipboard, now);
     }
 
-    fn handle_notification_key(&mut self, key: KeyEvent) -> Option<EventOutcome> {
-        let sticky = self.overlays.notification_is_sticky()?;
-        if key.code == KeyCode::Esc && key.modifiers == KeyModifiers::NONE {
-            if self.focused_pane() == Some(crate::app::AppFocus::Prompt)
-                && self.prompt_escape_owned_by_vim()
-            {
-                return None;
-            }
-            self.dismiss_notification();
-            return Some(EventOutcome::Redraw);
-        }
-        if !sticky {
-            self.dismiss_notification();
-        }
-        None
-    }
-
     pub(super) fn dispatch_input_action(&mut self, action: Action) -> EventOutcome {
         match action {
             Action::Submit {
@@ -1205,10 +977,9 @@ impl TuiApp {
         self.layout.viewport_rows().max(1)
     }
 
-    /// Close an overlay leaf and clean up picker/Lua-callback registrations.
+    /// Close an overlay leaf and clean up its callback registrations.
     /// `Ui::win_close` cascades to overlay close when the leaf belongs to one.
     pub(crate) fn close_overlay_leaf(&mut self, win_id: crate::smelt_edit::WinId) {
-        crate::picker::forget(self, win_id);
         self.prompt.clear_placeholder(win_id);
         let released = self.win_close(win_id);
         self.release_lua_callbacks(released);
@@ -1216,6 +987,7 @@ impl TuiApp {
 
     /// Close an overlay by id without assuming its first layout leaf is a window.
     pub(crate) fn close_overlay(&mut self, overlay_id: crate::smelt_edit::OverlayId) {
+        self.release_approval(crate::smelt_edit::ModalOwner::Overlay(overlay_id));
         let released = self.ui.overlay_close_tree(overlay_id);
         self.release_lua_callbacks(released);
     }
@@ -1243,17 +1015,11 @@ impl TuiApp {
         else {
             return;
         };
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
         self.ui.fire_win_event(
             target,
             event,
             crate::smelt_edit::Payload::None,
-            &mut lua_invoke,
+            &mut self.lua.ui_callback(),
         );
         self.flush_lua_callbacks();
     }
@@ -1300,8 +1066,8 @@ impl TuiApp {
     /// - Tier 2: Lua bindings of the focused window's, modal's and overlay's
     ///   keymap scopes, innermost first. Multi-key chords buffer here. Lists
     ///   navigate through their `list` scope here.
-    /// - Tier 2b: global Lua bindings, single keys only, so a global `Esc Esc`
-    ///   never holds back the `Esc` that dismisses the surface.
+    /// - Tier 2b: global Lua bindings. Global Esc prefixes never hold back
+    ///   the Esc that dismisses the surface.
     /// - Tier 3: vim viewer keys on the focused leaf.
     /// - Tier 4: per-window catch-all fallback (`win_set_key_fallback`), such
     ///   as the line editing of inputs.
@@ -1314,8 +1080,11 @@ impl TuiApp {
     pub(crate) fn run_key_cascade(&mut self, k: KeyEvent) -> crate::smelt_edit::Status {
         use crate::smelt_edit::Status;
 
-        // Tier 1: keymap on the focused leaf.
-        if self.dispatch_leaf_key(k) {
+        // Tier 1: pending chord or keymap on the focused leaf.
+        if self
+            .dispatch_chord_or_leaf(k, Self::dispatch_leaf_key)
+            .is_some()
+        {
             return Status::Consumed;
         }
 
@@ -1337,20 +1106,21 @@ impl TuiApp {
             StatefulViewerKeyDispatch::NotApplicable => (None, false),
         };
 
-        // Tier 2: Lua bindings of the scopes around focus, with multi-key
-        // chords.
-        if self.dispatch_lua_keymap(k, KeymapReach::Scoped).is_some() {
+        // Global Esc prefixes must not hold a modal's dismissal key. Visual
+        // mode already checked explicit global remaps before calling Vim.
+        let local_only = global_keymap_checked || k.code == KeyCode::Esc;
+        let reach = if local_only {
+            KeymapReach::Scoped
+        } else {
+            KeymapReach::All
+        };
+        if self.dispatch_lua_keymap(k, reach).is_some() {
             return Status::Consumed;
         }
-
-        // Tier 2b: global Lua bindings. Visual mode checked them before Vim
-        // so explicit remaps can override viewer defaults.
-        if !global_keymap_checked && self.dispatch_single_lua_keymap(k, KeymapReach::Global) {
-            return Status::Consumed;
-        }
-
-        // Shared pane chords remain below explicit leaf/container/global bindings.
-        if self.handle_pane_chord(&Event::Key(k)).is_some() {
+        if !global_keymap_checked
+            && k.code == KeyCode::Esc
+            && self.dispatch_single_lua_keymap(k, KeymapReach::Global)
+        {
             return Status::Consumed;
         }
 
@@ -1362,32 +1132,19 @@ impl TuiApp {
         // Tier 3: viewer fallbacks for the focused transient leaf. A key that
         // already passed through stateful Vim skips the Vim engine here so each
         // terminal key is evaluated by Vim at most once.
-        let viewer_consumed = if vim_dispatched_for.is_some_and(|win| self.ui.focus() == Some(win))
+        if vim_dispatched_for.is_none_or(|win| self.ui.focus() != Some(win))
+            && self.dispatch_transient_viewer_key(k)
         {
-            self.dispatch_transient_viewer_fallback_key(k)
-        } else {
-            self.dispatch_transient_viewer_key(k)
-        };
-        if viewer_consumed {
             return Status::Consumed;
         }
 
         // Tier 4: per-window catch-all fallback (dialog inputs, etc.).
-        {
-            let lua = &self.lua;
-            let mut lua_invoke =
-                |handle: crate::smelt_edit::LuaHandle,
-                 win: crate::smelt_edit::WinId,
-                 payload: &crate::smelt_edit::Payload| {
-                    lua.queue_invocation(handle, win, payload);
-                };
-            if matches!(
-                self.ui
-                    .dispatch_key_fallback(k.code, k.modifiers, &mut lua_invoke),
-                Status::Consumed
-            ) {
-                return Status::Consumed;
-            }
+        if matches!(
+            self.ui
+                .dispatch_key_fallback(k.code, k.modifiers, &mut self.lua.ui_callback()),
+            Status::Consumed
+        ) {
+            return Status::Consumed;
         }
 
         // Tier 5: bare Esc / Ctrl-C dismisses the active modal.
@@ -1412,30 +1169,21 @@ impl TuiApp {
     }
 
     /// Run the focused leaf's keymap for `k`.
-    fn dispatch_leaf_key(&mut self, k: KeyEvent) -> bool {
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
+    fn dispatch_leaf_key(&mut self, k: KeyEvent) -> Option<EventOutcome> {
         matches!(
-            self.ui.dispatch_key(k.code, k.modifiers, &mut lua_invoke),
+            self.ui
+                .dispatch_key(k.code, k.modifiers, &mut self.lua.ui_callback()),
             crate::smelt_edit::Status::Consumed
         )
+        .then_some(EventOutcome::Noop)
     }
 
     pub(crate) fn run_paste_fallback(&mut self, content: String) -> crate::smelt_edit::Status {
         if self.focused_editor().is_some() {
             return self.dispatch_editor_event(&Event::Paste(content));
         }
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              win: crate::smelt_edit::WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, win, payload);
-        };
-        self.ui.dispatch_paste_fallback(content, &mut lua_invoke)
+        self.ui
+            .dispatch_paste_fallback(content, &mut self.lua.ui_callback())
     }
 
     fn dispatch_stateful_transient_viewer_key(&mut self, k: KeyEvent) -> StatefulViewerKeyDispatch {
@@ -1460,7 +1208,7 @@ impl TuiApp {
         };
 
         // Only global bindings beat Vim here; scoped keys sit below it.
-        if visual && self.dispatch_single_lua_keymap(k, KeymapReach::Global) {
+        if visual && self.dispatch_lua_keymap(k, KeymapReach::Global).is_some() {
             return StatefulViewerKeyDispatch::Consumed;
         }
         if matches!(
@@ -1477,7 +1225,7 @@ impl TuiApp {
     }
 
     /// Transient-focus key cascade tier 3. Wraps the shared
-    /// [`Self::dispatch_window_viewer_key`] with two gates:
+    /// [`Self::dispatch_viewer_vim_key`] with two gates:
     ///   * Insert-mode skip - typing inside an editable leaf must not bubble
     ///     navigation keys here.
     ///   * Esc-in-idle-Normal falls through so the modal-dismiss tier (5)
@@ -1505,17 +1253,7 @@ impl TuiApp {
             return false;
         }
         matches!(
-            self.dispatch_window_viewer_key(win, k),
-            crate::smelt_edit::Status::Consumed
-        )
-    }
-
-    fn dispatch_transient_viewer_fallback_key(&mut self, k: KeyEvent) -> bool {
-        let Some(win) = self.ui.focus() else {
-            return false;
-        };
-        matches!(
-            self.dispatch_window_viewer_fallback_key(win, k),
+            self.dispatch_viewer_vim_key(win, k),
             crate::smelt_edit::Status::Consumed
         )
     }
@@ -1556,7 +1294,7 @@ impl TuiApp {
         Some(context)
     }
 
-    fn dispatch_viewer_vim_key(
+    pub(super) fn dispatch_viewer_vim_key(
         &mut self,
         win_id: crate::smelt_edit::WinId,
         k: KeyEvent,
@@ -1581,33 +1319,6 @@ impl TuiApp {
             crate::smelt_edit::DocumentKeyResult::Consumed => Status::Consumed,
             crate::smelt_edit::DocumentKeyResult::Passthrough => Status::Ignored,
         }
-    }
-
-    fn dispatch_window_viewer_fallback_key(
-        &mut self,
-        win_id: crate::smelt_edit::WinId,
-        k: KeyEvent,
-    ) -> crate::smelt_edit::Status {
-        if self.handle_search_key_for_target(win_id, k) {
-            return crate::smelt_edit::Status::Consumed;
-        }
-        crate::smelt_edit::Status::Ignored
-    }
-
-    /// Viewer keys of the transcript and overlay leaves: search navigation,
-    /// then the viewer Vim engine for `readonly_text` surfaces, which handles
-    /// motions, counts, visual selection and yanks as viewer commands. Plain
-    /// motion keys belong to the `viewer` keymap scope.
-    pub(crate) fn dispatch_window_viewer_key(
-        &mut self,
-        win_id: crate::smelt_edit::WinId,
-        k: KeyEvent,
-    ) -> crate::smelt_edit::Status {
-        use crate::smelt_edit::Status;
-        if self.handle_search_key_for_target(win_id, k) {
-            return Status::Consumed;
-        }
-        self.dispatch_viewer_vim_key(win_id, k)
     }
 
     /// Walk the jump list of the viewer window `win_id` as `Ctrl-O`, `Ctrl-I`
@@ -2091,38 +1802,6 @@ impl TuiApp {
             return Status::Consumed;
         }
         Status::Ignored
-    }
-}
-
-/// Adapter that lets the pure [`smelt_core::keymap::match_chord`] loop call
-/// into the live Lua keymap registry. Carries the `vim_mode_at_chord_start`
-/// context pair that handlers see on multi-key matches.
-struct LuaChordOracle<'a> {
-    lua: &'a crate::lua::LuaExecution,
-    chain: &'a KeymapChain,
-    frames: Vec<smelt_core::lua::keymaps::Frame<'a>>,
-    vim_mode_at_start: Option<crate::smelt_edit::VimMode>,
-    /// The native action a matched chord resolved to.
-    native: Option<crate::app::lua_bridge::NativeCall>,
-}
-
-impl smelt_core::keymap::ChordOracle for LuaChordOracle<'_> {
-    fn has_longer(&self, seq: &str) -> bool {
-        self.lua.chord_has_longer(&self.frames, seq)
-    }
-    fn try_keymap(&mut self, seq: &str) -> smelt_core::lua::runtime::KeymapResult {
-        let ctx = [(
-            "vim_mode_at_chord_start",
-            self.vim_mode_at_start
-                .map(|m| crate::lua::LuaVimMode::from(m).label().to_string())
-                .unwrap_or_default(),
-        )];
-        let chain = self.chain;
-        let native = &mut self.native;
-        self.lua
-            .run_keymap(&self.frames, seq, &ctx, &mut |frame, name| {
-                chain.action(frame, name, |call| *native = Some(call))
-            })
     }
 }
 
@@ -3591,9 +3270,7 @@ mod tests {
         app.press(KeyCode::Esc);
         assert!(app.tui.timers.pending_chord.is_some());
 
-        app.feed_one(crate::app::test_harness::SourceEvent::Tick(
-            crate::app::ESC_CHORD_TIMEOUT_MS + 1,
-        ));
+        app.feed_one(crate::app::test_harness::SourceEvent::Tick(501));
         app.tui.publish_diff_signals();
 
         assert!(app.tui.timers.pending_chord.is_none());

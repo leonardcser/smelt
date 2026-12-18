@@ -167,48 +167,6 @@ fn stub_btw_ui(app: &mut TestApp) {
     .expect("stub /btw ui");
 }
 
-// ── Resource invariants: per-event allocation tracking ────────────
-
-// `feed_one` captures a non-negative allocation delta on every event,
-// and a `Tick` (pure clock advance) allocates next to nothing - the
-// floor sanity-check that the counting allocator is actually wired
-// into the test binary. If `Counting` regresses to `System`, the
-// snapshots stay zero and this still passes; pair with the keystroke
-// budget test below to catch that.
-
-// One keystroke through the dispatch chain stays well under the default
-// budget. If this trips, either we have a real per-keystroke regression
-// or the budget needs revisiting - both worth noticing.
-
-// ── Escape sequence semantics ────────────────────────────────────
-
-// ── Ctrl-C semantics ───────────────────────────────────────────
-
-// ── Cmdline open/close (vim-gated) ──────────────────────────────
-
-// Regression: typing into the cmdline grows its line-based buffer
-// and the cmdline window's `cpos` past `source.len()` (the cmdline
-// stays empty because content lives in `lines`). The invariant
-// scoping must recognize this as a line-based buffer and skip the
-// source-bounded cursor check rather than fire spuriously.
-
-// ── Picker open/filter/select ───────────────────────────────────
-
-fn open_test_picker(app: &mut TestApp, labels: &[&str], selected: usize) -> WinId {
-    let items: Vec<crate::picker::PickerItem> = labels
-        .iter()
-        .map(|s| crate::picker::PickerItem::new(*s))
-        .collect();
-    app.open_picker(
-        items,
-        selected,
-        crate::picker::PickerPlacement::ScreenCenter,
-        true,  // focusable
-        false, // blocks_agent
-    )
-    .expect("picker leaf created")
-}
-
 fn picker_buffer_lines(app: &TestApp, leaf: WinId) -> Vec<String> {
     let Some(buf_id) = app.ui_probe().win(leaf).map(|w| w.buf) else {
         return Vec::new();
@@ -220,13 +178,6 @@ fn picker_buffer_lines(app: &TestApp, leaf: WinId) -> Vec<String> {
         .filter_map(|i| buf.get_line(i).map(String::from))
         .collect()
 }
-
-// Regression: a prompt-docked picker whose `scroll_top` lands at
-// `max_scroll` (cursor at the bottom in reversed mode) was getting
-// clobbered by tail-scroll resolution on the first frame - the new
-// leaf has no viewport rect yet, so `max_scroll = total_rows - 0`
-// snapped `scroll_top` past the end and the picker rendered blank
-// until the user typed a character to force a re-layout.
 
 // ── Vim mode transitions ────────────────────────────────────────
 

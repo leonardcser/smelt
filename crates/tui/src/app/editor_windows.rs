@@ -133,12 +133,11 @@ impl TuiApp {
         else {
             return;
         };
-        let lua = &self.lua;
-        let mut lua_invoke =
-            |handle: crate::smelt_edit::LuaHandle, win: WinId, payload: &Payload| {
-                lua.queue_invocation(handle, win, payload);
-            };
-        self.ui
-            .fire_win_event(win, event, Payload::Text { content: text }, &mut lua_invoke);
+        self.ui.fire_win_event(
+            win,
+            event,
+            Payload::Text { content: text },
+            &mut self.lua.ui_callback(),
+        );
     }
 }

@@ -587,6 +587,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 .unwrap_or_default())
         },
     )?;
+    m.live_only_fn(
+        "focus",
+        "Focus the transcript for reading. Keep the current view when scrolled back, or land on the last line when following output. Returns false when focus cannot move there.",
+        &[],
+        |_, ()| crate::lua::with_ui_host(|host| host.focus_transcript()),
+    )?;
     m.declaration_fn(
         "is_empty",
         "Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks_expensive()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).",

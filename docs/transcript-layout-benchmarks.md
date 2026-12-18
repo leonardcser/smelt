@@ -18,6 +18,12 @@ cargo xtask bench-transcript-layout --suite resume-dialog
 cargo xtask bench-transcript-layout --suite history-search --runs 5
 ```
 
+`ui` measures idle, typing, streaming and scrolling frames, plus opening a
+30- or 10,000-item picker, moving to the next item, wrapping to the last item
+and typing the first filter key. `DEFAULT_UI` reports sample count, p50 and
+p95 milliseconds, then allocations and bytes per frame. `SMELT_UI_BENCH_SAMPLES`
+defaults to 1000 frames, capped at 100 for each picker operation.
+
 `history-search` measures Ctrl-R to the first visible result and each key in
 `rare`, including a match beyond the initial 500 rows. The first run builds the
 search index; later runs reopen it. `SMELT_HISTORY_BENCH_ENTRIES` sets the

@@ -301,8 +301,7 @@ impl mlua::UserData for LuaWin {
         methods.add_method(
             "decorate",
             |_, this, opts: mlua::Table| -> LuaResult<LuaDecoration> {
-                let id = crate::lua::with_ui_host(|host| host.open_decoration(this.id, opts))?
-                    .map_err(|e| LuaError::RuntimeError(format!("win:decorate: {e}")))?;
+                let id = crate::lua::with_ui_host(|host| host.open_decoration(this.id, opts))??;
                 smelt_core::lua::reg::RegistrationScope::resource(
                     "decoration",
                     u64::from(id.0),
@@ -316,6 +315,11 @@ impl mlua::UserData for LuaWin {
                 );
                 Ok(LuaDecoration { id })
             },
+        );
+
+        methods.add_method(
+            "project_rows",
+            |_, this, (total, draw): (u64, mlua::Function)| project_rows(this.id, total, draw),
         );
 
         // ── cursor() / set_cursor(row) ─────────────────────────────
@@ -339,6 +343,13 @@ impl mlua::UserData for LuaWin {
                 Ok(this_ud)
             },
         );
+
+        methods.add_method("submit_row", |_, this, ()| {
+            if !is_builtin_win(this.id) {
+                crate::lua::with_ui_host(|host| host.submit_row(this.id))?;
+            }
+            Ok(())
+        });
 
         // ── selection: rows of the active Visual selection ─────────
         methods.add_method("selection", |lua, this, ()| -> LuaResult<mlua::Value> {
@@ -589,46 +600,24 @@ impl mlua::UserData for LuaWin {
              -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
                 let shared = current_shared(lua)?;
-                let handle = match func {
-                    Some(f) => Some(LuaHandle::from_func(lua, f)?),
-                    None => None,
-                };
-                let installed = handle.is_some();
-                if let Ok(mut map) = shared.win_renderers.lock() {
-                    match handle {
-                        Some(handle) => {
-                            map.insert(
-                                this.id.0,
-                                smelt_core::lua::RegisteredWinRenderer {
-                                    handle,
-                                    dirty: true,
-                                    rendered_size: None,
-                                },
-                            );
-                        }
-                        None => {
-                            map.remove(&this.id.0);
-                        }
+                if let Some(func) = func {
+                    if !crate::lua::with_ui_host(|host| {
+                        host.with_ui(|ui| ui.win(this.id).is_some())
+                    })? {
+                        return Err(LuaError::external("set_renderer requires a live window"));
                     }
-                }
-                if installed {
-                    shared.request_frame();
-                }
-                if installed && smelt_core::lua::reg::RegistrationScope::owns("window", this.id.0) {
-                    let weak = Arc::downgrade(&shared.core);
-                    let win = this.id;
-                    smelt_core::lua::reg::RegistrationScope::resource(
-                        "renderer",
-                        win.0,
-                        move || {
-                            weak.upgrade().is_some_and(|shared| {
-                                shared
-                                    .win_renderers
-                                    .lock()
-                                    .is_ok_and(|mut renderers| renderers.remove(&win.0).is_some())
-                            })
+                    let handle = LuaHandle::from_func(lua, func)?;
+                    shared.win_renderers.lock().unwrap().insert(
+                        this.id.0,
+                        smelt_core::lua::RegisteredWinRenderer {
+                            handle,
+                            dirty: true,
+                            rendered_geometry: None,
                         },
                     );
+                    shared.request_frame();
+                } else {
+                    shared.win_renderers.lock().unwrap().remove(&this.id.0);
                 }
                 Ok(this_ud)
             },
@@ -660,6 +649,75 @@ impl mlua::UserData for LuaWin {
             },
         );
     }
+}
+
+/// Materialize an overscanned slice without holding a host borrow across the
+/// renderer. The buffer uses local rows; scrolling and selection stay absolute.
+fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) -> LuaResult<()> {
+    use crate::smelt_edit::{
+        clamp_scroll, materialized_row_range, scroll_to_show, MaterializedRows,
+    };
+    if total == 0 || is_builtin_win(id) {
+        return Err(LuaError::external(
+            "project_rows requires a custom window and a positive row count",
+        ));
+    }
+    let Some((buf_id, height, scroll, cursor)) = crate::lua::with_ui_host(|host| {
+        host.with_ui(|ui| {
+            let win = ui.win(id)?;
+            if win.row_source().is_some() || win.buf == crate::app::PROMPT_EDIT_BUF {
+                return None;
+            }
+            let height = ui.paint_rect(id.into()).map_or(1, |r| r.height.max(1));
+            let cursor = win.cursor_abs_row().min(total - 1);
+            let scroll = clamp_scroll(
+                scroll_to_show(win.scroll_top(), cursor, height),
+                total,
+                height,
+            );
+            Some((win.buf, height, scroll, cursor))
+        })
+    })?
+    else {
+        return Err(LuaError::external(
+            "project_rows requires a live buffer window",
+        ));
+    };
+    // Keep short menus whole so wrapping the selection never redraws them.
+    // Longer lists overscan half a viewport on either side.
+    let range = if total <= 32 {
+        0..total
+    } else {
+        materialized_row_range(scroll, total, height, height.div_ceil(2).min(32).into())
+    };
+    draw.call::<()>((range.start + 1, range.end))?;
+    crate::lua::with_ui_host(|host| {
+        host.with_ui(|ui| {
+            let (Some(win), Some(buf)) = ui.win_and_buf_mut(id, buf_id) else {
+                return Ok(());
+            };
+            if win.buf != buf_id || win.row_source().is_some() {
+                return Ok(());
+            }
+            if buf.line_count() as u64 != range.end - range.start {
+                return Err(LuaError::external(
+                    "project_rows: draw must write one buffer line per requested row",
+                ));
+            }
+            win.pin_scroll(scroll);
+            win.apply_materialized_rows_at_tick(
+                MaterializedRows {
+                    row_base: range.start,
+                    materialized_rows: range.end - range.start,
+                    clamped_scroll: scroll,
+                    total_rows: total,
+                },
+                buf.lines_tick(),
+            );
+            win.jump_to_row(buf, cursor, height);
+            Ok(())
+        })
+    })?
 }
 
 /// A `Win:set_scroll` target: a 1-based top row, or `"tail"` to follow the tail.
@@ -836,11 +894,32 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         Tier::UiHost,
     )?;
 
-    // Rows each navigation action of the `list` scope moves by, so Lua
-    // lists that drive their own selection step the same way.
-    m.private_declaration_fn("__list_steps", &[], |lua, ()| -> LuaResult<mlua::Table> {
-        lua.create_table_from(crate::keymap::LIST_STEPS)
-    })?;
+    m.fn_(
+        "current",
+        "Return the window with keyboard focus, or nil if no window is focused.",
+        &[],
+        |_, ()| {
+            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.focus().map(|id| LuaWin { id })))
+        },
+    )?;
+    m.live_only_fn(
+        "move_focus",
+        "Move focus within the active modal or floating window. `next` and `prev` cycle in layout order; `up`, `down`, `left` and `right` pick the nearest focusable window on that side. Returns false if no target exists.",
+        &["direction"],
+        |_, direction: String| {
+            use crate::smelt_edit::FocusMove;
+            let step = match direction.as_str() {
+                "next" => FocusMove::Next,
+                "prev" => FocusMove::Prev,
+                "up" => FocusMove::Up,
+                "down" => FocusMove::Down,
+                "left" => FocusMove::Left,
+                "right" => FocusMove::Right,
+                _ => return Err(LuaError::external("win.move_focus: invalid direction")),
+            };
+            crate::lua::with_ui_host(|host| host.with_ui(|ui| ui.focus_move(step)))
+        },
+    )?;
 
     record_class(LuaClassDecl {
         name: "smelt.win.Win",
@@ -859,6 +938,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             "content_width" => fn() -> mlua::Value, "Return the inner-content width in cells (gutter and pad_left/pad_right already subtracted), or `nil` until the first render lays it out. Use this instead of `rect().width` when fitting text into the window's actual content budget.",
             "decorate" => fn(opts: mlua::Table) -> LuaDecoration, "Attach a decoration to this window. Decorations are clipped to and painted with their owner pane, below later layout leaves and below global overlays.",
             "cursor" => fn() -> Option<u64>, "Return the 1-based cursor row, or `nil` if the window is gone.",
+            "submit_row" => fn() -> (), "Fire the `submit` event with the 1-based cursor row as `index`. Only for custom windows.",
+            "project_rows" => fn(total: u64, draw: LuaCallback<(u64, u64), ()>) -> (), "Display a positive number of logical rows in a custom buffer window. `draw(first, last)` must replace the buffer with one line per requested row (1-based, inclusive). The range covers the viewport plus overscan. Cursor and scroll positions stay absolute. Call from `set_renderer` to refresh when scrolling leaves the materialized rows.",
             "set_cursor" => fn(row: u64) -> LuaWin, "Move the cursor to 1-based `row`, clamped to the content. Returns the handle for chaining. The built-in prompt window ignores row-cursor writes; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.",
             "selection" => fn() -> Option<mlua::Table>, "Return the rows of the active Vim Visual or VisualLine selection as `{ first, last }` (1-based, inclusive, `first <= last`), or `nil` when the window is not in a Visual mode. Rows are document rows for windows showing a native document.",
             "move_cursor" => fn(delta: i64) -> LuaWin, "Move the cursor by `delta` rows (clamped to the buffer's line count). Returns the handle for chaining. The built-in prompt window ignores row-cursor moves; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.",
@@ -872,7 +953,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.",
             "scroll" => fn() -> Option<mlua::Table>, "Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.",
             "set_scroll" => fn(top: ScrollTop) -> LuaWin, "Scroll so 1-based row `top` is the first visible row, keeping the cursor on the same screen row, and clear the pin-to-tail flag. The literal string `\"tail\"` instead jumps the viewport to the buffer's tail the same way, then enables tail-follow. Returns the handle for chaining.",
-            "set_renderer" => fn(renderer: Option<LuaCallback<(LuaWin,), ()>>) -> LuaWin, "Register a retained renderer for this window, or clear it with nil. While mounted, it runs before paint after registration, `invalidate`, or a change in resolved content width or window height. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.",
+            "set_renderer" => fn(renderer: Option<LuaCallback<(LuaWin,), ()>>) -> LuaWin, "Register a retained renderer for this window, or clear it with nil. Closing the window releases the renderer. While mounted, it runs before paint after registration, `invalidate`, a change in resolved content width or window bounds, or a scroll outside the range written by `project_rows`. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.",
             "invalidate" => fn() -> LuaWin, "Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.",
             "invalidate_after" => fn(ms: u64) -> LuaReg, "Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.",
         },

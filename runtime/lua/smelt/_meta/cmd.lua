@@ -7,6 +7,17 @@
 ---@class smelt.cmd
 local cmd = {}
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Cancel the supervised `:!` job identified by a `shell` event. Returns false if the job already ended or a different command is running.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(id: integer): boolean
+cmd.cancel_shell = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Remove the default command input, search input and navigation bindings with `smelt.cmd.command_line:remove()`.
+---@type smelt.Reg
+cmd.command_line = nil
+
 --- Return every registered slash command as a Lua array of `{ name, desc, args, args_fn, busy, busy_fn, startup_ok, hidden }` rows. Sorted by name. Argument and busy-policy callbacks are returned without being invoked.
 ---@type fun(): table
 cmd.list = nil
@@ -28,9 +39,15 @@ cmd.register = nil
 cmd.register_picker = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.
+--- Schedule a slash command (with or without `/`), Ex command (`:`), or supervised shell command. `!command` appends to the transcript. `:!command` emits `shell` events with an `id` and a `kind`: `start` includes `command`, `output` includes live `text`, and `exit` includes bounded final `text`, optional `exit_code` and `termination` (exited, signaled, oom, stopped or failed). The app executes the command after the current Lua callback returns.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(line: string): nil
 cmd.run = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Remove the bundled `:!` output panel with `smelt.cmd.shell_panel:remove()`.
+--- Subscribe to the `shell` event for live output and the final document.
+---@type smelt.Reg
+cmd.shell_panel = nil
 
 return cmd

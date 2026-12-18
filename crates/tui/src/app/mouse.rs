@@ -347,7 +347,6 @@ impl TuiApp {
                 self.apply_transcript_scroll_input(scroll_input);
             }
             self.pin_well_known_horizontal_scroll();
-            crate::picker::sync_scrolled(self);
             return EventOutcome::Redraw;
         }
         let virtual_transcript_scrollbar = scroll_input.as_ref().is_some_and(|input| {
@@ -402,6 +401,24 @@ impl TuiApp {
                 self.refresh_main_layout();
                 return EventOutcome::Redraw;
             }
+            // Dragging a root divider changes the editor's wrapping width
+            // without changing the terminal dimensions or the Lua tree.
+            if let Some(HitTarget::Chrome {
+                owner: ChromeOwner::Split(id),
+                ..
+            }) = cap_before
+            {
+                if matches!(me.kind, MouseEventKind::Drag(_))
+                    && self
+                        .ui
+                        .layout_trees()
+                        .next()
+                        .is_some_and(|root| root.splits().any(|split| split.id() == id))
+                {
+                    self.lua.shared().request_layout_refresh();
+                    return EventOutcome::Redraw;
+                }
+            }
             if is_scrollbar_capture_transition(cap_before, cap_after)
                 || matches!(cap_before, Some(HitTarget::Chrome { .. }))
                 || matches!(cap_after, Some(HitTarget::Chrome { .. }))
@@ -409,7 +426,6 @@ impl TuiApp {
                 return EventOutcome::Redraw;
             }
             return if is_scroll_event(me.kind) {
-                crate::picker::sync_scrolled(self);
                 EventOutcome::Redraw
             } else {
                 EventOutcome::Noop
@@ -442,15 +458,20 @@ impl TuiApp {
                 HitTarget::Chrome { .. } => true,
                 _ => false,
             });
-            if !hits_overlay {
-                let region = self.layout.hit_test(me.column, me.row);
-                // The prompt is the filter of a picker docked over it, so only
-                // a click elsewhere dismisses the picker.
-                if region != HitRegion::Prompt {
-                    if let Some(picker) = self.overlays.prompt_picker().map(|p| p.overlay) {
-                        self.dismiss_overlay(picker);
+            if let Some(input) = self.ui.focus() {
+                if let Some(popup) = self.ui.overlay_for_input(input) {
+                    let inside = matches!(hit_target, Some(HitTarget::Window(w)) if w == input)
+                        || self
+                            .ui
+                            .resolved_overlay_rect(popup)
+                            .is_some_and(|r| r.contains(me.column, me.row));
+                    if !inside {
+                        self.dismiss_overlay(popup);
                     }
                 }
+            }
+            if !hits_overlay {
+                let region = self.layout.hit_test(me.column, me.row);
                 let has_content = self.has_transcript_content();
                 if let Some(focus) = focus_for_region_click(region, has_content) {
                     self.app_focus = focus;
@@ -702,12 +723,6 @@ impl TuiApp {
             .map(|v| v.rect)
             .or_else(|| self.ui.paint_rect(crate::smelt_edit::PaintId::from(leaf)));
         let origin = rect.map_or((0, 0), |rect| (rect.x, rect.y));
-        let lua = &self.lua;
-        let mut lua_invoke = |handle: crate::smelt_edit::LuaHandle,
-                              w: WinId,
-                              payload: &crate::smelt_edit::Payload| {
-            lua.queue_invocation(handle, w, payload);
-        };
         self.ui.fire_win_event(
             leaf,
             event,
@@ -722,7 +737,7 @@ impl TuiApp {
                     .contains(crossterm::event::KeyModifiers::CONTROL),
                 title,
             },
-            &mut lua_invoke,
+            &mut self.lua.ui_callback(),
         );
     }
 

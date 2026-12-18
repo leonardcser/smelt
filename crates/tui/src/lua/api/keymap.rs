@@ -152,40 +152,55 @@ fn parse_scope_spec(
     })
 }
 
-/// Put a window, modal or overlay in keymap scope `name` with `actions`, a
-/// table of action names to functions. Replaces its previous scope.
+/// Validate the whole scope before mounting a view or registering any callbacks.
+pub(super) struct ScopeBinding {
+    name: String,
+    actions: Vec<(String, mlua::Function)>,
+}
+
+impl ScopeBinding {
+    pub(super) fn parse(name: String, actions: Option<mlua::Table>) -> LuaResult<Self> {
+        valid_scope("scope", &name)?;
+        let mut functions = Vec::new();
+        if let Some(actions) = actions {
+            for pair in actions.pairs::<mlua::Value, mlua::Value>() {
+                let (mlua::Value::String(action), mlua::Value::Function(func)) = pair? else {
+                    return Err(LuaError::RuntimeError(format!(
+                        "scope `{name}`: actions map names to functions"
+                    )));
+                };
+                functions.push((action.to_str()?.to_string(), func));
+            }
+        }
+        Ok(Self {
+            name,
+            actions: functions,
+        })
+    }
+
+    pub(super) fn install(self, lua: &Lua, owner: crate::smelt_edit::ScopeOwner) -> LuaResult<()> {
+        let shared = super::current_shared(lua)?;
+        crate::lua::with_ui_host(|host| {
+            let mut ids = HashMap::with_capacity(self.actions.len());
+            for (action, func) in self.actions {
+                ids.insert(
+                    action,
+                    crate::lua::register_callback_handle(&shared, lua, func)?,
+                );
+            }
+            host.set_scope(owner, self.name, ids);
+            Ok(())
+        })?
+    }
+}
+
 pub(crate) fn install_scope(
     lua: &Lua,
     owner: crate::smelt_edit::ScopeOwner,
     name: String,
     actions: Option<mlua::Table>,
 ) -> LuaResult<()> {
-    valid_scope("scope", &name)?;
-    let shared = super::current_shared(lua)?;
-    let actions = actions
-        .map(|table| {
-            table
-                .pairs::<String, mlua::Function>()
-                .collect::<LuaResult<Vec<_>>>()
-        })
-        .transpose()
-        .map_err(|error| {
-            LuaError::RuntimeError(format!(
-                "scope `{name}`: actions map names to functions: {error}"
-            ))
-        })?
-        .unwrap_or_default();
-    crate::lua::with_ui_host(|host| {
-        let mut ids = HashMap::with_capacity(actions.len());
-        for (action, func) in actions {
-            ids.insert(
-                action,
-                crate::lua::register_callback_handle(&shared, lua, func)?,
-            );
-        }
-        host.set_scope(owner, name, ids);
-        Ok(())
-    })?
+    ScopeBinding::parse(name, actions)?.install(lua, owner)
 }
 
 pub(super) fn register(
@@ -234,6 +249,25 @@ pub(super) fn register(
     {
         let s = shared.clone();
         m.fn_(
+            "timeout",
+            "Expire chords starting with `key` after `ms` milliseconds from the first press. Applies across scopes. Replaces the previous timeout for this key. Without a timeout an unfinished chord waits until completed or cancelled.",
+            &["key", "ms"],
+            move |_, (key, ms): (String, u32)| -> LuaResult<LuaReg> {
+                let key = canonical_chord(&s, "keymap.timeout", &key)?;
+                if smelt_core::keymap::chord_tokens(&key).count() != 1 || ms == 0 {
+                    return Err(LuaError::external("keymap.timeout expects a single key and a positive duration"));
+                }
+                let serial = keymaps_mut(&s, |map| map.set_prefix_timeout(key.clone(), ms));
+                let shared = s.clone();
+                Ok(LuaReg::new(move || {
+                    serial.is_some_and(|id| keymaps_mut(&shared, |map| map.remove_prefix_timeout(&key, id)).unwrap_or(false))
+                }))
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        m.fn_(
             "scope",
             "Declare keymap scope `name`: `spec.desc` describes it, `spec.actions` maps its action names to one-line descriptions, and `spec.keys` lists its default keys as `{ mode, chord, action }` rows. `spec.extends` names a declared scope to inherit actions and bindings from; the scope's own defaults and user bindings override inherited ones, and containers in the scope implement the inherited actions too. Containers in the scope implement the actions (`win:scope`, `opts.scope` of overlays and dialogs). Declaring a scope again replaces its actions and defaults; user bindings stay.",
             &["name", "spec"],
@@ -251,15 +285,16 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "on_action",
-            "Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.",
-            &["scope", "action", "handler"],
-            move |lua, (scope, action, handler): (String, String, LuaCallback<mlua::Table, Option<bool>>)| -> LuaResult<LuaReg> {
+            "Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. With `{ fallback = true }`, run only when the scope owner supplies no implementation for this action. Call `:remove()` to unregister.",
+            &["scope", "action", "handler", "opts"],
+            move |lua, (scope, action, handler, opts): (String, String, LuaCallback<mlua::Table, Option<bool>>, Option<mlua::Table>)| -> LuaResult<LuaReg> {
                 valid_scope("keymap.on_action", &scope)?;
                 if action.is_empty() {
                     return Err(LuaError::runtime("keymap.on_action: action must not be empty"));
                 }
+                let fallback = opts.map(|opts| opts.get::<bool>("fallback")).transpose()?.unwrap_or(false);
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                let serial = keymaps_mut(&s, |map| map.on_action(&scope, &action, handle))
+                let serial = keymaps_mut(&s, |map| map.on_action(&scope, &action, handle, fallback))
                     .ok_or_else(|| LuaError::runtime("keymap lock poisoned"))?;
                 let shared = s.clone();
                 Ok(LuaReg::new(move || {

@@ -511,6 +511,104 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
 }
 
 #[test]
+fn row_projection_validates_the_target_and_draw_range() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local function unexpected() error('unexpected renderer') end
+        for _, win in ipairs({ smelt.prompt.win, smelt.transcript.win }) do
+            local ok, err = pcall(win.project_rows, win, 10, unexpected)
+            assert(not ok and tostring(err):find('custom window'))
+        end
+        local buf = smelt.buf.new()
+        local win = smelt.win.new(buf, { surface = 'list' })
+        local ok, err = pcall(win.project_rows, win, 10, function(first, last)
+            assert(first == 1 and last == 10)
+            buf:set_lines({ 'too short' })
+        end)
+        assert(not ok and tostring(err):find('one buffer line'))
+        win:project_rows(1, function() win:close() end)
+        assert(not pcall(win.project_rows, win, 1, unexpected))
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn notice_events_keep_origin_and_repeats_independent_of_message_history() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        deliveries = {}
+        smelt.events.on('notice', function(n)
+            if n.source == 'test-plugin' then deliveries[#deliveries + 1] = n end
+        end)
+        for _ = 1, 2 do smelt.notify.warn('one\ntwo', 'test-plugin') end
+        smelt.messages.append('info', 'test-plugin', 'log only')
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result(
+        r#"
+        assert(#deliveries == 2, #deliveries)
+        for _, n in ipairs(deliveries) do
+            assert(n.kind == 'warn' and n.body == 'one\ntwo' and not n.sticky)
+        end
+        local entries = smelt.messages.list()
+        assert(entries[#entries - 1].count == 2)
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn showing_and_expiring_a_notice_preserves_user_escape_bindings() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        _G.escapes = 0
+        smelt.keymap.set('', '<Esc>', function() escapes = escapes + 1 end, {scope = 'prompt'})
+    "#,
+    )
+    .unwrap();
+    app.notify_error("temporary".into());
+    app.press(KeyCode::Esc);
+    assert_eq!(app.eval_lua::<i64>("return escapes"), Ok(1));
+    app.feed_one(SourceEvent::Tick(5001));
+    app.tick_timers();
+    assert!(app.toast().is_none());
+    app.press(KeyCode::Esc);
+    assert_eq!(app.eval_lua::<i64>("return escapes"), Ok(2));
+}
+
+#[test]
+fn a_plugin_can_replace_toasts_without_changing_message_delivery() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("init.lua"), r#"
+        smelt.notify.toasts:remove()
+        smelt.events.on('notice', function(n)
+            local label = smelt.ui.text({ text = n.source .. ': ' .. n.body })
+            smelt.overlay.new({ layout = smelt.ui.leaf(label), anchor = 'dock_top', width = '100%', height = 1, modal = false, border = false })
+        end)
+    "#).unwrap();
+    let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
+    app.notify_error("custom alert".into());
+    let frame = app.render_to_frame();
+    assert!(
+        frame.rows[0].contains("smelt: custom alert"),
+        "{}",
+        frame.text()
+    );
+    assert_eq!(frame.text().matches("custom alert").count(), 1);
+    assert!(app.notification_win().is_none());
+    assert_eq!(app.lua_message_count("custom alert"), 1);
+    app.feed_one(SourceEvent::Tick(5001));
+    app.tick_timers();
+    assert!(app.render_to_frame().rows[0].contains("custom alert"));
+}
+
+#[test]
 fn removing_spawn_reg_exposes_cancellation_and_cleans_the_task() {
     let mut app = TestApp::builder().build();
     let baseline = app.lua_probe().core_shared().tasks.lock().unwrap().len();

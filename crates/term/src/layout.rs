@@ -169,6 +169,8 @@ pub struct Chrome {
     pub padding: u16,
     /// Stable host identity for this node when it represents an interactive container.
     pub container: Option<ContainerId>,
+    /// A named area of the screen layout that overlays can target.
+    pub region: Option<std::sync::Arc<str>>,
 }
 
 impl Chrome {

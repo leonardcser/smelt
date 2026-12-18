@@ -35,6 +35,30 @@ fn file_rows_preserve_provider_data_and_explicit_presentation() {
 }
 
 #[test]
+fn completer_searches_current_terms_when_reusing_candidates() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        candidate = { label = 'candidate', search_terms = 'xyz' }
+        smelt.prompt.register_completer({
+            detect = function(text) if text:sub(1, 1) == '~' then return 0 end end,
+            items = function() return { candidate } end,
+            query = function(text) return text:sub(2) end,
+            accept = function() end,
+        })
+    "#,
+    )
+    .unwrap();
+    app.type_text("~xyz");
+    assert!(app.render_to_frame().text().contains("candidate"));
+    app.press(KeyCode::Esc);
+    app.run_lua_result("candidate.search_terms = 'uvw'; smelt.prompt.set_text('')")
+        .unwrap();
+    app.type_text("~uvw");
+    assert!(app.render_to_frame().text().contains("candidate"));
+}
+
+#[test]
 fn completer_renders_display_rows_without_changing_accepted_candidates() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(r##"
@@ -42,7 +66,10 @@ fn completer_renders_display_rows_without_changing_accepted_candidates() {
         local synthetic = { label = 'provider status', _synthetic = true }
         smelt.prompt.register_completer({
             detect = function(text) if text == '~' then return 0 end end,
-            matches = function() return { original, synthetic } end,
+            matches = function()
+                reads = (reads or 0) + 1
+                return { original, synthetic }
+            end,
             prefix = 'default ',
             render = function(item)
                 assert(item == original)
@@ -76,9 +103,12 @@ fn completer_renders_display_rows_without_changing_accepted_candidates() {
         !frame.contains("original candidate") && !frame.contains("default custom row"),
         "{frame}"
     );
+    app.run_lua_result("assert(smelt.prompt.is_modal()); before_accept = reads")
+        .unwrap();
     app.press(KeyCode::Enter);
     app.run_lua_result(
         r#"
+        assert(not smelt.prompt.is_modal() and reads == before_accept)
         assert(accepted == original and accepted.id == 'stable-id')
         assert(original.label == 'original candidate' and original.prefix == nil)
     "#,

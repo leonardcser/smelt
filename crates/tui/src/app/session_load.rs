@@ -676,9 +676,7 @@ impl super::TuiApp {
             }
         };
         self.quiesce_session_bound_work();
-        if self.overlays.notification_is_sticky() == Some(false) {
-            self.dismiss_notification();
-        }
+        self.invalidate_notices(super::NoticeInvalidation::SessionLoading);
         self.session_load.adoption = Some(SessionAdoption {
             generation: result.generation,
             source_revision: self.conversation.document_revision(),

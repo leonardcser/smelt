@@ -21,6 +21,15 @@ prompt.accept_suggestion = nil
 ---@type fun(): smelt.Reg
 prompt.acquire = nil
 
+--- Remove the bundled preview with `smelt.prompt.attachment_preview:remove()`.
+--- Observe `prompt_attachment` to display pictures in your own layout.
+---@type smelt.Reg
+prompt.attachment_preview = nil
+
+--- Return image handles in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
+---@type fun(): smelt.prompt.Attachment[]
+prompt.attachments = nil
+
 --- The strip between the transcript and the prompt block. It keeps one row
 --- even when empty so tips and notifications do not shift the transcript. Its
 --- built-in source is `tip`.
@@ -105,6 +114,11 @@ prompt.replace_range = nil
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(changes: smelt.prompt.Change[]): integer
 prompt.replace_ranges = nil
+
+--- Capture the draft, attachments, cursor and undo history without changing the prompt or the user's stash. Call the returned function to restore once. It returns false after use or if the session changed.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(): fun(): boolean
+prompt.save_draft = nil
 
 --- Move the prompt cursor to byte offset `pos` in `text()`, snapped to a character boundary and clamped to the text length. Returns the resulting offset.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.

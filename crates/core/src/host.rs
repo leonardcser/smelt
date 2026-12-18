@@ -7,7 +7,7 @@
 
 use super::runtime::Core;
 use crate::lua::ask::AskRequest;
-use crate::messages::MessageKind;
+use crate::messages::Notice;
 use crate::runtime_state::ActiveModel;
 use scoped_tls_hkt::scoped_thread_local;
 
@@ -27,7 +27,7 @@ pub trait LuaHost {
 
     /// Shows a notice Lua raised; the message log already holds it. Hosts
     /// without a place to show notices ignore them.
-    fn show_notice(&mut self, _kind: MessageKind, _body: &str) {}
+    fn show_notice(&mut self, _notice: Notice) {}
 }
 
 impl LuaHost for Core {

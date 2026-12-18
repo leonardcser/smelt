@@ -12,6 +12,12 @@ local dialog = {}
 ---@type fun(name?: string): smelt.dialog.Dialog?
 dialog.current = nil
 
+--- Return true to postpone an agent question or tool approval. This check
+--- runs again while a request waits. Keep it fast and free of side effects.
+--- A user-owned modal or focused viewer always keeps the keyboard.
+---@type fun(): boolean
+dialog.defer = nil
+
 --- Build a selectable menu for a dialog panel. Place `menu:win()` in the
 --- dialog. Submitting an item calls `opts.on_submit(dialog, { index, item })`;
 --- the default resolves the dialog with `{ index, item }`.

@@ -35,7 +35,7 @@
 smelt.list = smelt.list or {}
 
 -- Keys that move a list's selection. Every list window carries the `list`
--- scope, with native actions; an input that drives a list, such as a
+-- scope; an input that drives a list, such as a
 -- picker's filter, carries `list.nav` with actions from `smelt.list.nav`.
 smelt.keymap.scope("list.nav", {
   desc = "Lists driven from an input",
@@ -78,19 +78,28 @@ smelt.keymap.scope("list", {
   },
 })
 
-local steps
+local steps = { prev = -1, next = 1, page_up = -10, page_down = 10, half_up = -5, half_down = 5 }
 
 -- Actions of the `list.nav` scope. Each calls `move(delta)` with the rows it
--- moves the selection by, the same steps native lists use. Install them on
+-- moves the selection by, the same steps `list` uses. Install them on
 -- an input that drives a list: `input:scope("list.nav", smelt.list.nav(move))`.
 ---@type fun(move: fun(delta: integer)): table<string, fun()>
 function smelt.list.nav(move)
-  steps = steps or __smelt_internal.win.__list_steps()
   local actions = {}
   for name, delta in pairs(steps) do
     actions[name] = function() move(delta) end
   end
   return actions
+end
+
+-- Plain list windows use these actions. Menus can supply their own movement
+-- (for example, to skip disabled items) without losing the shared bindings.
+local defaults = smelt.list.nav(function(delta) smelt.win.current():move_cursor(delta) end)
+function defaults.first() smelt.win.current():set_cursor(1) end
+function defaults.last() smelt.win.current():set_cursor(math.maxinteger) end
+function defaults.submit() smelt.win.current():submit_row() end
+for name, action in pairs(defaults) do
+  smelt.keymap.on_action("list", name, action, { fallback = true })
 end
 
 local NS = smelt.ns("smelt.list.marks")
@@ -105,14 +114,7 @@ local function clone_marks(marks)
   return out
 end
 
-local function span_text(spans)
-  local out = {}
-  for i, span in ipairs(spans or {}) do out[i] = span.text or "" end
-  return table.concat(out)
-end
-
 local function fit_spans(spans, width)
-  if not spans then return nil end
   if not width or width <= 0 then return spans end
 
   local fitted = {}
@@ -120,27 +122,20 @@ local function fit_spans(spans, width)
   for _, span in ipairs(spans) do
     if remaining <= 0 then break end
     local text = span.text or ""
-    local span_width = smelt.text.width(text)
-    local part = text
-    if span_width > remaining then
-      part = smelt.text.fit(text, remaining)
+    local cells = smelt.text.width(text)
+    if cells > remaining then
+      text = smelt.text.fit(text, remaining)
+      cells = remaining
     end
-    if part ~= "" then
-      local out = { text = part }
-      if span.style then out.style = span.style end
-      if span.syntax then out.syntax = span.syntax end
-      fitted[#fitted + 1] = out
+    if text ~= "" then
+      fitted[#fitted + 1] = { text = text, style = span.style, syntax = span.syntax }
     end
-    remaining = remaining - smelt.text.width(part)
+    remaining = remaining - cells
   end
   if remaining > 0 then
     fitted[#fitted + 1] = { text = string.rep(" ", remaining) }
   end
   return fitted
-end
-
-local function plain_spans(text)
-  return { { text = text } }
 end
 
 local function top_padding(self, row_count)
@@ -150,56 +145,37 @@ local function top_padding(self, row_count)
   return height - row_count
 end
 
-local function render_visible(self)
+local function map_index(self, index)
+  return self._reversed and #self._visible + 1 - index or index
+end
+
+local function render_range(self, first, last)
   local buf = self._buf
   buf:clear_ns(NS)
   local visible = self._visible
   local width = self._win:content_width()
-  -- The empty-text row shows no selection.
-  local selectable = #visible > 0
-  if self._selectable ~= selectable then
-    self._selectable = selectable
-    self._win:configure({ cursor_line = selectable })
-  end
-  if #visible == 0 then
-    local pad = top_padding(self, 1)
-    local lines = {}
-    for i = 1, pad do lines[i] = "" end
-    lines[pad + 1] = self._empty_text
-    buf:set_lines(lines)
-    buf:mark(NS, pad + 1, 0, { end_col = #self._empty_text, style = { dim = true } })
-    self._row_offset = pad
-    return
-  end
-  local pad = top_padding(self, #visible)
+  local pad = self._row_offset
   local lines = {}
-  local styled_lines = {}
   local row_marks = {}
-  local use_styled = false
-  for i = 1, pad do
-    lines[i] = ""
-    styled_lines[i] = plain_spans("")
-  end
-  for i, item in ipairs(visible) do
-    local row = pad + i
-    local rendered = self._render(item, width) or {}
-    local text = rendered.text or span_text(rendered.spans)
-    -- Truncate to the window's content width so long items don't trigger
-    -- horizontal panning. `fit` pads to exact width - trailing whitespace
-    -- is invisible and keeps the selection-highlight row uniform.
-    if width and width > 0 then
-      text = smelt.text.fit(text, width)
-    end
-    lines[row] = text
-    if rendered.spans then
-      use_styled = true
-      styled_lines[row] = fit_spans(rendered.spans, width)
+  for i = 1, pad do lines[i] = "" end
+  for i = first, last - pad do
+    local row = pad + i - first + 1
+    local rendered
+    if #visible == 0 then
+      rendered = { spans = { { text = self._empty_text, style = { dim = true } } } }
     else
-      styled_lines[row] = plain_spans(text)
+      rendered = self._render(visible[map_index(self, i)], width) or {}
+    end
+    -- set_lines accepts both forms in one buffer. Fit each row only once.
+    if rendered.spans then
+      lines[row] = fit_spans(rendered.spans, width)
+    else
+      local text = rendered.text or ""
+      lines[row] = width and width > 0 and smelt.text.fit(text, width) or text
     end
     row_marks[row] = clone_marks(rendered.marks)
   end
-  buf:set_lines(use_styled and styled_lines or lines)
+  buf:set_lines(lines)
   for row = 1, #lines do
     local marks = row_marks[row]
     if marks then
@@ -208,7 +184,21 @@ local function render_visible(self)
       end
     end
   end
-  self._row_offset = pad
+end
+
+local function render_visible(self)
+  local count = #self._visible
+  local selectable = count > 0
+  if self._selectable ~= selectable then
+    self._selectable = selectable
+    self._win:configure({ selection_highlight = selectable })
+  end
+  self._reversed = self._reverse and self._reverse(self._win) or false
+  local rows = math.max(count, 1)
+  self._row_offset = top_padding(self, rows)
+  self._win:project_rows(rows + self._row_offset, function(first, last)
+    render_range(self, first, last)
+  end)
 end
 
 local function rederive_visible(self)
@@ -286,7 +276,7 @@ function List:cursor()
   local n = #self._visible
   if n == 0 then return nil end
   local row = self._win:cursor() or 1
-  return math.max(1, math.min(n, row - self._row_offset))
+  return map_index(self, math.max(1, math.min(n, row - self._row_offset)))
 end
 
 function List:selected()
@@ -302,7 +292,11 @@ function List:set_cursor(index)
     return
   end
   local clamped = math.max(1, math.min(n, index or 1))
-  self._win:set_cursor(self._row_offset + clamped)
+  self._win:set_cursor(self._row_offset + map_index(self, clamped))
+end
+
+function List:reversed()
+  return self._reversed
 end
 
 function List:move_cursor(delta)
@@ -338,6 +332,7 @@ end
 ---@field set_empty_text fun(self: smelt.list.List, text: string) Replace the placeholder and redraw it if the list is empty.
 ---@field visible fun(self: smelt.list.List): any[] Return the filtered items in display order.
 ---@field size fun(self: smelt.list.List): integer Return the number of visible items.
+---@field reversed fun(self: smelt.list.List): boolean Whether rows are currently displayed in reverse order.
 ---@field cursor fun(self: smelt.list.List): integer? Return the selected visible-item index, or `nil` when empty.
 ---@field set_cursor fun(self: smelt.list.List, index: integer) Select the visible item at `index`, clamped.
 ---@field move_cursor fun(self: smelt.list.List, delta: integer) Move the selection by `delta` items, clamped to the visible list.
@@ -349,6 +344,7 @@ end
 ---@field render fun(item: any, width: integer?): smelt.list.Row Render a visible row. `width` is the available content width in cells, or nil before layout.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
 ---@field empty_text? string Placeholder line shown when no row passes the filter.
+---@field reverse? fun(win: smelt.win.Win): boolean Reverse display order without changing logical indices. Evaluated at render time.
 ---@field anchor? "top"|"bottom" Render short lists at the top or bottom of the viewport. Defaults to "top".
 ---@field surface? string Window surface. Defaults to `"list"`; use `"list_inert"` for a list driven from an input.
 ---@field pad_left? integer Left padding in cells. Defaults to 1.
@@ -386,6 +382,7 @@ function smelt.list.new(opts)
     _buf        = buf,
     _render     = opts.render,
     _filter     = opts.filter,
+    _reverse    = opts.reverse,
     _items      = opts.items or {},
     _visible    = {},
     _empty_text = opts.empty_text or "  (no items)",

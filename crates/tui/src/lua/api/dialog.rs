@@ -74,6 +74,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         Tier::UiHost,
     )?;
     module.private_fn(
+        "height",
+        &["width", "height", "fit_cap"],
+        |_, (width, height, fit_cap): (u16, u16, u16)| {
+            crate::lua::with_ui_host(|host| host.dialog_height((width, height), fit_cap))
+        },
+    )?;
+    module.private_fn(
         "panel_scope",
         &["win", "scope", "actions"],
         |lua, (win, scope, actions): (super::win::LuaWin, String, mlua::Table)| {

@@ -87,7 +87,7 @@ Types: [`smelt.theme.Session`](types.md#smeltthemesession)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return the session's appearance overrides, set by `smelt.theme.set_session`, `/theme` and `/color`.
+Return a copy of the appearance choices made by `/theme` and `/color`.
 
 ## `smelt.theme.set`
 
@@ -101,19 +101,34 @@ Types: [`smelt.theme.StyleDecl`](types.md#smeltthemestyledecl)
 
 Override a single highlight group's style. `style` is a `StyleDecl` table (`{ fg = 244, bold = true }`). The override sticks until the next `apply()` call. Session overrides from `set_session` still show over it.
 
+## `smelt.theme.set_layer`
+
+```lua
+fun(spec: smelt.theme.ThemeSpec?, patches: table<string, smelt.Style | string>): nil
+```
+
+Types: [`smelt.theme.ThemeSpec`](types.md#smeltthemethemespec), [`smelt.Style`](types.md#smeltstyle)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Atomically replace the style layer above the config theme. `spec` optionally replaces the base colorscheme. `patches` maps group names to partial styles; omitted properties track the underlying theme. References resolve at installation. The layer survives reload. Replacing it clears the choices made with `set_session`. Pass nil and an empty table to clear it.
+
 ## `smelt.theme.set_session`
 
 ```lua
-fun(overrides: smelt.theme.Session): nil
+fun(overrides: smelt.theme.Session)
 ```
 
 Types: [`smelt.theme.Session`](types.md#smeltthemesession)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Replace the session's appearance overrides with `overrides`; a field left out clears that override. `theme` names a bundled colorscheme that replaces the config's whole theme, and `tint` colors the slug pill, prompt bars and statusline separator over whichever theme shows. The overrides last for the session and show over the theme every Lua generation declares, whatever order config, `ready` handlers and reloads change it in. Raises on an unknown colorscheme or color, changing nothing.
+Replace session appearance. Omitted fields clear previous choices.
+Overrides survive reload and take precedence over config and ready hooks.
+A successful reload reapplies the active tint using the new `tint_groups`.
+Invalid colors or themes leave the previous choices intact.
 
 ## `smelt.theme.spec`
 
@@ -128,4 +143,17 @@ Types: [`smelt.theme.ThemeSpec`](types.md#smeltthemethemespec)
 Return a fresh copy of colorscheme `name`'s ThemeSpec, by module slug or
 syntax theme name, for a plugin to change and pass to `smelt.theme.apply`.
 Changing the copy leaves the colorscheme itself as it was.
+
+## `smelt.theme.tint_groups`
+
+```lua
+fun(color: integer|string|number[]): table<string, smelt.Style>
+```
+
+Types: [`smelt.Style`](types.md#smeltstyle)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Map the session accent to partial highlight styles. Replace this function to
+choose which groups `/color` affects.
 

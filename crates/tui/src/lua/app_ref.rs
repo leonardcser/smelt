@@ -114,6 +114,14 @@ pub(crate) struct ConversationLuaHost<'a> {
 }
 
 impl ConversationLuaHost<'_> {
+    pub(crate) fn session_epoch(&self) -> u64 {
+        self.app
+            .core
+            .signals
+            .get("session_epoch")
+            .unwrap_or_default()
+    }
+
     pub(crate) fn prompt_draft(&self) -> crate::app::prompt_runtime::PromptDraft {
         self.app
             .prompt
@@ -520,13 +528,33 @@ impl AgentLuaHost<'_> {
     pub(crate) fn resolve_confirm(
         &mut self,
         handle_id: u64,
-        decision: &str,
+        choice: smelt_transcript::transcript_model::ConfirmChoice,
         message: Option<String>,
-    ) {
-        let Some(entry) = self.app.core.confirms.take(handle_id) else {
-            return;
+    ) -> bool {
+        let Some(owner) = self.app.ui.active_modal_owner() else {
+            return false;
         };
-        let choice = crate::lua::api::confirm::parse_decision(decision);
+        if self.app.overlays.approvals.get(&owner) != Some(&handle_id)
+            || self.app.dialog_keys_guarded()
+            || self.app.lua_candidate_loading()
+        {
+            return false;
+        }
+        if matches!(
+            choice,
+            smelt_transcript::transcript_model::ConfirmChoice::SessionPath
+        ) && self
+            .app
+            .core
+            .confirms
+            .get(handle_id)
+            .is_none_or(|entry| entry.scope.is_none())
+        {
+            return false;
+        }
+        let Some(entry) = self.app.core.confirms.take(handle_id) else {
+            return false;
+        };
         self.app.core.signals.emit_dyn(
             "confirm_resolved",
             std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
@@ -535,6 +563,7 @@ impl AgentLuaHost<'_> {
             }),
         );
         self.app.handle_confirm_resolve(choice, message, &entry);
+        true
     }
 
     pub(crate) fn unqueue_prompt(&mut self) -> bool {
@@ -735,14 +764,25 @@ impl PlatformLuaHost<'_> {
         self.app.terminal_is_focused()
     }
 
-    pub(crate) fn input_idle_ms(&self) -> u64 {
+    fn idle_since(&self, time: std::time::Instant) -> u64 {
         let idle = self
             .app
             .core
             .clock
             .instant_now()
-            .saturating_duration_since(self.app.timers.last_input);
+            .saturating_duration_since(time);
         u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn input_idle_ms(&self) -> u64 {
+        self.idle_since(self.app.timers.last_input)
+    }
+
+    pub(crate) fn key_idle_ms(&self) -> Option<u64> {
+        self.app
+            .timers
+            .last_keypress
+            .map(|time| self.idle_since(time))
     }
 
     pub(crate) fn ui_size(&self) -> (u16, u16) {
@@ -760,6 +800,10 @@ impl UiLuaHost<'_> {
         callback: impl FnOnce(&mut crate::smelt_edit::Ui) -> R,
     ) -> R {
         callback(&mut self.app.ui)
+    }
+
+    pub(crate) fn cancel_shell(&mut self, id: u64) -> bool {
+        self.app.overlays.cancel_shell(id)
     }
 
     pub(crate) fn close_decoration(&mut self, id: crate::smelt_edit::DecorationId) {
@@ -782,6 +826,14 @@ impl UiLuaHost<'_> {
         {
             owner.request_focus_after_layout(id);
         }
+    }
+
+    pub(crate) fn focus_transcript(&mut self) -> bool {
+        if !self.app.focus_window(crate::app::TRANSCRIPT_WIN) {
+            return false;
+        }
+        self.app.refocus_content();
+        true
     }
 
     pub(crate) fn is_window_focused(&self, id: crate::smelt_edit::WinId) -> bool {
@@ -878,7 +930,7 @@ impl UiLuaHost<'_> {
         &mut self,
         owner: crate::smelt_edit::WinId,
         options: mlua::Table,
-    ) -> Result<crate::smelt_edit::DecorationId, String> {
+    ) -> mlua::Result<crate::smelt_edit::DecorationId> {
         crate::lua::ui_ops::open_decoration(self.app, owner, options)
     }
 
@@ -920,6 +972,10 @@ impl UiLuaHost<'_> {
 
     pub(crate) fn set_cursor_row(&mut self, window: crate::smelt_edit::WinId, row: u64) {
         crate::lua::ui_ops::set_cursor_row(self.app, window, row);
+    }
+
+    pub(crate) fn submit_row(&mut self, window: crate::smelt_edit::WinId) {
+        crate::lua::ui_ops::submit_row(self.app, window);
     }
 
     pub(crate) fn cursor_row(&mut self, window: crate::smelt_edit::WinId) -> Option<u64> {
@@ -1094,6 +1150,11 @@ impl UiLuaHost<'_> {
         paint_id
     }
 
+    pub(crate) fn dialog_height(&self, size: (u16, u16), fit_cap: u16) -> Option<u16> {
+        let id = self.app.active_docked_dialog()?;
+        self.app.ui.docked_surface_height(id, size, fit_cap)
+    }
+
     pub(crate) fn close_docked_dialog(&mut self, dialog: crate::smelt_edit::ContainerId) {
         self.app.close_docked_dialog(dialog);
     }
@@ -1106,7 +1167,7 @@ impl UiLuaHost<'_> {
     /// Whether the user is free for a dialog of the agent, which then opens
     /// next.
     pub(crate) fn claim_agent_dialog(&mut self) -> bool {
-        let free = self.app.overlays.deferred_dialog().is_none() && self.app.ready_for_question();
+        let free = self.app.overlays.deferred_dialog().is_none() && self.app.can_focus_question();
         if free {
             self.app.guard_dialog_keys();
         }
@@ -1151,9 +1212,9 @@ impl UiLuaHost<'_> {
 
     pub(crate) fn open_overlay(
         &mut self,
-        options: mlua::Table,
+        options: smelt_core::lua::options::LuaOptions,
         layout: &crate::lua::api::overlay_layout::LayoutNode,
-    ) -> Result<crate::smelt_edit::OverlayId, String> {
+    ) -> mlua::Result<crate::smelt_edit::OverlayId> {
         crate::lua::ui_ops::open_overlay(self.app, options, layout)
     }
 
@@ -1184,46 +1245,6 @@ impl UiLuaHost<'_> {
         self.app.release_lua_callbacks(displaced);
     }
 
-    pub(crate) fn open_picker(
-        &mut self,
-        options: mlua::Table,
-    ) -> Result<crate::smelt_edit::WinId, String> {
-        crate::lua::ui_ops::open_picker(self.app, options)
-    }
-
-    pub(crate) fn set_picker_items(
-        &mut self,
-        window: crate::smelt_edit::WinId,
-        values: &mlua::Table,
-        selected: usize,
-    ) -> Result<(), String> {
-        let mut items = Vec::new();
-        for value in values.clone().sequence_values::<mlua::Value>() {
-            items.push(crate::lua::ui_ops::parse_picker_item(
-                self.app,
-                &value.map_err(|error| error.to_string())?,
-            )?);
-        }
-        crate::picker::set_items(self.app, window, items, selected);
-        Ok(())
-    }
-
-    pub(crate) fn set_picker_selected(
-        &mut self,
-        window: crate::smelt_edit::WinId,
-        selected: usize,
-    ) {
-        crate::picker::set_selected(self.app, window, selected);
-    }
-
-    pub(crate) fn picker_selected(&mut self, window: crate::smelt_edit::WinId) -> Option<usize> {
-        crate::picker::selected_index(self.app, window)
-    }
-
-    pub(crate) fn move_picker_selected(&mut self, window: crate::smelt_edit::WinId, delta: isize) {
-        crate::picker::move_selected(self.app, window, delta);
-    }
-
     pub(crate) fn window_scroll_snapshot(
         &self,
         window_id: crate::smelt_edit::WinId,
@@ -1238,6 +1259,64 @@ impl UiLuaHost<'_> {
     ) {
         self.app.scroll_window(window, command);
         crate::lua::ui_ops::acknowledge_view(self.app, window);
+    }
+
+    pub(crate) fn command_mode(&self) -> bool {
+        self.app
+            .ui
+            .focused_window()
+            .is_some_and(|win| win.plain_keys_are_commands() && !win.vim_has_pending_input())
+    }
+
+    pub(crate) fn search_active(&self) -> bool {
+        self.app
+            .ui
+            .focus()
+            .is_some_and(|win| self.app.search_active(win))
+    }
+
+    pub(crate) fn repeat_search(&mut self, reverse: bool) -> bool {
+        self.app
+            .ui
+            .focus()
+            .is_some_and(|win| self.app.repeat_search(win, reverse))
+    }
+
+    pub(crate) fn search_word(&mut self, backward: bool) -> bool {
+        use crate::app::search::SearchDirection;
+        let direction = if backward {
+            SearchDirection::Backward
+        } else {
+            SearchDirection::Forward
+        };
+        self.app
+            .ui
+            .focus()
+            .is_some_and(|win| self.app.search_word_under_cursor(win, direction))
+    }
+
+    pub(crate) fn start_search_preview(&mut self, backward: bool) -> Option<u64> {
+        self.app.start_search_preview(backward)
+    }
+
+    pub(crate) fn preview_search(&mut self, id: u64, query: String) -> bool {
+        let Some((target, direction)) = self.app.search_preview_target(id) else {
+            return false;
+        };
+        self.app.update_live_search(target, direction, query);
+        true
+    }
+
+    pub(crate) fn finish_search_preview(&mut self, id: u64, query: Option<String>) -> bool {
+        let Some((target, direction)) = self.app.search_preview_target(id) else {
+            return false;
+        };
+        if let Some(query) = query {
+            self.app.confirm_live_search(target, direction, query);
+        } else {
+            self.app.cancel_live_search(true);
+        }
+        true
     }
 
     pub(crate) fn clear_search(&mut self) {
@@ -1730,9 +1809,9 @@ impl smelt_core::host::LuaHost for TuiCoreBridge {
         try_with_session_host(|host| callback(host)).is_some()
     }
 
-    fn show_notice(&mut self, kind: smelt_core::messages::MessageKind, body: &str) {
+    fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
         if TUI_APP.is_set() {
-            TUI_APP.with(|app| app.show_notice(kind, body));
+            TUI_APP.with(|app| app.show_notice(notice));
         }
     }
 }

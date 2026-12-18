@@ -724,7 +724,7 @@ local function mount(dialog, place, host)
       host = { place = place, native = smelt.overlay.new({
         layout = view, on_close = close, modal = place.modal ~= false, blocks_agent = spec.blocks_agent,
         anchor = place.anchor, corner = place.corner, row = place.row, col = place.col,
-        above_rows = place.above_rows, border = "none", width = place.width,
+        target = place.target, attach = place.attach, border = "none", width = place.width,
         height = place.height, min_height = spec.min_height,
         max_height = place.height == "fit" and (spec.max_height or "90%") or nil,
         resizable = place.resizable or spec.resizable == true, scope = scope, actions = actions,
@@ -770,6 +770,15 @@ function Dialog:detail(spec)
   assert(not spec.blocks_agent, "blocking dialogs cannot be details")
   if not host then smelt.dialog.new(spec); return end
   mount(handle(spec), host.place, host)
+end
+
+--- Return true to postpone an agent question or tool approval. This check
+--- runs again while a request waits. Keep it fast and free of side effects.
+--- A user-owned modal or focused viewer always keeps the keyboard.
+---@type fun(): boolean
+function smelt.dialog.defer()
+  local idle = smelt.terminal.key_idle_ms()
+  return idle ~= nil and idle < 1500 and not smelt.prompt.is_empty()
 end
 
 local function await_user()

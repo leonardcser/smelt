@@ -11,6 +11,36 @@ description: "Window handle constructor. Lua API reference for smelt.win in smel
 
 Window handle constructor. `smelt.win.new(buf, opts?)` opens a split window over `buf` and returns a `Win` userdata. `opts.name` opts the window into hot-reload survival. UiHost-only - windows are layout leaves that render a buffer onto the screen.
 
+## `smelt.win.current`
+
+```lua
+fun(): smelt.win.Win?
+```
+
+Types: [`smelt.win.Win`](types.md#smeltwinwin)
+
+Return the window with keyboard focus, or nil if no window is focused.
+
+## `smelt.win.move_focus`
+
+```lua
+fun(direction: string): boolean
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Move focus within the active modal or floating window. `next` and `prev` cycle in layout order; `up`, `down`, `left` and `right` pick the nearest focusable window on that side. Returns false if no target exists.
+
+## `smelt.win.navigation`
+
+```lua
+smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+Remove the default Ctrl-W navigation and resizing bindings with `smelt.win.navigation:remove()`.
+
 ## `smelt.win.new`
 
 ```lua

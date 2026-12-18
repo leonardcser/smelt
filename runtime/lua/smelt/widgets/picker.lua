@@ -6,8 +6,10 @@
 -- while the highlight tracks the cursor's screen row - same model as the
 -- resume/rewind dialogs.
 
-local internal = __smelt_internal.picker
-local picker_rows = require("smelt.widgets.picker_rows")
+smelt.picker = {}
+local internal = {}
+__smelt_internal.picker = internal
+local open_rows = require("smelt.widgets.picker_rows")
 local ui = smelt.ui
 local compose = ui.composer("picker", { root = { "list", "header" } })
 
@@ -22,6 +24,16 @@ smelt.keymap.scope("picker.prompt", {
   keys = { { "", "<Tab>", "complete" } },
 })
 
+--- Row accepted by pickers. A bare string is treated as `{ label = string }`.
+---@class smelt.picker.Item
+---@field label string Primary text shown for this row.
+---@field description? string Secondary text shown next to the label.
+---@field current? boolean Show a check after the label without moving the selection.
+---@field prefix? string Small prefix rendered before the label.
+---@field prefix_style? string|smelt.Style Shared style for the prefix: a theme group or style table.
+---@field label_style? string|smelt.Style Shared style for the label: a theme group or style table.
+---@field search_terms? string Extra text considered by fuzzy pickers.
+
 --- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
 ---@class smelt.picker.Result
 ---@field index integer 1-based accepted item index.
@@ -35,7 +47,7 @@ smelt.keymap.scope("picker.prompt", {
 ---@field selected fun(self: smelt.picker.Picker): any Current original item, or nil while loading, empty or closed.
 ---@field move fun(self: smelt.picker.Picker, delta: integer) Move in result order. Positive values move toward later matches.
 ---@field submit fun(self: smelt.picker.Picker) Accept like Enter, including persistent `on_enter` handling.
----@field win fun(self: smelt.picker.Picker): smelt.win.Win? Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the native picker materializes rows as its view scrolls.
+---@field win fun(self: smelt.picker.Picker): smelt.win.Win? Return the picker window, to restyle it with `win:configure`. `nil` while a provider's first rows load or after the picker finished. Do not rewrite its buffer: the list materializes rows as its view scrolls.
 
 local Picker = {}
 Picker.__index = Picker
@@ -64,8 +76,7 @@ function Picker:close()
 end
 
 function Picker:win()
-  if self._finished or not self._handle then return nil end
-  return self._handle:win()
+  if not self._finished and self._list then return self._list:win() end
 end
 
 -- Track a registration torn down when the picker finishes.
@@ -99,8 +110,11 @@ function Picker:_finish(result, after_close)
   self._result = result
   for i = #self._regs, 1, -1 do self._regs[i]:remove() end
   self._regs = {}
-  self._move, self._submit, self._item, self._sync = nil, nil, nil, nil
-  if self._handle then self._handle:close() end
+  self._move, self._submit, self._items, self._sync = nil, nil, nil, nil
+  if self._overlay then
+    self._overlay:close()
+    self._overlay, self._list, self._rows = nil, nil, nil
+  end
   self._selected = nil
   if after_close then after_close() end
   local waiters = self._waiters
@@ -115,46 +129,73 @@ function Picker:_dismiss()
   end)
 end
 
-function Picker:_open(items, placement)
-  local views <close> = __smelt_internal.ui.views()
+function Picker:_set_items(items, index)
+  self._items, self._notified = items, nil
+  self._list:set_items(self._rows(items))
+  self._list:set_cursor(index)
+  self:_select()
+end
+
+local function above_input(win)
+  local rect, input = win:rect(), smelt.prompt.win:rect()
+  return not rect or not input or rect.y < input.y
+end
+
+function Picker:_open(items, placement, spec)
   local on_select, selected = ui.selection()
   self._selected = selected
   local name = self._spec.name
-  local list = smelt.win.new(smelt.buf.new({}), {
-    surface = placement == "prompt_docked" and "list_inert" or "list", scrollbar = false, selection_highlight = true,
-  })
-  local ok, result = pcall(function()
-    local parts = { list = ui.leaf(list) }
+  local docked = placement == "prompt_docked"
+  local overlay = { anchor = "center", on_close = function() self:_dismiss() end }
+  if docked then
+    overlay.anchor, overlay.target, overlay.z = "popup", "prompt", 41
+    overlay.fallback, overlay.input = smelt.prompt.win, smelt.prompt.win
+  elseif placement == "bottom" then
+    overlay.anchor = "dock_bottom"
+  elseif placement == "cursor" then
+    overlay.anchor, overlay.row_offset, overlay.width = "cursor", 1, "fit"
+  end
+  local function layout_rows(leaf)
+    local parts = { list = leaf }
     if name then parts.header = ui.slot(name, { data = self, on_select = on_select }) end
     local layout = parts.header and ui.vbox({ { parts.header, height = "fit" }, { parts.list, height = "fit" } }) or parts.list
-    local root = compose("root", {
+    return compose("root", {
       default = layout, parts = parts, required = { "list" },
       data = { name = name, picker = self, placement = placement or "center", on_select = on_select },
     })
-    local tree = views:expand(root)
-    return internal.open({ items = items, placement = placement, list = list, layout = tree, cleanup = views:cleanup() })
-  end)
-  if not ok then list:close(); error(result, 0) end
-  -- A click outside the picker dismisses it.
-  list:on("dismiss", function() self:_dismiss() end)
-  self._handle = result
-  views:commit()
+  end
+  local list, popup, format = open_rows(items, {
+    rows = spec, overlay = overlay, layout = layout_rows,
+    inert = docked, max_rows = docked and 8 or nil, reverse = docked and above_input or nil,
+  })
+  local win = list:win()
+  win:on("dismiss", overlay.on_close)
+  self._overlay, self._list, self._rows, self._items = popup, list, format, items
+  if not docked then win:focus() end
   local window = smelt.ui.presentation(name).window
   if window then
     local ok, err = pcall(function() self:win():configure(window) end)
     if not ok then smelt.notify.error("picker window: " .. tostring(err)) end
   end
-  return self._handle
+  return list
 end
 
-function Picker:_select(item)
-  self._item = item
+-- Key actions notify synchronously. Cursor events also cover mouse movement
+-- and direct window edits, without replaying the same selection twice.
+function Picker:_select()
+  if self._finished then return end
+  local index = self._list:cursor() or 0
+  if self._notified == index then return end
+  self._notified = index
+  local item = self:selected()
   if item ~= nil then self:_call("on_select", self._spec.on_select, item) end
   if self._selected then self._selected(item) end
 end
 
 function Picker:selected()
-  if not self._finished then return self._item end
+  if not self._items then return end
+  local item = self._items[self._list:cursor()]
+  if item and not item._synthetic then return item end
 end
 
 function Picker:move(delta)
@@ -165,10 +206,11 @@ function Picker:submit()
   if not self._finished and self._submit then self._submit() end
 end
 
--- Prompt pickers display the best match at the bottom; navigation is always
--- expressed in result order, independently of the visual orientation.
-function Picker:_bind(direction, move, submit, complete)
+-- The layout can move the picker across its input while it is open.
+-- Keys follow visual direction; :move() always follows result order.
+function Picker:_bind(move, submit, complete)
   self._move, self._submit = move, submit
+  self._list:win():on("cursor_moved", function() self:_select() end)
   -- A keymap is synchronous even when a burst has exhausted the callback
   -- budget. Resolve the action against the live filter, not a queued edit.
   local function current(action)
@@ -177,38 +219,28 @@ function Picker:_bind(direction, move, submit, complete)
       if not self._finished then action(...) end
     end
   end
-  local actions = smelt.list.nav(current(function(delta) self:move(direction * delta) end))
+  local actions = smelt.list.nav(current(function(delta)
+    self:move(self._list:reversed() and -delta or delta)
+  end))
   actions.submit = current(function() self:submit() end)
   actions.dismiss = function() self:_dismiss() end
   actions.complete = complete and current(complete)
-  self._handle:scope(complete and "picker.prompt" or "picker", actions)
+  self._overlay:scope(complete and "picker.prompt" or "picker", actions)
 end
 
 local function open_static(picker, spec)
   local items = spec.items
-  local handle = picker:_open(spec.render and picker_rows(items, spec) or items, spec.placement)
-  handle:set_selected(math.max(1, math.min(#items, math.floor(tonumber(spec.selected) or 1))))
+  local list = picker:_open(items, spec.placement, spec)
+  list:set_cursor(math.floor(tonumber(spec.selected) or 1))
 
-  local function selected_item()
-    local index = handle:selected()
-    if index == nil then return nil, nil end
-    return index, items[index]
-  end
-
-  local function fire_on_select()
-    local _, item = selected_item()
-    picker:_select(item)
-  end
-
-  picker:_bind(1, function(delta)
-    handle:move(delta)
-    fire_on_select()
+  picker:_bind(function(delta)
+    list:move_cursor(delta)
+    picker:_select()
   end, function()
-    local index, item = selected_item()
-    picker:_finish(index and { action = "enter", index = index, item = item } or nil)
+    local index = list:cursor()
+    picker:_finish(index and { action = "enter", index = index, item = items[index] } or nil)
   end)
-
-  fire_on_select()
+  picker:_select()
 end
 
 --- Options accepted by `smelt.picker.new`. Static floating pickers accept

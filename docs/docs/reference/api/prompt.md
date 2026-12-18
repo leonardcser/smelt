@@ -39,6 +39,31 @@ pop while the caller owns the screen. Returns a `Reg` whose
 `:remove()` releases the lock; the last release re-runs the
 recompute pass. Idempotent - multiple acquirers stack.
 
+## `smelt.prompt.attachment_preview`
+
+```lua
+smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Remove the bundled preview with `smelt.prompt.attachment_preview:remove()`.
+Observe `prompt_attachment` to display pictures in your own layout.
+
+## `smelt.prompt.attachments`
+
+```lua
+fun(): smelt.prompt.Attachment[]
+```
+
+Types: [`smelt.prompt.Attachment`](types.md#smeltpromptattachment)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return image handles in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
+
 ## `smelt.prompt.aux`
 
 ```lua
@@ -233,6 +258,18 @@ Types: [`smelt.prompt.Change`](types.md#smeltpromptchange)
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Replace each range of `changes`, byte ranges of `text()` as it is now that must not overlap, as one step that can be undone. Attachments inside a range stay in order before the replacement text. The cursor lands after the text of the last range. Returns the new cursor offset.
+
+## `smelt.prompt.save_draft`
+
+```lua
+fun(): fun(): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Capture the draft, attachments, cursor and undo history without changing the prompt or the user's stash. Call the returned function to restore once. It returns false after use or if the session changed.
 
 ## `smelt.prompt.set_cursor`
 

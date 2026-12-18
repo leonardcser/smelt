@@ -11,6 +11,30 @@ description: "Register and list slash commands. Lua API reference for smelt.cmd 
 
 Register and list slash commands. `cmd.run` is injected by the TUI layer so it can access the live app state.
 
+## `smelt.cmd.cancel_shell`
+
+```lua
+fun(id: integer): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Cancel the supervised `:!` job identified by a `shell` event. Returns false if the job already ended or a different command is running.
+
+## `smelt.cmd.command_line`
+
+```lua
+smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Remove the default command input, search input and navigation bindings with `smelt.cmd.command_line:remove()`.
+
 ## `smelt.cmd.list`
 
 ```lua
@@ -62,5 +86,18 @@ fun(line: string): nil
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Schedule the slash-command line `line` (with or without leading `/`) as if the user had typed it. The app executes it after the current Lua callback returns. Errors are surfaced as in-app notifications.
+Schedule a slash command (with or without `/`), Ex command (`:`), or supervised shell command. `!command` appends to the transcript. `:!command` emits `shell` events with an `id` and a `kind`: `start` includes `command`, `output` includes live `text`, and `exit` includes bounded final `text`, optional `exit_code` and `termination` (exited, signaled, oom, stopped or failed). The app executes the command after the current Lua callback returns.
+
+## `smelt.cmd.shell_panel`
+
+```lua
+smelt.Reg
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Remove the bundled `:!` output panel with `smelt.cmd.shell_panel:remove()`.
+Subscribe to the `shell` event for live output and the final document.
 

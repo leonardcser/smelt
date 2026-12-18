@@ -99,8 +99,9 @@ pub struct RegisteredCommand {
 pub struct RegisteredWinRenderer {
     pub handle: LuaHandle,
     pub dirty: bool,
-    /// Resolved content width and window height used by the last render.
-    pub rendered_size: Option<(u16, u16)>,
+    /// Content width and window bounds used by the last render. A popup
+    /// can switch sides of its input without changing size.
+    pub rendered_geometry: Option<[u16; 5]>,
 }
 
 pub struct ToolHandles {
@@ -782,7 +783,7 @@ impl LuaShared {
             return;
         }
         self.log_notice(&notice);
-        crate::host::try_with_host(|host| host.show_notice(notice.kind, &notice.body));
+        crate::host::try_with_host(|host| host.show_notice(notice));
     }
 
     /// Appends `notice` to the message log.

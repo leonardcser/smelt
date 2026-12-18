@@ -1,10 +1,6 @@
 pub(crate) mod agent;
 pub(crate) mod appearance;
-pub(crate) mod attachment_preview;
 pub(crate) use agent::CommandScope;
-pub(crate) mod cmdline;
-pub(crate) mod cmdline_edit;
-pub(crate) mod cmdline_history;
 pub(crate) mod content_keys;
 pub(crate) mod conversation;
 pub(crate) mod custom_commands;
@@ -40,7 +36,7 @@ pub(crate) mod session_document;
 mod session_frontend;
 pub(crate) mod session_load;
 pub(crate) mod session_preview;
-pub(crate) mod shell_panel;
+mod shell;
 pub(crate) mod stream_reveal;
 #[cfg(any(test, feature = "harness"))]
 pub mod test_harness;
@@ -61,6 +57,9 @@ use crate::smelt_edit::Owner;
 use engine::EngineHandle;
 use protocol::Content;
 use protocol::HistoryAppend;
+pub(crate) use smelt_core::signals::{
+    NoticeInvalidation, NotificationOperation, NotificationScope,
+};
 use smelt_core::ConfirmRequest;
 use smelt_core::FrontendKind;
 use std::sync::Arc;
@@ -73,7 +72,6 @@ use std::time::{Duration, Instant};
 pub(crate) const READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME: usize = 64;
 const READY_QUEUE_DRAIN_MAX_DURATION: Duration = Duration::from_millis(8);
 const BACKGROUND_WORKER_SHUTDOWN_DEADLINE: Duration = Duration::from_millis(50);
-pub(crate) const DOCKED_DIALOG_TRANSCRIPT_ROWS: u16 = 5;
 
 fn join_background_worker(thread: std::thread::JoinHandle<()>) {
     let deadline = Instant::now() + BACKGROUND_WORKER_SHUTDOWN_DEADLINE;
@@ -503,98 +501,6 @@ pub enum AppEvent {
     ShutdownSignal,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum NotificationOperation {
-    CwdChange,
-    SessionLoad,
-    SessionPersistence(String),
-    TurnStart,
-    ModelCredentials,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum NotificationScope {
-    Application,
-    Workspace,
-    Transient,
-    Session(String),
-    Turn,
-    Operation(NotificationOperation),
-}
-
-impl NotificationScope {
-    fn is_replaced_by_workspace(&self) -> bool {
-        matches!(self, Self::Workspace)
-    }
-
-    fn is_replaced_by_session(&self) -> bool {
-        !matches!(self, Self::Application | Self::Workspace)
-    }
-
-    fn is_replaced_by_turn(&self) -> bool {
-        matches!(
-            self,
-            Self::Transient | Self::Turn | Self::Operation(NotificationOperation::TurnStart)
-        )
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct SuspendedNotification {
-    pub(crate) lifetime: SuspendedNotificationLifetime,
-    pub(crate) kind: smelt_core::messages::MessageKind,
-    pub(crate) summary: String,
-    pub(crate) scope: NotificationScope,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum SuspendedNotificationLifetime {
-    Timed(Duration),
-    Sticky,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct Notification {
-    pub(crate) win: crate::smelt_edit::WinId,
-    pub(crate) lifetime: NotificationLifetime,
-    pub(crate) kind: smelt_core::messages::MessageKind,
-    pub(crate) summary: String,
-    pub(crate) scope: NotificationScope,
-    pub(crate) rendered_width: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum NotificationLifetime {
-    Timed { expires_at: Instant },
-    Sticky,
-}
-
-impl NotificationLifetime {
-    fn timed(now: Instant) -> Self {
-        Self::Timed {
-            expires_at: now + Duration::from_millis(NOTIFICATION_TTL_MS),
-        }
-    }
-
-    fn is_sticky(self) -> bool {
-        matches!(self, Self::Sticky)
-    }
-
-    fn is_expired(self, now: Instant) -> bool {
-        match self {
-            Self::Timed { expires_at } => expires_at <= now,
-            Self::Sticky => false,
-        }
-    }
-
-    fn expiry_delay(self, now: Instant) -> Option<Duration> {
-        match self {
-            Self::Timed { expires_at } => Some(expires_at.saturating_duration_since(now)),
-            Self::Sticky => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PromptWorkState {
     Idle,
@@ -899,7 +805,6 @@ fn release_busy_entry(state: &mut BusyStackState, id: u64) -> bool {
 pub(crate) struct WellKnown {
     pub(crate) prompt: crate::smelt_edit::WinId,
     pub(crate) transcript: crate::smelt_edit::WinId,
-    pub(crate) cmdline: Option<crate::smelt_edit::WinId>,
 }
 
 /// Which pane currently holds focus.
@@ -949,13 +854,6 @@ pub(crate) enum CommandAction {
     Exec(crate::commands::ExecHandle),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShellPanel {
-    pub(crate) overlay: crate::smelt_edit::OverlayId,
-    pub(crate) win: crate::smelt_edit::WinId,
-    pub(crate) buf: crate::smelt_edit::BufId,
-}
-
 /// Mutable timer state shared across event handlers.
 pub(crate) struct Timers {
     /// When Ctrl+C last cleared the prompt.
@@ -965,8 +863,6 @@ pub(crate) struct Timers {
     pub(crate) dialog_key_guard: Option<Instant>,
     /// Last key, paste or mouse event, or the app's start.
     pub(crate) last_input: Instant,
-    /// Pending `Ctrl-W` pane chord; next key navigates panes instead of flowing to input.
-    pub(crate) pending_pane_chord: Option<Instant>,
     /// Pending transcript `z` fold chord while content pane is focused.
     /// This is a content-viewer chord because global Lua keymaps intentionally
     /// run before focus-specific transcript dispatch.
@@ -997,15 +893,6 @@ impl PendingChordPolicy {
         }
     }
 }
-
-/// Idle time after which a pending Esc-led Lua keymap chord expires.
-pub(crate) const ESC_CHORD_TIMEOUT_MS: u64 = 500;
-
-/// Idle time after the last keypress before showing a deferred permission dialog.
-pub(crate) const CONFIRM_DEFER_MS: u64 = 1500;
-
-/// How long a timed notification toast stays visible without user interaction.
-pub(crate) const NOTIFICATION_TTL_MS: u64 = 5000;
 
 /// How long a dialog the agent opens ignores keys, so one typed as it appears
 /// cannot answer it.
@@ -1108,17 +995,6 @@ pub(crate) struct PendingTool {
 }
 
 impl TuiApp {
-    /// Whether a key was pressed within `CONFIRM_DEFER_MS`, by the app clock.
-    pub(crate) fn typed_within_confirm_defer(&self) -> bool {
-        self.timers.last_keypress.is_some_and(|pressed| {
-            self.core
-                .clock
-                .instant_now()
-                .saturating_duration_since(pressed)
-                < Duration::from_millis(CONFIRM_DEFER_MS)
-        })
-    }
-
     #[cfg(all(test, feature = "transcript-bench"))]
     pub(crate) fn transcript_reader_metrics_for_harness(&self) -> TranscriptReaderMetrics {
         let transcript = self.conversation.transcript();
@@ -1754,6 +1630,7 @@ impl TuiApp {
         let prompt_placeholder_display = placeholder_state.prompt_display();
         let (ui, well_known) = {
             let mut ui = crate::smelt_edit::Ui::new();
+            lua.shared().bind_window_lifetimes(&mut ui);
             let ui_clock = Arc::clone(&clock);
             ui.set_clock(Arc::new(move || ui_clock.instant_now()));
             ui.set_terminal_size(term_w, term_h);
@@ -1850,7 +1727,6 @@ impl TuiApp {
                 WellKnown {
                     prompt: crate::app::PROMPT_WIN,
                     transcript: crate::app::TRANSCRIPT_WIN,
-                    cmdline: None,
                 },
             )
         };
@@ -1976,7 +1852,6 @@ impl TuiApp {
                 last_keypress: None,
                 dialog_key_guard: None,
                 last_input: started_at,
-                pending_pane_chord: None,
                 pending_transcript_fold_chord: None,
                 pending_chord: None,
             },
@@ -2060,7 +1935,7 @@ impl TuiApp {
         Some(expires_at.saturating_duration_since(self.core.clock.instant_now()))
     }
 
-    /// Publish prompt, mode, keymap, transcript navigation, time, notification,
+    /// Publish prompt, mode, keymap, transcript navigation, time,
     /// and work-state signals whenever their values change.
     pub(crate) fn publish_diff_signals(&mut self) {
         let keymap_pending = self.keymap_pending_cell_value();
@@ -2121,10 +1996,6 @@ impl TuiApp {
             self.overlays.deferred_dialog().map(DeferredDialog::reason),
         );
 
-        self.core.signals.publish_if_changed(
-            "notification_visible",
-            self.overlays.notification_is_visible(),
-        );
         self.publish_prompt_resize_state();
         self.publish_work_signals();
     }
@@ -2132,13 +2003,34 @@ impl TuiApp {
     /// Publish where the focused window's cursor and viewport are. Their rows
     /// and columns follow edits only once the window is laid out for the
     /// frame, so the render loop calls this after syncing the views.
-    pub(crate) fn publish_view_signals(&mut self) {
+    pub(crate) fn publish_view_signals(&mut self, has_prompt_cursor: bool) {
+        let attachment = has_prompt_cursor
+            .then(|| self.prompt_attachment_position())
+            .flatten();
+        self.core
+            .signals
+            .publish_if_changed("prompt_attachment", attachment);
         let cursor = self.focused_cursor_pos();
         let viewport = self.focused_viewport_pos();
         self.core.signals.publish_if_changed("cursor_pos", cursor);
         self.core
             .signals
             .publish_if_changed("viewport_pos", viewport);
+    }
+
+    fn prompt_attachment_position(&self) -> Option<smelt_core::signals::AttachmentPosition> {
+        let win = self.prompt_win();
+        let buf = self.prompt_buf();
+        // During a mouse press the painted caret moves before `cpos` does.
+        let attachment = buf.attachment_at(win.effective_endpoint())?;
+        let rect = self.ui.split_rect(PROMPT_WIN)?;
+        let (row, col) = win.caret_position(buf, rect.width, rect.height)?;
+        Some(smelt_core::signals::AttachmentPosition {
+            key: attachment.content_key(),
+            row: rect.y + row,
+            col: rect.x + col,
+            screen: self.ui.terminal_size(),
+        })
     }
 
     pub(crate) fn publish_prompt_resize_state(&mut self) {
@@ -2674,11 +2566,11 @@ impl TuiApp {
     }
 
     fn notify_error_sticky(&mut self, scope: NotificationScope, message: String) {
-        self.record_notice_with_lifetime(
+        self.record_scoped_notice(
             smelt_core::messages::MessageKind::Error,
             "smelt".into(),
             message,
-            NotificationLifetime::Sticky,
+            true,
             scope,
         );
     }
@@ -2717,11 +2609,11 @@ impl TuiApp {
         operation: NotificationOperation,
         message: String,
     ) {
-        self.record_notice_with_lifetime(
+        self.record_scoped_notice(
             smelt_core::messages::MessageKind::Error,
             "smelt".into(),
             message,
-            NotificationLifetime::timed(self.core.clock.instant_now()),
+            false,
             NotificationScope::Operation(operation),
         );
     }
@@ -2737,11 +2629,11 @@ impl TuiApp {
         );
         // A prefix still resumes the session and leaves the one-line notice room for the cause.
         let short_id = session_id.get(..8).unwrap_or(session_id);
-        self.record_notice_with_lifetime(
+        self.record_scoped_notice(
             smelt_core::messages::MessageKind::Error,
             "smelt".into(),
             format!("failed to save session {short_id}: {message}"),
-            NotificationLifetime::Sticky,
+            true,
             NotificationScope::Operation(NotificationOperation::SessionPersistence(
                 session_id.to_string(),
             )),
@@ -2797,291 +2689,64 @@ impl TuiApp {
         );
     }
 
-    /// Append `body` to the persistent message log AND surface the first
-    /// line of `body` as a toast clipped to the terminal width. Every
-    /// user-visible toast in the TUI goes through here so `/messages`
-    /// stays a faithful audit log and no toast can ever wrap past its
-    /// reserved row.
+    /// Log the full message before publishing this occurrence to the UI.
     pub(crate) fn record_notice(
         &mut self,
         kind: smelt_core::messages::MessageKind,
         source: String,
         body: String,
     ) {
-        self.record_notice_with_lifetime(
-            kind,
-            source,
-            body,
-            NotificationLifetime::timed(self.core.clock.instant_now()),
-            NotificationScope::Transient,
-        );
+        self.record_scoped_notice(kind, source, body, false, NotificationScope::Transient);
     }
 
-    /// Surface a notice already in the message log as a toast.
-    pub(crate) fn show_notice(&mut self, kind: smelt_core::messages::MessageKind, body: &str) {
-        self.open_notification(
-            kind,
-            body,
-            NotificationLifetime::timed(self.core.clock.instant_now()),
-            NotificationScope::Transient,
-        );
+    /// Lua has already recorded this occurrence in the message log.
+    pub(crate) fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
+        self.deliver_notice(notice, false, NotificationScope::Transient);
     }
 
-    fn record_notice_with_lifetime(
+    fn record_scoped_notice(
         &mut self,
         kind: smelt_core::messages::MessageKind,
         source: String,
         body: String,
-        lifetime: NotificationLifetime,
+        sticky: bool,
         scope: NotificationScope,
     ) {
-        self.lua
-            .core_shared()
-            .log_notice(&smelt_core::messages::Notice {
-                kind,
-                source,
-                body: body.clone(),
-            });
-        self.open_notification(kind, &body, lifetime, scope);
+        let notice = smelt_core::messages::Notice { kind, source, body };
+        self.lua.core_shared().log_notice(&notice);
+        self.deliver_notice(notice, sticky, scope);
     }
 
-    fn open_notification(
+    fn deliver_notice(
         &mut self,
-        kind: smelt_core::messages::MessageKind,
-        body: &str,
-        lifetime: NotificationLifetime,
+        notice: smelt_core::messages::Notice,
+        sticky: bool,
         scope: NotificationScope,
     ) {
-        let summary = body.lines().next().unwrap_or("");
-        // The view covers the toast's row, and what it just did is not worth
-        // telling once it closes.
-        if kind == smelt_core::messages::MessageKind::Success && self.has_docked_dialog() {
-            self.core
-                .signals
-                .emit_dyn("view_notice", std::rc::Rc::new(summary.to_string()));
-            return;
-        }
-        if let Some(notification) = self.overlays.take_notification() {
-            self.close_overlay_leaf(notification.win);
-        }
-
-        if self.has_docked_dialog() {
-            let now = self.core.clock.instant_now();
-            let lifetime = match lifetime {
-                NotificationLifetime::Timed { expires_at } => {
-                    SuspendedNotificationLifetime::Timed(expires_at.saturating_duration_since(now))
-                }
-                NotificationLifetime::Sticky => SuspendedNotificationLifetime::Sticky,
-            };
-            self.overlays
-                .install_suspended_notification(SuspendedNotification {
-                    lifetime,
-                    kind,
-                    summary: summary.to_string(),
-                    scope,
-                });
-            return;
-        }
-
-        let width = crate::content::layout::prompt_chrome_width(&self.ui) as usize;
-        let buf = self
-            .ui
-            .buf_create(crate::smelt_edit::BufCreateOpts::default());
-        Self::write_notification_buf(&mut self.ui, buf, kind, summary, width);
-
-        let Some(win) = self.ui.win_open_split(
-            buf,
-            crate::smelt_edit::WindowConfig {
-                surface: crate::smelt_edit::WindowSurface::selectable_text(),
-                ..Default::default()
-            },
-        ) else {
-            return;
-        };
-
-        let layout = crate::smelt_edit::LayoutTree::vbox(vec![(
-            crate::smelt_edit::Constraint::Length(1),
-            crate::smelt_edit::LayoutTree::hbox(vec![(
-                crate::smelt_edit::Constraint::Percentage(100),
-                crate::smelt_edit::LayoutTree::leaf(win),
-            )]),
-        )]);
-        // Float over the prompt's auxiliary row (or above the prompt input
-        // on cold start, before Lua has allocated it), as wide as it.
-        // Anchoring against the window keeps the toast in place when queued
-        // or stash rows grow the prompt block, and inside the prompt's column
-        // when a layout puts a sidebar beside it. Under every floating
-        // window, so a toast never obscures a dialog asking for input or a
-        // game in play. A Lua subcommand has no prompt: its toast sits on
-        // the bottom row, over the view that fills the terminal.
-        let (anchor, z) = if self.agent_session() {
-            (
-                crate::content::layout::anchor_for_prompt_toast(&self.ui),
-                crate::content::layout::z::NOTIFICATION,
-            )
-        } else {
-            (
-                crate::smelt_edit::Anchor::ScreenBottom { above_rows: 0 },
-                crate::content::layout::z::TOOL_NOTIFICATION,
-            )
-        };
-        let _overlay_id = self.ui.overlay_open(
-            crate::smelt_edit::Overlay::new(layout, anchor)
-                .with_width(crate::smelt_edit::Constraint::Percentage(100))
-                .with_anchor_width(true)
-                .with_z(z),
+        self.core.signals.emit_dyn(
+            "notice",
+            std::rc::Rc::new(smelt_core::signals::NoticeEvent {
+                notice,
+                sticky,
+                scope,
+            }),
         );
-        self.overlays.install_notification(Notification {
-            win,
-            lifetime,
-            kind,
-            summary: summary.to_string(),
-            scope,
-            rendered_width: width,
-        });
     }
 
-    fn notification_parts(
-        kind: smelt_core::messages::MessageKind,
-        summary: &str,
-        width: usize,
-    ) -> (String, u16, u16, u16, u16) {
-        use smelt_core::messages::MessageKind;
-
-        let label = match kind {
-            MessageKind::Info => "i",
-            MessageKind::Success => "\u{2713}",
-            MessageKind::Warning => "!",
-            MessageKind::Error => "\u{d7}",
-        };
-        // Align the mark with the tip, queue and working indicator.
-        let indent = "  ";
-        let gap = " ";
-
-        // The toast is a single visible row and clamps to the current
-        // viewport width.
-        let prefix_w = smelt_buffer::cell_width::joined_text_width([indent, label, gap]);
-        let available = width.saturating_sub(prefix_w);
-        let summary = smelt_transcript::content::width::truncate_with_right_padding(
-            summary, available, 2, "…",
-        );
-        let line = format!("{indent}{label}{gap}{}", summary.text);
-
-        let label_start = smelt_buffer::cell_width::text_width_u16(indent);
-        let label_end = smelt_buffer::cell_width::joined_text_width_u16([indent, label]);
-        let msg_start = smelt_buffer::cell_width::joined_text_width_u16([indent, label, gap]);
-        let msg_end =
-            smelt_buffer::cell_width::joined_text_width_u16([indent, label, gap, &summary.body]);
-        (line, label_start, label_end, msg_start, msg_end)
+    fn invalidate_notices(&mut self, event: NoticeInvalidation) {
+        self.core
+            .signals
+            .emit_dyn("notice_invalidated", std::rc::Rc::new(event));
     }
 
-    pub(crate) fn write_notification_buf(
-        ui: &mut crate::smelt_edit::Ui,
-        buf: crate::smelt_edit::BufId,
-        kind: smelt_core::messages::MessageKind,
-        summary: &str,
-        width: usize,
-    ) {
-        use smelt_core::messages::MessageKind;
-
-        let (line, label_start, label_end, ..) = Self::notification_parts(kind, summary, width);
-        let label_group = match kind {
-            MessageKind::Info => "SmeltHeading",
-            MessageKind::Success => "SmeltSuccess",
-            MessageKind::Warning => "WarningMsg",
-            MessageKind::Error => "ErrorMsg",
-        };
-        let label_color = ui.theme().get(label_group).fg;
-        if let Some(b) = ui.buf_mut(buf) {
-            b.set_all_lines(vec![line]);
-            b.add_highlight(
-                0,
-                label_start,
-                label_end,
-                crate::smelt_edit::SpanStyle {
-                    fg: label_color,
-                    bold: true,
-                    ..Default::default()
-                },
-            );
-        }
-    }
-
-    pub(crate) fn dismiss_notification(&mut self) {
-        self.overlays.clear_suspended_notification();
-        if let Some(notification) = self.overlays.take_notification() {
-            self.close_overlay_leaf(notification.win);
-        }
-    }
-
-    fn dismiss_notification_if(&mut self, predicate: impl Fn(&NotificationScope) -> bool) -> bool {
-        let active_matches = self
-            .overlays
-            .notification()
-            .is_some_and(|notification| predicate(&notification.scope));
-        let suspended_matches = self
-            .overlays
-            .suspended_notification()
-            .is_some_and(|notification| predicate(&notification.scope));
-        if suspended_matches {
-            self.overlays.clear_suspended_notification();
-        }
-        if active_matches {
-            if let Some(notification) = self.overlays.take_notification() {
-                self.close_overlay_leaf(notification.win);
-            }
-        }
-        active_matches || suspended_matches
-    }
-
-    pub(crate) fn dismiss_notification_for_workspace_change(&mut self) -> bool {
-        self.dismiss_notification_if(NotificationScope::is_replaced_by_workspace)
-    }
-
-    pub(crate) fn dismiss_notification_for_session_change(&mut self) -> bool {
-        self.dismiss_notification_if(NotificationScope::is_replaced_by_session)
-    }
-
-    pub(crate) fn dismiss_notification_for_turn_start(&mut self) -> bool {
-        self.dismiss_notification_if(NotificationScope::is_replaced_by_turn)
-    }
-
-    pub(crate) fn dismiss_operation_notification(
-        &mut self,
-        operation: &NotificationOperation,
-    ) -> bool {
-        self.dismiss_notification_if(
-            |scope| matches!(scope, NotificationScope::Operation(active) if active == operation),
-        )
+    pub(crate) fn dismiss_operation_notification(&mut self, operation: NotificationOperation) {
+        self.invalidate_notices(NoticeInvalidation::Operation(operation));
     }
 
     pub(crate) fn dismiss_session_save_failure_notification(&mut self, session_id: &str) {
-        self.dismiss_notification_if(|scope| {
-            matches!(
-                scope,
-                NotificationScope::Operation(NotificationOperation::SessionPersistence(
-                    owner_session_id
-                )) if owner_session_id == session_id
-            )
-        });
-    }
-
-    pub(crate) fn dismiss_expired_notification(&mut self) -> bool {
-        let now = self.core.clock.instant_now();
-        if self
-            .overlays
-            .notification()
-            .is_some_and(|notification| notification.lifetime.is_expired(now))
-        {
-            self.dismiss_notification();
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn notification_expiry_delay(&self) -> Option<Duration> {
-        let now = self.core.clock.instant_now();
-        self.overlays.notification_expiry_delay(now)
+        self.dismiss_operation_notification(NotificationOperation::SessionPersistence(
+            session_id.to_owned(),
+        ));
     }
 
     /// How often to repaint while feedback that follows the user's hand
@@ -3100,11 +2765,6 @@ impl TuiApp {
                 .drag_autoscroll_interval()
                 .unwrap_or(Duration::from_millis(16))
         })
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn notification_win(&self) -> Option<crate::smelt_edit::WinId> {
-        self.overlays.notification_win()
     }
 
     pub(crate) fn set_task_label(&mut self, label: String) {
@@ -3131,19 +2791,14 @@ impl TuiApp {
     fn dispatch_ui_window_events(&mut self, include_tick: bool) {
         let mut changed = false;
         {
-            let lua = &self.lua;
+            let mut enqueue = self.lua.ui_callback();
             if include_tick {
-                self.ui.dispatch_tick(&mut |handle, win, payload| {
-                    lua.queue_invocation(handle, win, payload);
-                });
+                self.ui.dispatch_tick(&mut enqueue);
             }
-            let mut lua_invoke =
-                |handle: crate::smelt_edit::LuaHandle,
-                 win: crate::smelt_edit::WinId,
-                 payload: &crate::smelt_edit::Payload| {
-                    changed = true;
-                    lua.queue_invocation(handle, win, payload);
-                };
+            let mut lua_invoke = |handle, win, payload: &crate::smelt_edit::Payload| {
+                changed = true;
+                enqueue(handle, win, payload);
+            };
             self.ui.dispatch_focus_events(&mut lua_invoke);
             self.ui.dispatch_resize_events(&mut lua_invoke);
             self.ui.dispatch_scroll_events(&mut lua_invoke);
@@ -3522,7 +3177,6 @@ impl TuiApp {
                 .chain(self.core.actions.deadline())
                 .min()
                 .map(|deadline| deadline.saturating_duration_since(now));
-            let next_notification_delay = self.notification_expiry_delay();
             let next_keymap_delay = self.pending_keymap_chord_expiry_delay();
             let next_runtime_sync_delay = self.runtime_sync_delay();
             let next_transcript_refresh_delay = self
@@ -3531,7 +3185,6 @@ impl TuiApp {
                 .map(|deadline| deadline.saturating_duration_since(now));
             let next_idle_delay = [
                 next_timer_delay,
-                next_notification_delay,
                 next_keymap_delay,
                 next_runtime_sync_delay,
                 next_transcript_refresh_delay,
@@ -3705,24 +3358,7 @@ impl TuiApp {
                 }
 
                 Some(ev) = self.overlays.next_execution_event() => {
-                    let sink = self.overlays.execution_sink();
-                    match ev {
-                        crate::commands::ExecEvent::Output(line) => {
-                            if let Some(sink) = sink {
-                                self.append_shell_output(&line, sink);
-                            }
-                        }
-                        crate::commands::ExecEvent::Done {
-                            output,
-                            exit_code,
-                            termination,
-                        } => {
-                            if let Some(sink) = sink {
-                                self.finish_shell_output(output, exit_code, termination, sink);
-                            }
-                            self.overlays.finish_execution();
-                        }
-                    }
+                    self.dispatch_shell_event(ev);
                 }
 
                 _ = tokio::time::sleep(next_scheduled_frame_delay.unwrap_or(Duration::MAX)), if next_scheduled_frame_delay.is_some() => {
@@ -3737,7 +3373,6 @@ impl TuiApp {
                 _ = tokio::time::sleep(next_idle_delay.unwrap_or(Duration::MAX)), if next_idle_delay.is_some() => {
                     self.tick_timers();
                     self.drive_lua_tasks();
-                    self.dismiss_expired_notification();
                     self.expire_pending_keymap_chord();
                     self.request_continuation_render();
                 }

@@ -44,7 +44,7 @@ impl TuiApp {
         if started.is_some() && !(pending && is_fold_key(k.code)) {
             // The `z` starts a vim command (`zt`, `zz`, `zb`, ...), not a fold chord.
             let z = KeyEvent::new(KeyCode::Char('z'), KeyModifiers::NONE);
-            self.dispatch_window_viewer_key(self.well_known.transcript, z);
+            self.dispatch_viewer_vim_key(self.well_known.transcript, z);
             return None;
         }
         if pending {
@@ -95,13 +95,10 @@ impl TuiApp {
             _ => return EventOutcome::Noop,
         };
         let win_id = self.well_known.transcript;
-        if self.try_open_search_for_key(k) {
-            return EventOutcome::Noop;
-        }
         if let Some(outcome) = self.handle_transcript_fold_key(k) {
             return outcome;
         }
-        let status = self.dispatch_window_viewer_key(win_id, k);
+        let status = self.dispatch_viewer_vim_key(win_id, k);
         if matches!(status, crate::smelt_edit::Status::Consumed) {
             self.snap_transcript_cursor();
             return EventOutcome::Redraw;

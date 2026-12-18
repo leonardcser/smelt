@@ -583,11 +583,8 @@ fn table_u16(t: &mlua::Table, key: &str, ctx: &str) -> Result<u16, String> {
 ///   color), a theme-role string (on, fg = `theme.resolve(role)`), or a table
 ///   `{ color = "..." }`. `all = "..."` sugar applies to every side; per-side
 ///   keys override `all`.
-pub(crate) fn border(opts: &mlua::Table) -> Result<Option<Border>, String> {
-    let v = opts
-        .get::<mlua::Value>("border")
-        .unwrap_or(mlua::Value::Nil);
-    match v {
+pub(crate) fn border(value: mlua::Value) -> Result<Option<Border>, String> {
+    match value {
         mlua::Value::Nil => Ok(Some(Border::SINGLE)),
         mlua::Value::Boolean(false) => Ok(None),
         mlua::Value::Boolean(true) => Ok(Some(Border::SINGLE)),
@@ -685,14 +682,15 @@ fn edge_opt(v: mlua::Value) -> Result<Option<EdgeStyle>, String> {
     }
 }
 
-/// Parse `"nw"` / `"ne"` / `"sw"` / `"se"` into a `Corner`. Falls back to `default`.
-pub(crate) fn corner(name: Option<&str>, default: Corner) -> Corner {
+pub(crate) fn corner(name: Option<&str>) -> mlua::Result<Corner> {
     match name {
-        Some("nw") => Corner::NW,
-        Some("ne") => Corner::NE,
-        Some("sw") => Corner::SW,
-        Some("se") => Corner::SE,
-        _ => default,
+        None | Some("nw") => Ok(Corner::NW),
+        Some("ne") => Ok(Corner::NE),
+        Some("sw") => Ok(Corner::SW),
+        Some("se") => Ok(Corner::SE),
+        Some(other) => Err(mlua::Error::external(format!(
+            "overlay.corner: unknown corner '{other}' (expected nw|ne|sw|se)"
+        ))),
     }
 }
 
@@ -964,7 +962,9 @@ mod tests {
     fn border_default_is_single_all_sides() {
         let lua = lua();
         let t = eval_table(&lua, "return {}");
-        let b = border(&t).unwrap().expect("some border");
+        let b = border(t.get("border").unwrap())
+            .unwrap()
+            .expect("some border");
         assert_eq!(b.style, BorderStyle::Single);
         assert!(b.top.is_some() && b.right.is_some() && b.bottom.is_some() && b.left.is_some());
     }
@@ -973,7 +973,7 @@ mod tests {
     fn border_none_returns_none() {
         let lua = lua();
         let t = eval_table(&lua, r#"return { border = "none" }"#);
-        assert!(border(&t).unwrap().is_none());
+        assert!(border(t.get("border").unwrap()).unwrap().is_none());
     }
 
     #[test]
@@ -983,7 +983,9 @@ mod tests {
             &lua,
             r#"return { border = { style = "single", top = "accent", bottom = true } }"#,
         );
-        let b = border(&t).unwrap().expect("some border");
+        let b = border(t.get("border").unwrap())
+            .unwrap()
+            .expect("some border");
         assert_eq!(b.style, BorderStyle::Single);
         assert!(b.top.unwrap().color.is_some());
         assert!(b.bottom.unwrap().color.is_none());
@@ -997,7 +999,9 @@ mod tests {
             &lua,
             r#"return { border = { style = "rounded", all = "accent" } }"#,
         );
-        let b = border(&t).unwrap().expect("some border");
+        let b = border(t.get("border").unwrap())
+            .unwrap()
+            .expect("some border");
         assert_eq!(b.style, BorderStyle::Rounded);
         for e in [b.top, b.right, b.bottom, b.left] {
             assert!(e.unwrap().color.is_some());
@@ -1008,15 +1012,11 @@ mod tests {
 
     #[test]
     fn corner_known_names() {
-        assert_eq!(corner(Some("nw"), Corner::SE), Corner::NW);
-        assert_eq!(corner(Some("ne"), Corner::SE), Corner::NE);
-        assert_eq!(corner(Some("sw"), Corner::SE), Corner::SW);
-        assert_eq!(corner(Some("se"), Corner::NW), Corner::SE);
-    }
-
-    #[test]
-    fn corner_unknown_falls_back_to_default() {
-        assert_eq!(corner(Some("middle"), Corner::NW), Corner::NW);
-        assert_eq!(corner(None, Corner::NE), Corner::NE);
+        assert_eq!(corner(None).unwrap(), Corner::NW);
+        assert_eq!(corner(Some("nw")).unwrap(), Corner::NW);
+        assert_eq!(corner(Some("ne")).unwrap(), Corner::NE);
+        assert_eq!(corner(Some("sw")).unwrap(), Corner::SW);
+        assert_eq!(corner(Some("se")).unwrap(), Corner::SE);
+        assert!(corner(Some("middle")).is_err());
     }
 }

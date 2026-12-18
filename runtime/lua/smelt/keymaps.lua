@@ -8,6 +8,7 @@
 -- (`"i"`) stay out of Normal mode. Without Vim, editable text is in Insert
 -- mode and viewers in Normal mode.
 
+smelt.keymap.timeout("<Esc>", 500)
 smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { desc = "Cycle agent mode" })
 smelt.keymap.set("", "<C-t>", function() smelt.reasoning.cycle() end, { desc = "Cycle reasoning effort" })
 smelt.keymap.set("", "<C-End>", function() smelt.transcript.follow_tail() end,

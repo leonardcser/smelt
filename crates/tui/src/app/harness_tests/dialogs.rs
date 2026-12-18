@@ -364,6 +364,41 @@ fn retained_overlay_renderer_sees_resolved_size_before_paint() {
 }
 
 #[test]
+fn structured_list_projects_large_jumps_and_reuses_rows_for_nearby_moves() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(50, 24);
+    app.run_lua_result(
+        r#"
+        render_calls = 0
+        local items = setmetatable({}, {
+            __len = function() return 1000000 end,
+            __index = function(_, i) return 'result ' .. i end,
+        })
+        results = smelt.list.new({items = items, render = function(item)
+            render_calls = render_calls + 1
+            return {text = item}
+        end})
+        smelt.dialog.new({height = 10, panels = {{results:win()}}})
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.run_lua_result("results:set_cursor(900000); assert(results:selected() == 'result 900000')")
+        .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("result 900000"), "{frame}");
+    let calls = app.lua_int_global("render_calls").unwrap();
+    assert!(calls < 300, "{calls} rows rendered");
+    app.run_lua_result("results:move_cursor(1); assert(results:cursor() == 900001)")
+        .unwrap();
+    app.render_silent();
+    assert_eq!(app.lua_int_global("render_calls"), Some(calls));
+    app.run_lua_result("results:set_items({'only'}); assert(results:selected() == 'only')")
+        .unwrap();
+    assert!(app.render_to_frame().text().contains("only"));
+}
+
+#[test]
 fn structured_list_does_not_rebuild_after_painting_a_resize() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
@@ -857,6 +892,58 @@ fn root_dialog_can_disable_top_edge_resize() {
 }
 
 #[test]
+fn docked_dialog_can_share_a_row_with_the_transcript() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 24);
+    app.run_lua_result(
+        r#"
+        local ui = smelt.ui
+        ui.source('screen', 'center', function(ctx)
+            local p = ctx.parts
+            if not p.dialog then return ctx.next() end
+            assert(ctx.rows.dialog > 0)
+            return ui.hbox({ { p.transcript, width = 40 }, { p.dialog, width = 'fill' } })
+        end)
+    "#,
+    )
+    .unwrap();
+    open_root_test_dialog(&mut app);
+    let frame = app.render_to_frame().text();
+    let transcript = app.split_rect(crate::app::TRANSCRIPT_WIN).unwrap();
+    assert_eq!(transcript.width, 40, "{frame}");
+    assert!(
+        frame.lines().any(|line| line
+            .chars()
+            .skip(40)
+            .collect::<String>()
+            .contains("Review this action")),
+        "{frame}"
+    );
+    assert!(app.split_rect(crate::app::PROMPT_WIN).is_none());
+    app.assert_invariants();
+}
+
+#[test]
+fn collapsed_dialog_falls_back_to_a_visible_drawer() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.ui.source('screen', 'center', function(ctx)
+            if not ctx.parts.dialog then return ctx.next() end
+            return smelt.ui.vbox({
+                { ctx.parts.transcript, height = 'fill' },
+                { ctx.parts.dialog, height = 0 },
+            })
+        end)
+    "#,
+    )
+    .unwrap();
+    open_root_test_dialog(&mut app);
+    assert!(app.render_to_frame().text().contains("Review this action"));
+    assert_safe_dialog_fallback(&app);
+}
+
+#[test]
 fn root_dialog_uses_safe_fallback_when_custom_composer_omits_it() {
     let mut app = TestApp::builder().build();
     open_root_test_dialog(&mut app);
@@ -1000,10 +1087,9 @@ fn replaced_and_dismissed_notifications_free_their_buffers() {
     let second = shown_buf(&app);
     assert!(app.ui_probe().buf(first).is_none());
 
-    app.clock.advance(std::time::Duration::from_millis(
-        crate::app::NOTIFICATION_TTL_MS * 2,
-    ));
-    assert!(app.dismiss_expired_notification());
+    app.feed_one(SourceEvent::Tick(10_000));
+    app.tick_timers();
+    assert!(app.notification_win().is_none());
     assert!(app.ui_probe().buf(second).is_none());
 }
 
@@ -1012,20 +1098,25 @@ fn root_dialog_pauses_notification_visibility_and_ttl() {
     let mut app = TestApp::builder().build();
     app.notify_error("deferred notification".into());
     assert!(app.notification_win().is_some());
+    app.feed_one(SourceEvent::Tick(2000));
 
     open_root_test_dialog(&mut app);
 
     assert!(app.notification_win().is_none());
-    assert!(app.overlays_probe().suspended_notification().is_some());
-    app.clock.advance(std::time::Duration::from_millis(
-        crate::app::NOTIFICATION_TTL_MS * 2,
-    ));
-    assert!(!app.dismiss_expired_notification());
+    assert!(app.toast().is_some());
+    app.feed_one(SourceEvent::Tick(10_000));
+    app.tick_timers();
+    assert!(app.toast().is_some());
 
     assert!(app.run_lua("smelt.dialog.current():close()"));
 
-    assert!(app.overlays_probe().suspended_notification().is_none());
     assert!(app.notification_win().is_some());
+    app.feed_one(SourceEvent::Tick(2999));
+    app.tick_timers();
+    assert!(app.notification_win().is_some());
+    app.feed_one(SourceEvent::Tick(1));
+    app.tick_timers();
+    assert!(app.notification_win().is_none());
 }
 
 #[test]
@@ -1081,31 +1172,19 @@ fn root_dialog_preserves_notification_scope() {
 
     open_root_test_dialog(&mut app);
 
-    assert!(app
-        .overlays_probe()
-        .suspended_notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Operation(
-                    crate::app::NotificationOperation::SessionPersistence(owner_session_id)
-                ) if owner_session_id == &session_id
-            )
-        }));
+    assert!(app.notification_win().is_none());
+    assert!(app.toast().is_some_and(|notification| {
+        notification.operation.as_deref() == Some("session_persistence")
+            && notification.session_id.as_ref() == Some(&session_id)
+    }));
 
     assert!(app.run_lua("smelt.dialog.current():close()"));
 
-    assert!(app
-        .overlays_probe()
-        .notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Operation(
-                    crate::app::NotificationOperation::SessionPersistence(owner_session_id)
-                ) if owner_session_id == &session_id
-            )
-        }));
+    assert!(app.notification_win().is_some());
+    assert!(app.toast().is_some_and(|notification| {
+        notification.operation.as_deref() == Some("session_persistence")
+            && notification.session_id.as_ref() == Some(&session_id)
+    }));
 }
 
 #[test]
@@ -1113,12 +1192,12 @@ fn reset_dismisses_suspended_session_notification_and_keeps_audit_log() {
     let mut app = TestApp::builder().build();
     app.notify_session_error_sticky("stale session failure".into());
     open_root_test_dialog(&mut app);
-    assert!(app.overlays_probe().suspended_notification().is_some());
+    assert!(app.toast().is_some());
 
     app.reset_session();
 
-    assert!(app.overlays_probe().suspended_notification().is_none());
-    assert!(app.overlays_probe().notification().is_none());
+    assert!(app.toast().is_none());
+    assert!(app.notification_win().is_none());
     assert!(app.lua_messages_contain("stale session failure"));
 }
 
@@ -1127,27 +1206,17 @@ fn reset_preserves_suspended_application_notification() {
     let mut app = TestApp::builder().build();
     app.notify_application_error_sticky("application failure".into());
     open_root_test_dialog(&mut app);
+    assert!(app.notification_win().is_none());
     assert!(app
-        .overlays_probe()
-        .suspended_notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Application
-            )
-        }));
+        .toast()
+        .is_some_and(|notification| { notification.scope == "application" }));
 
     app.reset_session();
 
-    assert!(app
-        .overlays_probe()
-        .suspended_notification()
-        .is_some_and(|notification| {
-            matches!(
-                &notification.scope,
-                crate::app::NotificationScope::Application
-            ) && notification.summary == "application failure"
-        }));
+    assert!(app.notification_win().is_none());
+    assert!(app.toast().is_some_and(|notification| {
+        notification.scope == "application" && notification.summary == "application failure"
+    }));
 }
 
 #[test]
@@ -2425,6 +2494,82 @@ fn tool_path_callback_failure_fails_closed() {
 }
 
 #[test]
+fn custom_permission_dialog_owns_one_guarded_decision() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        requests = {}
+        function smelt.confirm.open(request)
+            local info = request:info()
+            assert(info.handle_id == smelt.signal.get('confirm_requested').handle_id)
+            info.args.changed = true
+            assert(not request:info().args.changed)
+            assert(not request:resolve('yes'))
+            table.insert(requests, request)
+            local win = smelt.win.new(smelt.buf.new(), { surface = 'readonly_text' })
+            local dialog = smelt.dialog.new({
+                kind = 'sheet', layout = smelt.ui.leaf(win), blocks_agent = true, focus = win,
+            })
+            win:key('y', function()
+                assert(not request:resolve('invalid'))
+                assert(not request:resolve('session_path'))
+                assert(request:resolve('yes'))
+                assert(not request:resolve('no'))
+                dialog:close()
+            end)
+        end
+    "#,
+    )
+    .unwrap();
+    for id in [41, 42] {
+        dispatch_confirm_request(&mut app, confirm_req(id), &mut Vec::new());
+    }
+    app.run_lua_result(
+        r#"
+        local latest = smelt.signal.get('confirm_requested')
+        assert(requests[1]:info().handle_id ~= latest.handle_id)
+        assert(requests[2]:info().handle_id == latest.handle_id)
+        assert(not requests[2]:resolve('yes'))
+    "#,
+    )
+    .unwrap();
+    app.pass_dialog_key_guard();
+    app.run_lua_result("assert(not requests[1]:resolve('yes'))")
+        .unwrap();
+    app.press(KeyCode::Char('y'));
+    assert_eq!(
+        permission_decisions(app.drain_engine_sends()),
+        vec![(42, true)]
+    );
+    app.run_lua_result("assert(requests[2]:preview() == nil); smelt.dialog.current():close()")
+        .unwrap();
+    assert_eq!(
+        permission_decisions(app.drain_engine_sends()),
+        vec![(41, false)]
+    );
+    assert_eq!(app.pending_confirm_count(), 0);
+}
+
+#[test]
+fn missing_or_broken_permission_dialog_denies_without_stranding_the_engine() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+    for body in ["return", "error('broken approval UI')"] {
+        app.run_lua_result(&format!("function smelt.confirm.open() {body} end"))
+            .unwrap();
+        dispatch_confirm_request(&mut app, confirm_req(43), &mut Vec::new());
+        assert_eq!(
+            permission_decisions(app.drain_engine_sends()),
+            vec![(43, false)]
+        );
+        assert_eq!(app.pending_confirm_count(), 0);
+    }
+}
+
+#[test]
 fn open_confirm_recheck_keeps_dialog_when_mode_still_asks() {
     let mut app = TestApp::builder().build();
     install_confirm_test_permissions(&mut app);
@@ -2543,6 +2688,52 @@ fn cancelling_a_queued_request_releases_its_place() {
     assert_eq!(app.pending_deferred_dialog_count(), 0);
     app.run_lua_result("assert(not opened)").unwrap();
     app.assert_invariants();
+}
+
+#[test]
+fn broken_interruption_preference_does_not_block_questions_or_approvals() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        function smelt.dialog.defer() error('bad preference') end
+        smelt.spawn(function()
+            smelt.ui.request(function() opened = true end)
+        end)
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("assert(opened)").unwrap();
+    dispatch_confirm_request(&mut app, confirm_req(132), &mut Vec::new());
+    assert_eq!(app.pending_deferred_dialog_count(), 0);
+    assert_eq!(app.pending_confirm_count(), 1);
+    assert!(app.state().active_modal.is_some());
+}
+
+#[test]
+fn plugin_can_postpone_permission_even_with_an_empty_prompt() {
+    let mut app = TestApp::builder().build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        local attempts = 0
+        function smelt.dialog.defer()
+            attempts = attempts + 1
+            return attempts ~= 2
+        end
+    "#,
+    )
+    .unwrap();
+    dispatch_confirm_request(&mut app, confirm_req(133), &mut Vec::new());
+    assert_eq!(app.pending_deferred_dialog_count(), 1);
+    assert_eq!(app.pending_confirm_count(), 0);
+    app.tui.open_deferred_dialogs();
+    assert_eq!(app.pending_deferred_dialog_count(), 0);
+    assert_eq!(app.pending_confirm_count(), 1);
+    assert!(app.state().active_modal.is_some());
 }
 
 #[test]
@@ -2738,7 +2929,7 @@ fn custom_composer_dialog_chrome_resizes_and_reflows_with_terminal() {
             return smelt.ui.leaf(smelt.prompt.win)
           end
           return smelt.ui.vbox({
-            { ctx.data.dialog, height = "fill" },
+            { ctx.parts.body, height = "fill" },
           })
         end)
         "#

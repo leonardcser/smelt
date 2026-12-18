@@ -711,18 +711,14 @@ impl TestAppBuilder {
     }
 }
 
-/// Read the cmdline payload (stripped of the `:` prefix). Mirrors the
-/// private `TuiApp::cmdline_text` so suites can assert against it.
 fn cmdline_text(app: &TuiApp) -> String {
-    let Some(win) = app.well_known.cmdline else {
-        return String::new();
-    };
-    let buf_id = app.ui.win(win).map(|w| w.buf);
-    let line = buf_id
-        .and_then(|b| app.ui.buf(b))
-        .and_then(|b| b.get_line(0).map(|s| s.to_string()))
-        .unwrap_or_default();
-    line.get(1..).unwrap_or(&line).to_string()
+    app.ui
+        .named_win("smelt.command_line")
+        .and_then(|id| app.ui.win(id))
+        .and_then(|win| app.ui.buf(win.buf))
+        .and_then(|buf| buf.get_line(0))
+        .unwrap_or_default()
+        .to_owned()
 }
 
 // ── Process-wide managed directories for $HOME and XDG vars ─────────────

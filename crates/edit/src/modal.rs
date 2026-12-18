@@ -6,7 +6,7 @@ use super::{ContainerId, OverlayId, WinId};
 pub struct ModalId(pub u32);
 
 /// Presentation that owns a modal focus scope.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModalOwner {
     Docked(ContainerId),
     Overlay(OverlayId),
