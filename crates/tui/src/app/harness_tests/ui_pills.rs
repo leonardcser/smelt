@@ -405,3 +405,132 @@ fn pill_label_style_and_visibility_are_independent() {
         restored.text()
     );
 }
+
+fn scrolled_up(vim: bool) -> TestApp {
+    let mut app = TestApp::builder()
+        .with_ephemeral(true)
+        .with_vim(vim)
+        .build();
+    app.set_terminal_size(80, 24);
+    for i in 0..60 {
+        app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
+            content: format!("answer {i}").into(),
+        });
+    }
+    app.render_silent();
+    scroll_up(&mut app);
+    app
+}
+
+fn scroll_up(app: &mut TestApp) {
+    assert!(app.run_lua("local w = smelt.transcript.win; w:set_scroll(w:scroll().top - 5)"));
+    app.render_silent();
+    assert!(!app.transcript_window().following_tail);
+}
+
+/// Whether the bottom pill is up, and whether it offers Esc.
+fn pill(app: &mut TestApp) -> (bool, bool) {
+    app.tick_signals();
+    app.render_silent();
+    let text = app.render_to_frame().text();
+    (text.contains("↓ latest"), text.contains("↓ latest  esc"))
+}
+
+fn end_chord_window(app: &mut TestApp) {
+    app.feed_one(SourceEvent::Tick(501));
+}
+
+fn escape_after_chord_window(app: &mut TestApp) {
+    end_chord_window(app);
+    app.press(KeyCode::Esc);
+    app.render_silent();
+}
+
+#[test]
+fn escape_jumps_to_latest_only_while_the_pill_offers_it() {
+    let mut app = scrolled_up(false);
+    app.start_turn(1);
+    assert_eq!(pill(&mut app), (true, true));
+
+    app.type_text("d");
+    assert_eq!(pill(&mut app), (true, false));
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    assert!(!app.transcript_window().following_tail);
+    assert_eq!(app.state().prompt_text, "d");
+    end_chord_window(&mut app);
+
+    app.press(KeyCode::Backspace);
+    assert_eq!(pill(&mut app), (true, true));
+    escape_after_chord_window(&mut app);
+    assert!(app.transcript_window().following_tail);
+    assert!(app.agent_running());
+    assert_eq!(pill(&mut app), (false, false));
+
+    scroll_up(&mut app);
+    escape_after_chord_window(&mut app);
+    app.press(KeyCode::Esc);
+    assert!(!app.agent_running(), "Esc Esc still cancels after a jump");
+}
+
+#[test]
+fn escape_leaves_vim_insert_mode_before_jumping_to_latest() {
+    let mut app = scrolled_up(true);
+    assert_eq!(pill(&mut app), (true, false));
+    app.press(KeyCode::Esc);
+    assert!(!app.transcript_window().following_tail);
+    assert_eq!(
+        pill(&mut app),
+        (true, false),
+        "a second Esc would still complete the chord"
+    );
+    end_chord_window(&mut app);
+    assert_eq!(pill(&mut app), (true, true));
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    assert!(app.transcript_window().following_tail);
+}
+
+#[test]
+fn escape_dismisses_a_notice_before_jumping_to_latest() {
+    let mut app = scrolled_up(false);
+    app.notify_error("boom".into());
+    assert_eq!(pill(&mut app), (true, false));
+    app.press(KeyCode::Esc);
+    assert!(app.toast().is_none());
+    assert!(!app.transcript_window().following_tail);
+    assert_eq!(pill(&mut app), (true, true));
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    assert!(app.transcript_window().following_tail);
+}
+
+#[test]
+fn escape_returns_from_the_transcript_without_moving_it() {
+    let mut app = scrolled_up(false);
+    app.focus_transcript();
+    assert!(!pill(&mut app).1);
+    let top = app.transcript_window().scroll_top;
+    app.press(KeyCode::Esc);
+    assert_eq!(app.tui.focused_pane(), Some(crate::app::AppFocus::Prompt));
+    end_chord_window(&mut app);
+    assert_eq!(pill(&mut app), (true, true));
+    assert_eq!(app.transcript_window().scroll_top, top);
+    escape_after_chord_window(&mut app);
+    assert!(app.transcript_window().following_tail);
+}
+
+#[test]
+fn escape_restores_queued_messages_without_jumping_or_cancelling() {
+    let mut app = scrolled_up(false);
+    app.start_turn(1);
+    app.push_queued_message("queued".into());
+    assert_eq!(pill(&mut app), (true, false));
+    app.press(KeyCode::Esc);
+    assert!(app.state().queued_inputs.is_empty());
+    assert_eq!(app.state().prompt_text, "queued");
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    assert!(app.agent_running());
+    assert!(!app.transcript_window().following_tail);
+}

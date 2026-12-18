@@ -581,7 +581,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | `smelt.plugins.block_nav` | Transcript block navigation. |
 | `smelt.plugins.compact` | Compacts older history while preserving a live recent suffix. |
 | `smelt.plugins.diff` | /diff and `smelt diff`: a Git status, branch review and history viewer. |
-| `smelt.plugins.esc_chord` | Esc-Esc: restore queued input first, otherwise cancel in-flight work or rewind to the previous turn when idle. |
+| `smelt.plugins.esc_chord` | Esc returns to the prompt, unqueues messages or jumps to the latest output; Esc Esc cancels or rewinds. |
 | `smelt.plugins.file_finder` | /files and /search: find workspace or Git-tracked files by name, or search their contents, with a source preview beside the results. |
 | `smelt.plugins.herdr` | Reports smelt's status and resume command to herdr in a herdr pane. |
 | `smelt.plugins.image_viewer` | Enter on a show_image block: inspect its saved snapshot full screen. |

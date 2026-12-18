@@ -800,9 +800,13 @@ function Bar:_present(state, width, opts)
   local resized = self.context.width ~= width
   self.context.state, self.context.width = state, width
   self.host_opts = opts
-  local label = self.builtins.label
-  local label_only = label and #self.sources == 1 and self.sources[1].handler == label.render
-  local changed = resized or self.last_label ~= state.label or not label_only
+  -- Built-in sources read only the label and repaint on their own otherwise.
+  local builtin_only = true
+  for _, source in ipairs(self.sources) do
+    local builtin = self.builtins[source.name]
+    if not builtin or source.handler ~= builtin.render then builtin_only = false end
+  end
+  local changed = resized or self.last_label ~= state.label or not builtin_only
   if changed then self.items, self.folded = nil, nil end
   if resized and self.overlay then self:_hide() end
   if not self.overlay and self.visible then self:_remount() end
