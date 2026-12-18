@@ -4,6 +4,7 @@
 -- a live text body where HUDs open.
 
 local frame = require("smelt.chrome.frame")
+local hints = require("smelt.chrome.hints")
 local placement = require("smelt.chrome.placement")
 local spans = require("smelt.widgets.spans")
 
@@ -181,7 +182,9 @@ end
 
 -- `spec`: name, title, context (fn), lines(width, max_rows) -> span lines,
 -- interval (ms) for live content, place (fn returning a placement, default
--- the HUD placement) and kind (the frame, default `hud`).
+-- the HUD placement), kind (the frame, default `hud`) and on_title_press
+-- (see `frame.wrap`). With `scope` and `actions`, a keymap scope, the body
+-- takes focus on a click or `host:focus()`, and `hints` show while it has it.
 function M.host(spec)
   local host = {}
   local state = {}
@@ -192,6 +195,9 @@ function M.host(spec)
     local w, rows = state.width, state.rows
     local cw = state.win and state.win:content_width()
     if cw and cw > 0 then w = cw end
+    -- A box the user made taller has room for more.
+    local rect = state.win and state.win:rect()
+    if rect then rows = math.max(rows, rect.height) end
     local ok, lines = pcall(spec.lines, w, rows)
     if not ok then lines = { { { text = tostring(lines), style = { fg = "ErrorMsg" } } } } end
     if #lines == 0 then lines = { "" } end
@@ -199,6 +205,21 @@ function M.host(spec)
   end
 
   function host:is_open() return state.buf ~= nil end
+
+  -- Cells across the body, or nil before it is laid out.
+  function host:width()
+    local rect = state.win and state.win:rect()
+    return rect and rect.width
+  end
+
+  function host:focus()
+    if state.win then state.win:focus() else state.focus = true end
+  end
+
+  local function unhint()
+    if state.unhint then state.unhint() end
+    state.unhint = nil
+  end
 
   -- Content can change outside a frame (a key still pending), so ask for one.
   function host:refresh()
@@ -208,6 +229,7 @@ function M.host(spec)
 
   function host:close()
     if state.timer then state.timer:remove() end
+    unhint()
     if state.overlay then state.overlay:close() end
     if state.reg then state.reg:remove() end
     frame.release(state.chrome)
@@ -219,11 +241,23 @@ function M.host(spec)
     local place = spec.place and spec.place() or placement.get("hud")
     state.buf = smelt.buf.new({ readonly = true })
     state.buf:set_lines({ "" })
-    local frame_spec = { name = spec.name, kind = kind, title = spec.title, context = spec.context, fit = true }
+    local frame_spec = { name = spec.name, kind = kind, title = spec.title, context = spec.context, fit = true,
+      on_title_press = spec.on_title_press }
     -- Slots own the windows their factory creates, so build the view there.
     local function view()
-      local win = smelt.ui.text({ buf = state.buf, wrap = false, pad_left = frame.PAD, pad_right = frame.PAD })
-      win:configure({ scrollbar = false })
+      local focus = state.focus or (state.win and state.win:focused())
+      state.focus = nil
+      local win = smelt.ui.text({ buf = state.buf, wrap = false, interactive = spec.scope ~= nil,
+        pad_left = frame.PAD, pad_right = frame.PAD })
+      win:configure({ scrollbar = false, hide_cursor = true })
+      if spec.scope then
+        win:scope(spec.scope, spec.actions)
+        win:on("focus", function()
+          unhint()
+          state.unhint = hints.push(spec.hints, spec.scope)
+        end)
+        win:on("blur", unhint)
+      end
       win:on("resized", render)
       local node = frame.wrap(ui.leaf(win), frame_spec, place)
       -- A slot builds the view again on each mount; drop the last chrome.
@@ -231,13 +265,15 @@ function M.host(spec)
       frame.release(state.chrome, chrome)
       state.chrome = chrome
       state.win = win
+      if focus then win:focus() end
       state.width, state.rows = budget(place, node)
       render()
       return node
     end
     if place.mode == "overlay" then
       state.overlay = smelt.overlay.new({
-        layout = view(), modal = false, blocks_agent = false, border = "none", resizable = false,
+        layout = view(), modal = false, blocks_agent = false, border = "none",
+        draggable = place.draggable, resizable = place.resizable,
         anchor = place.anchor, target = place.target, attach = place.attach,
         corner = place.corner, row = place.row, col = place.col,
         width = place.width, height = place.height,

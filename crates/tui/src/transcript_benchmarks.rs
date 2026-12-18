@@ -6439,7 +6439,10 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         app.render_silent();
     }));
 
-    for (key, repaint_ms) in [(KeyCode::F(3), 500), (KeyCode::F(12), 250)] {
+    // The inspector opens on the session tab; Tab leaves the timing tab as
+    // the one F12 opens next.
+    let key = KeyCode::F(12);
+    for next_tab in [true, false] {
         samples.push(scaling_measure(&mut app, reps, |app, _| {
             app.press(key);
             app.render_silent();
@@ -6448,14 +6451,17 @@ fn run_scaling_sample(blocks: usize, compacted: bool, reps: usize) -> Vec<Scalin
         }));
         app.press(key);
         assert!(
-            app.render_to_frame().text().contains("─ inspector ─"),
+            app.render_to_frame().text().contains("─ inspector "),
             "{key:?} should open the inspector"
         );
         samples.push(scaling_measure(&mut app, reps, |app, _| {
-            app.feed_one(SourceEvent::Tick(repaint_ms));
+            app.feed_one(SourceEvent::Tick(500));
             app.tick_timers();
             app.render_silent();
         }));
+        if next_tab {
+            app.press(KeyCode::Tab);
+        }
         app.press(key);
         app.render_silent();
     }

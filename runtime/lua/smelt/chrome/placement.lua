@@ -48,7 +48,8 @@ function M.get(kind, spec)
   if kind == "hud" then
     if narrow then return { mode = "slot", slot = "screen.top" } end
     return { mode = "overlay", anchor = "screen_at", corner = "ne", row = 1, col = 1,
-      width = math.min(60, w - 2), height = "fit", modal = false, box = true }
+      width = math.min(60, w - 2), height = "fit", modal = false, box = true,
+      draggable = true, resizable = true }
   end
   local default = viewer and "100%" or "fit"
   -- Docked surfaces sit under floating ones, so one opened from a page or box

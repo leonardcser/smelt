@@ -3678,16 +3678,19 @@ mod checkpoint_tests {
             dots.len() >= 4,
             "the coal must keep breathing while preparation waits"
         );
-        for key in [3, 12] {
+        for key in [
+            crossterm::event::KeyCode::F(12),
+            crossterm::event::KeyCode::Tab,
+        ] {
             let started = std::time::Instant::now();
-            app.press(crossterm::event::KeyCode::F(key));
+            app.press(key);
             assert!(app
                 .render_unsettled_silent()
                 .text()
-                .contains("─ inspector ─"));
+                .contains("─ inspector  session  timing"));
             assert!(started.elapsed() < Duration::from_millis(250));
-            app.press(crossterm::event::KeyCode::F(key));
         }
+        app.press(crossterm::event::KeyCode::F(12));
         assert!(app.tui.pending_rewind.is_some());
         assert_eq!(app.prompt_source(), "");
         for release in releases {

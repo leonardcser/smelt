@@ -1,4 +1,4 @@
--- F3 toggles session details: model, context, tokens, cost, compaction and location.
+-- The inspector's session tab: model, context, tokens, cost, compaction and location.
 
 local inspector = require("smelt.inspector")
 local kit = require("smelt.widgets.hud")
@@ -214,5 +214,3 @@ local function lines(width, max_rows)
 end
 
 inspector.tab({ id = "session", label = "session", lines = lines })
-
-smelt.keymap.set("", "<F3>", function() inspector.toggle("session") end, { desc = "Inspect the session" })

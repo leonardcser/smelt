@@ -31,9 +31,8 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Tab`                           | Accept the suggestion                                     |
 | `Ctrl+→`                        | Accept the next part of the suggestion                    |
 | `F1`                            | Open help                                                 |
-| `F3`                            | Toggle the model/context debug panel                      |
 | `F5`                            | Reload Lua config                                         |
-| `F12`                           | Toggle the performance panel                              |
+| `F12`                           | Toggle the inspector: session details and frame timing    |
 | `Cmd+V`                         | Paste text or image from clipboard                        |
 
 How queueing and steering work while the agent responds is in
@@ -618,6 +617,16 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `ctrl+left` | all | `word_backward` | Move to the previous word |
     | `alt+right` | all | `word_forward` | Move to the next word |
     | `ctrl+right` | all | `word_forward` | Move to the next word |
+
+??? note "`inspector` - Inspector (debug menu)"
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `ctrl+c` | all | `close` | Close the inspector |
+    | `esc` | all | `close` | Close the inspector |
+    | `q` | normal | `close` | Close the inspector |
+    | `tab` | all | `next` | Show the next tab |
+    | `shift+tab` | all | `prev` | Show the previous tab |
 
 ??? note "`list` - Lists"
 

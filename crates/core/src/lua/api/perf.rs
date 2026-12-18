@@ -48,7 +48,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "perf",
-        "Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.",
+        "Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the inspector's timing tab (F12) turns it on while shown.",
         Tier::Host,
     )?;
 

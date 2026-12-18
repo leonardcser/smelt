@@ -6,6 +6,7 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local spans = require("smelt.widgets.spans")
+local tabs = require("smelt.chrome.tabs")
 
 local MESSAGE_MS = 5000
 local MUTED = { fg = "Comment" }
@@ -33,28 +34,6 @@ end
 
 function Header:render()
   if not self.closed then self.o.changed() end
-end
-
--- The tabs as pills, the shown one raised, cut to `room` cells: other tabs
--- shrink to their first letter, then drop.
-local CURRENT = { bg = "SmeltRaisedBg", bold = true }
-
-local function tab_spans(o, room)
-  local current = o.current()
-  for _, mode in ipairs({ "full", "letters", "current" }) do
-    local parts, ranges, x = {}, {}, 0
-    for _, tab in ipairs(o.tabs) do
-      local is_current = tab.name == current
-      if mode ~= "current" or is_current then
-        local label = (mode == "letters" and not is_current) and tab.title:sub(1, 1) or tab.title
-        local text = " " .. label .. " "
-        parts[#parts + 1] = { text = text, style = is_current and CURRENT or MUTED }
-        ranges[#ranges + 1] = { first = x, last = x + #text - 1, name = tab.name }
-        x = x + #text
-      end
-    end
-    if x <= room or mode == "current" then return parts, ranges, x end
-  end
 end
 
 -- The question and the keys that answer it. A choice without a label answers
@@ -102,7 +81,7 @@ function Header:title()
   -- The tabs shrink before the context drops.
   local right = self:context() or {}
   local room = (o.width() or 80) - tail_width - spans.width(right) - 14
-  local parts, ranges, x = tab_spans(o, room)
+  local parts, ranges, x = tabs.spans(o.tabs, o.current(), room)
   if project then
     ranges[#ranges + 1] = { first = x, last = x + tail_width - 1, name = "project" }
     for _, s in ipairs(tail) do parts[#parts + 1] = s end
@@ -135,9 +114,7 @@ end
 
 -- What title cell `x` shows: a tab name, "project", or nil.
 function Header:tab_at(x)
-  for _, range in ipairs(self.ranges) do
-    if x >= range.first and x <= range.last then return range.name end
-  end
+  return tabs.at(self.ranges, x)
 end
 
 -- Show `text` after its kind's mark for a few seconds; `kind` is "error" or

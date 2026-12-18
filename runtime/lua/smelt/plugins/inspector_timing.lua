@@ -1,5 +1,6 @@
--- F12 shows live frame times and ranks scopes by total time. Collection runs while the tab shows,
--- unless something else (such as `--bench`) already turned it on.
+-- The inspector's timing tab: live frame times, and scopes ranked by total
+-- time. Collection runs while the tab shows, unless something else (such as
+-- `--bench`) already turned it on.
 
 local inspector = require("smelt.inspector")
 local kit = require("smelt.widgets.hud")
@@ -133,5 +134,3 @@ inspector.tab({
     smelt.statusline:invalidate()
   end,
 })
-
-smelt.keymap.set("", "<F12>", function() inspector.toggle("timing") end, { desc = "Inspect frame timing" })

@@ -1,4 +1,5 @@
 use super::*;
+use crossterm::event::{MouseButton, MouseEventKind};
 
 #[test]
 fn function_key_overlays_toggle_and_dismiss_without_mouse_focus() {
@@ -32,22 +33,6 @@ fn function_key_overlays_toggle_and_dismiss_without_mouse_focus() {
         "Esc should close help without a mouse click"
     );
 
-    // The inspector is a live HUD: it leaves focus where it was, and its key
-    // closes it again.
-    for key in [KeyCode::F(3), KeyCode::F(12)] {
-        app.press(key);
-        assert!(
-            inspector_visible(&mut app),
-            "{key:?} should open the inspector"
-        );
-        assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
-        app.press(key);
-        assert!(
-            !inspector_visible(&mut app),
-            "pressing {key:?} again should close the inspector"
-        );
-    }
-
     let key = KeyCode::F(11);
     app.press(key);
     assert!(
@@ -75,8 +60,76 @@ fn function_key_overlays_toggle_and_dismiss_without_mouse_focus() {
     );
 }
 
-fn inspector_visible(app: &mut TestApp) -> bool {
-    app.render_to_frame().text().contains("─ inspector ─")
+#[test]
+fn inspector_switches_tabs_and_returns_focus_at_every_width() {
+    // A box floats on wide screens; a narrow one gets a band at the top.
+    for width in [110, 60] {
+        let mut app = TestApp::builder().with_vim(false).build();
+        app.set_terminal_size(width, 30);
+        app.press(KeyCode::F(12));
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains("inspector  session  timing"), "{frame}");
+        assert!(frame.contains(" model ╌"), "{frame}");
+
+        app.press(KeyCode::Tab);
+        let frame = app.render_to_frame().text();
+        assert!(!frame.contains(" model ╌"), "{frame}");
+
+        let (row, text) = frame
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains("inspector  session"))
+            .expect("inspector title");
+        let byte = text.find("session").expect("session tab");
+        let cell = (text[..byte].chars().count() as u16, row as u16);
+        app.mouse(MouseEventKind::Down(MouseButton::Left), cell);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), cell);
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains(" model ╌"), "{frame}");
+
+        app.press(KeyCode::Esc);
+        let frame = app.render_to_frame().text();
+        assert!(!frame.contains("inspector  session"), "{frame}");
+        assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
+        app.press(KeyCode::F(12));
+        app.press(KeyCode::F(12));
+        let frame = app.render_to_frame().text();
+        assert!(!frame.contains("inspector  session"), "{frame}");
+    }
+}
+
+#[test]
+fn inspector_moves_by_its_title_and_resizes_by_its_corner() {
+    use MouseButton::Left;
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(110, 40);
+    app.press(KeyCode::F(12));
+    app.render_silent();
+    let rect = |app: &mut TestApp| -> (u16, u16, u16, u16) {
+        let text = app.render_to_frame().text();
+        let rows: Vec<Vec<char>> = text.lines().map(|line| line.chars().collect()).collect();
+        let top = rows.iter().position(|row| row.contains(&'┌')).unwrap();
+        let bottom = rows.iter().position(|row| row.contains(&'└')).unwrap();
+        let left = rows[top].iter().position(|ch| *ch == '┌').unwrap();
+        let right = rows[top].iter().position(|ch| *ch == '┐').unwrap();
+        (
+            left as u16,
+            top as u16,
+            (right - left + 1) as u16,
+            (bottom - top + 1) as u16,
+        )
+    };
+    let (x, y, width, height) = rect(&mut app);
+    app.mouse(MouseEventKind::Down(Left), (x + 40, y));
+    app.mouse(MouseEventKind::Drag(Left), (x + 20, y + 3));
+    app.mouse(MouseEventKind::Up(Left), (x + 20, y + 3));
+    assert_eq!(rect(&mut app), (x - 20, y + 3, width, height));
+
+    let corner = (x - 20 + width - 1, y + 3 + height - 1);
+    app.mouse(MouseEventKind::Down(Left), corner);
+    app.mouse(MouseEventKind::Drag(Left), (corner.0 + 5, corner.1 + 2));
+    app.mouse(MouseEventKind::Up(Left), (corner.0 + 5, corner.1 + 2));
+    assert_eq!(rect(&mut app), (x - 20, y + 3, width + 5, height + 2));
 }
 
 #[test]
@@ -96,7 +149,7 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
         "#,
     ));
 
-    app.press(KeyCode::F(3));
+    app.press(KeyCode::F(12));
     let frame = app.render_to_frame().text();
     assert!(
         frame
@@ -104,7 +157,7 @@ fn no_model_state_is_explicit_and_blocks_dispatch() {
             .any(|line| line.contains(" name ") && line.contains(" none ")),
         "the inspector shows no model:\n{frame}"
     );
-    app.press(KeyCode::F(3));
+    app.press(KeyCode::F(12));
 
     app.type_text("hello without a model");
     app.press(KeyCode::Enter);

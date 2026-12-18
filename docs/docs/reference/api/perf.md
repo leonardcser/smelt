@@ -9,7 +9,7 @@ description: "Perf instrumentation: scope timers, the collection toggle, and sna
 
 **Availability:** Everywhere, including headless mode.
 
-Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the F12 perf panel turns it on while open.
+Perf instrumentation: scope timers, the collection toggle, and snapshots of the samples. Collection is off by default; the inspector's timing tab (F12) turns it on while shown.
 
 ## `smelt.perf.clear`
 

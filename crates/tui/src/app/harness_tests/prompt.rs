@@ -364,7 +364,7 @@ async fn fast_slash_command_updates_session_state_for_supported_model() {
         Action::EngineSend(cmd)
             if matches!(cmd.as_ref(), protocol::UiCommand::SetFastMode { enabled: true })
     )));
-    app.press(KeyCode::F(3));
+    app.press(KeyCode::F(12));
     let frame = app.render_to_frame().text();
     assert!(
         frame
