@@ -81,6 +81,7 @@ function K.choices(items, opts)
   local selected = 1
   local label_row, item_at = {}, {}
   local rendered_width
+  local highlighted = {}
   local keys = {}
 
   local function enabled(i)
@@ -168,14 +169,18 @@ function K.choices(items, opts)
     rendered_width = w
   end
 
-  -- Put the cursor on the selected item and keep the item and its
-  -- description in view, also after the window shrinks.
+  -- Put the cursor on the selected item, highlight all its rows, and keep
+  -- them in view, also after the window shrinks.
   local function place()
     local row = label_row[selected]
     if not row then return end
     local last = row
     while item_at[last + 1] == selected do last = last + 1 end
     win:reveal(row, { cursor = win:cursor() ~= row, bottom_padding = last - row })
+    if row ~= highlighted.first or last ~= highlighted.last then
+      highlighted = { first = row, last = last, style = "CursorLine", mode = "always", width = "full" }
+      win:set_row_highlights({ highlighted })
+    end
   end
 
   local function select(i, dir)
