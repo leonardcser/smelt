@@ -146,11 +146,14 @@ end
 
 -- ── panes ──────────────────────────────────────────────────────────────
 
--- The sidebar follows the file the preview reads while the preview has focus.
+-- The sidebar follows the file the preview reads, whichever pane has focus,
+-- but never disturbs a selection being made in it.
 function Viewer:follow(v)
   local files = v:files()
-  if self.closed or not files or v.focus ~= "preview" or v.press then return end
-  tree.follow(v, files)
+  if self.closed or not files or v.press then return end
+  if v.focus == "files" and v.sidebar:selection() then return end
+  -- A question is about the old selection.
+  if tree.follow(v, files) then self.header:dismiss() end
 end
 
 function Viewer:focus_pane(v, pane)

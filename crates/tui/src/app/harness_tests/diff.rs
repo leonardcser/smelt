@@ -922,6 +922,113 @@ fn diff_preview_cursor_follows_file_boundaries_without_scrolling() {
     }
 }
 
+/// Open a patch of `src/a.rs`, `src/b.rs`, `src/c.rs` and `z.rs`, 40 lines
+/// each, with the file list focused, recording staged files in `staged`.
+fn open_folder_fixture(app: &mut TestApp) -> (WinId, WinId) {
+    app.set_terminal_size(110, 28);
+    app.run_lua_result(
+        r#"
+        local patches = {}
+        for _, path in ipairs({'src/a.rs', 'src/b.rs', 'src/c.rs', 'z.rs'}) do
+            patches[#patches + 1] = 'diff --git a/' .. path .. ' b/' .. path .. '\n@@ -0,0 +1,40 @@\n'
+                .. string.rep('+content\n', 40)
+        end
+        smelt.git.diff = function() return {root = '.', diff = smelt.diff.parse(table.concat(patches))} end
+        staged = {}
+        smelt.git.index = function(_, sel)
+            staged[#staged + 1] = sel.files[1] .. '-' .. sel.files[2]
+            return true
+        end
+        smelt.cmd.run('diff')
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(app);
+    paint_diff(app);
+    let files = sidebar(app);
+    focus_pane(app, files);
+    (files, preview(app))
+}
+
+/// Wheel the preview down until it reads past `row`.
+fn wheel_preview_past(app: &mut TestApp, win: WinId, row: u64) {
+    for _ in 0..100 {
+        if app.ui_probe().win(win).unwrap().scroll_top() > row {
+            return;
+        }
+        wheel_diff(app, win, true);
+    }
+    panic!("the preview never scrolled past row {row}");
+}
+
+// Sidebar rows: 0 section, 1 src, 2-4 its files, 5 z.rs. Each file takes 44
+// preview rows.
+#[test]
+fn diff_wheel_over_the_preview_moves_the_focused_file_list_along() {
+    let mut app = TestApp::builder().build();
+    let (files, win) = open_folder_fixture(&mut app);
+    let selected = |app: &TestApp| app.ui_probe().win(files).unwrap().cursor_abs_row();
+    assert_eq!(selected(&app), 2);
+
+    wheel_preview_past(&mut app, win, 44);
+    assert_eq!(selected(&app), 3);
+    assert_eq!(app.ui_probe().focus(), Some(files));
+    for _ in 0..20 {
+        wheel_diff(&mut app, win, false);
+    }
+    assert_eq!(selected(&app), 2);
+
+    // Keys go on from the file being read.
+    wheel_preview_past(&mut app, win, 44);
+    app.type_char('j');
+    paint_diff(&mut app);
+    assert_eq!(selected(&app), 4);
+    assert_eq!(app.ui_probe().win(win).unwrap().scroll_top(), 88);
+
+    // A question about one file ends when another one is selected.
+    app.type_char('X');
+    assert!(app.render_to_frame().text().contains("discard changes"));
+    wheel_preview_past(&mut app, win, 132);
+    assert_eq!(selected(&app), 5);
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("discard changes"), "{frame}");
+}
+
+#[test]
+fn diff_wheel_over_the_preview_keeps_a_file_list_selection() {
+    let mut app = TestApp::builder().build();
+    let (files, win) = open_folder_fixture(&mut app);
+    app.type_text("Vj");
+    paint_diff(&mut app);
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 3);
+    wheel_preview_past(&mut app, win, 132);
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 3);
+    app.type_char('s');
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("assert(table.concat(staged, ' ') == '1-2', table.concat(staged, ' '))")
+        .unwrap();
+}
+
+#[test]
+fn diff_stage_after_scrolling_into_a_closed_folder_acts_on_the_highlighted_folder() {
+    let mut app = TestApp::builder().build();
+    let (files, win) = open_folder_fixture(&mut app);
+    // Close `src`, then go to `z.rs` below it.
+    app.type_char('k');
+    app.press(KeyCode::Enter);
+    app.type_char('j');
+    paint_diff(&mut app);
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 2);
+    for _ in 0..10 {
+        wheel_diff(&mut app, win, false);
+    }
+    assert_eq!(app.ui_probe().win(files).unwrap().cursor_abs_row(), 1);
+    app.type_char('s');
+    drive_lua_tasks(&mut app);
+    app.run_lua_result("assert(table.concat(staged, ' ') == '1-3', table.concat(staged, ' '))")
+        .unwrap();
+}
+
 #[test]
 fn diff_ctrl_j_k_select_files_from_either_pane_without_changing_focus() {
     let mut app = TestApp::builder().build();

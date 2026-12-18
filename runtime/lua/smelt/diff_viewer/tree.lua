@@ -46,16 +46,17 @@ function M.show(v, files, index)
   if files.row then v.sidebar:set_cursor(files.row) end
 end
 
--- The sidebar follows the file the preview reads. Folded folders stay folded.
+-- The sidebar follows the file the preview reads. Folded folders stay folded
+-- and take the cursor. Returns whether the sidebar cursor moved.
 function M.follow(v, files)
   local index = preview.file(v, files)
-  if not index or index == files.file then return end
+  if not index or index == files.file then return false end
   files.file = index
   local row = files.tree:visible_file_row(index)
-  if row then
-    files.row = row
-    v.sidebar:set_cursor(row)
-  end
+  if not row or row == v.sidebar:cursor() then return false end
+  files.row = row
+  v.sidebar:set_cursor(row)
+  return true
 end
 
 -- What sidebar `row` identifies, for copying: a file path, or a commit ID
@@ -93,14 +94,9 @@ function M.step(v, files, delta)
   M.show(v, files, math.max(1, math.min(count, index)))
 end
 
--- The files under the preview's cursor, or under the sidebar's cursor or
--- selection, as an inclusive range of one section. Returns nil, and why
--- when the rows span sections.
+-- The files under the sidebar's cursor or selection, as an inclusive range
+-- of one section. Returns nil, and why when the rows span sections.
 function M.range(v, files)
-  if v.focus == "preview" then
-    if v.shown ~= files or not files.file then return end
-    return files.file, files.file, files.diff:file(files.file).section
-  end
   local selection = v.sidebar:selection()
   local from = selection and selection.first or (v.sidebar:cursor() or 1)
   local to = selection and selection.last or from
