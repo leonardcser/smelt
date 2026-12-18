@@ -50,7 +50,7 @@ impl Tool for EditFile {
     }
 
     fn description(&self) -> &str {
-        "Read first. Atomically replace exact, non-overlapping matches in the original file. Use unique text unless replace_all."
+        "Read first. Batch all known changes to a file. Atomically replace exact, non-overlapping matches in the original file. Use unique text unless replace_all."
     }
 
     fn parameters(&self) -> Value {
