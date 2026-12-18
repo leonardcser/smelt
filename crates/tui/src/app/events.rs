@@ -594,23 +594,17 @@ impl TuiApp {
         }
         let types = match ev {
             Event::Paste(_) => true,
-            Event::Key(key) => match key.code {
-                KeyCode::Esc if key.modifiers == KeyModifiers::NONE => false,
-                KeyCode::Char(_)
-                    if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT) =>
-                {
-                    true
-                }
-                _ => return None,
-            },
-            _ => return None,
+            Event::Key(key) => {
+                matches!(key.code, KeyCode::Char(_))
+                    && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+            }
+            _ => false,
         };
+        if !types {
+            return None;
+        }
         self.focus_window(crate::app::PROMPT_WIN);
-        Some(if types {
-            self.dispatch_prompt_event_to_input(ev.clone(), running)
-        } else {
-            EventOutcome::Redraw
-        })
+        Some(self.dispatch_prompt_event_to_input(ev.clone(), running))
     }
 
     fn handle_event_idle(&mut self, ev: Event) -> EventOutcome {
@@ -622,11 +616,7 @@ impl TuiApp {
             code: KeyCode::Esc, ..
         }) = ev
         {
-            return if self.prompt_work_state() == PromptWorkState::Paused {
-                self.handle_running_prompt_esc(ev)
-            } else {
-                self.handle_idle_prompt_esc(ev)
-            };
+            return self.handle_prompt_esc(ev);
         }
 
         let now = self.core.clock.instant_now();
@@ -651,7 +641,7 @@ impl TuiApp {
                 ..
             })
         ) {
-            return self.handle_running_prompt_esc(ev);
+            return self.handle_prompt_esc(ev);
         }
 
         let now = self.core.clock.instant_now();
@@ -794,30 +784,13 @@ impl TuiApp {
 
     // ── Shared helpers ────────────────────────────────────────────────────
 
-    fn handle_idle_prompt_esc(&mut self, ev: Event) -> EventOutcome {
+    /// Vim takes Esc while it has a mode or a pending key to leave. The
+    /// bundled `esc_chord` plugin binds every other use of the key.
+    fn handle_prompt_esc(&mut self, ev: Event) -> EventOutcome {
         if self.prompt_escape_owned_by_vim() {
-            return self.dispatch_prompt_event_to_input(ev, false);
-        }
-
-        self.drain_queued_inputs_into_prompt();
-        EventOutcome::Noop
-    }
-
-    fn handle_running_prompt_esc(&mut self, ev: Event) -> EventOutcome {
-        let now = self.core.clock.instant_now();
-
-        if self.prompt_escape_owned_by_vim() {
+            let now = self.core.clock.instant_now();
             self.apply_prompt_escape_to_input(ev, now);
-            return EventOutcome::Noop;
         }
-
-        if self.drain_queued_inputs_into_prompt() {
-            return EventOutcome::Noop;
-        }
-        if self.conversation.turn_pause().is_some() {
-            self.conversation.clear_continuation();
-        }
-
         EventOutcome::Noop
     }
 
