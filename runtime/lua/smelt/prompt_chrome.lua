@@ -100,12 +100,19 @@ smelt.prompt.queue = bar.new({
 
 -- The tip shows while the prompt is empty (unless a modal picker owns it),
 -- idle, with no stash, queue or notification, and tips enabled.
-local function tip_source()
-  if smelt.prompt.has_stash() or smelt.prompt.queue:rows() > 0 then return nil end
-  if not smelt.prompt.is_empty() and not smelt.prompt.is_modal() then return nil end
-  if smelt.signal.get("notification_visible") then return nil end
+local function tip_fits()
+  if smelt.prompt.has_stash() or smelt.prompt.queue:rows() > 0 then return false end
+  if not smelt.prompt.is_empty() and not smelt.prompt.is_modal() then return false end
+  if smelt.signal.get("notification_visible") then return false end
   local work_state = smelt.signal.get("work_state")
-  if work_state and work_state ~= "idle" then return nil end
+  return not work_state or work_state == "idle"
+end
+
+local function tip_source()
+  if not tip_fits() then
+    tips._prompt_tip_hidden()
+    return nil
+  end
   local tip = tips._prompt_tip()
   if not tip then return nil end
   local runs = { { text = "tip", style = COMMENT_DIM_STYLE, selectable = false } }

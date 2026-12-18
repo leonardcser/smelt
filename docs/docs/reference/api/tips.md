@@ -9,7 +9,7 @@ description: "Discovery tips shown in the prompt bar and banner. Lua API referen
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`; `smelt.settings.show_tips = false` hides all tips. UiHost-only.
+Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`. The prompt shows one tip until the next turn, least read first, and a tip retires after it was read twice; `/tip` still shows it. `smelt.settings.show_tips = false` hides all tips. UiHost-only.
 
 ## `smelt.tips.list`
 

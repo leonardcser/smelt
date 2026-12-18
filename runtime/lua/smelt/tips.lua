@@ -1,4 +1,8 @@
--- Curated discovery tips for obscure but useful Smelt interactions.
+-- Curated discovery tips for obscure but useful smelt interactions.
+--
+-- The prompt shows one tip until the next turn, starting with the tips read
+-- the fewest times. A tip read `MAX_READS` times, across all sessions, retires
+-- from the prompt; `/tip` still shows it.
 --
 -- Users can add their own tips with
 -- `smelt.tips.register({ id = "mine", text = "..." })`; setting
@@ -13,10 +17,16 @@ local prompt_by_id = {}
 -- The keys the banner lists under the version.
 local banner_keys = { { "f1", "help" }, { "/", "commands" }, { "@", "attach" }, { "!", "shell" } }
 
-local ROTATE_MS = 12000
+-- How long a tip stays up before it counts as read.
+local READ_MS = 3000
+local MAX_READS = 2
+local STATE_NAME = "tips"
+
+-- The tip shown until the next turn, when it appeared (nil while hidden), and
+-- whether this showing already counted as read.
 local current_tip_id = nil
-local last_tip_at = nil
-local focused_tip_elapsed = 0
+local shown_at = nil
+local counted = false
 
 local function tips_enabled()
   if not smelt.settings then return true end
@@ -149,43 +159,64 @@ function M._random_tip()
   return next_bound_tip(visible, math.random(#visible))
 end
 
-function M._prompt_tip()
-  if not tips_enabled() or #prompt_tips == 0 then return nil end
-  local visible = {}
-  local current_idx = nil
+-- Sessions run side by side, so read the counts from disk each time instead of
+-- keeping a copy that would overwrite what another session saved.
+local function load_reads()
+  return __smelt_internal.state.__load(STATE_NAME)
+end
+
+-- The least read tip that has not retired. Ties go to the first registered.
+local function pick_tip()
+  local reads = load_reads()
+  local best, best_reads = nil, MAX_READS
   for _, tip in ipairs(prompt_tips) do
-    if tip_visible(tip) then
-      visible[#visible + 1] = tip
-      if tip.id == current_tip_id then current_idx = #visible end
+    local count = reads[tip.id] or 0
+    if count < best_reads and tip_visible(tip) then
+      local resolved = resolve_tip(tip)
+      if resolved then best, best_reads = resolved, count end
     end
   end
-  if #visible == 0 then return nil end
+  return best
+end
 
-  local now = smelt.time.monotonic_ms()
+local function current_tip()
+  local tip = prompt_tips[prompt_by_id[current_tip_id]]
+  return tip and tip_visible(tip) and resolve_tip(tip) or nil
+end
 
-  if not current_idx then current_idx = 1 end
-  if app_focused() then
-    if not last_tip_at then
-      last_tip_at = now
-    elseif now - last_tip_at > ROTATE_MS * 2 then
-      last_tip_at = now
-      focused_tip_elapsed = 0
-    else
-      focused_tip_elapsed = focused_tip_elapsed + now - last_tip_at
-      last_tip_at = now
-      if focused_tip_elapsed >= ROTATE_MS then
-        current_idx = (current_idx % #visible) + 1
-        focused_tip_elapsed = focused_tip_elapsed % ROTATE_MS
-      end
-    end
-  else
-    last_tip_at = nil
+-- The tip for the prompt to show now, or nil when tips are off or all retired.
+function M._prompt_tip()
+  if not tips_enabled() then return nil end
+  local tip = current_tip_id and current_tip()
+  if not tip then
+    tip = pick_tip()
+    current_tip_id, shown_at, counted = tip and tip.id, nil, false
   end
-
-  local tip = next_bound_tip(visible, current_idx)
-  current_tip_id = tip and tip.id
+  if tip and not shown_at then shown_at = smelt.time.monotonic_ms() end
   return tip
 end
+
+-- The prompt stopped showing its tip. It counts as read when it was up long
+-- enough and the terminal has focus, so turns that start while the user is away
+-- do not use tips up.
+function M._prompt_tip_hidden()
+  if not shown_at then return end
+  local elapsed = smelt.time.monotonic_ms() - shown_at
+  shown_at = nil
+  if counted or elapsed < READ_MS or not app_focused() then return end
+  counted = true
+  local reads = load_reads()
+  reads[current_tip_id] = (reads[current_tip_id] or 0) + 1
+  local ok, err = pcall(__smelt_internal.state.__save, STATE_NAME, reads)
+  if not ok then smelt.log.warn("tips.save_failed", { error = tostring(err) }) end
+end
+
+smelt.events.on("turn_start", function()
+  M._prompt_tip_hidden()
+  current_tip_id = nil
+end)
+
+smelt.events.on("unload", M._prompt_tip_hidden)
 
 function M._banner_lines()
   if not tips_enabled() then return nil end
@@ -198,160 +229,132 @@ function M._banner_lines()
   return { { text = "", style = { dim = true } }, { spans = spans } }
 end
 
-local function register_all(list)
-  for _, tip in ipairs(list) do
-    smelt.tips.register(tip)
-  end
+-- Show a tip about an opt-in plugin only until the user enables it.
+local function plugin_off(name)
+  return function() return package.loaded["smelt.plugins." .. name] == nil end
 end
 
-local interaction_tips = {
+-- From everyday basics to advanced: new users meet the tips in this order. Keep
+-- each to one idea that fits an 80-column terminal, and leave out keys that a
+-- dialog already shows.
+for _, tip in ipairs({
   {
     id = "steer.response",
     action = "steer",
-    text = "steer the current response without waiting for it to finish",
+    text = "steer the current response without waiting for it",
   },
   {
     id = "enter.queue",
     action = "submit",
-    text = "while the agent is running, queue your prompt for the next turn",
-  },
-  {
-    id = "enter.empty",
-    action = "submit",
-    text = "on an empty prompt, continue the turn or advance queued messages",
-  },
-  {
-    id = "pane.focus",
-    key = "ctrl+w",
-    text = "then w/j/k/h/l/p switches between prompt and transcript",
-  },
-  {
-    id = "dialog.digits",
-    key = "1-9",
-    text = "in dialogs, press a number to jump to or choose that option",
-  },
-  {
-    id = "dialog.nav",
-    key = "ctrl+j/k",
-    text = "lists and dialogs also navigate with ctrl+j/k or ctrl+n/p",
-  },
-  {
-    id = "dialog.dismiss",
-    key = "esc / ctrl+c",
-    text = "dismisses most dialogs",
-  },
-  {
-    id = "dialog.resize.drag",
-    text = "drag a dialog's top border to resize it",
-  },
-  {
-    id = "esc.unqueue",
-    key = "esc",
-    text = "brings queued messages back into the prompt for editing",
+    text = "while the agent works, queue a message for the next turn",
   },
   {
     id = "esc.esc.cancel",
     key = "esc esc",
-    text = "cancels the running turn",
+    text = "cancel the running turn",
+  },
+  {
+    id = "newline.insert",
+    action = "newline",
+    text = "insert a newline without sending",
+  },
+  {
+    id = "commands.resume",
+    key = "/resume",
+    text = "pick up an earlier session",
+  },
+  {
+    id = "commands.diff",
+    key = "/diff",
+    text = "review changes, stage files and browse commits",
   },
   {
     id = "esc.esc.rewind",
     key = "esc esc",
-    text = "when the agent is idle, rewinds the last turn",
-  },
-  {
-    id = "process.detach",
-    key = "ctrl+g",
-    text = "move a running command or agent the agent waits for to the background so it can continue",
-  },
-}
-
-local editing_tips = {
-  {
-    id = "newline.insert",
-    action = "newline",
-    text = "insert a newline without sending the prompt",
-  },
-  {
-    id = "editor.external",
-    action = "edit_in_editor",
-    text = "open the prompt in $EDITOR",
-  },
-  {
-    id = "stash.input",
-    action = "stash",
-    text = "stash your draft while you inspect the transcript",
-  },
-  {
-    id = "killring.yankpop",
-    action = "yank_pop",
-    text = "after a yank, cycle older killed text",
-  },
-  {
-    id = "path.complete",
-    key = "tab",
-    text = "after a file path, complete files and folders like a shell",
+    text = "while the agent is idle, rewind to an earlier turn",
   },
   {
     id = "mode.cycle",
     key = "shift+tab",
-    text = "cycle agent modes without opening a menu",
+    text = "switch the agent mode",
+  },
+  {
+    id = "commands.model",
+    key = "/model",
+    text = "switch models",
+  },
+  {
+    id = "commands.files",
+    key = "/files",
+    text = "find a file and open it in your editor",
   },
   {
     id = "reasoning.cycle",
     key = "ctrl+t",
-    text = "cycle reasoning effort for the next request",
+    text = "change the reasoning effort",
+  },
+  {
+    id = "history.search",
+    key = "ctrl+r",
+    text = "search your prompt history",
+    when = "vim_disabled",
   },
   {
     id = "paste.image",
     action = "paste_image",
-    text = "paste an image from the clipboard into the prompt",
+    text = "paste an image from the clipboard",
+    -- The key is cmd+v, which other platforms leave to the desktop.
+    when = function() return smelt.os.platform() == "macos" end,
   },
   {
-    id = "selection.extend",
-    key = "shift+arrows",
-    text = "select text; shift+alt+arrows select by word",
+    id = "path.complete",
+    key = "tab",
+    text = "complete a file path, like in a shell",
   },
   {
-    id = "prompt.resize.drag",
-    text = "drag the prompt's top bar to resize the prompt",
+    id = "commands.copy",
+    key = "/copy 3",
+    text = "copy the last 3 messages",
   },
   {
-    id = "prompt.resize.reset",
-    text = "double-click the prompt's top bar to reset prompt height",
-  },
-}
-
-local settings_tips = {
-  {
-    id = "settings.discover",
-    text = "toggle settings like show_tokens, show_cost, vim, and auto_compact in init.lua",
-  },
-  {
-    id = "settings.file_icons",
-    text = "set smelt.settings.file_icons = true if your terminal font supports Nerd Font icons",
-  },
-  {
-    id = "settings.notifications",
-    text = "set smelt.settings.notifications.turn_end = true for persistent turn-end notifications",
-  },
-  {
-    id = "config.reload",
-    key = "f5",
-    text = "reload Lua config without restarting",
-  },
-}
-
-local command_tips = {
-  {
-    id = "commands.discover",
-    key = "/",
-    text = "try /resume, /session, /compact, /fork, /ps, /color",
+    id = "commands.search",
+    key = "/search",
+    text = "search file contents with a live preview",
   },
   {
     id = "commands.theme",
     key = "/theme",
-    text = "preview bundled UI and syntax themes",
+    text = "preview and switch themes",
+  },
+  {
+    id = "commands.usage",
+    key = "/usage",
+    text = "check session cost and provider limits",
+  },
+  {
+    id = "commands.context",
+    key = "/context",
+    text = "see what fills the context window",
+  },
+  {
+    id = "transcript.open.action",
+    key = "ctrl+click",
+    text = "open a link or file path in the transcript",
+  },
+  {
+    id = "esc.unqueue",
+    key = "esc",
+    text = "bring queued messages back into the prompt to edit them",
+  },
+  {
+    id = "editor.external",
+    action = "edit_in_editor",
+    text = "write the prompt in $EDITOR",
+  },
+  {
+    id = "stash.input",
+    action = "stash",
+    text = "set your draft aside, then bring it back later",
   },
   {
     id = "commands.btw",
@@ -359,154 +362,118 @@ local command_tips = {
     text = "ask a side question without steering the main turn",
   },
   {
-    id = "commands.reflect",
-    key = "/reflect",
-    text = "have the agent review its own plan and changes",
+    id = "process.detach",
+    key = "ctrl+g",
+    text = "move the running command to the background",
   },
   {
-    id = "commands.simplify",
-    key = "/simplify",
-    text = "ask the agent to find a simpler approach",
-  },
-  {
-    id = "commands.copy",
-    key = "/copy 3",
-    text = "copy the last message, or the last N messages, to the clipboard",
-  },
-  {
-    id = "commands.handoff",
-    key = "/handoff",
-    text = "write a continuation note for another agent or future session",
-  },
-  {
-    id = "commands.brief",
-    key = "/brief",
-    text = "ask the agent to summarize planned or completed changes compactly",
-  },
-  {
-    id = "commands.skills",
-    key = "/skills",
-    text = "show available skills and where they were loaded from",
-  },
-  {
-    id = "commands.mcp",
-    key = "/mcp",
-    text = "show MCP servers, lifecycle state, and available tool names",
-  },
-  {
-    id = "commands.model",
-    key = "/model",
-    text = "switch models, or open the model picker with no argument",
+    id = "commands.ps",
+    key = "/ps",
+    text = "see background commands and their output",
   },
   {
     id = "commands.notify",
     key = "/notify",
-    text = "ask for a terminal notification when the current turn finishes",
+    text = "get a terminal notification when this turn finishes",
   },
   {
-    id = "commands.usage",
-    key = "/usage",
-    text = "check session cost and provider usage limits",
+    id = "pane.focus",
+    key = "ctrl+w w",
+    text = "switch between the prompt and the transcript",
   },
-  {
-    id = "cli.worktree",
-    key = "smelt --worktree NAME",
-    text = "create or enter a managed git worktree before starting a task",
-  },
-  {
-    id = "commands.messages",
-    key = "/messages",
-    text = "review recorded errors, warnings, and notices",
-  },
-}
-
-local transcript_tips = {
   {
     id = "transcript.search",
     key = "/ and ?",
-    text = "search the transcript forward or backward",
+    text = "in the transcript, search forward or backward",
   },
   {
     id = "transcript.fold",
-    key = "enter / za",
-    text = "in the transcript, toggle folded blocks; zR/zM opens or closes all",
+    key = "enter",
+    text = "in the transcript, fold or unfold a block",
   },
   {
-    id = "transcript.open.action",
-    key = "ctrl+click / gf",
-    text = "open transcript links, emails, and file paths",
+    id = "transcript.output",
+    key = "O",
+    text = "in the transcript, open a block's full output",
   },
   {
-    id = "transcript.back",
-    key = "ctrl+c",
-    text = "in the transcript, return focus to the prompt",
+    id = "transcript.image",
+    key = "enter",
+    text = "in the transcript, open an image full screen",
   },
   {
-    id = "history.search",
-    key = "ctrl+r",
-    text = "search prompt history; enter restores the match",
-    when = "vim_disabled",
+    id = "transcript.messages",
+    key = "alt+shift+up/down",
+    text = "jump between your messages",
   },
   {
-    id = "resume.filter",
-    key = "ctrl+w",
-    text = "in /resume, toggle between this workspace and all sessions",
+    id = "prompt.resize",
+    text = "drag the bar above the prompt to resize it, double-click to reset",
   },
   {
-    id = "list.delete",
-    key = "ctrl+x",
-    text = "in /resume, /ps and /subagents, delete, kill or stop the highlighted item",
+    id = "commands.fork",
+    key = "/fork",
+    text = "try another direction in a copy of this session",
   },
-}
-
-local vim_tips = {
+  {
+    id = "commands.reflect",
+    key = "/reflect",
+    text = "have the agent rethink its recent changes",
+  },
+  {
+    id = "commands.simplify",
+    key = "/simplify",
+    text = "have the agent clean up the changed code",
+  },
+  {
+    id = "commands.handoff",
+    key = "/handoff",
+    text = "write a summary for another agent to continue from",
+  },
+  {
+    id = "enter.empty",
+    action = "submit",
+    text = "on an empty prompt, send the next queued message now",
+  },
+  {
+    id = "commands.worktree",
+    key = "/worktree",
+    text = "work in a separate git checkout",
+  },
+  {
+    id = "commands.projects",
+    key = "/projects",
+    text = "work across several projects in one session",
+  },
+  {
+    id = "plugin.which_key",
+    text = "ask smelt to enable the which_key plugin to see a chord's next keys",
+    when = plugin_off("which_key"),
+  },
+  {
+    id = "plugin.goal",
+    text = "ask smelt to enable the goal plugin to work toward a goal across turns",
+    when = plugin_off("goal"),
+  },
+  {
+    id = "plugin.lsp",
+    text = "ask smelt to enable the lsp plugin for code navigation and renames",
+    when = plugin_off("lsp"),
+  },
   {
     id = "vim.history",
     key = "ctrl+j/k",
-    text = "in vim normal mode, move through prompt history",
-    when = "vim_enabled",
-  },
-  {
-    id = "vim.pages",
-    key = "ctrl+u/d",
-    text = "in vim normal mode, scroll half a page up or down",
-    when = "vim_enabled",
-  },
-  {
-    id = "vim.redo",
-    key = "ctrl+r",
-    text = "in vim normal mode, redo the last undone prompt edit",
-    when = "vim_enabled",
-  },
-  {
-    id = "vim.visual",
-    key = "v / shift+v",
-    text = "in vim normal mode, start character or line visual selection",
+    text = "in vim normal mode, browse your prompt history",
     when = "vim_enabled",
   },
   {
     id = "vim.visual.submit",
-    key = "enter / ctrl+enter / ctrl+q",
-    text = "with a prompt visual selection, send, queue, or steer only that selection",
+    key = "enter",
+    text = "in vim visual mode, send only the selected text",
     when = "vim_enabled",
   },
-  {
-    id = "vim.horizontal",
-    key = "zh / zl",
-    text = "in vim mode, pan horizontally through long transcript lines",
-    when = "vim_enabled",
-  },
-}
-
-for _, list in ipairs({
-  interaction_tips,
-  editing_tips,
-  settings_tips,
-  command_tips,
-  transcript_tips,
-  vim_tips,
 }) do
-  register_all(list)
+  smelt.tips.register(tip)
 end
 
 -- Tips close the banner, after lines about the build.

@@ -2274,49 +2274,72 @@ fn prompt_tips_follow_rebindings_and_skip_unbound_actions() {
     .unwrap();
 }
 
+/// An app whose only tips are `a` and `b`, on a clock the test moves.
+fn two_tip_app(home: &std::path::Path) -> TestApp {
+    let mut app = TestApp::builder().with_runtime_home(home).build();
+    app.run_lua_result(
+        r#"
+        for _, tip in ipairs(smelt.tips.list()) do smelt.tips.register(tip):remove() end
+        smelt.tips.register({ id = "a", text = "tip a" })
+        smelt.tips.register({ id = "b", text = "tip b" })
+        _G.tip_clock = 0
+        smelt.time.monotonic_ms = function() return _G.tip_clock end
+        "#,
+    )
+    .unwrap();
+    app
+}
+
+/// Keep the prompt's tip up for `ms`, then run a turn. Returns the tip's id.
+fn show_tip_until_turn(app: &mut TestApp, ms: u64) -> String {
+    let id = app
+        .eval_lua(&format!(
+            r#"
+            local tips = require("smelt.tips")
+            local function shown() return (tips._prompt_tip() or {{ id = "none" }}).id end
+            local id = shown()
+            _G.tip_clock = _G.tip_clock + {ms}
+            assert(shown() == id, "the tip changed while shown")
+            return id
+            "#
+        ))
+        .unwrap();
+    app.start_turn(1);
+    assert!(app.finish_turn());
+    id
+}
+
 #[test]
-fn prompt_tips_do_not_rotate_while_terminal_is_unfocused() {
-    let mut app = TestApp::builder().build();
+fn prompt_tips_show_least_read_first_and_retire_across_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = two_tip_app(home.path());
+    let mut other = two_tip_app(home.path());
 
-    assert!(app.run_lua(
-        r#"
-        local tips = require("smelt.tips")
-        smelt.tips.register({ id = "test.focus.a", text = "test focus tip a" })
-        smelt.tips.register({ id = "test.focus.b", text = "test focus tip b" })
-        _G.smelt_tip_now = 0
-        smelt.time.monotonic_ms = function() return _G.smelt_tip_now * 1000 end
+    assert_eq!(show_tip_until_turn(&mut app, 60_000), "a");
+    assert_eq!(show_tip_until_turn(&mut other, 60_000), "b");
+    for expected in ["a", "b", "none"] {
+        assert_eq!(show_tip_until_turn(&mut app, 60_000), expected);
+    }
 
-        local id = tips._prompt_tip().id
-        for _ = 1, #smelt.tips.list() + 2 do
-          if id == "test.focus.a" then break end
-          _G.smelt_tip_now = _G.smelt_tip_now + 12
-          id = tips._prompt_tip().id
-        end
-        assert(id == "test.focus.a")
+    let mut restarted = two_tip_app(home.path());
+    assert_eq!(show_tip_until_turn(&mut restarted, 60_000), "none");
+    restarted
+        .run_lua_result(r#"smelt.tips.register({ id = "c", text = "tip c" })"#)
+        .unwrap();
+    assert_eq!(show_tip_until_turn(&mut restarted, 60_000), "c");
+}
 
-        _G.smelt_tip_now = _G.smelt_tip_now + 11
-        assert(tips._prompt_tip().id == "test.focus.a")
-        "#
-    ));
+#[test]
+fn prompt_tips_count_as_read_only_when_up_long_enough_in_a_focused_terminal() {
+    let home = tempfile::tempdir().unwrap();
+    let mut app = two_tip_app(home.path());
 
+    assert_eq!(show_tip_until_turn(&mut app, 500), "a");
     app.feed_one(SourceEvent::Term(Event::FocusLost));
-    assert!(app.run_lua(
-        r#"
-        local tips = require("smelt.tips")
-        _G.smelt_tip_now = _G.smelt_tip_now + 100
-        assert(tips._prompt_tip().id == "test.focus.a")
-        "#
-    ));
-
+    assert_eq!(show_tip_until_turn(&mut app, 60_000), "a");
     app.feed_one(SourceEvent::Term(Event::FocusGained));
-    assert!(app.run_lua(
-        r#"
-        local tips = require("smelt.tips")
-        assert(tips._prompt_tip().id == "test.focus.a")
-        _G.smelt_tip_now = _G.smelt_tip_now + 1
-        assert(tips._prompt_tip().id == "test.focus.b")
-        "#
-    ));
+    assert_eq!(show_tip_until_turn(&mut app, 60_000), "a");
+    assert_eq!(show_tip_until_turn(&mut app, 60_000), "b");
 }
 
 #[test]

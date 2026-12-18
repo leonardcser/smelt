@@ -1643,6 +1643,7 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
         }
         package.loaded["smelt.tips"] = {
           _prompt_tip = function() return nil end,
+          _prompt_tip_hidden = function() end,
         }
         "#,
     )
