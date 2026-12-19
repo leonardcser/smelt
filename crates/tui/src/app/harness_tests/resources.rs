@@ -1427,16 +1427,58 @@ fn rejected_custom_command_returns_to_prompt_without_blocking_the_queue() {
     assert!(app.agent_running());
 }
 
+fn started_turns(app: &mut TestApp) -> Vec<String> {
+    app.drain_engine_sends()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            protocol::UiCommand::StartTurn(turn) => {
+                Some(turn.input.provider_content().text_content().into_owned())
+            }
+            protocol::UiCommand::Steer { .. } => panic!("expected a separate turn, not a steer"),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn custom_command_unqueued_during_expansion_stays_in_the_prompt() {
+fn idle_custom_command_starts_its_turn_before_shell_expansion_finishes() {
     let mut app = TestApp::builder().with_vim(false).build();
     let _dir = register_gated_command(&mut app);
     app.type_text("/probe arg");
     app.press(KeyCode::Enter);
-    assert!(app
-        .render_unsettled_silent()
-        .text()
-        .contains("› /probe arg"));
+    let frame = app.render_unsettled_silent().text();
+    assert!(frame.contains("/probe arg"), "{frame}");
+    assert!(!frame.contains("f1 help"), "{frame}");
+    assert!(frame.contains('●'), "{frame}");
+    assert!(app.queue_is_empty());
+    assert_eq!(app.state().prompt_text, "");
+    app.drive_lua_tasks();
+    assert!(started_turns(&mut app).is_empty());
+
+    // A note recorded meanwhile must not invalidate the command.
+    app.session_append_history(protocol::HistoryItem::note(
+        protocol::HistoryNote::named_context("later", "context"),
+    ));
+    assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+    app.drive_lua_tasks();
+    app.wait_for_turn_dispatch();
+    let turns = started_turns(&mut app);
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].ends_with("result\n</command_output>\n\narg"));
+    let frame = app.render_to_frame().text();
+    assert_eq!(frame.matches("/probe arg").count(), 1, "{frame}");
+    assert!(
+        matches!(app.session_history().last(), Some(protocol::HistoryItem::User { command: true, display: Some(display), .. }) if display == "/probe arg")
+    );
+    app.assert_invariants();
+}
+
+#[test]
+fn escaping_custom_command_during_expansion_returns_it_to_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let _dir = register_gated_command(&mut app);
+    app.type_text("/probe arg");
+    app.press(KeyCode::Enter);
     app.drive_lua_tasks();
     assert!(app.lua_int_global("probe_wait").is_some());
     app.press(KeyCode::Esc);
@@ -1446,26 +1488,72 @@ fn custom_command_unqueued_during_expansion_stays_in_the_prompt() {
     assert_eq!(app.state().prompt_text, "/probe arg");
     assert!(app.queue_is_empty());
     assert!(!app.agent_running());
+    assert!(started_turns(&mut app).is_empty());
+    app.assert_invariants();
 }
 
 #[test]
-fn interrupted_turn_hands_off_to_custom_command_when_expansion_finishes() {
+fn unreadable_custom_command_returns_to_the_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    let dir = register_gated_command(&mut app);
+    std::fs::remove_file(dir.path().join("probe.md")).unwrap();
+    app.type_text("/probe arg");
+    app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
+    assert_eq!(app.state().prompt_text, "/probe arg");
+    assert!(!app.agent_running());
+    app.assert_invariants();
+}
+
+#[test]
+fn queued_custom_command_starts_its_turn_while_still_expanding() {
     let mut app = TestApp::builder().with_vim(false).build();
     let _dir = register_gated_command(&mut app);
     app.start_turn(1);
     app.type_text("/probe");
     app.press(KeyCode::Enter);
     app.drive_lua_tasks();
+    assert!(app.lua_int_global("probe_wait").is_some());
     app.press(KeyCode::Enter); // Promote to a request.
     app.press(KeyCode::Enter); // Interrupt and start it next.
-    assert!(!app.agent_running());
-    assert_eq!(app.state().queued_inputs, ["/probe"]);
+    assert!(app.queue_is_empty());
+    assert!(app.render_unsettled_silent().text().contains("/probe"));
     assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
     app.drive_lua_tasks();
     app.wait_for_turn_dispatch();
-    assert!(app.drain_engine_sends().iter().any(|cmd| matches!(cmd,
-        protocol::UiCommand::StartTurn(turn) if turn.input.provider_content().text_content().contains("result\n</command_output>")
-    )));
+    let turns = started_turns(&mut app);
+    assert!(turns.last().unwrap().contains("result\n</command_output>"));
+}
+
+#[test]
+fn force_sending_past_an_expanding_command_keeps_only_a_queued_command() {
+    for from_queue in [false, true] {
+        let mut app = TestApp::builder().with_vim(false).build();
+        let _dir = register_gated_command(&mut app);
+        if from_queue {
+            app.start_turn(1);
+        }
+        app.type_text("/probe");
+        app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+        if from_queue {
+            app.press(KeyCode::Enter);
+            app.press(KeyCode::Enter);
+        }
+        app.drain_engine_sends();
+        app.type_text("urgent");
+        app.press(KeyCode::Enter);
+        app.press(KeyCode::Enter); // Promote to a request.
+        app.press(KeyCode::Enter); // Force it.
+        assert!(app.run_lua("smelt.task.resume(_G.probe_wait, true)"));
+        app.drive_lua_tasks();
+        app.wait_for_turn_dispatch();
+        let turns = started_turns(&mut app);
+        assert_eq!(turns.last().unwrap(), "urgent", "{from_queue}");
+        assert_eq!(turns.len(), 1 + usize::from(from_queue), "{turns:?}");
+        assert!(app.queue_is_empty());
+        app.assert_invariants();
+    }
 }
 
 #[test]

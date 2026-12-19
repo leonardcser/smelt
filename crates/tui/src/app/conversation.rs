@@ -1967,8 +1967,12 @@ impl ConversationRuntime {
         }
     }
 
-    pub(crate) fn begin_prepared_turn(&mut self, command: super::agent::CommandScope) {
+    pub(crate) fn begin_prepared_turn(&mut self) {
         self.runtime.turns.prepare();
+        self.turn.command = Default::default();
+    }
+
+    pub(crate) fn set_turn_command(&mut self, command: super::agent::CommandScope) {
         self.turn.command = command;
     }
 

@@ -972,9 +972,7 @@ impl TuiApp {
         let turn_active = self.turn_lifecycle_is_active() || self.working.is_compacting();
         if turn_active {
             PromptWorkState::TurnActive
-        } else if self.busy_stack.is_busy()
-            || self.prompt.next_input() == smelt_harness::queue::QueueFront::Preparing
-        {
+        } else if self.busy_stack.is_busy() {
             PromptWorkState::BackgroundBusy
         } else if self
             .conversation
@@ -1323,16 +1321,19 @@ impl TuiApp {
                 match outcome {
                     Ok(Some(turn)) => self.conversation.set_active(Some(turn)),
                     Ok(None) if self.turn_submission_is_pending() => self
-                        .preserve_pending_prompt_submission(
-                            PendingPromptRecovery::for_queued_request(queued.into_prompt_replay()),
-                        ),
+                        .preserve_pending_prompt_submission(PendingPromptRecovery::for_request(
+                            queued.into_prompt_replay(),
+                            true,
+                        )),
                     Err(CommandStartError::Rejected) => self.restore_rejected_input(
-                        PendingPromptRecovery::for_queued_request(queued.into_prompt_replay()),
+                        PendingPromptRecovery::for_request(queued.into_prompt_replay(), true),
                     ),
                     Ok(None) | Err(CommandStartError::Unavailable) => return Err(queued),
                 }
             }
-            QueuedInput::PreparingCommand { .. } => return Err(queued),
+            QueuedInput::PreparingCommand(command) => {
+                self.begin_preparing_command_turn(command.clone(), true);
+            }
             QueuedInput::Command {
                 line, sent_at_ms, ..
             } => {

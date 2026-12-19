@@ -44,17 +44,10 @@ impl From<QueueStage> for smelt_core::lua::CommandQueueTarget {
     }
 }
 
-/// Only the first input in dispatch order can start a turn.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum QueueFront {
-    Empty,
-    Preparing,
-    Ready,
-}
-
 /// A client may queue an input that can start a turn but cannot join one.
 pub trait QueueInput {
-    /// An input still being prepared holds its position without being sent.
+    /// An input still being prepared holds its position without being steered.
+    /// It can start a turn, which then waits for it.
     fn is_ready(&self) -> bool;
     fn can_queue_for_request(&self) -> bool;
     fn steer_input(&self) -> Option<StartTurnInput>;
@@ -120,7 +113,7 @@ impl<T: QueueInput> InputQueue<T> {
 
     /// Whether no input waits for the agent. Withdrawals wait for the client.
     pub fn is_empty(&self) -> bool {
-        self.front() == QueueFront::Empty
+        self.requests.is_empty() && self.turns.is_empty()
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (QueueStage, &T)> {
@@ -133,19 +126,6 @@ impl<T: QueueInput> InputQueue<T> {
                     .map(|entry| (QueueStage::Request, &entry.input)),
             )
             .chain(self.turns.iter().map(|input| (QueueStage::Turn, input)))
-    }
-
-    pub fn front(&self) -> QueueFront {
-        let next = self
-            .requests
-            .front()
-            .map(|entry| &entry.input)
-            .or_else(|| self.turns.front());
-        match next {
-            None => QueueFront::Empty,
-            Some(input) if input.is_ready() => QueueFront::Ready,
-            Some(_) => QueueFront::Preparing,
-        }
     }
 
     /// Finish or discard preparations in place. Never touch an input already
@@ -230,9 +210,6 @@ impl<T: QueueInput> InputQueue<T> {
     }
 
     pub fn pop_next_for_turn(&mut self) -> Option<(QueueStage, T)> {
-        if self.front() != QueueFront::Ready {
-            return None;
-        }
         self.requests
             .pop_front()
             .map(|entry| (QueueStage::Request, entry.input))

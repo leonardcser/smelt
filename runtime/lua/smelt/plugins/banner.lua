@@ -540,13 +540,13 @@ banner.on_subtitles_changed(function()
 end)
 
 -- session_started covers /reset, /fork, /resume; input_submit covers
--- shell escapes (`!cmd`) and any input the user submits; turn_start
--- covers programmatic agent dispatches (CLI startup message, replay);
+-- shell escapes (`!cmd`) and any input the user submits; work_state
+-- covers every turn, from when it shows until it ends or is taken back;
 -- history covers rewind / compaction / load. ready ensures the host
 -- pointer is live before the first paint.
 smelt.events.on("session_started", refresh)
 smelt.events.on("input_submit", teardown)
-smelt.events.on("turn_start", teardown)
+smelt.signal.on("work_state", refresh)
 smelt.events.on("history", refresh)
 smelt.events.on("ready", function(ctx)
 	-- The decoration is transcript-owned, so any transcript resize can make it fit

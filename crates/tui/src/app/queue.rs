@@ -1,3 +1,4 @@
+use super::prompt_runtime::PendingPromptRecovery;
 use crate::input::{PromptReplay, PromptState, PromptSubmission};
 use protocol::Content;
 pub(crate) use smelt_harness::queue::QueueStage;
@@ -46,14 +47,25 @@ impl QueuedRequest {
     }
 }
 
+/// A custom command whose prompt is still being read and expanded.
+#[derive(Clone)]
+pub(crate) struct PreparingCommand {
+    pub(crate) display: String,
+    pub(crate) sent_at_ms: u64,
+    /// Identifies the preparation, and cancels it.
+    pub(crate) preparation: CancellationToken,
+}
+
+impl PreparingCommand {
+    pub(super) fn prompt_recovery(&self, from_queue: bool) -> PendingPromptRecovery {
+        PendingPromptRecovery::for_request(display_replay(&self.display), from_queue)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum QueuedInput {
     Request(Box<QueuedRequest>),
-    PreparingCommand {
-        display: String,
-        sent_at_ms: u64,
-        preparation: CancellationToken,
-    },
+    PreparingCommand(PreparingCommand),
     Command {
         display: String,
         line: String,
@@ -140,9 +152,8 @@ impl QueuedInput {
     pub(crate) fn display(&self) -> String {
         match self {
             QueuedInput::Request(req) => req.display.clone(),
-            Self::Command { display, .. } | Self::PreparingCommand { display, .. } => {
-                display.clone()
-            }
+            Self::Command { display, .. }
+            | Self::PreparingCommand(PreparingCommand { display, .. }) => display.clone(),
             QueuedInput::Delivery(note) => note.text().to_string(),
         }
     }
@@ -150,9 +161,8 @@ impl QueuedInput {
     pub(crate) fn sent_at_ms(&self) -> Option<u64> {
         match self {
             Self::Request(req) => Some(req.sent_at_ms),
-            Self::Command { sent_at_ms, .. } | Self::PreparingCommand { sent_at_ms, .. } => {
-                Some(*sent_at_ms)
-            }
+            Self::Command { sent_at_ms, .. }
+            | Self::PreparingCommand(PreparingCommand { sent_at_ms, .. }) => Some(*sent_at_ms),
             Self::Delivery(_) => None,
         }
     }
@@ -160,7 +170,7 @@ impl QueuedInput {
 
 impl smelt_harness::queue::QueueInput for QueuedInput {
     fn is_ready(&self) -> bool {
-        !matches!(self, Self::PreparingCommand { .. })
+        !matches!(self, Self::PreparingCommand(_))
     }
 
     fn can_queue_for_request(&self) -> bool {
@@ -183,7 +193,7 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
             QueuedInput::Command { display, line, .. } => {
                 protocol::StartTurnInput::user_command(Content::text(line.clone()), display.clone())
             }
-            Self::PreparingCommand { .. } | Self::Delivery(_) => return None,
+            Self::PreparingCommand(_) | Self::Delivery(_) => return None,
         };
         if input.provider_content().is_empty() {
             return None;
@@ -194,7 +204,7 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
 
 impl QueuedInput {
     pub(crate) fn is_command(&self) -> bool {
-        matches!(self, Self::Command { .. } | Self::PreparingCommand { .. })
+        matches!(self, Self::Command { .. } | Self::PreparingCommand(_))
             || matches!(
                 self,
                 QueuedInput::Request(req)

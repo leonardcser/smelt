@@ -952,6 +952,7 @@ impl TuiApp {
         self.core.timers.clear_generation(retiring);
         self.busy_stack.retire_lua();
         self.prompt.cancel_command_preparations();
+        self.return_preparing_command_to_prompt();
         self.lua.commit_generation(generation);
         self.lua.activate();
         self.core.lua_generation = self.lua.id;

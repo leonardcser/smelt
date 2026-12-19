@@ -1,3 +1,6 @@
+use crate::app::custom_commands::CustomCommand;
+use crate::app::prompt_runtime::PendingPromptRecovery;
+use crate::app::queue::{PreparingCommand, QueuedInput};
 use crate::app::working::{TurnOutcome, TurnPhase};
 use crate::app::{
     history::HistoryDeltaKind, CommandTurnStart, NotificationOperation, PendingTool,
@@ -111,24 +114,38 @@ struct PreparedTurn {
     rollback: Option<StagedTurnRollback>,
 }
 
-#[derive(Clone, Copy)]
-enum PendingTurnSubmitState {
+/// A submission keeps its display and interrupt policy through every phase.
+#[derive(Default)]
+struct Submission {
+    block_id: Option<smelt_transcript::transcript_model::BlockId>,
+    restore_prompt: Option<PendingPromptRecovery>,
+    interrupt_after_dispatch: Option<protocol::SteerId>,
+}
+
+struct PendingTurn {
+    submission: Submission,
+    phase: PendingPhase,
+}
+
+enum PendingPhase {
+    Command(PreparingCommand),
     Context {
-        provisional: Option<smelt_transcript::transcript_model::BlockId>,
+        operation_id: u64,
+        turn: Box<PreparedTurn>,
     },
     Input {
         request_id: u64,
-        block_id: Option<smelt_transcript::transcript_model::BlockId>,
         history: super::history::HistoryStamp,
-        interrupt_after_dispatch: Option<protocol::SteerId>,
+        dispatch: Box<PreparedTurnDispatch>,
     },
 }
 
-impl PendingTurnSubmitState {
-    fn provisional(self) -> Option<smelt_transcript::transcript_model::BlockId> {
+impl PendingPhase {
+    fn turn(&self) -> Option<&PreparedTurn> {
         match self {
-            Self::Context { provisional } => provisional,
-            Self::Input { block_id, .. } => block_id,
+            Self::Command(_) => None,
+            Self::Context { turn, .. } => Some(turn),
+            Self::Input { dispatch, .. } => Some(&dispatch.turn),
         }
     }
 }
@@ -151,7 +168,7 @@ impl std::fmt::Debug for TurnInputPrepared {
 pub(super) struct TurnSubmissions {
     next_operation_id: u64,
     input_operations: super::session_load::SessionOperationRuntime,
-    pub(super) accepted: Option<PendingTurnDispatch>,
+    pending: Option<PendingTurn>,
 }
 
 #[cfg(test)]
@@ -163,14 +180,7 @@ impl TurnSubmissions {
     }
 }
 
-pub(super) struct PendingTurnDispatch {
-    dispatch: PreparedTurnDispatch,
-    submit_state: PendingTurnSubmitState,
-}
-
 struct PreparedTurnDispatch {
-    restore_prompt: Option<super::prompt_runtime::PendingPromptRecovery>,
-    operation_id: u64,
     mode: protocol::AgentMode,
     fast_mode: bool,
     turn: PreparedTurn,
@@ -253,6 +263,8 @@ impl TuiApp {
         self.clear_prompt_prediction();
         self.platform.set_sleep_inhibited(true);
         self.begin_turn();
+        self.conversation.begin_prepared_turn();
+        self.working.begin(TurnPhase::Working);
         self.ensure_current_context_note();
         self.apply_pending_history_appends_for_request();
     }
@@ -309,10 +321,26 @@ impl TuiApp {
             rewind_history_idx: None,
             rollback: None,
         };
-        let mut dispatch = self.prepare_turn_dispatch(turn, Some(block_id))?;
+        self.dispatch_accepted_input(
+            turn,
+            Submission {
+                block_id: Some(block_id),
+                ..Default::default()
+            },
+            expand_files,
+        )
+    }
+
+    fn dispatch_accepted_input(
+        &mut self,
+        turn: PreparedTurn,
+        submission: Submission,
+        expand_files: bool,
+    ) -> Option<TurnState> {
+        let (mut dispatch, submission) = self.prepare_turn_dispatch(turn, submission)?;
         dispatch.turn.submitted_history_idx = self.session_history_len();
         let history = self.conversation.model_history_read();
-        self.prepare_request_input(dispatch, history, Some(block_id), expand_files)
+        self.prepare_request_input(dispatch, history, submission, expand_files)
     }
 
     /// Reads stored history and expands file references off the UI thread when
@@ -321,7 +349,7 @@ impl TuiApp {
         &mut self,
         dispatch: PreparedTurnDispatch,
         history: smelt_session::live::ModelHistoryRead,
-        block_id: Option<smelt_transcript::transcript_model::BlockId>,
+        submission: Submission,
         expand_files: bool,
     ) -> Option<TurnState> {
         let mut input = RequestInput::new(
@@ -333,9 +361,7 @@ impl TuiApp {
             input.expand_files(self.core.workspace.clone(), self.workspace.cwd().to_owned());
         }
         if !input.needs_io() {
-            let turn = self.finish_request_input(dispatch, block_id, input.prepare(|| false))?;
-            self.steer_queued_requests();
-            return Some(turn);
+            return self.finish_request_input(dispatch, submission, input.prepare(|| false));
         }
         let events = self.platform.app_event_sender();
         let request = self
@@ -355,18 +381,17 @@ impl TuiApp {
             });
         match request {
             Ok(request_id) => {
-                self.conversation.submissions.accepted = Some(PendingTurnDispatch {
-                    dispatch,
-                    submit_state: PendingTurnSubmitState::Input {
+                self.conversation.submissions.pending = Some(PendingTurn {
+                    submission,
+                    phase: PendingPhase::Input {
                         request_id,
-                        block_id,
                         history: self.history_stamp(),
-                        interrupt_after_dispatch: None,
+                        dispatch: Box::new(dispatch),
                     },
                 });
             }
             Err(message) => {
-                self.finish_request_input(dispatch, block_id, Err(message));
+                self.finish_request_input(dispatch, submission, Err(message));
             }
         }
         self.request_urgent_render();
@@ -375,69 +400,41 @@ impl TuiApp {
 
     /// Force can replace a direct prompt, but must not drop a dequeued message.
     pub(super) fn defer_queued_interrupt(&mut self) -> bool {
-        let Some(pending) = self.conversation.submissions.accepted.as_mut() else {
-            return false;
-        };
-        let PendingTurnSubmitState::Input {
-            interrupt_after_dispatch,
-            ..
-        } = &mut pending.submit_state
-        else {
+        let Some(pending) = self.conversation.submissions.pending.as_mut() else {
             return false;
         };
         if !pending
-            .dispatch
+            .submission
             .restore_prompt
             .as_ref()
             .is_some_and(|input| input.from_queue)
         {
             return false;
         }
-        *interrupt_after_dispatch = self.prompt.front_request_id();
+        pending.submission.interrupt_after_dispatch = self.prompt.front_request_id();
         true
     }
 
     pub(super) fn handle_turn_input_prepared(&mut self, result: TurnInputPrepared) {
-        let Some(pending) = self.conversation.submissions.accepted.as_ref() else {
-            return;
-        };
-        let PendingTurnSubmitState::Input {
-            request_id,
-            history,
-            block_id,
-            interrupt_after_dispatch,
-        } = pending.submit_state
-        else {
-            return;
-        };
-        if request_id != result.request_id
-            || !self
-                .conversation
-                .submissions
-                .input_operations
-                .is_current(request_id)
-        {
+        let submissions = &mut self.conversation.submissions;
+        if !submissions.input_operations.is_current(result.request_id) {
             return;
         }
-        if history != self.history_stamp() {
-            self.fail_pending_turn_submission("session history changed during request preparation");
+        let Some(PendingTurn {
+            submission,
+            phase: PendingPhase::Input { history, dispatch, .. },
+        }) = submissions.pending.take_if(|pending| {
+            matches!(pending.phase, PendingPhase::Input { request_id, .. } if request_id == result.request_id)
+        }) else {
             return;
-        }
-        let pending = self
-            .conversation
-            .submissions
-            .accepted
-            .take()
-            .expect("matching accepted input");
-        let turn = self.finish_request_input(pending.dispatch, block_id, result.outcome);
-        self.conversation.set_active(turn);
-        if self.conversation.is_active() {
-            if interrupt_after_dispatch.is_some_and(|id| self.prompt.front_request_id() == Some(id))
-            {
-                self.interrupt_with_next_queued();
-            } else {
-                self.steer_queued_requests();
-            }
+        };
+        let outcome = if history == self.history_stamp() {
+            result.outcome
+        } else {
+            Err("session history changed during request preparation".into())
+        };
+        if let Some(turn) = self.finish_request_input(*dispatch, submission, outcome) {
+            self.conversation.set_active(Some(turn));
         }
         self.request_urgent_render();
     }
@@ -445,10 +442,10 @@ impl TuiApp {
     fn finish_request_input(
         &mut self,
         dispatch: PreparedTurnDispatch,
-        block_id: Option<smelt_transcript::transcript_model::BlockId>,
+        submission: Submission,
         prepared: Result<PreparedRequestInput, String>,
     ) -> Option<TurnState> {
-        match (prepared, block_id) {
+        let turn = match (prepared, submission.block_id) {
             (Ok(prepared), Some(block_id)) => {
                 self.stage_accepted_input(dispatch, block_id, prepared)
             }
@@ -457,10 +454,25 @@ impl TuiApp {
                 if let Some(block_id) = block_id {
                     self.conversation.remove_accepted_block(block_id);
                 }
-                self.fail_prepared_turn_dispatch(dispatch, message);
+                if let Some(rollback) = &dispatch.turn.rollback {
+                    self.rollback_staged_turn(rollback);
+                }
+                self.end_failed_submission(submission.restore_prompt);
+                self.notify_turn_error_sticky(message);
                 None
             }
+        }?;
+        // A forced request replaces this turn. Never also steer it into this turn.
+        if submission
+            .interrupt_after_dispatch
+            .is_some_and(|id| self.prompt.front_request_id() == Some(id))
+        {
+            self.conversation.set_active(Some(turn));
+            self.interrupt_with_next_queued();
+            return None;
         }
+        self.steer_queued_requests();
+        Some(turn)
     }
 
     fn stage_accepted_input(
@@ -479,24 +491,26 @@ impl TuiApp {
             display,
             sent_at_ms,
             image_placement,
-            ..
+            command,
         } = &mut dispatch.turn.input
         else {
             unreachable!()
         };
         *content = prepared_content;
-        let mut item = protocol::history_item_from_user_content(content.clone());
-        if let HistoryItem::User {
-            display: slot,
-            sent_at_ms: timestamp,
-            image_placement: placement,
-            ..
-        } = &mut item
+        let item = if let Some(note) = (!*command)
+            .then(|| protocol::history::note_from_user_content(content))
+            .flatten()
         {
-            *slot = display.clone();
-            *timestamp = *sent_at_ms;
-            *placement = image_placement.clone();
-        }
+            HistoryItem::Note(note)
+        } else {
+            HistoryItem::User {
+                content: content.clone(),
+                display: display.clone(),
+                command: *command,
+                sent_at_ms: *sent_at_ms,
+                image_placement: image_placement.clone(),
+            }
+        };
         let history_index = self.session_history_len();
         dispatch.turn.rollback = Some(StagedTurnRollback {
             history_len: Some(history_index),
@@ -585,9 +599,10 @@ impl TuiApp {
     fn prepare_turn_dispatch(
         &mut self,
         turn: PreparedTurn,
-        provisional: Option<smelt_transcript::transcript_model::BlockId>,
-    ) -> Option<PreparedTurnDispatch> {
-        self.conversation.begin_prepared_turn(turn.command.clone());
+        submission: Submission,
+    ) -> Option<(PreparedTurnDispatch, Submission)> {
+        self.conversation.set_turn_command(turn.command.clone());
+        let submitted = submission.block_id.map(|_| turn.input.provider_content());
         let operation_id = self
             .conversation
             .submissions
@@ -595,61 +610,40 @@ impl TuiApp {
             .checked_add(1)
             .expect("accepted operation ID overflow");
         self.conversation.submissions.next_operation_id = operation_id;
-        debug_assert!(self.conversation.submissions.accepted.is_none());
-        self.conversation.submissions.accepted = Some(PendingTurnDispatch {
-            dispatch: PreparedTurnDispatch {
-                restore_prompt: None,
+        debug_assert!(!self.turn_submission_is_pending());
+        self.conversation.submissions.pending = Some(PendingTurn {
+            submission,
+            phase: PendingPhase::Context {
                 operation_id,
-                turn,
-                system_prompt: String::new(),
-                tools: Vec::new(),
-                mode: self.core.config.mode.clone(),
-                fast_mode: self.fast_mode(),
+                turn: Box::new(turn),
             },
-            submit_state: PendingTurnSubmitState::Context { provisional },
         });
-        self.working.begin(TurnPhase::Working);
-        if provisional.is_some() {
-            let submitted = self
-                .conversation
-                .submissions
-                .accepted
-                .as_ref()
-                .expect("accepted input")
-                .dispatch
-                .turn
-                .input
-                .provider_content()
-                .text_content()
-                .into_owned();
-            let submitted = smelt_buffer::text::trim_whitespace(&submitted);
+        if let Some(content) = submitted {
+            let text = content.text_content();
+            let submitted = smelt_buffer::text::trim_whitespace(&text);
             self.publish_turn_input((!submitted.is_empty()).then(|| submitted.to_owned()));
         }
         smelt_harness::session_host::turn::announce_start(&mut self.core);
         self.pump_lua();
-        if self
-            .conversation
-            .submissions
-            .accepted
-            .as_ref()
-            .is_none_or(|pending| pending.dispatch.operation_id != operation_id)
-        {
+        let Some(PendingTurn {
+            submission,
+            phase: PendingPhase::Context { turn, .. },
+        }) = self.conversation.submissions.pending.take_if(|pending| {
+            matches!(pending.phase, PendingPhase::Context { operation_id: id, .. } if id == operation_id)
+        }) else {
             return None;
-        }
+        };
         let (system_prompt, tools) = self.prepare_turn_context();
-        let mode = self.core.config.mode.clone();
-        let fast_mode = self.fast_mode();
-        let mut pending = self
-            .conversation
-            .submissions
-            .accepted
-            .take()
-            .expect("matching accepted operation");
-        pending.dispatch.system_prompt = system_prompt;
-        pending.dispatch.tools = tools;
-        pending.dispatch.mode = mode;
-        pending.dispatch.fast_mode = fast_mode;
-        Some(pending.dispatch)
+        Some((
+            PreparedTurnDispatch {
+                turn: *turn,
+                system_prompt,
+                tools,
+                mode: self.core.config.mode.clone(),
+                fast_mode: self.fast_mode(),
+            },
+            submission,
+        ))
     }
 
     fn dispatch_prepared_turn(
@@ -657,39 +651,32 @@ impl TuiApp {
         turn: PreparedTurn,
         history: smelt_session::live::ModelHistoryRead,
     ) -> Option<TurnState> {
-        let dispatch = self.prepare_turn_dispatch(turn, None)?;
-        self.prepare_request_input(dispatch, history, None, false)
+        let (dispatch, submission) = self.prepare_turn_dispatch(turn, Submission::default())?;
+        self.prepare_request_input(dispatch, history, submission, false)
     }
 
     pub(super) fn preserve_pending_prompt_submission(
         &mut self,
-        mut recovery: super::prompt_runtime::PendingPromptRecovery,
+        mut recovery: PendingPromptRecovery,
     ) {
         recovery.record_applied_edit(crate::input::prompt_ctx_ref(&self.ui).buf);
-        if let Some(pending) = self.conversation.submissions.accepted.as_mut() {
-            pending.dispatch.restore_prompt = Some(recovery);
+        if let Some(pending) = self.conversation.submissions.pending.as_mut() {
+            pending.submission.restore_prompt = Some(recovery);
         }
     }
 
-    pub(super) fn restore_rejected_input(
-        &mut self,
-        recovery: super::prompt_runtime::PendingPromptRecovery,
-    ) {
+    pub(super) fn restore_rejected_input(&mut self, recovery: PendingPromptRecovery) {
         let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
         self.prompt.restore_failed_submission(&mut pctx, recovery);
         let _ = self.queue_prompt_text_changed_if_dirty();
     }
 
-    fn fail_prepared_turn_dispatch(&mut self, dispatch: PreparedTurnDispatch, message: String) {
-        if let Some(rollback) = dispatch.turn.rollback.as_ref() {
-            self.rollback_staged_turn(rollback);
-        }
-        if let Some(recovery) = dispatch.restore_prompt {
+    fn end_failed_submission(&mut self, recovery: Option<PendingPromptRecovery>) {
+        if let Some(recovery) = recovery {
             self.restore_rejected_input(recovery);
         }
         self.platform.set_sleep_inhibited(false);
         self.working.finish(TurnOutcome::Errored);
-        self.notify_turn_error_sticky(message);
     }
 
     /// Sends a materialized request snapshot to the engine.
@@ -705,8 +692,6 @@ impl TuiApp {
             tools,
             mode,
             fast_mode,
-            operation_id: _,
-            restore_prompt: _,
         } = dispatch;
         self.conversation.set_applied_mode(mode.clone());
         self.conversation
@@ -753,18 +738,25 @@ impl TuiApp {
     }
 
     pub(crate) fn turn_submission_is_pending(&self) -> bool {
-        self.conversation.submissions.accepted.is_some()
+        self.conversation.submissions.pending.is_some()
     }
 
     pub(super) fn preparing_input_for_rewind(&self) -> Option<super::history::RewindInput> {
-        let pending = self.conversation.submissions.accepted.as_ref()?;
-        pending.submit_state.provisional()?;
+        let pending = self.conversation.submissions.pending.as_ref()?;
+        pending.submission.block_id?;
+        if let PendingPhase::Command(command) = &pending.phase {
+            return Some(super::history::RewindInput {
+                text: command.display.clone(),
+                images: Vec::new(),
+                placement: None,
+            });
+        }
         let protocol::StartTurnInput::User {
             content,
             display,
             image_placement,
             ..
-        } = &pending.dispatch.turn.input
+        } = &pending.phase.turn()?.input
         else {
             return None;
         };
@@ -784,44 +776,46 @@ impl TuiApp {
     pub(super) fn pending_turn_rewind_history_index(&self) -> Option<usize> {
         self.conversation
             .submissions
-            .accepted
-            .as_ref()
-            .and_then(|pending| pending.dispatch.turn.rewind_history_idx)
+            .pending
+            .as_ref()?
+            .phase
+            .turn()?
+            .rewind_history_idx
+    }
+
+    fn withdraw_submission(&mut self) -> Option<PendingTurn> {
+        let pending = self.conversation.submissions.pending.take()?;
+        match &pending.phase {
+            PendingPhase::Command(command) => command.preparation.cancel(),
+            PendingPhase::Input { .. } => {
+                self.conversation.submissions.input_operations.cancel();
+            }
+            PendingPhase::Context { .. } => {}
+        }
+        if let Some(id) = pending.submission.block_id {
+            self.conversation.remove_accepted_block(id);
+        }
+        Some(pending)
     }
 
     pub(super) fn abandon_pending_turn_submission(&mut self) {
-        self.conversation.submissions.input_operations.cancel();
-        if let Some(pending) = self.conversation.submissions.accepted.take() {
-            if let Some(block_id) = pending.submit_state.provisional() {
-                self.conversation.remove_accepted_block(block_id);
-            }
-        }
+        self.withdraw_submission();
     }
 
-    pub(super) fn cancel_pending_turn_submission(&mut self) {
-        let Some(pending) = self.conversation.submissions.accepted.take() else {
-            return;
-        };
-        self.conversation.submissions.input_operations.cancel();
-        if let Some(block_id) = pending.submit_state.provisional() {
-            self.conversation.remove_accepted_block(block_id);
-        } else if let Some(rollback) = pending.dispatch.turn.rollback.as_ref() {
+    pub(super) fn cancel_pending_turn_submission(&mut self) -> Option<PendingPromptRecovery> {
+        let pending = self.withdraw_submission()?;
+        if let Some(rollback) = pending.phase.turn().and_then(|turn| turn.rollback.as_ref()) {
             self.rollback_staged_turn(rollback);
         }
+        pending.submission.restore_prompt
     }
 
-    /// Fails the turn that is still preparing, restoring what it staged.
-    pub(super) fn fail_pending_turn_submission(&mut self, message: &str) -> bool {
-        let Some(mut pending) = self.conversation.submissions.accepted.take() else {
-            return false;
-        };
-        self.conversation.submissions.input_operations.cancel();
-        if let Some(block_id) = pending.submit_state.provisional() {
-            self.conversation.remove_accepted_block(block_id);
-            pending.dispatch.turn.rollback = None;
+    pub(super) fn fail_pending_turn_submission(&mut self, message: &str) {
+        if self.turn_submission_is_pending() {
+            let recovery = self.cancel_pending_turn_submission();
+            self.end_failed_submission(recovery);
+            self.notify_turn_error_sticky(message.to_owned());
         }
-        self.fail_prepared_turn_dispatch(pending.dispatch, message.to_owned());
-        true
     }
 
     pub(crate) fn begin_delivery_turn(
@@ -875,9 +869,93 @@ impl TuiApp {
         )
     }
 
+    /// Accept the display before Lua yields to read the command or run shell markers.
+    pub(crate) fn begin_preparing_command_turn(
+        &mut self,
+        command: PreparingCommand,
+        from_queue: bool,
+    ) {
+        let recovery = command.prompt_recovery(from_queue);
+        if self.block_read_only_mutation("submit a turn to this read-only session") {
+            command.preparation.cancel();
+            self.restore_rejected_input(recovery);
+            return;
+        }
+        self.prepare_user_visible_turn();
+        let block_id = self.conversation.append_accepted_block(Block::User {
+            text: command.display.clone(),
+            image_labels: Vec::new(),
+            command: true,
+            sent_at_ms: Some(command.sent_at_ms),
+        });
+        debug_assert!(!self.turn_submission_is_pending());
+        self.conversation.submissions.pending = Some(PendingTurn {
+            phase: PendingPhase::Command(command),
+            submission: Submission {
+                block_id: Some(block_id),
+                restore_prompt: Some(recovery),
+                interrupt_after_dispatch: None,
+            },
+        });
+        self.request_urgent_render();
+    }
+
+    fn preparing_command(&self) -> Option<&PreparingCommand> {
+        match &self.conversation.submissions.pending.as_ref()?.phase {
+            PendingPhase::Command(command) => Some(command),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn finish_command_preparation(
+        &mut self,
+        preparation: &tokio_util::sync::CancellationToken,
+        result: Option<CustomCommand>,
+    ) {
+        let Some(command) = self
+            .preparing_command()
+            .filter(|cmd| cmd.preparation == *preparation)
+        else {
+            if self.prompt.finish_command_preparation(preparation, result)
+                && self.turn_input_is_active()
+            {
+                self.steer_queued_requests();
+            }
+            return;
+        };
+        let sent_at_ms = command.sent_at_ms;
+        let Some(command) = result else {
+            self.return_preparing_command_to_prompt();
+            return;
+        };
+        let (display, body, scope) = command.into_turn_parts();
+        let Ok(turn) = self.prepare_command_turn(display, body, scope, sent_at_ms) else {
+            self.return_preparing_command_to_prompt();
+            return;
+        };
+        let pending = self
+            .conversation
+            .submissions
+            .pending
+            .take()
+            .expect("matching command");
+        if let Some(turn) = self.dispatch_command_turn(turn, pending.submission) {
+            self.conversation.set_active(Some(turn));
+        }
+        self.request_urgent_render();
+    }
+
+    pub(super) fn return_preparing_command_to_prompt(&mut self) {
+        if self.preparing_command().is_some() {
+            let recovery = self.cancel_pending_turn_submission();
+            self.end_failed_submission(recovery);
+            self.request_urgent_render();
+        }
+    }
+
     pub(crate) fn begin_custom_command_turn(
         &mut self,
-        cmd: crate::app::custom_commands::CustomCommand,
+        cmd: CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
         let (display, evaluated, scope) = cmd.into_turn_parts();
@@ -893,7 +971,7 @@ impl TuiApp {
 
     pub(crate) fn begin_custom_command_continuation(
         &mut self,
-        cmd: crate::app::custom_commands::CustomCommand,
+        cmd: CustomCommand,
         sent_at_ms: u64,
     ) -> Option<TurnState> {
         let (display, evaluated, scope) = cmd.into_turn_parts();
@@ -960,14 +1038,28 @@ impl TuiApp {
         start: CommandTurnStart,
         sent_at_ms: u64,
     ) -> Result<Option<TurnState>, CommandStartError> {
+        let turn = self.prepare_command_turn(display, evaluated, scope, sent_at_ms)?;
+        if matches!(start, CommandTurnStart::ContinueFromLast) {
+            if !self.has_continuation_target() {
+                return Err(CommandStartError::Rejected);
+            }
+            self.working.continue_from_last(TurnPhase::Working);
+        }
+        self.prepare_user_visible_turn();
+        Ok(self.dispatch_command_turn(turn, Submission::default()))
+    }
+
+    fn prepare_command_turn(
+        &mut self,
+        display: String,
+        evaluated: String,
+        scope: CommandScope,
+        sent_at_ms: u64,
+    ) -> Result<PreparedTurn, CommandStartError> {
         let CommandScope { name, overrides } = scope;
         if self.block_read_only_mutation("submit a turn to this read-only session") {
             return Err(CommandStartError::Rejected);
         }
-        let submitted = match smelt_buffer::text::trim_whitespace(&evaluated) {
-            "" => None,
-            trimmed => Some(trimmed.to_string()),
-        };
         let (mut model_target, model_catalog) = self.resolve_command_model_target(&overrides)?;
         let reasoning = if let Some(label) = overrides.reasoning_effort.as_deref() {
             let Some(effort) = protocol::ReasoningEffort::parse(label) else {
@@ -992,46 +1084,9 @@ impl TuiApp {
         } else {
             model_catalog.reconcile_reasoning_effort(self.core.config.reasoning_effort.clone())
         };
-        if matches!(start, CommandTurnStart::ContinueFromLast) && !self.has_continuation_target() {
-            return Err(CommandStartError::Rejected);
-        }
         if evaluated.is_empty() && self.session_history_len() == 0 {
             return Err(CommandStartError::Rejected);
         }
-        self.prepare_user_visible_turn();
-        let rollback = StagedTurnRollback {
-            history_len: (!evaluated.is_empty()).then(|| self.session_history_len()),
-            user_turn_count: self.conversation.history_navigation().user_turn_count(),
-            transcript_records: Some(self.conversation.transcript().history().record_count()),
-            submitted_block: None,
-        };
-
-        let history = if !evaluated.is_empty() {
-            self.stage_request_history_item(
-                protocol::HistoryItem::user_command(
-                    Content::text(evaluated.clone()),
-                    display.clone(),
-                )
-                .with_sent_at_ms(sent_at_ms),
-                Some(Block::User {
-                    text: display.clone(),
-                    image_labels: vec![],
-                    command: true,
-                    sent_at_ms: Some(sent_at_ms),
-                }),
-            )
-        } else {
-            if !display.is_empty() {
-                self.push_block(Block::User {
-                    text: display.clone(),
-                    image_labels: vec![],
-                    command: true,
-                    sent_at_ms: Some(sent_at_ms),
-                });
-            }
-            self.conversation.model_history_read()
-        };
-        self.publish_turn_input(submitted);
 
         let model_config_overrides = {
             let o = &overrides;
@@ -1060,30 +1115,64 @@ impl TuiApp {
             model_target.config = model_target.config.with_overrides(request_overrides);
         }
 
-        if matches!(start, CommandTurnStart::ContinueFromLast) {
-            self.working.continue_from_last(TurnPhase::Working);
+        Ok(PreparedTurn {
+            input: protocol::StartTurnInput::user_command(Content::text(evaluated), display)
+                .with_sent_at_ms(sent_at_ms),
+            submitted_history_idx: self.session_history_len(),
+            model_target,
+            request_config: self.core.config.request_runtime_config(),
+            reasoning_effort: reasoning,
+            command: CommandScope { name, overrides },
+            rewind_history_idx: None,
+            rollback: None,
+        })
+    }
+
+    fn dispatch_command_turn(
+        &mut self,
+        mut turn: PreparedTurn,
+        mut submission: Submission,
+    ) -> Option<TurnState> {
+        let protocol::StartTurnInput::User {
+            content,
+            display: Some(display),
+            sent_at_ms,
+            ..
+        } = &turn.input
+        else {
+            unreachable!()
+        };
+        let block = || Block::User {
+            text: display.clone(),
+            image_labels: vec![],
+            command: true,
+            sent_at_ms: *sent_at_ms,
+        };
+        if !content.is_empty() {
+            submission
+                .block_id
+                .get_or_insert_with(|| self.conversation.append_accepted_block(block()));
+            return self.dispatch_accepted_input(turn, submission, false);
         }
 
-        let submitted_history_idx = self
-            .session_history_len()
-            .checked_sub(1)
-            .ok_or(CommandStartError::Rejected)?;
-        let rewind_history_idx = (!evaluated.is_empty()).then_some(submitted_history_idx);
-        let request_config = self.core.config.request_runtime_config();
-        Ok(self.dispatch_prepared_turn(
-            PreparedTurn {
-                input: protocol::StartTurnInput::user_command(Content::text(evaluated), display)
-                    .with_sent_at_ms(sent_at_ms),
-                submitted_history_idx,
-                model_target,
-                request_config,
-                reasoning_effort: reasoning,
-                command: CommandScope { name, overrides },
-                rewind_history_idx,
-                rollback: Some(rollback),
-            },
-            history,
-        ))
+        // A continuation has no new history item to promote the display to.
+        if let Some(id) = submission.block_id.take() {
+            self.conversation.remove_accepted_block(id);
+        }
+        if !display.is_empty() {
+            turn.rollback = Some(StagedTurnRollback {
+                history_len: None,
+                user_turn_count: self.conversation.history_navigation().user_turn_count(),
+                transcript_records: Some(self.conversation.transcript().history().record_count()),
+                submitted_block: None,
+            });
+            self.push_block(block());
+        }
+        self.publish_turn_input(None);
+        turn.submitted_history_idx = self.session_history_len().checked_sub(1)?;
+        let history = self.conversation.model_history_read();
+        let (dispatch, submission) = self.prepare_turn_dispatch(turn, submission)?;
+        self.prepare_request_input(dispatch, history, submission, false)
     }
 
     fn record_finished_turn_state(&mut self, mut ui_meta: protocol::TurnMeta) {
@@ -1237,19 +1326,15 @@ impl TuiApp {
 
         let notes = self.conversation.runtime.pending.finish(end);
         if let Some(note) = notes.follow_up {
-            self.prompt.queue_front(
-                crate::app::QueueStage::Turn,
-                crate::app::QueuedInput::Delivery(note),
-            );
+            self.prompt
+                .queue_front(crate::app::QueueStage::Turn, QueuedInput::Delivery(note));
         }
 
         let (meta, start_queued) = {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:working_finish");
             match end {
                 TurnEnd::Complete => {
-                    let start_queued = self.prompt.next_input()
-                        == smelt_harness::queue::QueueFront::Ready
-                        && !self.busy_stack.is_busy();
+                    let start_queued = !self.prompt.queue_is_empty() && !self.busy_stack.is_busy();
                     let meta = if start_queued {
                         self.working
                             .finish_and_continue(TurnOutcome::Done, TurnPhase::Working)
@@ -1390,7 +1475,7 @@ impl TuiApp {
             self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)))
         } else {
             self.prompt
-                .try_queue_turn(crate::app::QueuedInput::Delivery(note))
+                .try_queue_turn(QueuedInput::Delivery(note))
                 .then_some(())
                 .ok_or("delivery queue full")
         }

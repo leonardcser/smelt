@@ -612,12 +612,17 @@ impl AgentLuaHost<'_> {
         display: String,
     ) -> Option<tokio_util::sync::CancellationToken> {
         let preparation = smelt_core::lua::current_task_cancel()?;
-        self.queue_command_input(crate::app::QueuedInput::PreparingCommand {
+        let command = crate::app::queue::PreparingCommand {
             display: format!("/{display}"),
             sent_at_ms: self.command_sent_at_ms(),
             preparation: preparation.clone(),
-        })
-        .then_some(preparation)
+        };
+        if self.app.prompt_work_state() == crate::app::PromptWorkState::Idle {
+            self.app.begin_preparing_command_turn(command, false);
+        } else if !self.queue_command_input(crate::app::QueuedInput::PreparingCommand(command)) {
+            return None;
+        }
+        Some(preparation)
     }
 
     fn queue_command_input(&mut self, queued: crate::app::QueuedInput) -> bool {
@@ -632,17 +637,7 @@ impl AgentLuaHost<'_> {
         preparation: &tokio_util::sync::CancellationToken,
         result: Option<crate::app::custom_commands::CustomCommand>,
     ) {
-        if self
-            .app
-            .prompt
-            .finish_command_preparation(preparation, result)
-        {
-            if self.app.turn_input_is_active() {
-                self.app.steer_queued_requests();
-            } else {
-                self.app.start_next_queued_input_if_idle();
-            }
-        }
+        self.app.finish_command_preparation(preparation, result);
     }
 
     pub(crate) fn resume_paused_turn(&mut self, token: u64) -> bool {

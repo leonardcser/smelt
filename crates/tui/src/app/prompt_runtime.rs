@@ -6,7 +6,7 @@ use super::PlaceholderState;
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard, VimMode, WinId, Window};
 use crate::text_edit::{EditCtx, EditCtxRef};
-use smelt_harness::queue::{InputQueue, InterruptedQueue, QueueFront};
+use smelt_harness::queue::{InputQueue, InterruptedQueue};
 use tokio_util::sync::CancellationToken;
 
 /// Owns prompt editing sidecars, history, queues, placeholders, and height state.
@@ -48,9 +48,9 @@ struct RemovedPromptRange {
 }
 
 impl PendingPromptRecovery {
-    pub(super) fn for_queued_request(replay: crate::input::PromptReplay) -> Self {
+    pub(super) fn for_request(replay: crate::input::PromptReplay, from_queue: bool) -> Self {
         Self {
-            from_queue: true,
+            from_queue,
             replay,
             // Accepted model input must not become a shell command on retry.
             skip_shell_escape: true,
@@ -294,10 +294,6 @@ impl PromptRuntime {
         queued
     }
 
-    pub(super) fn next_input(&self) -> QueueFront {
-        self.queues.front()
-    }
-
     pub(crate) fn finish_command_preparation(
         &mut self,
         preparation: &CancellationToken,
@@ -305,22 +301,17 @@ impl PromptRuntime {
     ) -> bool {
         let mut found = false;
         self.queues.update_preparing(|queued| {
-            let QueuedInput::PreparingCommand {
-                preparation: slot,
-                sent_at_ms,
-                ..
-            } = queued
-            else {
+            let QueuedInput::PreparingCommand(preparing) = queued else {
                 return true;
             };
-            if slot != preparation {
+            if preparing.preparation != *preparation {
                 return true;
             }
             found = true;
             let Some(command) = command.take() else {
                 return false;
             };
-            *queued = QueuedInput::custom_command_request(command, *sent_at_ms);
+            *queued = QueuedInput::custom_command_request(command, preparing.sent_at_ms);
             true
         });
         if found {
@@ -386,8 +377,8 @@ impl PromptRuntime {
     /// withdraw from the engine.
     pub(crate) fn return_to_prompt(&mut self) -> Vec<protocol::SteerId> {
         for (_, queued) in self.queues.pending() {
-            if let QueuedInput::PreparingCommand { preparation, .. } = queued {
-                preparation.cancel();
+            if let QueuedInput::PreparingCommand(command) = queued {
+                command.preparation.cancel();
             }
         }
         let withdraw = self.queues.withdraw_all();
