@@ -158,15 +158,22 @@ async fn fetch(client: &reqwest::Client, url: &str) -> Option<Feed> {
 }
 
 pub async fn refresh(client: &reqwest::Client, dir: &Path, url: &str, force: bool) -> Cache {
-    let guard = lock(dir, "stable").await.ok();
-    let mut cache = Cache::read(dir);
-    if !force && !cache.due() {
-        return cache;
-    }
+    // Automatic refreshes share a request. Explicit checks and installs
+    // fetch independently and only serialize the cache update.
+    let (guard, mut cache, response) = if force {
+        let response = fetch(client, url).await;
+        let guard = lock(dir, "stable").await.ok();
+        (guard, Cache::read(dir), response)
+    } else {
+        let guard = lock(dir, "stable").await.ok();
+        let cache = Cache::read(dir);
+        if !cache.due() {
+            return cache;
+        }
+        (guard, cache, fetch(client, url).await)
+    };
     let previous = cache.feed.as_ref().and_then(Feed::newest);
-    let fresh = fetch(client, url)
-        .await
-        .filter(|feed| feed.newest().is_some_and(|v| Some(v) >= previous));
+    let fresh = response.filter(|feed| feed.newest().is_some_and(|v| Some(v) >= previous));
     cache.failed = fresh.is_none();
     cache.checked = now();
     if fresh.is_some() {

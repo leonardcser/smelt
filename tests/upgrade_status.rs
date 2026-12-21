@@ -43,6 +43,7 @@ impl Installation {
         let mut command = Command::new(program);
         command
             .env("XDG_CONFIG_HOME", &self.config)
+            .env("XDG_CACHE_HOME", self._dir.path().join("cache"))
             .stdin(Stdio::null())
             .kill_on_drop(true);
         if let Some(proxy) = proxy {
@@ -100,7 +101,10 @@ impl Drop for Worker {
 async fn start(install: &Installation) -> (Worker, Value, TcpStream) {
     let (worker, report, connection, request) =
         start_with(install, &["upgrade", "--background", "--json"]).await;
-    assert!(request.starts_with("CONNECT github.com:443"), "{request}");
+    assert!(
+        request.starts_with("CONNECT smeltagent.dev:443"),
+        "{request}"
+    );
     (worker, report, connection)
 }
 
@@ -190,6 +194,8 @@ async fn standalone_check_does_not_publish_status_or_block_installer() {
     let (mut worker, started, _worker_connection) = start(&install).await;
     let status_path = install.exe.with_file_name(".smelt-upgrade.status.json");
     let before = fs::read(&status_path).unwrap();
+    // Refuse the GitHub fallback after rejecting the feed request.
+    drop(proxy);
     reader
         .get_mut()
         .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
@@ -333,8 +339,8 @@ async fn upgrade_without_channel_flag_follows_the_configured_channel() {
         start_with(&install, &["upgrade", "--background", "--json"]).await;
     assert_eq!(started["status"]["channel"], "unstable");
     assert!(
-        request.starts_with("CONNECT api.github.com:443"),
-        "unstable compares with main through the API: {request}"
+        request.starts_with("CONNECT github.com:443"),
+        "unstable checks main through Git: {request}"
     );
     worker.kill();
     wait_for_unlock(&install.exe).await;
@@ -345,7 +351,10 @@ async fn upgrade_without_channel_flag_follows_the_configured_channel() {
     )
     .await;
     assert_eq!(started["status"]["channel"], "stable", "the flag wins");
-    assert!(request.starts_with("CONNECT github.com:443"), "{request}");
+    assert!(
+        request.starts_with("CONNECT smeltagent.dev:443"),
+        "{request}"
+    );
     worker.kill();
     wait_for_unlock(&install.exe).await;
 }
