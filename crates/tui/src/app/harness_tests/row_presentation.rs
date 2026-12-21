@@ -35,6 +35,23 @@ fn file_rows_preserve_provider_data_and_explicit_presentation() {
 }
 
 #[test]
+fn clipped_paths_keep_the_original_hits_and_whole_graphemes() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local spans = require('smelt.widgets.spans')
+        local find = require('smelt.widgets.search').path('lua resume')
+        local row = spans.matched('lua/long/directory/resume.rs', nil, find, 13, 'left')
+        assert(spans.text(row) == 'lua…resume.rs', spans.text(row))
+        assert(row[1].style == 'Search' and row[3].style == 'Search')
+        assert(spans.tail('dir/🇨🇦.rs', 4) == '.rs')
+        assert(spans.tail('dir/🇨🇦.rs', 5) == '🇨🇦.rs')
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn completer_searches_current_terms_when_reusing_candidates() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(

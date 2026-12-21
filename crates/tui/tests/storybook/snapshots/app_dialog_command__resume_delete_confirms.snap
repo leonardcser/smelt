@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─ sessions ──────────────────────────────────────────── this workspace ─
-                            │   (session missing)
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
- keep this session       0s │
- delete drop this session?  │
-────────────────────────────│
- filter sessions            │
-────────────────────────────│
+─ sessions ─────────────────────────────────────────────────────── cwd ─
+
+
+
+
+
+
+
+
+
+
+
+ keep this session                                                   0s
+ delete drop this session?
+────────────────────────────────────────────────────────────────────────
+ filter sessions
+────────────────────────────────────────────────────────────────────────
  ○ read                                          ctrl+x delete  esc keep

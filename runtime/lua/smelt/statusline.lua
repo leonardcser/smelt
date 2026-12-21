@@ -34,7 +34,7 @@ end
 local function pill_label()
   local worktree = signal("cwd_worktree")
   if signal("cwd_managed_worktree") and worktree and worktree ~= "" then
-    return "⎇ " .. worktree
+    return glyphs.worktree .. " " .. worktree
   end
   local task_label = signal("task_label")
   if smelt.settings.show_slug and task_label and task_label ~= "" then return task_label end

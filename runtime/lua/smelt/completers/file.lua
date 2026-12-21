@@ -18,14 +18,16 @@ smelt.prompt.register_completer({
   limit = 200,
   loading_poll_ms = 16,
   poll_ms = 16,
-  render = function(item) return file_row.picker(item) end,
   detect = function(token)
     -- The token includes the character under the cursor, so a cursor
     -- directly on the leading @ also opens completion.
     if token:sub(1, 1) == "@" and not token:find("@", 2, true) then return 0 end
   end,
   matches = function(anchor, text, cpos, limit)
-    return smelt.files.search(query_at(anchor, text, cpos), { limit = limit, include_dirs = true })
+    local query = query_at(anchor, text, cpos)
+    local page = smelt.files.search(query, { limit = limit, include_dirs = true })
+    page._render = file_row.completion(query)
+    return page
   end,
   query = function(text, anchor, cpos)
     return query_at(anchor, text, cpos)

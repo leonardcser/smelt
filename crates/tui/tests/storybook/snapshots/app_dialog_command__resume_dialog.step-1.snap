@@ -2,21 +2,21 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─ sessions ──────────────────────────────────────────── this workspace ─
-                            │   (session missing)
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
-                            │
- first pass at the r…    1d │
- investigate parser …    5m │
-────────────────────────────│
- parser                     │
-────────────────────────────│
- ○ read                 enter resume  ctrl+w all  ctrl+x delete  f1 keys
+─ sessions ─────────────────────────────────────────────────────────────────────────────────────────────────────── cwd ─
+                                                                 │   (session missing)
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+ investigate parser regression                ⎇ parser-fix    5m │
+─────────────────────────────────────────────────────────────────│
+ parser                                                          │
+─────────────────────────────────────────────────────────────────│
+ ○ read                                                        enter resume  ctrl+w all projects  ctrl+x delete  f1 keys

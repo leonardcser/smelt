@@ -2044,6 +2044,139 @@ fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
 }
 
 #[test]
+fn resume_matches_individual_fields_and_keeps_navigation_during_search() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 18);
+    assert!(app.run_bundled_lua(
+        r#"
+        smelt.session.list = function()
+          local function row(id, title, worktree, time)
+            return { id = id, title = title, worktree = worktree, created_at_ms = time,
+              updated_at_ms = time, project = { name = 'app', root = '/app', current = true } }
+          end
+          return {row('a', 'redwood two', 'newer', 3), row('b', 'redwood one', 'older', 2),
+                  row('c', 'red only', 'wood', 1)}
+        end
+        __smelt_internal.session.search_matches = function(q)
+          if q == 'redw' then smelt.task.external(function(id) waiting = id end) end
+          return {}
+        end
+        smelt.cmd.run('resume')
+        "#,
+    ));
+    app.wait_for_lua_dialog();
+    let frame = |app: &mut TestApp| {
+        app.settle_lua();
+        app.render_to_frame().text()
+    };
+    let header = |app: &mut TestApp| frame(app).lines().next().unwrap().to_owned();
+    assert!(header(&mut app).contains("newer"));
+    app.press(KeyCode::Up);
+    app.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert!(header(&mut app).contains("older"));
+    app.type_text("red");
+    let results = frame(&mut app);
+    assert!(
+        results.lines().next().unwrap().contains("newer"),
+        "{results}"
+    );
+    assert!(results.contains("red only"), "{results}");
+
+    app.type_text("w");
+    app.settle_lua();
+    app.press(KeyCode::Up);
+    app.run_lua_result("smelt.task.resume(assert(waiting), true)")
+        .unwrap();
+    let results = frame(&mut app);
+    assert!(
+        results.lines().next().unwrap().contains("older"),
+        "{results}"
+    );
+    // "redw" cannot borrow the 'w' from the worktree name.
+    assert!(!results.contains("red only"), "{results}");
+}
+
+#[test]
+fn resume_places_the_best_match_next_to_the_input() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(40, 20);
+    assert!(app.run_bundled_lua(
+        r#"
+        smelt.session.list = function()
+          local rows = {
+            { title = 'Noise', subtitle = 'read some more', slug = 'rsm-other' },
+            { title = 'Reply' },
+            { title = 'Prompt' },
+            { title = 'A title with the important part at the end: Resume' },
+            { title = 'New rsm fix' },
+            { title = 'Old rsm fix' },
+            { title = 'Named branch', worktree = 'rsm' },
+          }
+          for i, row in ipairs(rows) do
+            row.id, row.created_at_ms, row.updated_at_ms = row.title, i, 10 - i
+            row.project = { name = 'app', root = '/app', current = true }
+          end
+          return rows
+        end
+        __smelt_internal.session.search_matches = function()
+          return { Reply = { history_idx = 1 }, Prompt = { history_idx = 0, user_match = true },
+                   ['Old rsm fix'] = { history_idx = 2 } }
+        end
+        smelt.cmd.run('resume')
+        "#,
+    ));
+    app.wait_for_lua_dialog();
+    app.type_text("rsm");
+    app.settle_lua();
+    let frame = app.render_to_frame();
+    let text = frame.text();
+    assert!(text.lines().next().unwrap().contains("rsm"), "{text}");
+    assert!(!text.contains("Noise"), "{text}");
+    let mut lines = text.lines().rev();
+    for label in [
+        "Named branch",
+        "New rsm fix",
+        "Old rsm fix",
+        "Resume",
+        "Prompt",
+        "Reply",
+    ] {
+        assert!(lines.any(|line| line.contains(label)), "{label}: {text}");
+    }
+    let row = frame
+        .rows
+        .iter()
+        .position(|line| line.contains("Resume"))
+        .unwrap();
+    let col = frame.rows[row]
+        .split_once("Resume")
+        .unwrap()
+        .0
+        .chars()
+        .count();
+    let bg = frame.styles[row][col].bg;
+    assert!(frame.styles[row][col..col + 6].iter().all(|s| s.bg == bg));
+    assert_ne!(bg, frame.styles[row][col + 7].bg);
+}
+
+fn wait_for_resume_text(app: &mut TestApp, needle: &str) -> crate::smelt_edit::SnapshotFrame {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        app.settle_lua();
+        let frame = app.render_to_frame();
+        if frame.text().contains(needle) {
+            return frame;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing {needle}:\n{}",
+            frame.text()
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn resume_filter_finds_sessions_by_saved_conversation_text() {
     let guard = test_home_guard();
     drop(TestApp::builder().build_with_test_home_guard(&guard));
@@ -2070,35 +2203,90 @@ fn resume_filter_finds_sessions_by_saved_conversation_text() {
     app.set_terminal_size(120, 32);
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
     app.wait_for_lua_dialog();
-    let settle = |app: &mut TestApp| {
-        app.settle_lua();
-        app.render_silent();
-        app.feed_one(SourceEvent::Tick(50));
-        app.tick_timers();
-        app.settle_lua();
-        app.render_silent();
-    };
-    settle(&mut app);
-    assert!(app.state().active_modal.is_some());
-    // Saved sessions ran in another directory.
-    app.press_mod(KeyCode::Char('w'), KeyModifiers::CONTROL);
+    wait_for_resume_text(&mut app, "second");
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+          local result = table.pack(smelt.session.search("QUOKKA"))
+          search_ok = result.n == 2 and result[2] == nil and #result[1] == 1
+            and result[1][1] == string.rep("a", 64)
+        end)
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(search_ok)").unwrap();
     app.type_text("QUOKKA");
-    // The index lookup runs off the UI thread.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        let list = app.window_lines_containing("first").unwrap_or_default();
-        let only_first = list.iter().any(|line| line.contains("first"))
-            && list.iter().all(|line| !line.contains("second"));
-        if only_first {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "only the matching session is listed: {list:?}"
+    let frame = wait_for_resume_text(&mut app, "the quokka lives");
+    assert!(frame.text().contains("first"));
+    assert!(!frame.text().contains("second"));
+}
+
+#[test]
+fn resume_previews_latest_conversation_match_and_returns_to_tail() {
+    let guard = test_home_guard();
+    drop(TestApp::builder().build_with_test_home_guard(&guard));
+    let sessions = smelt_session::SessionStorage::in_state_dir();
+    let mut session = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
+    session.title = Some("Parser project".into());
+    let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+    for idx in 0..300 {
+        let text = match idx {
+            0 => "initial parser report".to_owned(),
+            112 => "new parser result".to_owned(),
+            _ => format!("conversation item {idx}"),
+        };
+        session
+            .history
+            .push(protocol::HistoryItem::user(protocol::Content::text(
+                text.clone(),
+            )));
+        transcript.push_with_origin(
+            smelt_core::Block::User {
+                text,
+                image_labels: Vec::new(),
+                command: false,
+                sent_at_ms: None,
+            },
+            smelt_core::BlockOrigin::History(idx),
         );
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        settle(&mut app);
     }
+    sessions.save(&session).unwrap();
+    crate::session_fixtures::write_transcript_record_suffix(
+        &sessions.address(session.id),
+        0,
+        &transcript.history.block_records(),
+    )
+    .unwrap();
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    app.set_terminal_size(120, 32);
+    app.run_lua_result("smelt.cmd.run('resume')").unwrap();
+    app.wait_for_lua_dialog();
+    wait_for_resume_text(&mut app, "conversation item 299");
+    app.type_text("parser");
+    let frame = wait_for_resume_text(&mut app, "new parser result");
+    assert!(!frame.text().contains("initial parser report"));
+    for (text, offset) in [("new parser result", 4), ("Parser project", 0)] {
+        let row = frame
+            .rows
+            .iter()
+            .position(|row| row.contains(text))
+            .unwrap();
+        let (prefix, _) = frame.rows[row].split_once(text).unwrap();
+        let col = prefix.chars().count() + offset;
+        assert_ne!(
+            frame.styles[row][col].bg,
+            frame.styles[row][col + 6].bg,
+            "{text}: {}",
+            frame.text()
+        );
+    }
+    app.type_text(" report");
+    wait_for_resume_text(&mut app, "initial parser report");
+    for _ in "parser report".chars() {
+        app.press(KeyCode::Backspace);
+    }
+    wait_for_resume_text(&mut app, "conversation item 299");
 }
 
 #[test]
@@ -2303,6 +2491,18 @@ fn resume_preview_stays_blank_until_a_slow_load_says_loading() {
         .window_lines_containing("loading")
         .expect("a slow resume preview should say it is loading");
     assert_eq!(preview, ["  loading"]);
+
+    app.type_text("absent");
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while app.tui.session_preview_is_pending() {
+        app.settle_lua();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "empty results should cancel pending preview"
+        );
+        std::thread::yield_now();
+    }
+    assert!(app.window_lines_containing("loading").is_none());
 }
 
 #[test]
@@ -7714,7 +7914,7 @@ fn resumed_transcript_scrollbar_drag_moves_thumb_with_pointer() {
 /// Drag a tail-pinned scrollbar thumb to the top one row at a time and assert
 /// the painted thumb stays under the pointer on every frame, including frames
 /// where background window loads refine the row estimates.
-fn assert_painted_scrollbar_drag_follows_pointer(
+pub(super) fn assert_painted_scrollbar_drag_follows_pointer(
     app: &mut TestApp,
     rect: crate::smelt_edit::Rect,
     bar: crate::smelt_edit::ScrollbarState,

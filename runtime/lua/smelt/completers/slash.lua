@@ -6,6 +6,8 @@
 
 if not (smelt.prompt and smelt.prompt.register_completer) then return end
 
+local search = require("smelt.widgets.search")
+
 smelt.prompt.register_completer({
   prefix = "/",
   _input = __smelt_internal.prompt.__command_text,
@@ -17,19 +19,8 @@ smelt.prompt.register_completer({
     if cpos >= 2 and text:sub(2, cpos):find("%s") then return nil end
     return 0
   end,
-  items = function()
-    local out = {}
-    for _, c in ipairs(smelt.cmd.list()) do
-      if not c.hidden then
-        out[#out + 1] = {
-          label        = c.name,
-          description  = c.desc,
-          prefix_style = { fg = "SmeltAccent" },
-          label_style  = { fg = "SmeltAccent" },
-        }
-      end
-    end
-    return out
+  matches = function(_, text, cpos)
+    return search.commands(text:sub(2, cpos), true)
   end,
   query = function(text, _, cpos)
     return text:sub(2, cpos)

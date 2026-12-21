@@ -86,7 +86,7 @@ return function(spec)
       if not spec.exclude[item.path] then items[#items + 1] = item end
     end
     return {
-      items = items, searching = loading or false,
+      items = items, _render = file_row.completion(name or query), searching = loading or false,
       message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
     }
   end
@@ -94,7 +94,7 @@ return function(spec)
   local stepped = false
   while true do
     local result = smelt.picker.new({
-      name = spec.name, placement = "prompt_docked", provider = provider, render = file_row.picker,
+      name = spec.name, placement = "prompt_docked", provider = provider,
     }):wait()
     if result and result.action == "enter" then return result.item.path end
     if not result then

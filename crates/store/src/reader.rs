@@ -779,6 +779,15 @@ impl SessionReader {
         crate::export::history_jsonl(&self.conn, self.sid, out, cancelled)
     }
 
+    /// Indexed message text for sessions without a saved transcript block.
+    pub fn conversation_item_text(&self, idx: u64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT text FROM search_text WHERE sid = ?1 AND idx = ?2")?
+            .query_row(params![self.sid, signed(idx)], |row| row.get(0))
+            .optional()?)
+    }
+
     /// User input, assistant replies and compaction summaries of the whole
     /// session, oldest first.
     pub fn conversation_text(&self) -> Result<String> {

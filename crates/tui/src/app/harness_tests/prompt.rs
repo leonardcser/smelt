@@ -15,6 +15,47 @@ fn slash_completion_tab_accepts_command_name() {
 }
 
 #[test]
+fn slash_completion_prefers_a_name_to_a_description() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        smelt.cmd.register("alpha-example", function() end, {desc = "quartz"})
+        smelt.cmd.register("open-quartz", function() end, {desc = "choose"})
+    "#,
+    )
+    .unwrap();
+    app.type_text("/quartz");
+    let frame = app.render_to_frame();
+    let desc = frame
+        .rows
+        .iter()
+        .position(|s| s.contains("alpha-example"))
+        .unwrap();
+    let name = frame
+        .rows
+        .iter()
+        .position(|s| s.contains("open-quartz"))
+        .unwrap();
+    assert!(desc < name, "{}", frame.text());
+    for row in [desc, name] {
+        let col = frame.rows[row].find("quartz").unwrap();
+        assert_ne!(frame.styles[row][col].bg, frame.styles[row][col - 1].bg);
+    }
+    app.set_terminal_size(21, 18);
+    let narrow = app.render_to_frame();
+    assert!(
+        narrow
+            .rows
+            .iter()
+            .any(|s| s.contains("alpha") && s.contains("quartz")),
+        "{}",
+        narrow.text()
+    );
+    app.press(KeyCode::Tab);
+    assert_eq!(app.state().prompt_text, "/open-quartz ");
+}
+
+#[test]
 fn slash_completion_keeps_text_after_cursor() {
     for tail in ["fix this", " fix this"] {
         for accept in [KeyCode::Tab, KeyCode::Enter] {
@@ -3210,18 +3251,55 @@ fn stash_and_unstash_keep_the_prompt_images() {
 #[test]
 fn ctrl_r_recalls_multiline_prompt_beyond_initial_results() {
     let mut app = TestApp::builder().with_vim(false).build();
-    let original = "  résumé  \nrare needle\n";
+    let original = "  résumé of rare cases  \nrare needle\n";
     app.push_history_entry(original.into());
     for i in 0..501 {
         app.push_history_entry(format!("recent {i}"));
     }
-    app.type_text("rare");
+    app.type_text("needle rare");
     app.press_mod(KeyCode::Char('r'), KeyModifiers::CONTROL);
     app.settle_lua();
-    assert!(app.render_to_frame().text().contains("résumé"));
+    let frame = app.render_to_frame();
+    let (row, col) = frame
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(row, text)| text.find("rare needle").map(|col| (row, col)))
+        .unwrap_or_else(|| panic!("{}", frame.text()));
+    assert_ne!(frame.styles[row][col].bg, frame.styles[row][col + 4].bg);
+    assert_eq!(frame.styles[row][col].bg, frame.styles[row][col + 5].bg);
     app.press(KeyCode::Enter);
     app.settle_lua();
     assert_eq!(app.state().prompt_text, original);
+}
+
+#[test]
+fn ctrl_r_keeps_a_late_abbreviation_visible_and_restores_the_full_prompt() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(36, 16);
+    let prompt = "look at the changes since the previous commit";
+    app.push_history_entry(prompt.into());
+    app.push_history_entry("create more items today".into());
+    app.type_text("cmit");
+    app.press_mod(KeyCode::Char('r'), KeyModifiers::CONTROL);
+    app.settle_lua();
+    let frame = app.render_to_frame();
+    assert!(!frame.text().contains("create more"), "{}", frame.text());
+    let row = frame
+        .rows
+        .iter()
+        .position(|s| s.contains("commit"))
+        .unwrap_or_else(|| panic!("{}", frame.text()));
+    let col = frame.rows[row]
+        .split_once("commit")
+        .unwrap()
+        .0
+        .chars()
+        .count();
+    assert_ne!(frame.styles[row][col - 1].bg, frame.styles[row][col].bg);
+    assert_eq!(frame.styles[row][col].bg, frame.styles[row][col + 5].bg);
+    app.press(KeyCode::Tab);
+    assert_eq!(app.state().prompt_text, prompt);
 }
 
 #[test]
@@ -4152,7 +4230,7 @@ fn lua_history_matches_keep_latest_original_prompt_and_stored_frequency() {
         assert(h.entry(row.index) == row.text and h.entry(row.index + 1) == nil)
         assert(h.entry(0) == nil and #h.matches("run", {limit = 0}) == 0)
         for query, kind in pairs({[""] = "recent", ["run the tests"] = "exact",
-                tests = "word_start", ests = "substring", rntt = "fuzzy"}) do
+                tests = "word_start", ests = "substring", tsts = "fuzzy"}) do
             local indices = h.search(query)
             local matches = h.matches(query)
             assert(#indices == #matches and matches[1].match == kind)

@@ -1,6 +1,6 @@
 //! `smelt.fuzzy` - score / rank candidates with the fuzzy matcher.
 
-use crate::fuzzy::CaseMatching;
+use crate::fuzzy::{label, respects_case, CaseMatching};
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use mlua::prelude::*;
@@ -59,7 +59,69 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
+    m.private_fn("labels", &["query"], |lua, query: String| {
+        let Some(query) = label::Query::new(&query) else {
+            return Ok(None);
+        };
+        let query = std::sync::Arc::new(query);
+        let labels = lua.create_table()?;
+        labels.set("exact", label::Rank::Exact as u8)?;
+        let rank = lua.create_function({
+            let query = query.clone();
+            move |_, (text, name): (LuaString, bool)| {
+                Ok(query
+                    .rank(&text.to_str()?, name)
+                    .map_or(0, |rank| rank as u8))
+            }
+        })?;
+        labels.set("rank", rank)?;
+        labels.set(
+            "literal",
+            lua.create_function({
+                let query = query.clone();
+                move |_, text: LuaString| Ok(query.literal_rank(&text.to_str()?).is_some())
+            })?,
+        )?;
+        for (field, name) in [("label", false), ("name", true)] {
+            let query = query.clone();
+            labels.set(
+                field,
+                lua.create_function(move |_, text: LuaString| {
+                    Ok(ranges(query.highlights(&text.to_str()?, name)))
+                })?,
+            )?;
+        }
+        Ok(Some(labels))
+    })?;
+    m.private_fn(
+        "words",
+        &["query", "path"],
+        |lua, (query, path): (String, bool)| {
+            let query = query.trim().to_owned();
+            let Ok(pattern) = smelt_transcript::code_search::Pattern::words(&query) else {
+                return Ok(None);
+            };
+            let sensitive = respects_case(CaseMatching::Smart, &query);
+            let mut matcher = path.then(|| crate::fuzzy::Matcher::new(&query, CaseMatching::Smart));
+            lua.create_function_mut(move |_, (line, literal_only): (LuaString, Option<bool>)| {
+                let line = line.to_str()?;
+                let mut hits = pattern.find_graphemes(&line);
+                if hits.is_empty() && !literal_only.unwrap_or(false) {
+                    hits.extend(match &mut matcher {
+                        Some(matcher) => label::path_component(&line, matcher),
+                        None => label::abbreviation(&line, &query, sensitive),
+                    });
+                }
+                Ok(ranges(hits))
+            })
+            .map(Some)
+        },
+    )?;
     Ok(())
+}
+
+fn ranges(hits: Vec<std::ops::Range<usize>>) -> Vec<[usize; 2]> {
+    hits.into_iter().map(|hit| [hit.start, hit.end]).collect()
 }
 
 fn casing(opts: Option<&mlua::Table>) -> LuaResult<CaseMatching> {

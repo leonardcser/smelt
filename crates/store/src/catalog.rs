@@ -105,24 +105,43 @@ pub(crate) fn list(conn: &Connection, query: &CatalogQuery) -> Result<CatalogPag
 /// The shortest query `search` matches: the trigram index needs three characters.
 pub const SEARCH_MIN_CHARS: usize = 3;
 
-/// Ids of the sessions whose conversation text contains `query`, ignoring case.
-pub(crate) fn search(conn: &Connection, query: &str) -> Result<Vec<String>> {
+/// Where to open the preview and whether a user prompt matched anywhere.
+#[derive(Debug, serde::Serialize)]
+pub struct SessionMatch {
+    pub id: String,
+    pub history_idx: u64,
+    pub user_match: bool,
+}
+
+pub(crate) fn search(conn: &Connection, query: &str) -> Result<Vec<SessionMatch>> {
     if query.chars().count() < SEARCH_MIN_CHARS {
         return Ok(Vec::new());
     }
     let _perf = smelt_perf::perf::begin("store:search_sessions");
     // One quoted phrase, which the trigram index matches as a substring.
     let phrase = format!("\"{}\"", query.replace('"', "\"\""));
+    // Probe the small partial index, not the history bodies, for each hit.
+    // Keep the latest preview target even when an earlier prompt also matched.
     let mut stmt = conn.prepare_cached(
-        "SELECT s.id FROM sessions s WHERE s.sid IN (
-             SELECT t.sid FROM search JOIN search_text t ON t.id = search.rowid
-             WHERE search MATCH ?1)",
+        "SELECT s.id, hits.idx, hits.user_match FROM (
+             SELECT t.sid, max(t.idx) AS idx, count(h.idx) > 0 AS user_match
+             FROM search JOIN search_text t ON t.id = search.rowid
+             LEFT JOIN history h INDEXED BY history_user_turns
+               ON h.sid = t.sid AND h.idx = t.idx AND h.user_turn
+             WHERE search MATCH ?1 GROUP BY t.sid
+         ) hits JOIN sessions s ON s.sid = hits.sid",
     )?;
-    let ids = stmt
-        .query_map([phrase], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    smelt_perf::perf::record_value("store:search_sessions:matches", ids.len() as u64);
-    Ok(ids)
+    let hits = stmt
+        .query_map([phrase], |row| {
+            Ok(SessionMatch {
+                id: row.get(0)?,
+                history_idx: unsigned(row.get(1)?),
+                user_match: row.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    smelt_perf::perf::record_value("store:search_sessions:matches", hits.len() as u64);
+    Ok(hits)
 }
 
 /// The list query and its filter values, ending with the row limit parameter.

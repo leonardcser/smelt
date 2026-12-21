@@ -195,6 +195,21 @@ fn file_finder_search_preview_accept_and_dismiss() {
     let frame = wait_for_frame(&mut app, "beta preview");
     assert!(!frame.contains("alpha.rs"), "{frame}");
     assert!(!frame.contains("alpha_preview"), "{frame}");
+    let frame = app.render_to_frame();
+    for (marker, highlighted) in [("beta.txt", true), ("beta preview", false)] {
+        let row = frame
+            .rows
+            .iter()
+            .position(|row| row.contains(marker))
+            .unwrap();
+        let col = source_column(&frame.rows[row], marker);
+        assert_eq!(
+            frame.styles[row][col].bg != frame.styles[row][col + 4].bg,
+            highlighted,
+            "{}",
+            frame.text()
+        );
+    }
     app.press(KeyCode::Enter);
     app.run_lua_result("assert(opened_file == 'beta.txt' or opened_file:match('/beta.txt$'), tostring(opened_file))")
         .unwrap();
@@ -212,6 +227,32 @@ fn file_finder_search_preview_accept_and_dismiss() {
     assert!(alpha_row < beta_row, "{frame}");
     app.press(KeyCode::Esc);
     assert!(!app.render_to_frame().text().contains(" preview "));
+}
+
+#[test]
+fn file_finder_matches_directory_and_filename_in_either_order() {
+    let (dir, mut app) = fixture_app();
+    std::fs::write(dir.path().join("src/gamma.rs"), "unique preview").unwrap();
+    app.run_lua_result("smelt.cmd.run('files')").unwrap();
+    wait_for_frame(&mut app, "alpha_preview");
+    app.type_text("gamma src");
+    wait_for_frame(&mut app, "unique preview");
+    let frame = app.render_to_frame();
+    let row = frame
+        .rows
+        .iter()
+        .position(|s| s.contains("src/gamma.rs"))
+        .unwrap_or_else(|| panic!("{}", frame.text()));
+    let col = frame.rows[row]
+        .split_once("src/gamma.rs")
+        .unwrap()
+        .0
+        .chars()
+        .count();
+    let styles = &frame.styles[row];
+    assert_ne!(styles[col].bg, styles[col + 3].bg);
+    assert_eq!(styles[col].bg, styles[col + 4].bg);
+    assert_ne!(styles[col + 4].bg, styles[col + 9].bg);
 }
 
 #[test]

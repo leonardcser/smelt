@@ -2,7 +2,7 @@
 //!
 //! Literal matches require every query word. Exact entries and complete
 //! prefixes lead, followed by word starts (including partial prefixes),
-//! substrings, then fuzzy matches on the first line. Within a tier,
+//! substrings, then single-word abbreviations on the first line. Within a tier,
 //! matches visible in the picker row beat matches further along the first
 //! line, which beat matches on later lines. Prefer phrases and whole words
 //! before breaking ties by recency. Uppercase queries are case-sensitive.
@@ -11,7 +11,7 @@ use std::collections::{BinaryHeap, HashMap};
 
 use smelt_buffer::text;
 
-use super::{respects_case, CaseMatching, Matcher};
+use super::{label::abbreviation, respects_case, CaseMatching};
 
 /// Leading characters of the first line that a picker row shows.
 const VISIBLE_CHARS: usize = 80;
@@ -84,7 +84,7 @@ enum Quality {
     Prefix,
     WordStart(Placement, Shape),
     Substring(Placement, Shape),
-    Fuzzy(std::cmp::Reverse<u16>),
+    Fuzzy(usize),
 }
 
 impl Quality {
@@ -183,31 +183,23 @@ impl HistoryIndex {
         };
         let words: Vec<&str> = needle.split_whitespace().collect();
 
-        let mut ranked = BinaryHeap::new();
+        let mut ranked = BinaryHeap::<Rank>::new();
         for (recency, entry) in self.entries.iter().enumerate() {
             let haystack = if case_sensitive {
                 entry.trimmed()
             } else {
                 entry.folded.as_deref().unwrap_or_else(|| entry.trimmed())
             };
-            if let Some(quality) = literal_rank(haystack, needle, &words) {
+            let quality = literal_rank(haystack, needle, &words).or_else(|| {
+                // Once the page is full of literals no abbreviation can enter it.
+                if ranked.len() == limit && !matches!(ranked.peek()?.quality, Quality::Fuzzy(_)) {
+                    return None;
+                }
+                abbreviation(first_line(entry.trimmed()), query, case_sensitive)
+                    .map(|word| Quality::Fuzzy(word.start))
+            });
+            if let Some(quality) = quality {
                 retain_best(&mut ranked, limit, Rank { quality, recency });
-            }
-        }
-
-        // Only revisit the history if literals did not fill the page. Track
-        // the small set of hits, not every miss in the history.
-        if ranked.len() < limit && ranked.len() < self.entries.len() {
-            let literals: std::collections::HashSet<_> = ranked.iter().map(|r| r.recency).collect();
-            let mut matcher = Matcher::new(query, CaseMatching::Smart);
-            for (recency, entry) in self.entries.iter().enumerate() {
-                if literals.contains(&recency) {
-                    continue;
-                }
-                if let Some(score) = matcher.score(first_line(entry.trimmed())) {
-                    let quality = Quality::Fuzzy(std::cmp::Reverse(score));
-                    retain_best(&mut ranked, limit, Rank { quality, recency });
-                }
             }
         }
         ranked.into_sorted_vec()
@@ -440,8 +432,16 @@ mod tests {
     }
 
     #[test]
-    fn fuzzy_ignores_text_past_the_first_line() {
-        assert!(search(&["hello\nc o m m i t"], "cmit").is_empty());
+    fn abbreviations_stay_inside_one_word_on_the_first_line() {
+        assert_eq!(
+            search(
+                &["hello\ncommit", "create more items today", "commit"],
+                "cmit"
+            ),
+            ["commit"]
+        );
+        assert!(search(&["first pass at the resume picker"], "parser").is_empty());
+        assert!(search(&["Update input"], "ui").is_empty());
     }
 
     #[test]

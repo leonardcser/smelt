@@ -1,4 +1,5 @@
 pub mod history;
+pub(crate) mod label;
 mod matcher;
 
 pub use matcher::Matcher;

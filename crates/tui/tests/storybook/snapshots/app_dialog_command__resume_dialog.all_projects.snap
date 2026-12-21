@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+─ sessions ────────────────────────────────────────────────────────────────────────────────────────────── all projects ─
+                                                                 │   (session missing)
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+                                                                 │
+ spike: notebook preview                   cwd ⎇ old-spike    5d │
+ draft the api changelog                               api    3h │
+ first pass at the resume picker                       cwd    1d │
+ ├─ fix prompt keybindings                             cwd    7h │
+ └─ wire up the diff renderer                          cwd    2h │
+    └─ investigate parser regression      cwd ⎇ parser-fix    5m │
+─────────────────────────────────────────────────────────────────│
+ filter sessions                                                 │
+─────────────────────────────────────────────────────────────────│
+ ○ read                                                        enter resume  ctrl+w this project  ctrl+x delete  f1 keys

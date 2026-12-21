@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+─ sessions ────────────── ⎇ parser-fix ─
+
+
+
+
+
+
+
+
+
+
+
+
+ investigate parser regression       5m
+────────────────────────────────────────
+ parser
+────────────────────────────────────────
+ ○ read            enter resume  f1 keys

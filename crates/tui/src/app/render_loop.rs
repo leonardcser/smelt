@@ -1027,6 +1027,7 @@ impl TuiApp {
                 .overlays
                 .search_session()
                 .map(crate::app::search::SearchRenderSession::from);
+            let preview_search = self.session_preview.search();
             self.ui.prepare_frame(
                 prepared_transcript,
                 |_, _| {},
@@ -1036,8 +1037,10 @@ impl TuiApp {
                         return;
                     };
                     win.clear_search_ranges();
-                    if let Some(search) =
-                        search_session.as_ref().filter(|s| s.target == request.win)
+                    if let Some(search) = search_session
+                        .iter()
+                        .chain(&preview_search)
+                        .find(|s| s.target == request.win)
                     {
                         search.apply_to_window(win, buf, request.viewport_rect.height);
                     }

@@ -138,13 +138,6 @@ local function fit_spans(spans, width)
   return fitted
 end
 
-local function top_padding(self, row_count)
-  if self._anchor ~= "bottom" then return 0 end
-  local height = (self._win:rect() or {}).height
-  if not height or height <= row_count then return 0 end
-  return height - row_count
-end
-
 local function map_index(self, index)
   return self._reversed and #self._visible + 1 - index or index
 end
@@ -186,19 +179,27 @@ local function render_range(self, first, last)
   end
 end
 
-local function render_visible(self)
+local function render_visible(self, index)
   local count = #self._visible
   local selectable = count > 0
   if self._selectable ~= selectable then
     self._selectable = selectable
     self._win:configure({ selection_highlight = selectable })
   end
-  self._reversed = self._reverse and self._reverse(self._win) or false
+  local height = (self._win:rect() or {}).height or 0
+  local reversed = self._reverse and self._reverse(self._win) or false
   local rows = math.max(count, 1)
-  self._row_offset = top_padding(self, rows)
-  self._win:project_rows(rows + self._row_offset, function(first, last)
+  local pad = self._anchor == "bottom" and math.max(0, height - rows) or 0
+  local restore = index and (height ~= self._height or reversed ~= self._reversed or pad ~= self._row_offset)
+  self._height, self._reversed, self._row_offset = height, reversed, pad
+
+  -- Reveal the selection before choosing a slice, never on scroll alone.
+  -- Padded lists fit in full, and their new rows only exist after projection.
+  if restore and pad == 0 then self:set_cursor(index) end
+  self._win:project_rows(rows + pad, function(first, last)
     render_range(self, first, last)
   end)
+  if restore and pad > 0 then self:set_cursor(index) end
 end
 
 local function rederive_visible(self)
@@ -389,12 +390,6 @@ function smelt.list.new(opts)
     _row_offset = 0,
   }, List)
   self:refresh()
-  -- Fit rows at the resolved width before painting, preserving the selected
-  -- item across width changes and bottom-anchor padding changes.
-  win:set_renderer(function()
-    local index = self:cursor()
-    render_visible(self)
-    if index then self:set_cursor(index) end
-  end)
+  win:set_renderer(function() render_visible(self, self:cursor()) end)
   return self
 end

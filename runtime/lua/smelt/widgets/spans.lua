@@ -70,6 +70,49 @@ function M.text(spans)
   return table.concat(out)
 end
 
+-- `find` supplies sorted, disjoint byte ranges covering whole graphemes.
+local function marked(text, style, hits, pos, runs)
+  pos, runs = pos or 0, runs or {}
+  for _, hit in ipairs(hits) do
+    if pos < hit[1] then runs[#runs + 1] = { text = text:sub(pos + 1, hit[1]), style = style } end
+    if pos < hit[2] then
+      runs[#runs + 1] = { text = text:sub(math.max(pos, hit[1]) + 1, hit[2]), style = "Search" }
+      pos = hit[2]
+    end
+  end
+  if pos < #text then runs[#runs + 1] = { text = text:sub(pos + 1), style = style } end
+  return runs
+end
+
+-- Match before clipping. Reserve space for the first hit, shortening the
+-- prefix if necessary. Only paint changes; the accepted text stays intact.
+function M.matched(text, style, find, room, cut)
+  if room and room <= 0 then return {} end
+  local hits = find(text)
+  if not room or width(text) <= room then return marked(text, style, hits) end
+  if cut == "left" then
+    -- Keep the basename and, if it would be clipped, the first hit.
+    local budget = room - width(glyphs.ell)
+    local tail = M.tail(text, budget)
+    local first, prefix = hits[1], {}
+    if first and first[1] < #text - #tail then
+      local hit = text:sub(first[1] + 1, first[2])
+      budget = budget - width(hit)
+      if budget <= 0 then return M.cut({ { text = hit, style = "Search" } }, room) end
+      prefix[1] = { text = hit, style = "Search" }
+      tail = M.tail(text, budget)
+    end
+    prefix[#prefix + 1] = { text = glyphs.ell, style = style }
+    return marked(text, style, hits, #text - #tail, prefix)
+  end
+  local runs = marked(text, style, hits)
+  if runs[2] and runs[2].style == "Search" then
+    local prefix = math.max(0, room - width_of(runs[2].text) - width_of(glyphs.ell))
+    runs[1].text = smelt.text.fit(runs[1].text, prefix, { pad = false, suffix = glyphs.ell })
+  end
+  return M.cut(runs, room)
+end
+
 -- Paint `spans` on `slice` at `x, y`, each style layered over `base`.
 -- Returns the column after the last span.
 function M.put(slice, x, y, spans, base)
@@ -93,16 +136,7 @@ end
 -- The last `n` cells of `text`.
 function M.tail(text, n)
   if n <= 0 then return "" end
-  local chars = {}
-  for _, c in utf8.codes(text) do chars[#chars + 1] = utf8.char(c) end
-  local out, w = {}, 0
-  for i = #chars, 1, -1 do
-    local cw = width_of(chars[i])
-    if w + cw > n then break end
-    table.insert(out, 1, chars[i])
-    w = w + cw
-  end
-  return table.concat(out)
+  return __smelt_internal.text.tail_cells(text, n)
 end
 
 -- A path as the user reads it: absolute, home as `~`. Unlike
@@ -114,7 +148,7 @@ function M.path(path)
 end
 
 -- Lay out one list row in `width` cells. Cells: `{ text, style, w?, flex?,
--- align?, min?, nogap?, cut? }`. `w` fixes a width, `flex` takes what is
+-- align?, min?, nogap?, cut?, highlight? }`. `w` fixes a width, `flex` takes what is
 -- left (cut with an ellipsis, or from the left with `cut = "left"` for
 -- paths), `min` drops the cell below that row width. Cells are separated by
 -- `gap` (default 2).
@@ -136,7 +170,11 @@ function M.cells(width, cells, gap)
     if i > 1 and not c.nogap then out[#out + 1] = { text = string.rep(" ", gap) }; used = used + gap end
     local w = math.max(0, math.min(c._w, width - used))
     local text = c.text or ""
-    if width_of(text) > w then
+    local runs
+    if c.highlight then
+      runs = M.matched(text, c.style, c.highlight, w, c.cut)
+      text = M.text(runs)
+    elseif width_of(text) > w then
       if c.cut == "left" then
         text = glyphs.ell .. M.tail(text, w - width_of(glyphs.ell))
         if w < width_of(glyphs.ell) then text = "" end
@@ -145,12 +183,15 @@ function M.cells(width, cells, gap)
       end
     end
     local pad = w - width_of(text)
-    if c.align == "right" then
-      if pad > 0 then out[#out + 1] = { text = string.rep(" ", pad) } end
-      out[#out + 1] = { text = text, style = c.style }
+    local right = c.align == "right"
+    if right and pad > 0 then out[#out + 1] = { text = string.rep(" ", pad) } end
+    if runs then
+      for _, run in ipairs(runs) do out[#out + 1] = run end
     else
       out[#out + 1] = { text = text, style = c.style }
-      if pad > 0 and (c.flex or c.w) and i < #shown then out[#out + 1] = { text = string.rep(" ", pad) } end
+    end
+    if not right and pad > 0 and (c.flex or c.w) and i < #shown then
+      out[#out + 1] = { text = string.rep(" ", pad) }
     end
     used = used + w
   end

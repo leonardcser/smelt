@@ -44,7 +44,19 @@ smelt --resume              # open the session picker
 smelt --resume <SESSION_ID> # resume a specific session
 ```
 
-Inside smelt, `/resume` does the same. Other session tools:
+Inside smelt, `/resume` does the same. The picker lists this project's sessions,
+including those from its worktrees, each tagged with the worktree it ran in.
+`Ctrl-W` switches to every project. Type to search, with the best match next
+to the input. Titles and locations come first. Try `resume picker`, `rp`, or
+`resumepicker` for a worktree named `resume-picker`. A full session slug works
+too.
+
+From three characters on, the picker also searches saved conversations for the
+literal phrase. Matches in your messages rank above matches only in replies or
+summaries. The preview opens at the latest match, or at the end if only the
+name matched. Clear the filter to return to the chronological fork tree.
+
+Other session tools:
 
 - `/fork` copies the conversation into a new session, so you can try another
   approach without losing the first.

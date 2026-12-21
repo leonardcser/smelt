@@ -77,26 +77,48 @@ pub(crate) enum SearchBackend {
     Transcript(Box<TranscriptSearchSession>),
 }
 
-pub(crate) struct SearchRenderSession {
-    pub(crate) target: WinId,
-    query: String,
+pub(super) struct SearchRenderSession<'a> {
+    pub(super) target: WinId,
+    pub(super) query: RowSearch<'a>,
 }
 
-impl From<&SearchSession> for SearchRenderSession {
-    fn from(session: &SearchSession) -> Self {
-        Self {
-            target: session.target,
-            query: session.query.clone(),
+#[derive(Clone, Copy)]
+pub(super) enum RowSearch<'a> {
+    Interactive(&'a str),
+    Literal(&'a smelt_transcript::code_search::Pattern),
+}
+
+impl RowSearch<'_> {
+    pub(super) fn matches(self, row: &DisplayRow, index: RowIndex) -> Vec<DocRange> {
+        match self {
+            Self::Interactive(query) => {
+                crate::smelt_edit::display_row_matches(row, index, query).collect()
+            }
+            Self::Literal(pattern) => pattern
+                .find_graphemes(&row.text)
+                .into_iter()
+                .filter(|hit| crate::smelt_edit::row_match_is_selectable(row, hit.start, hit.end))
+                .map(|hit| crate::smelt_edit::doc_range_for_match(index, hit.start, hit.end))
+                .collect(),
         }
     }
 }
 
-impl SearchRenderSession {
+impl<'a> From<&'a SearchSession> for SearchRenderSession<'a> {
+    fn from(session: &'a SearchSession) -> Self {
+        Self {
+            target: session.target,
+            query: RowSearch::Interactive(&session.query),
+        }
+    }
+}
+
+impl SearchRenderSession<'_> {
     pub(crate) fn apply_to_window(&self, win: &mut Window, buf: &Buffer, visible_rows: u16) {
         let ranges = win.doc_ranges_to_row_ranges(
             buf,
             visible_rows,
-            visible_buffer_matches(win, buf, visible_rows, &self.query),
+            visible_buffer_matches(win, buf, visible_rows, self.query),
         );
         win.set_search_ranges(ranges);
     }
@@ -1228,12 +1250,13 @@ fn visible_buffer_matches(
     win: &Window,
     buf: &Buffer,
     visible_rows: u16,
-    query: &str,
+    query: RowSearch<'_>,
 ) -> Vec<DocRange> {
-    if query.is_empty() {
-        return Vec::new();
-    }
-    let needle = crate::smelt_edit::SearchPattern::parse(query).needle;
+    let needle = match query {
+        RowSearch::Interactive("") => return Vec::new(),
+        RowSearch::Interactive(text) => Some(crate::smelt_edit::SearchPattern::parse(text).needle),
+        RowSearch::Literal(_) => None,
+    };
     let visible_start = win.scroll_top();
     let visible_end = visible_start.saturating_add(visible_rows.max(1) as RowIndex);
     let base = win
@@ -1244,16 +1267,12 @@ fn visible_buffer_matches(
     let mut matches = Vec::new();
     for local_row in local(visible_start)..local(visible_end) {
         let line = &buf.lines()[local_row];
-        if !line.contains(needle) {
+        if needle.is_some_and(|needle| !line.contains(needle)) {
             continue;
         }
         let absolute_row = base + local_row as RowIndex;
         let row = buffer_search_row(buf, local_row);
-        matches.extend(crate::smelt_edit::display_row_matches(
-            &row,
-            absolute_row,
-            query,
-        ));
+        matches.extend(query.matches(&row, absolute_row));
     }
     matches
 }

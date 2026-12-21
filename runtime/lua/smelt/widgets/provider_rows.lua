@@ -109,7 +109,10 @@ end
 -- Both prompt-docked pickers use the same navigation, selection and polling.
 -- The caller owns the query and decides what accepting a row does.
 function M.open(picker, spec, rows, result, refresh, selected)
-  local list = picker:_open(rows, "prompt_docked", spec)
+  -- Keep the page renderer with its results, including while a new query
+  -- is pending. Callbacks and acceptance always receive the original items.
+  local options = setmetatable({ render = result and result._render }, { __index = spec })
+  local list = picker:_open(rows, "prompt_docked", options)
   -- Release the prompt last, after polling stops and any draft is restored.
   picker:_add(smelt.prompt.acquire())
   local view = {}
@@ -152,6 +155,7 @@ function M.open(picker, spec, rows, result, refresh, selected)
       index = position(next_rows, rows[cursor], spec.item_key or M.item_key) or (keep_position and cursor) or 1
     end
     rows, self.query = next_rows, query
+    options.render = state and state._render
     picker:_set_items(rows, index)
   end
   return view

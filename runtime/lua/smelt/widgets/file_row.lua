@@ -1,3 +1,4 @@
+local search = require("smelt.widgets.search")
 local M = {}
 
 -- Keep display fields separate from provider data used for ranking and acceptance.
@@ -27,6 +28,16 @@ function M.picker(item)
     prefix_style = style,
     label_style = item.label_style,
   }
+end
+
+-- Compile once for the page; format only rows that the picker displays.
+function M.completion(query)
+  local find = search.path(query)
+  return function(item)
+    local row = M.picker(item)
+    row.highlight, row.cut = find, "left"
+    return row
+  end
 end
 
 function M.render(item)

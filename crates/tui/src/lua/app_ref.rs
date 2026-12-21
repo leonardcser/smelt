@@ -1694,6 +1694,10 @@ impl SessionLuaHost<'_> {
         self.app.load_session_by_id(id);
     }
 
+    pub(crate) fn clear_session_preview(&mut self, window: crate::smelt_edit::WinId) {
+        self.app.clear_session_preview(window);
+    }
+
     pub(crate) fn render_session_preview(
         &mut self,
         request: crate::app::session_preview::SessionPreviewRender,

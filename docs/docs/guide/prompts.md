@@ -122,10 +122,20 @@ same viewer, or switch to the branch or the commit history:
 See [Diff viewer](../reference/commands.md#diff-viewer) for every view and key.
 `smelt diff` opens the same viewer without an agent session.
 
+## Recall a prompt
+
+`Ctrl-R` or `/history` searches your past prompts. Words can appear in any
+order. Literal matches come before short forms such as `cmit` for `commit`.
+The picker shows the matching line. `Enter` or `Tab` restores the whole prompt
+for editing, and `Esc` keeps your draft.
+
 ## Find and open files
 
 `/files` searches file names in the workspace, including untracked files that
-are not ignored. `/search` searches file contents and shows each match in a
+are not ignored. Use a fuzzy path or type words in any order: `lua resume`
+finds `runtime/lua/smelt/dialogs/resume.lua`.
+
+`/search` searches file contents and shows each match in a
 preview. Add `--git` (`-g`) to either for Git-tracked files only, and
 `--regex` (`-e`) to read a `/search` query as a regular expression. See
 [File search](../customize/settings.md#file-search) to choose what they list.

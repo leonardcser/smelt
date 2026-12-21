@@ -758,7 +758,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `alt+d` | all | `delete` | Delete the selected session |
     | `ctrl+x` | all | `delete` | Delete the selected session |
     | `enter` | all | `open` | Resume the selected session |
-    | `ctrl+w` | all | `toggle_workspace` | Switch between this workspace and all sessions |
+    | `ctrl+w` | all | `toggle_workspace` | Switch between this project and all projects |
 
 ??? note "`session.info` - /session viewer"
 

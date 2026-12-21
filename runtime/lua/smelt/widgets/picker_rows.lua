@@ -1,4 +1,5 @@
 local width = smelt.text.width
+local matched = require("smelt.widgets.spans").matched
 
 local function display(item, opts)
   if opts.render and not (type(item) == "table" and item._synthetic) then
@@ -10,7 +11,8 @@ local function display(item, opts)
   return {
     prefix = prefix, label = item.label, description = item.description,
     prefix_style = item.prefix_style or opts.prefix_style,
-    label_style = item.label_style or opts.label_style,
+    label_style = item.label_style or opts.label_style, highlight = item.highlight,
+    highlight_description = item.highlight_description, cut = item.cut,
     current = item.current == true,
     cells = width(prefix .. item.label) + (item.current == true and 1 or 0),
   }
@@ -39,17 +41,32 @@ local function rows(items, opts, size, limit)
 end
 
 local function render(row, cols)
-  local room = (cols or 0) - 1 - width(row.prefix)
+  local room = math.max(0, (cols or 0) - 1 - width(row.prefix))
   local check = row.current and room > 2
-  local label = check and smelt.text.fit(row.label, room - 2, { pad = false }) or row.label
-  local spans = {
-    { text = " " }, { text = row.prefix, style = row.prefix_style },
-    { text = label, style = row.label_style },
-  }
+  if check then room = room - 2 end
+  local spans = { { text = " " }, { text = row.prefix, style = row.prefix_style } }
+  local function add(text, style, highlight, cells, cut)
+    if highlight then
+      for _, part in ipairs(matched(text, style, highlight, cells, cut)) do spans[#spans + 1] = part end
+    else
+      spans[#spans + 1] = { text = text, style = style }
+    end
+  end
+  local label, gap = row.label, row.gap
+  -- A description-only hit needs room even beside a long name or gap.
+  if row.highlight_description then
+    local reserve = math.min(width(row.description), room // 2)
+    label = smelt.text.fit(label, math.max(0, room - reserve - 2), { pad = false })
+    gap = math.min(gap, room - width(label) - reserve)
+  elseif check and not row.highlight then
+    label = smelt.text.fit(label, room, { pad = false })
+  end
+  add(label, row.label_style, row.highlight, room, row.cut)
   if check then spans[#spans + 1] = { text = " ✓", style = "SmeltSuccess" } end
   if row.description then
-    spans[#spans + 1] = { text = string.rep(" ", row.gap) }
-    spans[#spans + 1] = { text = row.description, style = { dim = true } }
+    local left = room - width(label) - gap
+    spans[#spans + 1] = { text = string.rep(" ", gap) }
+    add(row.description, { dim = true }, row.highlight_description, math.max(0, left))
   end
   return { spans = spans }
 end

@@ -13,6 +13,8 @@ local M = {
   stash = "◌", now = "»", next = "›",
   -- Meters.
   block = "█", shade = "░",
+  -- A linked worktree.
+  worktree = "⎇",
 }
 
 -- The mark and color of a process or task state.

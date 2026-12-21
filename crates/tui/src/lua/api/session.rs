@@ -83,21 +83,45 @@ const HISTORY_TAIL_MAX_BYTES: usize = 1024 * 1024;
 struct SessionEntry {
     id: String,
     title: Option<String>,
+    slug: Option<String>,
     subtitle: Option<String>,
     cwd: Option<String>,
+    project: Option<ProjectEntry>,
+    worktree: Option<String>,
+    /// The directory, or the worktree, the session ran in is gone.
+    gone: bool,
     parent_id: Option<String>,
     updated_at_ms: u64,
     created_at_ms: u64,
     size_bytes: Option<u64>,
 }
 
-impl From<smelt_session::SessionListMeta> for SessionEntry {
-    fn from(meta: smelt_session::SessionListMeta) -> Self {
+/// The project a listed session ran in.
+#[derive(Clone, serde::Serialize)]
+struct ProjectEntry {
+    name: String,
+    root: String,
+    /// Whether it is the project of the current working directory.
+    current: bool,
+}
+
+impl SessionEntry {
+    fn new(meta: smelt_session::SessionListMeta, places: &mut smelt_worktree::Placer) -> Self {
+        let place = meta.cwd.as_deref().map(|cwd| places.lookup(cwd.as_ref()));
+        let project = place.map(|(place, current)| ProjectEntry {
+            name: place.project_name.clone(),
+            root: place.project.display().to_string(),
+            current,
+        });
         Self {
             id: meta.id,
             title: meta.title,
+            slug: meta.slug,
             subtitle: meta.first_user_message.as_deref().map(str::to_owned),
             cwd: meta.cwd,
+            project,
+            worktree: place.and_then(|(place, _)| place.worktree.clone()),
+            gone: place.is_some_and(|(place, _)| !place.exists),
             parent_id: meta.parent_id,
             updated_at_ms: meta.updated_at_ms,
             created_at_ms: meta.created_at_ms,
@@ -585,15 +609,21 @@ pub(super) fn register(
         "__start_list",
         &["task_id"],
         move |_, task_id: u64| -> LuaResult<()> {
-            let (storage, current_id) =
-                crate::lua::with_session_host(|host| (host.session_storage(), host.session_id()))?;
+            let (storage, current_id, (cwd, root)) = crate::lua::with_session_host(|host| {
+                (
+                    host.session_storage(),
+                    host.session_id(),
+                    host.worktree_paths(),
+                )
+            })?;
             list_sink.clone().spawn_blocking_resolve(task_id, move || {
                 match storage.list_all_sessions() {
                     Ok(sessions) => {
+                        let mut places = smelt_worktree::Placer::new(&cwd, Some(&root));
                         let entries: Vec<SessionEntry> = sessions
                             .into_iter()
                             .filter(|meta| meta.id != current_id)
-                            .map(SessionEntry::from)
+                            .map(|meta| SessionEntry::new(meta, &mut places))
                             .collect();
                         serde_json::json!({ "entries": entries })
                     }
@@ -639,16 +669,20 @@ pub(super) fn register(
             let storage = crate::lua::with_session_host(|host| host.session_storage())?;
             search_sink
                 .clone()
-                .spawn_blocking_resolve(task_id, move || match storage.search(&query) {
-                    Ok(ids) => serde_json::json!({ "ids": ids }),
+                .spawn_blocking_resolve(task_id, move || match storage.search_matches(&query) {
+                    Ok(matches) => serde_json::json!({ "matches": matches }),
                     Err(error) => serde_json::json!({ "err": error.to_string() }),
                 });
             Ok(())
         },
     )?;
+    m.private_live_only_fn("clear_preview", &["win"], |lua, value: LuaValue| {
+        let win = super::win::LuaWin::from_lua(value, lua)?;
+        crate::lua::with_session_host(|host| host.clear_session_preview(win.id))
+    })?;
     m.fn_(
         "render_preview_into",
-        "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
+        "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail, or at the last literal `opts.query` match in history item `opts.history_idx` (zero-based). Resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
         &["id", "opts"],
         |lua, (id, opts): (String, mlua::Table)| -> LuaResult<Option<mlua::Table>> {
             let _perf = smelt_perf::perf::begin("session:render_preview_into");
@@ -669,13 +703,21 @@ pub(super) fn register(
                 .ok()
                 .map(|ts| format!("{id}:{ts}"));
 
-            let cache_key = cache_key_hint.unwrap_or_else(|| id.clone());
+            let mut cache_key = cache_key_hint.unwrap_or_else(|| id.clone());
+            let search = opts.get::<Option<usize>>("history_idx")?
+                .zip(opts.get::<Option<String>>("query")?)
+                .filter(|(_, query)| !query.is_empty());
+            // Keep the tail and at most one search window per session revision.
+            if search.is_some() {
+                cache_key.push_str(":match");
+            }
             let outcome = crate::lua::with_session_host(|host| {
                 let _perf = smelt_perf::perf::begin("session:render_preview_into:app");
                 host.render_session_preview(
                     crate::app::session_preview::SessionPreviewRender {
                         id,
                         cache_key,
+                        search,
                         width,
                         height,
                         buffer: buf.id,

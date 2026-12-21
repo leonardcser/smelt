@@ -29,6 +29,28 @@ pub struct Pattern(regex::bytes::Regex);
 
 impl Pattern {
     pub fn new(query: &str, regex: bool) -> Result<Self, String> {
+        Self::compile(query, regex, !query.chars().any(char::is_uppercase))
+    }
+
+    /// History accepts query words in any order. Prefer the longest literal
+    /// when terms overlap, with smart case applied to the query as a whole.
+    pub fn words(query: &str) -> Result<Self, String> {
+        let mut words: Vec<_> = query.split_whitespace().collect();
+        words.sort_by_key(|word| std::cmp::Reverse(word.len()));
+        let source = words
+            .into_iter()
+            .map(regex::escape)
+            .collect::<Vec<_>>()
+            .join("|");
+        Self::new(&source, true)
+    }
+
+    /// Conversation search always ignores case, just like the session index.
+    pub fn ignoring_case(query: &str) -> Result<Self, String> {
+        Self::compile(query, false, true)
+    }
+
+    fn compile(query: &str, regex: bool, ignore_case: bool) -> Result<Self, String> {
         if query.is_empty() {
             return Err("empty search".to_string());
         }
@@ -38,11 +60,25 @@ impl Pattern {
             regex::escape(query)
         };
         regex::bytes::RegexBuilder::new(&source)
-            .case_insensitive(!query.chars().any(char::is_uppercase))
+            .case_insensitive(ignore_case)
             .multi_line(true)
             .build()
             .map(Self)
             .map_err(|err| err.to_string())
+    }
+
+    /// Disjoint highlight ranges, including any combining marks at the edges.
+    pub fn find_graphemes(&self, line: &str) -> Vec<Range<usize>> {
+        let mut hits = Vec::<Range<usize>>::new();
+        for hit in self.find_in_line(line) {
+            let hit = smelt_buffer::text::covering_grapheme_range(line, hit);
+            if let Some(last) = hits.last_mut().filter(|last| last.end >= hit.start) {
+                last.end = hit.end;
+            } else {
+                hits.push(hit);
+            }
+        }
+        hits
     }
 
     /// Non-empty byte ranges of matches in one line. Unicode patterns only
@@ -640,6 +676,22 @@ mod tests {
         }
         let progress = search.with_progress(Clone::clone);
         (progress.matches.clone(), progress)
+    }
+
+    #[test]
+    fn literal_highlights_cover_whole_graphemes_and_skip_fuzzy_gaps() {
+        let pattern = Pattern::new("te", false).unwrap();
+        assert_eq!(pattern.find_graphemes("T e TE\u{301} test"), [4..8, 9..11]);
+        assert!(Pattern::new("TE", false)
+            .unwrap()
+            .find_graphemes("te")
+            .is_empty());
+        assert_eq!(
+            Pattern::ignoring_case("TE")
+                .unwrap()
+                .find_graphemes("te Te"),
+            [0..2, 3..5]
+        );
     }
 
     #[test]

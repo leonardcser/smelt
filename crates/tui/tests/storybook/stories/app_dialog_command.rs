@@ -808,7 +808,7 @@ app_story!(workspace_diff, |ctx| {
 });
 
 app_story!(resume_dialog, |ctx| {
-    ctx.set_viewport(72, 18);
+    ctx.set_viewport(120, 18);
     // /resume drives `smelt.session.list()`. Seed real `SessionMeta`
     // fixtures through the app-owned session storage so the production
     // list path returns them, then run the real command. Going
@@ -824,11 +824,21 @@ app_story!(resume_dialog, |ctx| {
     ));
 
     let cwd = ctx.app_cwd().to_string();
+    // A live worktree of this project, one that is gone, and another
+    // project that only all-projects shows.
+    let worktree = format!("{cwd}/.worktrees/parser-fix");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let gitdir = format!("{cwd}/.git/worktrees/parser-fix");
+    std::fs::create_dir_all(&gitdir).unwrap();
+    std::fs::write(format!("{worktree}/.git"), format!("gitdir: {gitdir}\n")).unwrap();
+    let gone = format!("{cwd}/.worktrees/old-spike");
+    let elsewhere = "/srv/elsewhere/api".to_string();
     let root_old = "1111111111111111111111111111111111111111111111111111111111111111";
     let root_forked = "2222222222222222222222222222222222222222222222222222222222222222";
     let fork_a = "3333333333333333333333333333333333333333333333333333333333333333";
     let fork_b = "4444444444444444444444444444444444444444444444444444444444444444";
     let nested = "5555555555555555555555555555555555555555555555555555555555555555";
+    let other = "6666666666666666666666666666666666666666666666666666666666666666";
     let entries = [
         (
             root_old,
@@ -836,6 +846,7 @@ app_story!(resume_dialog, |ctx| {
             now_ms - 5 * 86400 * 1000,
             1_500_000,
             None::<&str>,
+            &gone,
         ),
         (
             root_forked,
@@ -843,6 +854,7 @@ app_story!(resume_dialog, |ctx| {
             now_ms - 26 * 3600 * 1000,
             87_654,
             None,
+            &cwd,
         ),
         (
             fork_a,
@@ -850,6 +862,15 @@ app_story!(resume_dialog, |ctx| {
             now_ms - 7 * 3600 * 1000,
             1_037_000,
             Some(root_forked),
+            &cwd,
+        ),
+        (
+            other,
+            "draft the api changelog",
+            now_ms - 3 * 3600 * 1000,
+            2_048,
+            None,
+            &elsewhere,
         ),
         (
             fork_b,
@@ -857,6 +878,7 @@ app_story!(resume_dialog, |ctx| {
             now_ms - 2 * 3600 * 1000,
             4_096,
             Some(root_forked),
+            &cwd,
         ),
         (
             nested,
@@ -864,9 +886,10 @@ app_story!(resume_dialog, |ctx| {
             now_ms - 5 * 60 * 1000,
             12_345u64,
             Some(fork_b),
+            &worktree,
         ),
     ];
-    for (id, title, ts, bytes, parent_id) in entries {
+    for (id, title, ts, bytes, parent_id, dir) in entries {
         let meta = smelt_session::SessionMeta {
             id: id.to_string(),
             title: Some(title.to_string()),
@@ -878,7 +901,7 @@ app_story!(resume_dialog, |ctx| {
             reasoning_effort: None,
             model: None,
             fast_mode: None,
-            cwd: Some(cwd.clone()),
+            cwd: Some(dir.clone()),
             parent_id: parent_id.map(str::to_string),
             authoritative_context_tokens: None,
             display_context_tokens: None,
@@ -893,9 +916,36 @@ app_story!(resume_dialog, |ctx| {
     ctx.settle_tasks();
     ctx.assert_snapshot();
 
+    let ctrl_w = |ctx: &mut AppStoryCtx| {
+        ctx.press_key(
+            crossterm::event::KeyCode::Char('w'),
+            crossterm::event::KeyModifiers::CONTROL,
+        )
+    };
+    ctx.press_key(
+        crossterm::event::KeyCode::Up,
+        crossterm::event::KeyModifiers::NONE,
+    );
+    ctrl_w(ctx);
+    ctx.settle_tasks();
+    ctx.assert_snapshot_named("all_projects");
+    ctrl_w(ctx);
+
     ctx.type_prompt("parser");
     ctx.settle_tasks();
     ctx.assert_snapshot();
+
+    ctx.set_viewport(40, 18);
+    ctx.wait_for_text("investigate parser regression");
+    ctx.assert_snapshot_named("narrow");
+    ctrl_w(ctx);
+    ctx.settle_tasks();
+    assert!(ctx
+        .frame_text()
+        .lines()
+        .next()
+        .unwrap()
+        .contains("cwd ⎇ parser-fix"));
 });
 
 app_story!(resume_delete_confirms, |ctx| {

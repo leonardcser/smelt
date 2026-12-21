@@ -138,8 +138,14 @@ fun(): table[]?, string?
 
 List saved sessions other than the current one, newest first, reading
 the store off the UI thread. Must run in a yieldable task. Rows are
-`{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
-size_bytes? }`; `subtitle` is the start of the first user message.
+`{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
+parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
+`subtitle` is the start of the first user message. `project` is
+`{ name, root, current }`: the repository's main checkout the session
+ran in (the directory itself outside Git), and whether it is the
+current working directory's project. `worktree` names the linked
+worktree the session ran in. `gone` is true once that directory, or
+that worktree, no longer exists.
 Returns `nil, err` when the store cannot be read.
 
 ## `smelt.session.load`
@@ -189,7 +195,7 @@ fun(id: string, opts: table): table?
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail while resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.
+Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail, or at the last literal `opts.query` match in history item `opts.history_idx` (zero-based). Resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.
 
 ## `smelt.session.reset`
 

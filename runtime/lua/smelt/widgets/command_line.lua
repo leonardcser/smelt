@@ -10,27 +10,16 @@ local function history_for(prefix, text)
   return history[key]
 end
 
-local function candidates(query)
-  local rows, names = {}, {}
-  for _, cmd in ipairs(smelt.cmd.list()) do
-    if not cmd.hidden then
-      rows[#rows + 1] = { label = cmd.name, description = cmd.desc }
-      names[#names + 1] = cmd.name
-    end
-  end
-  if query == "" then return rows end
-  local matches = {}
-  for _, i in ipairs(smelt.fuzzy.rank(names, query)) do matches[#matches + 1] = rows[i] end
-  return matches
-end
+local candidates = require("smelt.widgets.search").commands
 
 local function complete(input)
   local typed = input:text()
-  local items = candidates(typed)
+  local page = candidates(typed)
+  local items = page.items
   if #items == 0 then return end
   if #items == 1 then input:set_text(items[1].label); return end
   local list, overlay = open_rows(items, {
-    inert = true, max_rows = 8,
+    inert = true, max_rows = 8, rows = { render = page._render },
     overlay = { name = "smelt.command_matches", anchor = "dock_bottom", above_rows = 1, z = 51 },
   })
   local win = list:win()

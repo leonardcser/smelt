@@ -1088,20 +1088,15 @@ fn rank_entries_window(
             .map(|(index, entry)| (index, empty_query_score(entry, accepted)))
             .collect::<Vec<_>>()
     } else {
-        let casing = crate::fuzzy::CaseMatching::Smart;
-        let mut matcher = crate::fuzzy::Matcher::new(query, casing);
-        let query_key = QueryKey::new(query, casing);
+        let mut query_key = QueryKey::new(query);
         let _perf = smelt_perf::perf::begin("workspace_files:fuzzy_match");
         entries
             .iter()
             .enumerate()
             .filter(|(_, entry)| include_dirs || entry.kind == ItemKind::File)
             .filter_map(|(index, entry)| {
-                let score = matcher.score(&entry.path)?;
-                Some((
-                    index,
-                    adjusted_score(entry, score.into(), &query_key, accepted),
-                ))
+                let score = query_key.score(entry)?;
+                Some((index, adjusted_score(entry, score, &query_key, accepted)))
             })
             .collect::<Vec<_>>()
     };
@@ -1167,18 +1162,52 @@ fn compare_ranked(
 /// disagree with what the matcher accepted.
 struct QueryKey {
     text: String,
+    matcher: Option<crate::fuzzy::Matcher>,
     respect_case: bool,
 }
 
 impl QueryKey {
-    fn new(query: &str, casing: crate::fuzzy::CaseMatching) -> Self {
+    fn new(query: &str) -> Self {
+        let casing = crate::fuzzy::CaseMatching::Smart;
         let respect_case = crate::fuzzy::respects_case(casing, query);
         let text = if respect_case {
             query.to_owned()
         } else {
             query.to_lowercase()
         };
-        Self { text, respect_case }
+        let matcher = (!query.contains(char::is_whitespace))
+            .then(|| crate::fuzzy::Matcher::new(query, casing));
+        Self {
+            text,
+            matcher,
+            respect_case,
+        }
+    }
+
+    fn score(&mut self, entry: &FileEntry) -> Option<i32> {
+        if let Some(matcher) = &mut self.matcher {
+            return matcher.score(&entry.path).map(i32::from);
+        }
+        // Every term must occur somewhere in the path. Prefer results with
+        // more terms in the basename, then apply the usual phrase bonuses.
+        let (path, name) = self.fields(entry);
+        let mut score = 0;
+        for word in self.text.split_whitespace() {
+            if name.contains(word) {
+                score += 1_000;
+            } else if !path.contains(word) {
+                return None;
+            }
+        }
+        Some(score)
+    }
+
+    fn fields<'a>(&self, entry: &'a FileEntry) -> (&'a str, &'a str) {
+        if self.respect_case {
+            (&entry.path, entry.file_name())
+        } else {
+            entry.lower_path_and_name()
+        }
     }
 }
 
@@ -1189,11 +1218,7 @@ fn adjusted_score(
     accepted: &HashMap<String, u64>,
 ) -> i32 {
     let mut score = base_score;
-    let (path, file_name) = if query.respect_case {
-        (entry.path.as_str(), entry.file_name())
-    } else {
-        entry.lower_path_and_name()
-    };
+    let (path, file_name) = query.fields(entry);
     let query = query.text.as_str();
 
     if path == query {
@@ -1207,6 +1232,8 @@ fn adjusted_score(
     }
     if file_name.starts_with(query) {
         score += 10_000;
+    } else if file_name.contains(query) {
+        score += 7_500;
     }
     if path
         .split('/')
@@ -1622,6 +1649,21 @@ mod tests {
     }
 
     #[test]
+    fn file_words_can_span_directories_in_either_order_and_prefer_the_name() {
+        let entries = [
+            "lua/resume/dialog.rs",
+            "lua/dialog/resume.rs",
+            "lua/dialog.rs",
+            "resume.rs",
+        ]
+        .map(|path| FileEntry::new(path.into(), ItemKind::File));
+        for query in ["lua resume", "resume lua"] {
+            let ranked = rank_entries(query, &entries, false, &HashMap::new());
+            assert_eq!(ranked.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 0]);
+        }
+    }
+
+    #[test]
     fn file_only_pages_exclude_directories_before_ranking() {
         let entries = [
             FileEntry::new("main".into(), ItemKind::Dir),
@@ -1665,7 +1707,7 @@ mod tests {
 
     #[test]
     fn case_sensitive_query_earns_bonuses_only_on_exact_case() {
-        let query = QueryKey::new("Cargo", crate::fuzzy::CaseMatching::Smart);
+        let query = QueryKey::new("Cargo");
         let exact = FileEntry::new("Cargo.toml".to_string(), ItemKind::File);
         let other = FileEntry::new("cargo/Cxargo.toml".to_string(), ItemKind::File);
         let accepted = HashMap::new();

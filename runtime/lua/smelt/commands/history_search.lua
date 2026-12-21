@@ -6,12 +6,21 @@
 local RESULT_LIMIT = 500
 local TARGET = smelt.ui.declare("history_search", { host = "picker" })
 
-local function entry_label(entry)
-  for line in (entry or ""):gmatch("[^\r\n]+") do
+local search = require("smelt.widgets.search")
+
+-- Show the matching line of a multiline prompt; accept the full entry.
+local function entry_label(entry, find)
+  local best, score = "", -1
+  for line in entry:gmatch("[^\r\n]+") do
     local trimmed = line:match("^%s*(.-)%s*$")
-    if trimmed ~= "" then return trimmed end
+    if trimmed ~= "" then
+      if not find then return trimmed end
+      -- Literal hits anywhere outrank a first-line abbreviation.
+      local hits = #find(trimmed, true)
+      if hits > score then best, score = trimmed, hits end
+    end
   end
-  return ""
+  return best
 end
 
 -- The picker indexes only the ranked rows. Cache their labels for this search.
@@ -28,10 +37,6 @@ local function history_items(count)
   })
 end
 
-local function rank_history(_, query)
-  return smelt.history.search(query or "", RESULT_LIMIT)
-end
-
 local is_open = false
 
 local function open()
@@ -41,11 +46,20 @@ local function open()
   is_open = true
   smelt.spawn(function()
     local ok, r = pcall(function()
+      local find
       return smelt.picker.new({
         name = TARGET,
         items = history_items(count),
         placement = "prompt_docked",
-        rank = rank_history,
+        rank = function(_, query)
+          find = search.history(query)
+          return smelt.history.search(query, RESULT_LIMIT)
+        end,
+        render = function(item)
+          local label = item.label
+          if find and item._entry:find("[\r\n]") then label = entry_label(item._entry, find) end
+          return { label = label, highlight = find }
+        end,
       }):wait()
     end)
     if ok and r then smelt.prompt.set_text(r.item._entry or "") end

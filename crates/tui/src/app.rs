@@ -2483,13 +2483,13 @@ impl TuiApp {
         self.notify_error_sticky(NotificationScope::Operation(operation), message);
     }
 
-    pub(crate) fn notify_operation_error(
+    pub(crate) fn notify_operation_warning(
         &mut self,
         operation: NotificationOperation,
         message: String,
     ) {
         self.record_scoped_notice(
-            smelt_core::messages::MessageKind::Error,
+            smelt_core::messages::MessageKind::Warning,
             "smelt".into(),
             message,
             false,

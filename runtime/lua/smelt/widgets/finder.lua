@@ -7,12 +7,13 @@
 local ui = smelt.ui
 local kit = require("smelt.widgets.panes")
 
--- Below this width the panes stack; below this height as well, only the
--- results show.
-local SIDE_BY_SIDE, STACKED = 60, 24
+-- The panes sit side by side once both reach their minimum widths (plus the
+-- rule between them); narrower, they stack; shorter than this as well, only
+-- the results show.
+local MIN_LIST, MIN_PREVIEW, STACKED = 28, 30, 24
 
-local function arrangement(width, height)
-  if width >= SIDE_BY_SIDE then return "side" end
+local function arrangement(min_list, min_preview, width, height)
+  if width >= min_list + min_preview + 2 then return "side" end
   if height >= STACKED then return "stack" end
   return "results"
 end
@@ -26,8 +27,9 @@ return function(name)
 
   -- `opts`: the `list`, `input` and `preview` windows (the preview keeps its
   -- own padding, as a line-number gutter insets text), an optional `count`
-  -- node, `on_select`, `key` (keymap scope and split key), `size` (results
-  -- width beside the preview), `name`, `surface`, `actions` and `on_resize`.
+  -- node, `on_select`, `key` (keymap scope and split key), `size` and
+  -- `min_size` (results width beside the preview, and its minimum),
+  -- `min_preview`, `name`, `surface`, `actions` and `on_resize`.
   return function(opts)
     local selection = { on_select = opts.on_select }
     kit.body(opts.input)
@@ -37,11 +39,12 @@ return function(name)
       preview = ui.leaf(opts.preview), extra = ui.slot(extra, selection),
       header = ui.slot(header, selection), footer = ui.slot(footer, selection),
     }
-    local split = kit.split(opts.key, { size = opts.size or "40%", min_first = 28, min_second = 30 })
+    local min_list, min_preview = opts.min_size or MIN_LIST, opts.min_preview or MIN_PREVIEW
+    local split = kit.split(opts.key, { size = opts.size or "40%", min_first = min_list, min_second = min_preview })
 
     local shown
     local function layout(width, height)
-      shown = arrangement(width, height)
+      shown = arrangement(min_list, min_preview, width, height)
       local results = ui.vbox({ { p.list, height = "min:1" }, { p.input, height = "fit" } })
       local detail = ui.vbox({
         { p.preview, height = "fill" }, { p.extra, height = "fit" },
@@ -67,7 +70,7 @@ return function(name)
     })
     opts.list:on("resized", function()
       local rect = overlay:rect()
-      if rect and arrangement(rect.width, rect.height) ~= shown
+      if rect and arrangement(min_list, min_preview, rect.width, rect.height) ~= shown
         and surface:set_layout(layout(rect.width, rect.height)) then
         opts.on_resize()
       end

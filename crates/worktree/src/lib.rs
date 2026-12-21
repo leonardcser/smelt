@@ -459,6 +459,122 @@ pub fn project_context(cwd: &Path, root: Option<&Path>) -> ProjectContext {
     ProjectSnapshot::discover(cwd, root).context
 }
 
+/// The project a directory belongs to, as a session list groups it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    /// The main checkout, or the directory itself outside Git.
+    pub project: PathBuf,
+    pub project_name: String,
+    /// The linked worktree's directory name, inside one.
+    pub worktree: Option<String>,
+    /// Whether the directory and its checkout are still present.
+    pub exists: bool,
+}
+
+impl Place {
+    fn new(project: &Path, worktree: Option<String>, exists: bool) -> Self {
+        let project = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+        let project_name = path_name(&project).unwrap_or_else(|| project.display().to_string());
+        Self {
+            project,
+            project_name,
+            worktree,
+            exists,
+        }
+    }
+}
+
+/// Resolve each distinct directory once per session listing, without running Git.
+pub struct Placer {
+    root: Option<ResolvedWorktreeRoot>,
+    current: PathBuf,
+    bucket: Option<PathBuf>,
+    seen: std::collections::HashMap<PathBuf, Place>,
+}
+
+impl Placer {
+    pub fn new(cwd: &Path, root: Option<&Path>) -> Self {
+        let root = resolve_worktree_root(root).ok();
+        let here = place(cwd, root.as_ref());
+        let current = here.project.clone();
+        let bucket = match &root {
+            Some(root @ ResolvedWorktreeRoot::External(_)) => {
+                let path = worktree_parent_dir(&current, root);
+                Some(fs::canonicalize(&path).unwrap_or(path))
+            }
+            _ => None,
+        };
+        Self {
+            root,
+            current,
+            bucket,
+            seen: [(cwd.to_owned(), here)].into(),
+        }
+    }
+
+    /// The saved location and whether it belongs to the current project.
+    pub fn lookup(&mut self, dir: &Path) -> (&Place, bool) {
+        let place = self.seen.entry(dir.to_owned()).or_insert_with(|| {
+            let mut location = place(dir, self.root.as_ref());
+            // A deleted external checkout retains its repository's bucket.
+            if !location.exists && self.bucket.as_ref() == Some(&location.project) {
+                location = Place::new(&self.current, location.worktree, false);
+            }
+            location
+        });
+        (place, place.project == self.current)
+    }
+}
+
+/// Prefer the nearest checkout, falling back to managed paths for deleted worktrees.
+fn place(dir: &Path, root: Option<&ResolvedWorktreeRoot>) -> Place {
+    let exists = dir.is_dir();
+    for top in dir.ancestors() {
+        let marker = top.join(".git");
+        if let Ok(meta) = marker.metadata() {
+            if meta.is_file() {
+                if let Some(place) = linked_place(top, &marker, exists) {
+                    return place;
+                }
+            }
+            return Place::new(top, None, exists);
+        }
+
+        // Stop at a missing managed checkout before reaching its parent's .git.
+        let Some(root) = root else { continue };
+        // Check the bucket shape before resolving external path aliases.
+        let bucket = top.parent().and_then(repo_bucket_name);
+        let external = matches!(root, ResolvedWorktreeRoot::External(_));
+        if external && bucket.is_none() {
+            continue;
+        }
+        if let Some(project) = root.project_for_checkout(top) {
+            let mut place = Place::new(project, path_name(top), false);
+            if let Some(name) = bucket.filter(|_| external) {
+                place.project_name = name.to_owned();
+            }
+            return place;
+        }
+    }
+    Place::new(dir, None, exists)
+}
+
+/// A linked checkout's `.git` points into `<common>/worktrees/<id>`.
+fn linked_place(top: &Path, marker: &Path, exists: bool) -> Option<Place> {
+    let text = fs::read_to_string(marker).ok()?;
+    let gitdir = top.join(text.trim().strip_prefix("gitdir:")?.trim());
+    let common = gitdir
+        .parent()
+        .filter(|p| p.ends_with("worktrees"))?
+        .parent()?;
+    let main = if common.ends_with(".git") {
+        common.parent()?
+    } else {
+        common
+    };
+    Some(Place::new(main, path_name(top), exists && gitdir.is_dir()))
+}
+
 fn project_context_from(root: Option<&Path>, facts: &GitFacts) -> ProjectContext {
     let GitFacts {
         repository_key,
@@ -651,6 +767,8 @@ fn worktree_parent_dir(repo_root: &Path, root: &ResolvedWorktreeRoot) -> PathBuf
     }
 }
 
+const BUCKET_HASH_LEN: usize = 12;
+
 fn repo_bucket(repo_root: &Path) -> String {
     let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
     let name = canonical
@@ -661,29 +779,39 @@ fn repo_bucket(repo_root: &Path) -> String {
     let mut hasher = Sha256::new();
     hasher.update(canonical.to_string_lossy().as_bytes());
     let hash = smelt_text::hex_lower(&hasher.finalize());
-    format!("{name}-{}", &hash[..12])
+    format!("{name}-{}", &hash[..BUCKET_HASH_LEN])
 }
 
-fn is_managed_worktree_path(path: &Path, root: Option<&Path>) -> bool {
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    match resolve_worktree_root(root) {
-        Ok(ResolvedWorktreeRoot::External(root)) => {
-            parent
-                .parent()
-                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
-                == Some(std::fs::canonicalize(&root).unwrap_or(root))
+fn repo_bucket_name(path: &Path) -> Option<&str> {
+    let (name, hash) = path.file_name()?.to_str()?.rsplit_once('-')?;
+    (hash.len() == BUCKET_HASH_LEN && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(name)
+}
+
+impl ResolvedWorktreeRoot {
+    /// Main checkout for a local layout, repository bucket for an external one.
+    fn project_for_checkout<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let parent = path.parent()?;
+        match self {
+            Self::RepoLocal(root) if parent.ends_with(root) => {
+                parent.ancestors().nth(root.components().count())
+            }
+            Self::External(root) => {
+                // A checkout or its bucket can be gone. Only the external root
+                // must resolve when Git and the setting use different aliases.
+                let base = parent.parent()?;
+                if base == root || fs::canonicalize(base).ok()? == fs::canonicalize(root).ok()? {
+                    Some(parent)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
-        Ok(ResolvedWorktreeRoot::RepoLocal(root)) => parent_ends_with(parent, &root),
-        Err(_) => false,
     }
 }
 
-fn parent_ends_with(parent: &Path, suffix: &Path) -> bool {
-    let parent_components: Vec<_> = parent.components().collect();
-    let suffix_components: Vec<_> = suffix.components().collect();
-    !suffix_components.is_empty() && parent_components.ends_with(&suffix_components)
+fn is_managed_worktree_path(path: &Path, root: Option<&Path>) -> bool {
+    resolve_worktree_root(root).is_ok_and(|root| root.project_for_checkout(path).is_some())
 }
 
 fn git_worktrees(cwd: &Path) -> Result<Vec<GitWorktree>, String> {
@@ -1023,6 +1151,14 @@ mod tests {
         assert_eq!(info.path.parent().unwrap().parent(), Some(external.path()));
         assert!(info.path.ends_with("feature"));
         assert!(managed_context(&info.path, Some(external.path())).is_some());
+
+        let mut places = Placer::new(&info.path, Some(external.path()));
+        let gone = info.path.with_file_name("old-idea").join("src");
+        let (placed, current) = places.lookup(&gone);
+        assert!(current);
+        assert_eq!(placed.project, fs::canonicalize(repo.path()).unwrap());
+        assert_eq!(placed.worktree.as_deref(), Some("old-idea"));
+        assert!(!placed.exists);
     }
 
     #[test]
@@ -1251,5 +1387,110 @@ mod tests {
             .allowed_roots
             .iter()
             .any(|path| path == &std::fs::canonicalize(&worktree_path).unwrap()));
+    }
+
+    #[test]
+    fn place_groups_linked_worktrees_and_subdirectories_with_their_checkout() {
+        let repo = repo();
+        let main = fs::canonicalize(repo.path()).unwrap();
+        let nested = main.join("src/deep");
+        fs::create_dir_all(&nested).unwrap();
+        let linked = main.join(".worktrees/feature");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature",
+                linked.to_str().unwrap(),
+            ],
+        );
+        fs::create_dir_all(linked.join("src")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().join("hotfix");
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "hotfix",
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+
+        let name = main.file_name().unwrap().to_string_lossy().into_owned();
+        let at = |worktree: Option<&str>| Place {
+            project: main.clone(),
+            project_name: name.clone(),
+            worktree: worktree.map(str::to_string),
+            exists: true,
+        };
+        let mut places = Placer::new(&nested, None);
+        assert_eq!(places.lookup(&main), (&at(None), true));
+        assert_eq!(places.lookup(&nested), (&at(None), true));
+        assert_eq!(
+            places.lookup(&linked.join("src")),
+            (&at(Some("feature")), true)
+        );
+        assert_eq!(places.lookup(&elsewhere), (&at(Some("hotfix")), true));
+
+        let nested_repo = linked.join("vendor");
+        fs::create_dir_all(nested_repo.join(".git")).unwrap();
+        let (placed, current) = places.lookup(&nested_repo);
+        assert!(!current);
+        assert_eq!(placed.project, nested_repo);
+        assert_eq!(placed.worktree, None);
+    }
+
+    #[test]
+    fn place_names_managed_worktrees_by_path_once_git_forgets_them() {
+        let repo = repo();
+        let main = fs::canonicalize(repo.path()).unwrap();
+        let stale = main.join(".worktrees/stale");
+        fs::create_dir_all(&stale).unwrap();
+        let mut places = Placer::new(&main, None);
+        let (placed, current) = places.lookup(&stale);
+        assert!(current);
+        assert_eq!(placed.project, main);
+        assert_eq!(placed.worktree.as_deref(), Some("stale"));
+        assert!(!placed.exists);
+
+        let gone = Path::new("/nowhere/app/.worktrees/old-idea/src");
+        assert_eq!(
+            places.lookup(gone).0,
+            &Place {
+                project: PathBuf::from("/nowhere/app"),
+                project_name: "app".into(),
+                worktree: Some("old-idea".into()),
+                exists: false,
+            }
+        );
+        let external = Path::new("/nowhere/trees/app-0123456789ab/old-idea");
+        let mut places = Placer::new(&main, Some(Path::new("/nowhere/trees")));
+        let (placed, current) = places.lookup(external);
+        assert!(!current);
+        assert_eq!(
+            placed,
+            &Place {
+                project: PathBuf::from("/nowhere/trees/app-0123456789ab"),
+                project_name: "app".into(),
+                worktree: Some("old-idea".into()),
+                exists: false,
+            }
+        );
+    }
+
+    #[test]
+    fn place_outside_git_is_the_directory_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fs::canonicalize(dir.path()).unwrap();
+        let placed = place(&path, None);
+        assert_eq!(placed.project, path);
+        assert_eq!(placed.worktree, None);
+        assert!(placed.exists);
     }
 }

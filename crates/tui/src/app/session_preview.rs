@@ -3,13 +3,17 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
 
+use super::search::{RowSearch, SearchRenderSession};
 use super::transcript::{LoadedTranscript, TranscriptDocument, TranscriptStoreAddress};
 use super::transcript_record_loader::{TranscriptWindowLoadResult, TranscriptWindowRequest};
+use super::transcript_scroll_trace::TranscriptScrollIntent;
+use smelt_transcript::code_search::Pattern;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct SessionPreviewRender {
     pub(crate) id: String,
     pub(crate) cache_key: String,
+    pub(crate) search: Option<(usize, String)>,
     pub(crate) width: u16,
     pub(crate) height: u16,
     pub(crate) buffer: crate::smelt_edit::BufId,
@@ -22,17 +26,25 @@ pub(crate) enum SessionPreviewRenderOutcome {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PreviewTarget {
+    Tail,
+    Match(usize),
+    Preserve,
+}
+
 #[derive(Clone)]
 struct ActiveSessionPreview {
     generation: u64,
     render: SessionPreviewRender,
-    follow_tail: bool,
+    target: PreviewTarget,
 }
 
 enum SessionPreviewWorkerOperation {
     Load {
         sessions: smelt_session::SessionStorage,
         id: String,
+        history_idx: Option<usize>,
         width: u16,
         height: u16,
     },
@@ -46,7 +58,7 @@ struct SessionPreviewWorkerRequest {
 }
 
 pub(crate) enum SessionPreviewWorkerOutcome {
-    /// The session's tail, or `None` when it has no saved transcript.
+    /// The initial record window, or `None` when there is no saved transcript.
     Loaded(Option<Box<LoadedTranscript>>),
     /// The session's store could not be read or decoded.
     Unreadable,
@@ -176,10 +188,11 @@ enum SessionPreviewBindingState {
 struct SessionPreviewBinding {
     render: SessionPreviewRender,
     projected_width: Option<u16>,
+    pattern: Option<Pattern>,
     state: SessionPreviewBindingState,
-    /// The window shows the end of the transcript, so a resize or new output
-    /// keeps showing it.
-    at_tail: bool,
+    /// Open at a match once. Subsequent projections follow the tail or keep
+    /// the user's viewport, independently of the pattern used for painting.
+    target: PreviewTarget,
 }
 
 /// What a live agent preview's history records were built from.
@@ -223,32 +236,47 @@ impl SessionPreviewRuntime {
         }
         let binding_changed = self.binding.as_ref().is_none_or(|binding| {
             binding.render.cache_key != render.cache_key
+                || binding.render.search != render.search
                 || binding.render.buffer != render.buffer
                 || binding.render.window != render.window
         });
-        let (projected_width, state, at_tail) =
-            self.binding.as_ref().filter(|_| !binding_changed).map_or(
-                (None, SessionPreviewBindingState::Loading, true),
-                |binding| (binding.projected_width, binding.state, binding.at_tail),
-            );
-        self.binding = Some(SessionPreviewBinding {
+        if binding_changed {
+            self.binding = None;
+        }
+        let binding = self.binding.get_or_insert_with(|| SessionPreviewBinding {
+            pattern: render
+                .search
+                .as_ref()
+                .and_then(|(_, query)| Pattern::ignoring_case(query).ok()),
             render: render.clone(),
-            projected_width,
-            state,
-            at_tail,
+            projected_width: None,
+            state: SessionPreviewBindingState::Loading,
+            target: render
+                .search
+                .as_ref()
+                .map_or(PreviewTarget::Tail, |(idx, _)| PreviewTarget::Match(*idx)),
         });
+        binding.render.width = render.width;
+        binding.render.height = render.height;
         self.next_generation = self
             .next_generation
             .checked_add(1)
             .expect("session preview generation overflow");
-        let follow_tail = at_tail || render.window.is_none();
         let active = ActiveSessionPreview {
             generation: self.next_generation,
             render,
-            follow_tail,
+            target: binding.target,
         };
         self.active = Some(active.clone());
         active
+    }
+
+    pub(super) fn search(&self) -> Option<SearchRenderSession<'_>> {
+        let binding = self.binding.as_ref()?;
+        Some(SearchRenderSession {
+            target: binding.render.window?,
+            query: RowSearch::Literal(binding.pattern.as_ref()?),
+        })
     }
 
     fn is_ready(&self) -> bool {
@@ -315,7 +343,11 @@ impl SessionPreviewRuntime {
             .as_mut()
             .filter(|binding| binding.render.cache_key == cache_key)
         {
-            binding.at_tail = at_tail;
+            binding.target = if at_tail || binding.render.window.is_none() {
+                PreviewTarget::Tail
+            } else {
+                PreviewTarget::Preserve
+            };
         }
     }
 
@@ -403,11 +435,13 @@ fn session_preview_worker_loop(
             SessionPreviewWorkerOperation::Load {
                 sessions,
                 id,
+                history_idx,
                 width,
                 height,
             } => match load_session_preview(
                 &sessions,
                 &id,
+                history_idx,
                 width,
                 height,
                 &mut retained_reader,
@@ -466,11 +500,12 @@ fn session_preview_worker_loop(
 /// A session whose store exists but cannot be read or decoded.
 struct PreviewUnreadable;
 
-/// The tail of session `id`, or `None` when it is missing, has no saved
+/// Open at the matching message or tail, or `None` when missing, with no saved
 /// transcript, or the load was cancelled.
 fn load_session_preview(
     sessions: &smelt_session::SessionStorage,
     id: &str,
+    history_idx: Option<usize>,
     width: u16,
     height: u16,
     retained_reader: &mut Option<(TranscriptStoreAddress, smelt_store::SessionReader)>,
@@ -497,13 +532,37 @@ fn load_session_preview(
         .map_err(|_| PreviewUnreadable)?
         .transcript_record_count
         .as_usize();
-    if total_count == 0 {
+    let slice = if let Some(idx) = history_idx {
+        let Some(record) = reader
+            .transcript_record_index_for_history_idx(idx as u64)
+            .map_err(|_| PreviewUnreadable)?
+        else {
+            // Older sessions can have indexed messages but no rendered records.
+            let Some(text) = reader
+                .conversation_item_text(idx as u64)
+                .map_err(|_| PreviewUnreadable)?
+            else {
+                return Ok(None);
+            };
+            let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+            transcript.push_with_origin(
+                smelt_core::Block::Text {
+                    content: text.into(),
+                },
+                smelt_core::BlockOrigin::History(idx),
+            );
+            return Ok(Some(LoadedTranscript::full(transcript)));
+        };
+        let radius = usize::from(height.max(1));
+        let range = record.saturating_sub(radius)..record + radius + 1;
+        reader.transcript_record_slice_with_total(range.into(), total_count)
+    } else if total_count > 0 {
+        let target_rows = super::transcript::record_tail_target_rows(height);
+        reader.transcript_tail_for_rows_with_total(total_count, width, target_rows)
+    } else {
         return Ok(None);
     }
-    let target_rows = super::transcript::record_tail_target_rows(height);
-    let slice = reader
-        .transcript_tail_for_rows_with_total(total_count, width, target_rows)
-        .map_err(|_| PreviewUnreadable)?;
+    .map_err(|_| PreviewUnreadable)?;
     if cancelled() {
         return Ok(None);
     }
@@ -512,7 +571,81 @@ fn load_session_preview(
         .ok_or(PreviewUnreadable)
 }
 
+impl TranscriptDocument {
+    /// Reasoning and tool calls share the assistant reply's history index,
+    /// but only its text participates in conversation search.
+    fn message_block(&self, idx: usize) -> Option<(usize, smelt_core::BlockId)> {
+        use smelt_core::{Block, BlockOrigin};
+        let history = self.history();
+        history.resident_records().find(|&(_, id)| {
+            history.block_origin(id) == Some(BlockOrigin::History(idx))
+                && matches!(
+                    history.block(id),
+                    Some(Block::User { .. } | Block::Text { .. } | Block::Compacted { .. })
+                )
+        })
+    }
+
+    /// Jump to the last visible match, or the message itself if folded.
+    fn message_match_intent(
+        &mut self,
+        lua: &smelt_core::lua::LuaRuntime,
+        theme: &crate::smelt_edit::Theme,
+        render: &SessionPreviewRender,
+        idx: usize,
+        query: RowSearch<'_>,
+    ) -> Option<TranscriptScrollIntent> {
+        let (record_index, block_id) = self.message_block(idx)?;
+        let layout = self.materialize_exact_loaded_search_layout_for_blocks(
+            lua,
+            render.width,
+            &[block_id.get()],
+        );
+        let padding = u64::from(render.height / 3);
+        for entry in layout.entries.into_iter().rev() {
+            let display = self.exact_or_gap_display_rows_for_range(
+                lua,
+                render.width,
+                theme,
+                entry.first_row,
+                entry.rows,
+            );
+            for (offset, row) in display.rows.iter().enumerate().rev() {
+                let index = entry.first_row + offset as u64;
+                if let Some(hit) = query.matches(row, index).last() {
+                    return Some(TranscriptScrollIntent::SearchJump {
+                        anchor: self.search_anchor_at_row(lua, render.width, index),
+                        target_screen_row: padding,
+                        match_start_byte_col: hit.start.byte_col,
+                        match_end_byte_col: hit.end.byte_col,
+                    });
+                }
+            }
+        }
+        Some(TranscriptScrollIntent::RevealBlock {
+            record_index,
+            block_id,
+            screen_padding_top: padding,
+            cursor: None,
+        })
+    }
+}
+
 impl super::TuiApp {
+    pub(crate) fn clear_session_preview(&mut self, window: crate::smelt_edit::WinId) {
+        if self.session_preview.bound_window() != Some(window) {
+            return;
+        }
+        if let Some(worker) = &self.session_preview.worker {
+            worker.cancel();
+        }
+        self.session_preview.active = None;
+        self.session_preview.binding = None;
+        if let Some(window) = self.ui.win_mut(window) {
+            window.clear_materialized_rows();
+        }
+    }
+
     pub(crate) fn render_session_preview(
         &mut self,
         request: SessionPreviewRender,
@@ -535,11 +668,14 @@ impl super::TuiApp {
             .is_some_and(|window| window.selection_active())
             && self.session_preview.is_ready()
         {
-            active.follow_tail = false;
+            active.target = PreviewTarget::Preserve;
         }
         let mut cached = self
             .conversation
             .take_resume_preview(&active.render.cache_key);
+        if let PreviewTarget::Match(idx) = active.target {
+            cached = cached.filter(|view| view.message_block(idx).is_some());
+        }
         if let Some(child) = self.core.agents.by_session(&active.render.id) {
             let revision = (child.session.id.clone(), child.revision);
             if self.session_preview.live_revision.as_ref() != Some(&revision) || cached.is_none() {
@@ -607,7 +743,7 @@ impl super::TuiApp {
 
         // Another session's preview stays blank until this one loads, which
         // is usually too quick for a message to read.
-        if active.follow_tail {
+        if active.target != PreviewTarget::Preserve {
             self.install_session_preview_message(&active, vec![String::new()]);
         }
         self.request_session_preview_worker(
@@ -615,6 +751,7 @@ impl super::TuiApp {
             SessionPreviewWorkerOperation::Load {
                 sessions: self.conversation.open().sessions().clone(),
                 id: active.render.id.clone(),
+                history_idx: active.render.search.as_ref().map(|(idx, _)| *idx),
                 width: active.render.width,
                 height: active.render.height,
             },
@@ -631,10 +768,20 @@ impl super::TuiApp {
         let theme = self.ui.theme().clone();
         let execution = self.lua.execution();
         view.set_inline_options(inline_options);
-        if active.follow_tail {
-            view.set_pending_scroll_intent(
-                crate::app::transcript_scroll_trace::TranscriptScrollIntent::Tail,
-            );
+        let intent = match active.target {
+            PreviewTarget::Preserve => None,
+            PreviewTarget::Tail => Some(TranscriptScrollIntent::Tail),
+            PreviewTarget::Match(idx) => self
+                .session_preview
+                .search()
+                .and_then(|search| {
+                    view.message_match_intent(&execution, &theme, &active.render, idx, search.query)
+                })
+                .or(Some(TranscriptScrollIntent::Tail)),
+        };
+        let follow_tail = matches!(intent, Some(TranscriptScrollIntent::Tail));
+        if let Some(intent) = intent {
+            view.set_pending_scroll_intent(intent);
         }
         let fallback_scroll_top = active
             .render
@@ -650,7 +797,7 @@ impl super::TuiApp {
             active.render.width,
             crate::app::transcript::TranscriptViewportProjectionInput {
                 fallback_scroll_top,
-                follow_tail: active.follow_tail,
+                follow_tail,
                 width_changed: previous_width.is_some_and(|width| width != active.render.width),
                 previous_width,
             },
@@ -930,6 +1077,7 @@ mod tests {
         SessionPreviewRender {
             id: cache_key.into(),
             cache_key: cache_key.into(),
+            search: None,
             width,
             height: 20,
             buffer: crate::smelt_edit::BufId(1),
@@ -942,21 +1090,77 @@ mod tests {
         let mut runtime = SessionPreviewRuntime::default();
 
         let initial = runtime.begin(render_binding("first", 80));
-        assert!(initial.follow_tail);
+        assert_eq!(initial.target, PreviewTarget::Tail);
         assert!(!runtime.is_ready_for(crate::smelt_edit::WinId(2)));
 
         runtime.set_binding_state("first", SessionPreviewBindingState::Ready);
         assert!(runtime.is_ready_for(crate::smelt_edit::WinId(2)));
         let resized = runtime.begin(render_binding("first", 120));
-        assert!(resized.follow_tail);
+        assert_eq!(resized.target, PreviewTarget::Tail);
         runtime.set_at_tail("first", false);
         let scrolled_up = runtime.begin(render_binding("first", 100));
-        assert!(!scrolled_up.follow_tail);
+        assert_eq!(scrolled_up.target, PreviewTarget::Preserve);
         assert!(runtime.is_ready_for(crate::smelt_edit::WinId(2)));
 
         let replacement = runtime.begin(render_binding("second", 120));
-        assert!(replacement.follow_tail);
+        assert_eq!(replacement.target, PreviewTarget::Tail);
         assert!(!runtime.is_ready_for(crate::smelt_edit::WinId(2)));
+    }
+
+    #[test]
+    fn resizing_preserves_a_scrolled_search_but_changing_the_query_jumps_again() {
+        let mut runtime = SessionPreviewRuntime::default();
+        let mut request = render_binding("first", 80);
+        request.search = Some((0, "parse".into()));
+        assert_eq!(
+            runtime.begin(request.clone()).target,
+            PreviewTarget::Match(0)
+        );
+        runtime.set_binding_state("first", SessionPreviewBindingState::Ready);
+        runtime.set_at_tail("first", false);
+        request.width = 60;
+        assert_eq!(
+            runtime.begin(request.clone()).target,
+            PreviewTarget::Preserve
+        );
+        assert!(runtime.search().is_some());
+        request.search = Some((0, "parser".into()));
+        assert_eq!(runtime.begin(request).target, PreviewTarget::Match(0));
+    }
+
+    #[test]
+    fn preview_targets_only_the_indexed_reply_of_an_assistant_turn() {
+        use smelt_core::{Block, BlockOrigin};
+        let mut transcript = smelt_transcript::content::transcript::Transcript::new();
+        let turn = BlockOrigin::History(7);
+        transcript.push_with_origin(
+            Block::Thinking {
+                title: None,
+                summary_titles: Vec::new(),
+                content: "parser".into(),
+                kind: protocol::ReasoningKind::Raw,
+            },
+            turn,
+        );
+        let reply = transcript
+            .push_with_origin(
+                Block::Text {
+                    content: "parser".into(),
+                },
+                turn,
+            )
+            .unwrap();
+        transcript.push_with_origin(
+            Block::ToolCall {
+                call_id: "read".into(),
+                name: "read".into(),
+                summary: protocol::StyledLines::from_plain("parser"),
+                args: Default::default(),
+            },
+            turn,
+        );
+        let view = TranscriptDocument::from_transcript(transcript);
+        assert_eq!(view.message_block(7), Some((1, reply)));
     }
 
     fn seed_session(
@@ -997,6 +1201,7 @@ mod tests {
             operation: SessionPreviewWorkerOperation::Load {
                 sessions,
                 id,
+                history_idx: None,
                 width,
                 height,
             },

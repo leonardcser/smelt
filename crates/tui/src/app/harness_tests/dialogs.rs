@@ -398,8 +398,62 @@ fn structured_list_projects_large_jumps_and_reuses_rows_for_nearby_moves() {
     assert!(app.render_to_frame().text().contains("only"));
 }
 
+fn long_list_at_tail() -> TestApp {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(50, 24);
+    app.run_lua_result(
+        r#"
+        local items = {}
+        for i = 1, 500 do items[i] = 'result ' .. i end
+        results = smelt.list.new({items = items, render = function(item) return {text = item} end})
+        results:set_cursor(500)
+        smelt.dialog.new({height = 14, panels = {{results:win()}}})
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app
+}
+
 #[test]
-fn structured_list_does_not_rebuild_after_painting_a_resize() {
+fn structured_list_scrollbar_drag_moves_thumb_with_pointer() {
+    let mut app = long_list_at_tail();
+    let focus = app.ui_probe().focus().unwrap();
+    let win = app.ui_probe().win(focus).unwrap();
+    let viewport = win.viewport.unwrap();
+    let top = win.scroll_top();
+    super::misc::assert_painted_scrollbar_drag_follows_pointer(
+        &mut app,
+        viewport.rect,
+        viewport.scrollbar.unwrap(),
+        top,
+    );
+    app.run_lua_result("assert(results:cursor() == 500)")
+        .unwrap();
+}
+
+#[test]
+fn structured_list_wheel_scrolls_past_drawn_rows_without_returning_to_the_selection() {
+    use crossterm::event::MouseEventKind;
+    let mut app = long_list_at_tail();
+    let focus = app.ui_probe().focus().unwrap();
+    let rect = app.ui_probe().win(focus).unwrap().viewport.unwrap().rect;
+    let top = |app: &TestApp| app.ui_probe().win(focus).unwrap().scroll_top();
+    let mut previous = top(&app);
+    // Far enough to leave the drawn rows several times over.
+    for _ in 0..40 {
+        app.mouse(MouseEventKind::ScrollUp, (rect.x + 2, rect.y + 1));
+        app.render_silent();
+        let now = top(&app);
+        assert!(now < previous, "scroll top went from {previous} to {now}");
+        previous = now;
+    }
+    app.run_lua_result("assert(results:cursor() == 500)")
+        .unwrap();
+}
+
+#[test]
+fn structured_list_renders_once_per_resize() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
@@ -415,9 +469,11 @@ fn structured_list_does_not_rebuild_after_painting_a_resize() {
     )
     .unwrap();
     for width in [40, 24, 60] {
+        let before = app.lua_int_global("render_calls").unwrap();
         app.set_terminal_size(width, 20);
         app.render_silent();
         let calls = app.lua_int_global("render_calls").unwrap();
+        assert_eq!(calls - before, 2, "one render per row at width {width}");
         app.dispatch_ui_window_events(false);
         app.render_silent();
         assert_eq!(app.lua_int_global("render_calls"), Some(calls));

@@ -24,8 +24,9 @@ local function complete_path(token, limit)
     limit = limit,
     insert_prefix = dir,
   })
-  if result then return result end
-  return { items = {}, status = "empty", message = err or "no matches" }
+  if not result then return { items = {}, status = "empty", message = err or "no matches" } end
+  result._render = file_row.completion(prefix)
+  return result
 end
 
 smelt.prompt.register_completer({
@@ -36,7 +37,6 @@ smelt.prompt.register_completer({
   auto = false,
   accept_single = true,
   limit = 200,
-  render = function(item) return file_row.picker(item) end,
   detect = function(token, cpos)
     if looks_like_path(token:sub(1, cpos)) then return 0 end
   end,

@@ -3,6 +3,7 @@
 local finder = require("smelt.widgets.finder")
 local frame = require("smelt.chrome.frame")
 local files = require("smelt.widgets.file_row")
+local search = require("smelt.widgets.search")
 local finders = { ["smelt.files"] = finder("files"), ["smelt.search"] = finder("search") }
 local kit = require("smelt.widgets.panes")
 local glyphs = require("smelt.chrome.glyphs")
@@ -93,18 +94,28 @@ end
 
 -- A /files result: the directory muted, the name in the normal color, cut
 -- from the left so the name stays in view. Keep the optional icon visible.
-local function file_row(item, width)
+local function file_row(item, width, highlight)
   item = files.picker(item)
-  local spec = { { text = item.label, flex = true, cut = "left" } }
+  local spec = { { text = item.label, flex = true, cut = "left", highlight = highlight } }
   if item.description then spec[2] = { text = item.description, min = 60, style = { fg = "Comment" } } end
   local cells = spans.cells(math.max(1, (width or 80) - smelt.text.width(item.prefix or "")), spec)
-  local text = cells[1].text
-  local dir, name = text:match("^(.*/)([^/]+/?)$")
-  local row = dir and { { text = dir, style = { fg = "Comment" } }, { text = name, style = item.label_style } }
-    or { { text = text, style = item.label_style } }
-  if item.prefix then table.insert(row, 1, { text = item.prefix, style = item.prefix_style }) end
-  for i = 2, #cells do row[#row + 1] = cells[i] end
-  return { spans = row }
+  -- Highlighting may split either side of the last slash into several runs.
+  local in_dir = false
+  for i = #cells, 1, -1 do
+    local part = cells[i]
+    if part.style == "Search" then
+      in_dir = in_dir or part.text:find("/", 1, true)
+    elseif not part.style then
+      local dir, name = part.text:match("^(.*/)(.*)$")
+      if dir and not in_dir then
+        if name ~= "" then table.insert(cells, i + 1, { text = name, style = item.label_style }) end
+        part.text, in_dir = dir, true
+      end
+      part.style = in_dir and { fg = "Comment" } or item.label_style
+    end
+  end
+  if item.prefix then table.insert(cells, 1, { text = item.prefix, style = item.prefix_style }) end
+  return { spans = cells }
 end
 
 -- `first`, the target of result `index`, then the targets `target_at`
@@ -223,6 +234,7 @@ local function open_files(opts)
   local tracked = opts.tracked
   local source = tracked and "git" or "workspace"
   local query, displayed_query = opts.query or ""
+  local highlight
   local ui, list, poll
 
   local function target_at(index)
@@ -283,14 +295,16 @@ local function open_files(opts)
     end
     ui.count(result.total_matched == result.total_files and string.format("%d files", result.total_files)
       or string.format("%d of %d", result.total_matched, result.total_files))
-    show(result.items, reset or displayed_query ~= query)
-    displayed_query = query
+    if displayed_query ~= query then
+      displayed_query, highlight, reset = query, search.path(query), true
+    end
+    show(result.items, reset)
   end
 
   list = smelt.list.new({
     surface = "list_inert",
     items = {},
-    render = file_row,
+    render = function(item, width) return file_row(item, width, highlight) end,
     anchor = "bottom",
     empty_text = "no matching files",
     hide_cursor = true,

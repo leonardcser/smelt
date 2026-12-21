@@ -287,6 +287,23 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             Ok(smelt_buffer::wrap::wrap_prefixed(&prefix, &text, &cont_prefix, width))
         },
     )?;
+    m.private_fn(
+        "tail_cells",
+        &["text", "width"],
+        |lua, (s, width): (LuaString, usize)| {
+            let s = s.to_str()?;
+            let mut start = s.len();
+            let mut remaining = width;
+            for (i, grapheme) in cell_width::grapheme_indices(&s).rev() {
+                let Some(left) = remaining.checked_sub(cell_width::text_width(grapheme)) else {
+                    break;
+                };
+                remaining = left;
+                start = i;
+            }
+            lua.create_string(text::slice(&s, start..s.len()))
+        },
+    )?;
     m.fn_(
         "fit",
         "Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `\"…\"`), and pad when too short (with `opts.fill`, default `\" \"`) so the result is exactly `width` cells. `opts.align` is `\"left\"` (default), `\"right\"`, or `\"center\"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.",

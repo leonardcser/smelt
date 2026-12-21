@@ -156,8 +156,14 @@ if smelt.session then
 
   --- List saved sessions other than the current one, newest first, reading
   --- the store off the UI thread. Must run in a yieldable task. Rows are
-  --- `{ id, title?, subtitle?, cwd?, parent_id?, updated_at_ms, created_at_ms,
-  --- size_bytes? }`; `subtitle` is the start of the first user message.
+  --- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
+  --- parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
+  --- `subtitle` is the start of the first user message. `project` is
+  --- `{ name, root, current }`: the repository's main checkout the session
+  --- ran in (the directory itself outside Git), and whether it is the
+  --- current working directory's project. `worktree` names the linked
+  --- worktree the session ran in. `gone` is true once that directory, or
+  --- that worktree, no longer exists.
   --- Returns `nil, err` when the store cannot be read.
   ---@tier ui_host
   ---@type fun(): table[]?, string?
@@ -168,6 +174,21 @@ if smelt.session then
     return result.entries, nil
   end
 
+  -- The picker uses the preview target and prompt flag; plugins need only ids.
+  local function session_hits(query)
+    require_yieldable("smelt.session.search")
+    local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
+    return result.matches, result.err
+  end
+
+  function internal.session.search_matches(query)
+    local hits, err = session_hits(query)
+    if err then return nil, err end
+    local matches = {}
+    for _, hit in ipairs(hits) do matches[hit.id] = hit end
+    return matches
+  end
+
   --- Find saved sessions whose conversation text (`smelt.session.text`)
   --- contains `query`, ignoring case, using the full-text index off the UI
   --- thread. Must run in a yieldable task. Returns the matching session ids
@@ -176,10 +197,10 @@ if smelt.session then
   ---@tier ui_host
   ---@type fun(query: string): string[]?, string?
   function smelt.session.search(query)
-    require_yieldable("smelt.session.search")
-    local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
-    if result.err then return nil, result.err end
-    return result.ids, nil
+    local hits, err = session_hits(query)
+    if err then return nil, err end
+    for i, hit in ipairs(hits) do hits[i] = hit.id end
+    return hits, nil
   end
 end
 

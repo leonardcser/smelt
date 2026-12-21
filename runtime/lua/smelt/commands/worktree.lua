@@ -4,6 +4,7 @@
 local glyphs = require("smelt.chrome.glyphs")
 local kit = require("smelt.widgets.rows")
 local spans = require("smelt.widgets.spans")
+local search = require("smelt.widgets.search")
 
 local declare = smelt.ui.declare
 local TARGET = declare("worktree", { host = "viewer", panels = { "status" } })
@@ -93,17 +94,17 @@ local display = spans.path
 
 -- Rows: other worktrees first (closest to the prompt), then the checkout in
 -- use, then the create row. A query that names no worktree offers to create it.
-local function picker_rows(query, worktrees, list_error)
+local function picker_rows(worktrees, list_error)
   local cwd = smelt.os.cwd()
-  local rows, current = {}, nil
+  local rows, names, current = {}, {}, nil
   for _, wt in ipairs(worktrees or {}) do
+    if wt.name then names[wt.name] = true end
     if wt.current then current = wt
     else
       local base = wt.base and wt.base ~= "" and ("from " .. wt.base .. "  ") or ""
       rows[#rows + 1] = {
         label = wt.name or wt.branch or wt.path,
         description = base .. display(wt.path),
-        search_terms = table.concat({ wt.name or "", wt.branch or "", wt.path or "" }, " "),
         action = "switch", name = wt.name, path = wt.path,
       }
     end
@@ -111,7 +112,7 @@ local function picker_rows(query, worktrees, list_error)
   rows[#rows + 1] = {
     label = current and (current.name or current.branch) or "main checkout",
     description = display(current and current.path or cwd),
-    search_terms = "current " .. cwd,
+    name = current and current.name,
     current = true,
     action = "status",
   }
@@ -119,29 +120,18 @@ local function picker_rows(query, worktrees, list_error)
     rows[#rows + 1] = { label = "could not list worktrees", description = list_error, action = "error", _synthetic = true }
   end
 
-  query = (query or ""):gsub("^%s+", ""):gsub("%s+$", "")
-  if query ~= "" then
-    local order = smelt.fuzzy.rank(rows, query)
-    local ranked, exact = {}, false
-    for _, i in ipairs(order) do
-      ranked[#ranked + 1] = rows[i]
-      if rows[i].name == query then exact = true end
-    end
-    if not exact then
-      ranked[#ranked + 1] = {
-        label = "create " .. query, description = "new worktree from main",
-        prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
-        action = "create", name = query,
-      }
-    end
-    return ranked
+  return function(query)
+    query = trim(query)
+    local page = search.named(rows, query)
+    if names[query] then return page end
+    page.items[#page.items + 1] = {
+      label = query == "" and "new worktree" or ("create " .. query),
+      description = query == "" and "type a name" or "new worktree from main",
+      prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
+      action = query == "" and "new" or "create", name = query,
+    }
+    return page
   end
-  rows[#rows + 1] = {
-    label = "new worktree", description = "type a name",
-    prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
-    action = "new",
-  }
-  return rows
 end
 
 local function switch_to(path)
@@ -159,7 +149,7 @@ local function open_picker()
     name = PICKER,
     title = "worktrees",
     placement = "prompt_docked",
-    provider = function(query) return { items = picker_rows(query, worktrees, list_error) } end,
+    provider = picker_rows(worktrees, list_error),
     item_key = function(item) return item.action .. ":" .. (item.name or item.label) end,
   }):wait()
   if not result or result.action ~= "enter" then return end

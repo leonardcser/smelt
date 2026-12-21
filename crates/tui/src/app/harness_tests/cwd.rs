@@ -96,6 +96,40 @@ fn workspace_commands_keep_grants_out_of_project_membership() {
 }
 
 #[test]
+fn workspace_and_worktree_pickers_accept_the_same_initials() {
+    for command in ["workspace", "worktree"] {
+        let mut app = TestApp::builder().with_vim(false).build();
+        app.run_lua_result(
+            r#"
+            smelt.workspace.projects = function()
+                return {{label='resume-picker', root='/target'}}
+            end
+            smelt.worktree.list = function()
+                return {{name='resume-picker', path='/target'}}
+            end
+            smelt.session.switch_cwd = function(path) selected_path = path; return true end
+        "#,
+        )
+        .unwrap();
+        app.type_text(&format!("/{command}"));
+        app.press(KeyCode::Enter);
+        app.settle_lua();
+        app.type_text("rp");
+        app.settle_lua();
+        let frame = app.render_to_frame();
+        assert!(
+            frame.text().contains("resume-picker"),
+            "{command}: {}",
+            frame.text()
+        );
+        app.press(KeyCode::Enter);
+        app.settle_lua();
+        app.run_lua_result("assert(selected_path == '/target')")
+            .unwrap();
+    }
+}
+
+#[test]
 fn project_and_access_commands_find_directories_by_name_or_path() {
     let guard = test_environment_guard();
     let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
@@ -1093,6 +1127,7 @@ fn loading_session_restores_persisted_cwd() {
     );
     assert!(app.toast().is_some_and(|notification| {
         notification.summary.contains("session cwd unavailable")
+            && notification.kind == smelt_core::messages::MessageKind::Warning
             && notification.operation.as_deref() == Some("cwd_change")
     }));
 

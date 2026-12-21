@@ -364,6 +364,16 @@ impl SessionStorage {
             .context("read session text")
     }
 
+    /// One preview target and prompt-match flag per matching session.
+    pub fn search_matches(
+        &self,
+        query: &str,
+    ) -> SessionStoreResult<Vec<smelt_store::SessionMatch>> {
+        self.store()
+            .session_matches(query)
+            .context("search sessions")
+    }
+
     /// Ids of the sessions whose conversation text contains `query`, ignoring
     /// case, from the full-text index. Queries shorter than
     /// [`smelt_store::SEARCH_MIN_CHARS`] match nothing.

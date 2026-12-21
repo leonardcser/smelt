@@ -654,9 +654,7 @@ impl mlua::UserData for LuaWin {
 /// Materialize an overscanned slice without holding a host borrow across the
 /// renderer. The buffer uses local rows; scrolling and selection stay absolute.
 fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) -> LuaResult<()> {
-    use crate::smelt_edit::{
-        clamp_scroll, materialized_row_range, scroll_to_show, MaterializedRows,
-    };
+    use crate::smelt_edit::{clamp_scroll, materialized_row_range, MaterializedRows};
     if total == 0 || is_builtin_win(id) {
         return Err(LuaError::external(
             "project_rows requires a custom window and a positive row count",
@@ -670,11 +668,9 @@ fn project_rows(id: crate::smelt_edit::WinId, total: u64, draw: mlua::Function) 
             }
             let height = ui.paint_rect(id.into()).map_or(1, |r| r.height.max(1));
             let cursor = win.cursor_abs_row().min(total - 1);
-            let scroll = clamp_scroll(
-                scroll_to_show(win.scroll_top(), cursor, height),
-                total,
-                height,
-            );
+            // Moving the cursor reveals it; projecting keeps the view where
+            // the user scrolled it.
+            let scroll = clamp_scroll(win.scroll_top(), total, height);
             Some((win.buf, height, scroll, cursor))
         })
     })?

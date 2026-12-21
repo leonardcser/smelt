@@ -941,6 +941,10 @@ mod tests {
             "notices are not conversation"
         );
         assert_eq!(search("found the config"), ["a"]);
+        let hits = store.session_matches("config").unwrap();
+        assert!(hits[0].user_match);
+        assert_eq!(hits[0].history_idx, 3);
+        assert!(!store.session_matches("settings").unwrap()[0].user_match);
 
         writer.fork_to("b", 1, &store).unwrap();
         assert_eq!(search("settings"), ["a", "b"]);

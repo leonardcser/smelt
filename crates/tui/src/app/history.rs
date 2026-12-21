@@ -1954,7 +1954,8 @@ impl TuiApp {
             error,
         } = self.restore_session_cwd(session_cwd.as_deref())
         {
-            self.notify_operation_error(
+            // The session still resumes, in the fallback directory.
+            self.notify_operation_warning(
                 NotificationOperation::CwdChange,
                 format!("session cwd unavailable: {requested}: {error}; using {fallback}"),
             );

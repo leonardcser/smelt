@@ -25,7 +25,9 @@ mod writer;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-pub use catalog::{CatalogCursor, CatalogPage, CatalogQuery, CatalogSession, SEARCH_MIN_CHARS};
+pub use catalog::{
+    CatalogCursor, CatalogPage, CatalogQuery, CatalogSession, SessionMatch, SEARCH_MIN_CHARS,
+};
 pub use db::{create_private_dir_all, SCHEMA_VERSION};
 pub use error::{Result, StoreError};
 pub use history::is_user_turn;
@@ -132,6 +134,15 @@ impl Store {
     /// Ids of the sessions whose conversation text contains `query`, ignoring
     /// case. Queries shorter than [`SEARCH_MIN_CHARS`] match nothing.
     pub fn search_sessions(&self, query: &str) -> Result<Vec<String>> {
+        Ok(self
+            .session_matches(query)?
+            .into_iter()
+            .map(|hit| hit.id)
+            .collect())
+    }
+
+    /// One preview target and prompt-match flag per matching session.
+    pub fn session_matches(&self, query: &str) -> Result<Vec<SessionMatch>> {
         catalog::search(&self.connect()?, query)
     }
 
