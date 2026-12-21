@@ -3368,7 +3368,15 @@ mod tests {
         rt.load_autoload();
         assert!(rt.load_error.is_none(), "load_error: {:?}", rt.load_error);
         for name in [
-            "access", "brief", "cwd", "fast", "handoff", "projects", "rewind", "worktree", "wt",
+            "access",
+            "brief",
+            "cwd",
+            "fast",
+            "handoff",
+            "rewind",
+            "workspace",
+            "worktree",
+            "wt",
         ] {
             assert!(
                 rt.has_command(name),

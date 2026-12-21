@@ -45,7 +45,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/worktree [name] [--base ref]`                                        | Pick, create, or enter a managed git worktree                                                                |
 | `/wt [name] [-b ref]`                                                  | Alias for `/worktree`                                                                                        |
 | `/cwd [path]`                                                          | Show or switch the working directory                                                                         |
-| `/projects [add|remove] [path]`                                        | Switch between, add or remove projects in this session                                                       |
+| `/workspace [add|remove] [path]`                                       | Switch between, add or remove projects in this session                                                       |
 | `/access [add|read|remove] [path]`                                     | Grant or revoke access to directories without adding projects                                                |
 | `/help`                                                                | Show keybindings (also `F1`)                                                                                 |
 | `/docs`                                                                | Open the smelt documentation in your browser                                                                 |

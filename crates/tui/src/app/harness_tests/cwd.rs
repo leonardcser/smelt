@@ -81,8 +81,8 @@ fn workspace_commands_keep_grants_out_of_project_membership() {
     let cwd = app.core_probe().env.cwd();
     for (command, members, grants) in [
         ("access add", 1, 1),
-        ("projects add", 2, 1),
-        ("projects remove", 1, 1),
+        ("workspace add", 2, 1),
+        ("workspace remove", 1, 1),
         ("access remove", 1, 0),
     ] {
         app.type_text(&format!("/{command} {}", root.display()));
@@ -110,7 +110,7 @@ fn project_and_access_commands_find_directories_by_name_or_path() {
         assert!(app.has_pickers(), "{command}");
     };
 
-    open(&mut app, "/projects add");
+    open(&mut app, "/workspace add");
     app.type_text("bcknd");
     drive_lua_tasks(&mut app);
     app.press(KeyCode::Enter);
@@ -151,7 +151,7 @@ fn directory_roots_set_where_projects_are_found() {
     "#,
     )
     .unwrap();
-    app.type_text("/projects add");
+    app.type_text("/workspace add");
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
     let frame = app.render_to_frame().text();

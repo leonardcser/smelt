@@ -71,19 +71,19 @@ or VM. [Permissions](../reference/permissions.md) has the details.
 
 ## Work across projects
 
-Run `/projects add` to include another checkout in `/files`, `/search` and `@`
+Run `/workspace add` to include another checkout in `/files`, `/search` and `@`
 completion. Type part of its name to find Git checkouts below your home
 directory (or your own [search roots](../customize/settings.md#directory-roots)),
 or start with `~`, `/` or `..` to browse any directory. `Tab` steps
 into the selected one. You can also give the path:
-`/projects add ../backend`. Use `/projects` to switch the active project
-or `/projects remove` to detach one. With several repositories, `/diff`
+`/workspace add ../backend`. Use `/workspace` to switch the active project
+or `/workspace remove` to detach one. With several repositories, `/diff`
 shows a repository bar. Click a name or use `Alt-j` and `Alt-k` to switch
 without changing directories. Git actions affect the displayed repository.
 
 In `/files` or `@` completion, type a project label followed by `/` to
 narrow the results, for example `backend/main.rs`. If two checkouts share
-a name, use the longer label shown in `/projects`, such as `one/app/`.
+a name, use the longer label shown in `/workspace`, such as `one/app/`.
 
 Use `/access add` instead if the agent only needs to write to a directory in
 Write mode. `/access read` applies the read path rule (writes require full

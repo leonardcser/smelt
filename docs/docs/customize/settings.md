@@ -92,7 +92,7 @@ smelt.settings.notifications = {
 
 ## Directory roots
 
-`/projects add` and `/access add` search for directories below your home
+`/workspace add` and `/access add` search for directories below your home
 directory. Set `smelt.settings.directory_roots` to search other places instead:
 
 ```lua

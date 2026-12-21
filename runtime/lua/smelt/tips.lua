@@ -446,8 +446,8 @@ for _, tip in ipairs({
     text = "work in a separate git checkout",
   },
   {
-    id = "commands.projects",
-    key = "/projects",
+    id = "commands.workspace",
+    key = "/workspace",
     text = "work across several projects in one session",
   },
   {

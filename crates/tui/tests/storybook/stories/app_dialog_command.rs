@@ -712,9 +712,9 @@ fn workspace_directories(ctx: &mut AppStoryCtx) {
     );
 }
 
-app_story!(workspace_projects, |ctx| {
+app_story!(workspace, |ctx| {
     workspace_directories(ctx);
-    ctx.run_command("projects");
+    ctx.run_command("workspace");
     ctx.assert_snapshot();
 });
 
@@ -729,7 +729,7 @@ app_story!(workspace_add_project, |ctx| {
     for name in ["frontend", "website"] {
         ctx.write_workspace_file(&format!("../code/{name}/.git/HEAD"), "");
     }
-    ctx.run_command("projects add");
+    ctx.run_command("workspace add");
     ctx.wait_for_frame("checkouts", |frame| frame.contains("~/code/website/"));
     ctx.assert_snapshot();
 });

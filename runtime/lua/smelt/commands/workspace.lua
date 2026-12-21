@@ -1,7 +1,7 @@
--- /projects and /access: the checkouts and directories of this session. Both
+-- /workspace and /access: the checkouts and directories of this session. Both
 -- list what is attached, and find directories to add with a fuzzy picker.
 
-local picker = smelt.ui.declare("projects.picker", { host = "picker" })
+local picker = smelt.ui.declare("workspace.picker", { host = "picker" })
 local glyphs = require("smelt.chrome.glyphs")
 local pick_directory = require("smelt.widgets.directory_picker")
 local spans = require("smelt.widgets.spans")
@@ -79,8 +79,8 @@ local function switch(path)
   if not ok then smelt.notify.error(err) end
 end
 
-register("projects", {
-  desc = "switch, add or remove workspace projects", usage = "add|remove",
+register("workspace", {
+  desc = "switch between, add or remove projects in this session", usage = "add|remove",
   rows = function()
     local rows = {}
     for i, project in ipairs(smelt.workspace.projects()) do
@@ -118,7 +118,7 @@ register("access", {
     for _, project in ipairs(smelt.workspace.projects()) do
       rows[#rows + 1] = {
         label = project.label, description = "project  " .. spans.path(project.root), path = project.root,
-        select = function() smelt.notify.info("access comes from the project; manage it with /projects") end,
+        select = function() smelt.notify.info("access comes from the project; manage it with /workspace") end,
       }
     end
     for _, entry in ipairs(smelt.permissions.directories()) do
