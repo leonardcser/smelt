@@ -2,7 +2,9 @@
 -- a name cannot borrow letters from its description or another label.
 local M = {}
 
-M.labels = __smelt_internal.fuzzy.labels
+function M.labels(query)
+  if query ~= "" then return __smelt_internal.fuzzy.labels(query) end
+end
 
 -- Keep catalog order within a rank. Positive ranks are names, zero and
 -- below are fallbacks. nil excludes the item.
