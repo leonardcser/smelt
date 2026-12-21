@@ -49,9 +49,26 @@ fn embedded_bytecode(rel: &str) -> Option<&'static [u8]> {
         .map(|index| EMBEDDED_BYTECODE[index].1)
 }
 
-/// Embedded `runtime/skills/` tree; extracted alongside Lua built-ins so
-/// built-in skills have real on-disk locations for `/skills` and `load_skill`.
-static EMBEDDED_SKILLS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../runtime/skills");
+/// Read-only sources and reference material shipped with this build.
+static BUILTINS: &[(&str, &Dir<'_>)] = &[
+    ("lua/smelt", &EMBEDDED_LUA),
+    (
+        "skills",
+        &include_dir!("$CARGO_MANIFEST_DIR/../../runtime/skills"),
+    ),
+    (
+        "docs/customize",
+        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/customize"),
+    ),
+    (
+        "docs/extend",
+        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/extend"),
+    ),
+    (
+        "docs/reference",
+        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/reference"),
+    ),
+];
 
 /// One bundled bootstrap chunk. Full bootstrap loads every chunk; Host
 /// bootstrap filters this manifest through `loads_in_host`.
@@ -164,8 +181,7 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 
 /// Bundled plugins that ship with smelt but are NOT autoloaded. Users opt in by
 /// calling `require("smelt.plugins.<name>")` from their `init.lua`. Exposed
-/// so the `gen-lua-docs` xtask can emit an opt-in vs autoload table in the
-/// `customize` skill.
+/// so `gen-lua-docs` can distinguish opt-in plugins in the reference.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.autocomplete",
     "smelt.plugins.donut",
@@ -3899,10 +3915,8 @@ fn load_bootstrap_group_with_roots(
     Ok(())
 }
 
-/// Extract the embedded `runtime/lua/smelt/` tree to
-/// `<data_dir>/builtins/lua/smelt/` so the agent (and humans) can inspect
-/// the built-in source as worked examples. Re-extracts when the package
-/// version or embedded Lua and skills content changes.
+/// Mirror the bundled trees under `<data_dir>/builtins/` for offline lookup.
+/// Re-extract when the package version or embedded content changes.
 ///
 /// Best-effort. Returns the target directory on success, or the I/O
 /// error on failure - callers should log and continue, since the
@@ -3916,22 +3930,18 @@ pub fn ensure_builtins_extracted(data_dir: &std::path::Path) -> std::io::Result<
     let version_file = target.join(".version");
     let expected = embedded_builtins_cache_key();
     if let Ok(found) = std::fs::read_to_string(&version_file) {
-        let has_lua = target.join("lua").join("smelt").exists();
-        let has_skills = target.join("skills").exists();
-        if found.trim() == expected && has_lua && has_skills {
+        if found.trim() == expected && BUILTINS.iter().all(|(path, _)| target.join(path).is_dir()) {
             return Ok(target);
         }
     }
     if target.exists() {
         std::fs::remove_dir_all(&target)?;
     }
-    let lua_root = target.join("lua").join("smelt");
-    std::fs::create_dir_all(&lua_root)?;
-    write_dir_recursive(&EMBEDDED_LUA, &lua_root)?;
-
-    let skills_root = target.join("skills");
-    std::fs::create_dir_all(&skills_root)?;
-    write_dir_recursive(&EMBEDDED_SKILLS, &skills_root)?;
+    for (path, dir) in BUILTINS {
+        let root = target.join(path);
+        std::fs::create_dir_all(&root)?;
+        dir.extract(root)?;
+    }
 
     std::fs::write(&version_file, expected)?;
     Ok(target)
@@ -3941,7 +3951,7 @@ fn embedded_builtins_cache_key() -> String {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
-    for (name, dir) in [("lua/smelt", &EMBEDDED_LUA), ("skills", &EMBEDDED_SKILLS)] {
+    for (name, dir) in BUILTINS {
         hasher.update(name.as_bytes());
         hasher.update([0]);
         hash_embedded_dir(&mut hasher, dir);
@@ -3975,27 +3985,6 @@ fn hash_embedded_dir(hasher: &mut sha2::Sha256, dir: &Dir<'_>) {
             }
         }
     }
-}
-
-fn write_dir_recursive(dir: &Dir<'_>, target: &std::path::Path) -> std::io::Result<()> {
-    for entry in dir.entries() {
-        match entry {
-            DirEntry::File(f) => {
-                let rel = f.path();
-                let dest = target.join(rel);
-                if let Some(parent) = dest.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&dest, f.contents())?;
-            }
-            DirEntry::Dir(d) => {
-                let dest = target.join(d.path());
-                std::fs::create_dir_all(&dest)?;
-                write_dir_recursive(d, target)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// A bootstrap chunk ready to load: source text from a disk overlay, or
@@ -4371,6 +4360,16 @@ mod tests {
         hash_embedded_dir(&mut first_hash, &first);
         hash_embedded_dir(&mut second_hash, &second);
         assert_ne!(first_hash.finalize(), second_hash.finalize());
+    }
+
+    #[test]
+    fn builtins_restore_missing_reference_for_offline_lookup() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let target = ensure_builtins_extracted(data_dir.path()).unwrap();
+        std::fs::remove_dir_all(target.join("docs/reference")).unwrap();
+        ensure_builtins_extracted(data_dir.path()).unwrap();
+        let index = target.join("docs/reference/api/index.md");
+        assert!(!std::fs::read_to_string(index).unwrap().is_empty());
     }
 
     #[test]

@@ -10,7 +10,10 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let root = manifest_dir.join("../../runtime/lua/smelt");
-    println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed=../../runtime");
+    println!("cargo:rerun-if-changed=../../docs/docs/customize");
+    println!("cargo:rerun-if-changed=../../docs/docs/extend");
+    println!("cargo:rerun-if-changed=../../docs/docs/reference");
     println!("cargo:rerun-if-changed=build.rs");
 
     let mut files = Vec::new();

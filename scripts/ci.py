@@ -78,7 +78,6 @@ LUA_DOCS = (
     "crates/tui/src/theme.rs",
     "crates/xtask/src/gen_lua_docs.rs",
     "runtime/lua/smelt/",
-    "runtime/skills/customize/SKILL.md",
     "docs/docs/reference/api/",
     "docs/docs/customize/settings.md",
     "docs/docs/extend/bundled-plugins.md",
