@@ -407,6 +407,11 @@ for _, tip in ipairs({
     text = "jump between your messages",
   },
   {
+    id = "transcript.bottom",
+    key = "ctrl+end",
+    text = "jump the transcript back to the latest output",
+  },
+  {
     id = "prompt.resize",
     text = "drag the bar above the prompt to resize it, double-click to reset",
   },
