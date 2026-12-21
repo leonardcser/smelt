@@ -1831,6 +1831,32 @@ transcript renderer owns presentation for the resulting semantic group node.
 | `bucket` | `string\|string[]` |  | Stable field names used to split adjacent matching runs. |
 | `through` | [smelt.transcript.GroupSelector[]](types.md#smelttranscriptgroupselector) |  | Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`. |
 
+### `smelt.transcript.Header`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `add` | `fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string\|smelt.Span\|smelt.Span[]\|nil), opts?: { section?: "marker"\|"prefix"\|"tail"\|"annotation"\|"right", tool?: string, order?: number }): smelt.Reg` | yes | Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source. |
+| `remove` | `fun(self: smelt.transcript.Header, name: string, opts?: { tool?: string })` | yes | Hide a source everywhere or for one tool. |
+| `clear` | `fun(self: smelt.transcript.Header)` | yes | Remove all sources, leaving the summary. |
+| `builtin` | `fun(self: smelt.transcript.Header, name: string): (fun(ctx: smelt.transcript.HeaderContext): (string\|smelt.Span\|smelt.Span[]\|nil))?` | yes | Original source, even after removal. |
+
+### `smelt.transcript.HeaderContext`
+
+The renderer context with the current header's block and timing. Reading
+`width` opts into re-rendering on resize, as in other transcript renderers.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `view_state` | `"collapsed"\|"peek"\|"expanded"\|"trimmed_head"\|"trimmed_tail"` | yes | Effective view state. |
+| `width` | `integer` | yes | Available display columns. |
+| `now_ms` | `integer` | yes | Render time as Unix epoch milliseconds. |
+| `group` | [smelt.transcript.Block](types.md#smelttranscriptblock) |  | Parent group of a preview child. |
+| `block` | `smelt.transcript.Block\|smelt.transcript.GroupChild` | yes | The tool, group header or visible preview child. |
+| `preview` | `boolean` | yes | True for a one-row child of a folded group. |
+| `elapsed_ms` | `integer` |  | Elapsed time, including work still running in the background. |
+| `hidden_lines` | `integer` | yes | Folded summary lines. |
+| `refresh_after` | `fun(ms: integer)` | yes | Request another render; the earliest request wins. |
+
 ### `smelt.transcript.MoveBlockOpts`
 
 Options for `smelt.transcript.move_block`.
@@ -1942,6 +1968,9 @@ Registrations are copied and immutable.
 | `render` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node` |  | Complete replacement renderer. |
 | `summary` | `fun(args: table<string, any>, ctx: { final: boolean }): string\|smelt.Span[][]\|nil` |  | What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream. |
 | `title` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string\|smelt.Span[][]\|nil` |  | Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary. |
+| `fold_summary` | `boolean` |  | Show the first line and a hidden line count until expanded, including in group previews. |
+| `preview_syntax` | `string` |  | Syntax language for the plain-text summary in a folded group. |
+| `description` | `fun(tool: smelt.transcript.Block\|smelt.transcript.GroupChild): string?` |  | Optional single-line annotation shared by tool headers and group previews. |
 | `body` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node\|nil` |  | Expanded body renderer. Return nil to suppress the body. |
 | `draft` | `fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node\|nil` |  | Draft body renderer. Return nil to suppress the body. |
 | `draft_error` | `fun(draft: smelt.transcript.Block): string\|nil` |  | Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts. |

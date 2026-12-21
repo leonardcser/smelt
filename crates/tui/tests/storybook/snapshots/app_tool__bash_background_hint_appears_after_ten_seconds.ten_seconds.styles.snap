@@ -7,8 +7,7 @@ dim: 72 10
   0   1   5 attrs=dim
   0   7  11 fg=Rgb { r: 255, g: 255, b: 255 }
   0  18  10 fg=Rgb { r: 253, g: 151, b: 31 }
-  0  28  23 attrs=dim
-  0  61  10 attrs=dim
+  0  53  18 attrs=dim
   1   2   6 fg=AnsiValue(208)
   1   8  21 attrs=dim
   6   0   1 fg=AnsiValue(237)

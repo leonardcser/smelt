@@ -130,6 +130,127 @@ app_story!(lsp_tool_group_states, |ctx| {
     ctx.assert_snapshot_named("expanded");
 });
 
+app_story!(execute_tool_group_states, |ctx| {
+    ctx.set_viewport(64, 24);
+    ctx.tool_call(
+        "bash",
+        &[
+            ("command", json!("git status --short")),
+            ("description", json!("Check working tree status")),
+        ],
+        " M src/lib.rs",
+        Some(40),
+    );
+    ctx.tool_call(
+        "bash",
+        &[
+            (
+                "command",
+                json!("python3 - <<'EOF'\nimport os\nprint(len(os.listdir('.')))\nEOF"),
+            ),
+            ("description", json!("Count files")),
+        ],
+        "12",
+        Some(90),
+    );
+    ctx.tool_call(
+        "bash",
+        &[
+            (
+                "command",
+                json!("grep -rn \"TODO\" src tests docs --include=*.rs | sort | uniq -c"),
+            ),
+            (
+                "description",
+                json!("Count TODO markers across the source, tests and docs"),
+            ),
+        ],
+        "3 src/lib.rs",
+        Some(120),
+    );
+    ctx.tool_call_error(
+        "bash",
+        &[("command", json!("cat missing.txt"))],
+        "cat: missing.txt: No such file or directory",
+        Some(10),
+    );
+    ctx.tool_call(
+        "stop_process",
+        &[("id", json!("proc_1"))],
+        "stopped proc_1",
+        Some(5),
+    );
+    ctx.assert_snapshot_named("collapsed");
+
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
+    ctx.assert_snapshot_named("expanded");
+});
+
+app_story!(custom_tool_header_sources, |ctx| {
+    ctx.set_viewport(64, 20);
+    for cmd in ["git status", "git diff"] {
+        ctx.tool_call(
+            "bash",
+            &[
+                ("command", json!(cmd)),
+                ("description", json!("Inspect changes")),
+            ],
+            "done",
+            Some(1500),
+        );
+    }
+    assert!(ctx.frame_text().contains("# Inspect changes"));
+    ctx.run_lua(
+        r##"
+        local h = smelt.transcript.header
+        h:add("description", function()
+            return { { text = "# " }, { text = "two styles", style = "SmeltAccent" } }
+        end, { tool = "bash" })
+        "##,
+    );
+    let frame = ctx.frame_text();
+    let columns: Vec<_> = frame
+        .lines()
+        .filter_map(|line| line.find("# two styles"))
+        .collect();
+    assert_eq!(columns.len(), 2, "{frame}");
+    assert_eq!(columns[0], columns[1], "{frame}");
+    ctx.run_lua(
+        r#"
+        local h = smelt.transcript.header
+        h:remove("timestamp")
+        h:remove("duration")
+        h:remove("description", { tool = "bash" })
+        h:add("label", function(ctx) return ctx.preview and "run" or "$" end, { tool = "bash" })
+        "#,
+    );
+    let grouped = ctx.frame_text();
+    assert!(grouped.contains("* execute ×2"), "{grouped}");
+    assert!(grouped.contains("run git diff"), "{grouped}");
+    assert!(!grouped.contains('#') && !grouped.contains("14:37:"));
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
+    let open = ctx.frame_text();
+    assert!(open.contains("* $ git status"), "{open}");
+    assert!(!open.contains('#') && !open.contains("1.5s") && !open.contains("14:37:"));
+    ctx.run_lua(
+        r#"
+        local h = smelt.transcript.header
+        h:clear()
+        h:add("label", h:builtin("label"))
+        h:add("tag", function() return "ok" end, { section = "right" })
+        local reg = h:add("tag", function() return "temp" end)
+        reg:remove()
+        "#,
+    );
+    let custom = ctx.frame_text();
+    assert!(
+        custom
+            .lines()
+            .any(|line| line.starts_with("bash git diff") && line.ends_with("ok")),
+        "{custom}"
+    );
+});
+
 app_story!(web_tool_group_states, |ctx| {
     ctx.set_viewport(90, 24);
     ctx.tool_call(

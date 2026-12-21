@@ -56,6 +56,7 @@ mod spawn;
 mod sqlite;
 mod state;
 mod task;
+pub mod text;
 mod time;
 mod timer;
 pub use timer::set_timer;
@@ -127,6 +128,7 @@ pub fn register_host_api(
     sqlite::register(lua, smelt, shared, state_root)?;
     state::register(lua, smelt, state_root)?;
     task::register(lua, smelt, shared)?;
+    text::register(lua, smelt)?;
     timer::register(lua, smelt, shared)?;
     tools::register(lua, smelt, shared)?;
     transcript::register(lua, smelt, shared)?;

@@ -1,12 +1,12 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 760
+assertion_line: 765
 expression: frame.styles_text()
 ---
 dim: 60 8
   0   0   1 fg=AnsiValue(77)
   0   1  10 attrs=dim
-  0  49  10 attrs=dim
+  0  41  18 attrs=dim
   1   2   4 fg=Reset attrs=bold
   1   7   3 fg=DarkRed
   1  11   6 fg=AnsiValue(208)

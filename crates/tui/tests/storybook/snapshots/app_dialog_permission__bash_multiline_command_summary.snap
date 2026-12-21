@@ -2,9 +2,9 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* bash for f in *.rs; do                                               14:37:03
-         rustfmt "$f"
-       done
+* bash for f in *.rs; do  +2 lines                                     14:37:03
+
+
 
 
 

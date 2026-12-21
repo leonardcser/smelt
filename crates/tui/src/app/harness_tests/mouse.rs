@@ -471,6 +471,7 @@ fn user_timestamp_is_excluded_from_drag_copy_without_changing_wrapping() {
 fn transcript_drag_copy_preserves_bash_command_hard_newlines_only() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.set_terminal_size(52, 16);
+    assert!(app.run_lua("smelt.settings.transcript = { view = { tools = { bash = 'expanded' } } }"));
     app.start_turn(42);
     let command = "printf 'first-logical-line alpha beta gamma delta epsilon zeta eta theta'\nprintf 'second-logical-line iota kappa lambda mu nu xi omicron pi'";
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(

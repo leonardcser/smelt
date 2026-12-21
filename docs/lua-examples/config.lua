@@ -156,6 +156,7 @@ smelt.settings.transcript = {
   view = {
     blocks = { thinking = "peek" },
     tools = {
+      bash = "peek",
       load_skill = "collapsed",
       read_file = "collapsed",
       grep = "collapsed",
@@ -171,8 +172,11 @@ smelt.settings.transcript = {
     tool_rows = 20,
     tool_body_rows = 20,
     tool_output_rows = 20,
-    collapsed_header_rows = 4,
+    collapsed_header_rows = 2,
     collapsed_error_rows = 4,
+    peek_header_rows = 2,
+    peek_output_rows = 4,
+    peek_error_rows = 10,
     thinking_peek_rows = 4,
     thinking_peek_head_rows = 1,
   },

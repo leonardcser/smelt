@@ -11,12 +11,13 @@ dim: 72 18
   4   0   1 fg=AnsiValue(77)
   4   1   8 attrs=dim
   4  10   2 attrs=dim
+  4  63   8 attrs=dim
   5   2   9 attrs=dim
   6   2   9 attrs=dim
   8   0   1 fg=AnsiValue(77)
   8   1   5 attrs=dim
   8   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
-  8  17   6 attrs=dim
+  8  63   8 attrs=dim
   9   2   6 attrs=dim
  14   0   1 fg=AnsiValue(237)
  14   2   1 fg=Rgb { r: 44, g: 34, b: 29 } attrs=bold

@@ -1,9 +1,10 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 758
+assertion_line: 764
 expression: frame.text()
 ---
-* claude-code/ToolSearch load CronCreate, CronDelete  1 not found    14:37:03
+* claude-code/ToolSearch load CronCreate, CronDelete  1              14:37:03
+                         not found
 
 * claude-code/ToolSearch search notebook jupyter  1 match            14:37:03
 
@@ -24,14 +25,13 @@ expression: frame.text()
 * claude-code/ReadMcpResourceTool docs docs://guide/setup            14:37:03
   Install with cargo.
 
-* claude-code/ListMcpResourcesTool resources of every server         14:37:03
+* claude-code/ListMcpResourcesTool resources of every                14:37:03
+                                   server
   docs://guide/setup
 
 * claude-code/EnterPlanMode                                          14:37:03
 
 * claude-code/PushNotification build failed: 2 auth tests            14:37:03
-
-
 
 
 

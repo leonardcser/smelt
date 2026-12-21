@@ -545,6 +545,7 @@ fn default_config_lua() -> String {
     lua.push_str("  view = {\n");
     lua.push_str("    blocks = { thinking = \"peek\" },\n");
     lua.push_str("    tools = {\n");
+    lua.push_str("      bash = \"peek\",\n");
     lua.push_str("      load_skill = \"collapsed\",\n");
     lua.push_str("      read_file = \"collapsed\",\n");
     lua.push_str("      grep = \"collapsed\",\n");
@@ -562,8 +563,11 @@ fn default_config_lua() -> String {
     lua.push_str("    tool_rows = 20,\n");
     lua.push_str("    tool_body_rows = 20,\n");
     lua.push_str("    tool_output_rows = 20,\n");
-    lua.push_str("    collapsed_header_rows = 4,\n");
+    lua.push_str("    collapsed_header_rows = 2,\n");
     lua.push_str("    collapsed_error_rows = 4,\n");
+    lua.push_str("    peek_header_rows = 2,\n");
+    lua.push_str("    peek_output_rows = 4,\n");
+    lua.push_str("    peek_error_rows = 10,\n");
     lua.push_str("    thinking_peek_rows = 4,\n");
     lua.push_str("    thinking_peek_head_rows = 1,\n");
     lua.push_str("  },\n");

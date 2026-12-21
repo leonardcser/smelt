@@ -1,13 +1,15 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 758
+assertion_line: 764
 expression: frame.text()
 ---
-* claude-code/Workflow review-changes  Review each changed file      14:37:03
+* claude-code/Workflow review-changes  Review each changed           14:37:03
+                       file
 
 * claude-code/Workflow /tmp/session/workflows/review.js              14:37:03
 
-* claude-code/Monitor watch wss://ci.example.com/events  CI events   14:37:03
+* claude-code/Monitor watch wss://ci.example.com/events              14:37:03
+                      CI events
   Monitor started (task m2).
 
 * claude-code/ExitWorktree remove worktree  discard changes          14:37:03
@@ -25,8 +27,6 @@ expression: frame.text()
 
 * claude-code/SomeFutureTool dry_run true  target staging            14:37:03
   ok
-
-
 
 
 

@@ -5,8 +5,7 @@ expression: frame.styles_text()
 dim: 72 12
   0   0   1 fg=AnsiValue(8)
   0   1  10 attrs=dim
-  0  20   6 attrs=dim
-  0  61  10 attrs=dim
+  0  53  18 attrs=dim
   1   2   7 attrs=dim
   8   0   1 fg=AnsiValue(237)
   8   2   1 fg=Rgb { r: 39, g: 27, b: 27 } attrs=bold

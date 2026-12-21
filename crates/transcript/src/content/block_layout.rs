@@ -107,6 +107,19 @@ pub struct RunsSpec {
     pub style: protocol::SpanStyle,
     #[serde(default)]
     pub continuation_indent: u16,
+    /// Most rows to show. When the text needs more, the last row shown ends
+    /// with an ellipsis.
+    #[serde(default)]
+    pub max_rows: Option<u16>,
+    /// Spans after the text that a `max_rows` cut never hides: they follow
+    /// the ellipsis on the last row shown.
+    #[serde(default)]
+    pub tail: Vec<protocol::StyledSpan>,
+    /// Spans after the tail. When a `max_rows` cut leaves too little room,
+    /// the text and the note each keep at least half of it and end with an
+    /// ellipsis.
+    #[serde(default)]
+    pub note: Vec<protocol::StyledSpan>,
     /// Theme-specific syntax ranges retained only in compiled display IR.
     #[serde(skip)]
     pub syntax_highlights: RetainedInlineSyntax,
@@ -291,11 +304,42 @@ pub enum CapMarker {
     Below,
 }
 
+impl CapKeep {
+    pub fn has_marker(self) -> bool {
+        match self {
+            CapKeep::Head { marker } | CapKeep::Tail { marker } => marker.is_some(),
+            CapKeep::HeadTail { marker, .. } => marker,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CapSpec {
     pub rows: u16,
     pub keep: CapKeep,
     pub total_rows: Option<u64>,
+}
+
+impl CapSpec {
+    /// Most child rows shown in full. An edge marker takes a row itself, so
+    /// a head or tail cap with one shows one extra row rather than a marker
+    /// that hides it. A `head_tail` cap instead drops a blank omitted row.
+    pub fn untruncated_rows(&self) -> usize {
+        let edge_marker = matches!(
+            self.keep,
+            CapKeep::Head { marker: Some(_) } | CapKeep::Tail { marker: Some(_) }
+        );
+        usize::from(self.rows) + usize::from(edge_marker)
+    }
+
+    /// Rows kept of a child with `child_rows` rows, and whether any are cut.
+    pub fn kept_rows(&self, child_rows: usize) -> (usize, bool) {
+        if child_rows > self.untruncated_rows() {
+            (usize::from(self.rows), true)
+        } else {
+            (child_rows, false)
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -451,6 +495,8 @@ fn leaf_dynamic_bytes(leaf: &LayoutLeaf) -> usize {
                 .saturating_add(cache.retained_bytes()),
         },
         LayoutLeaf::Runs(spec) => styled_lines_bytes(&spec.lines)
+            .saturating_add(styled_spans_bytes(&spec.tail, spec.tail.capacity()))
+            .saturating_add(styled_spans_bytes(&spec.note, spec.note.capacity()))
             .saturating_add(spec.style.dynamic_retained_bytes())
             .saturating_add(spec.syntax_highlights.retained_bytes()),
         LayoutLeaf::Line(spec) => styled_spans_bytes(&spec.spans, spec.spans.capacity())

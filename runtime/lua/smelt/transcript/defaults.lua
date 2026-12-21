@@ -245,10 +245,6 @@ function M.render_tool_full(block, ctx, presentation)
   return layout.vbox(items)
 end
 
-local tool_header_lines
-local tool_header_rest_prefix
-local tool_header_prefix
-
 local months = { "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" }
 
 -- Milliseconds from `now_ms`, whose calendar fields are `current`, to the
@@ -299,70 +295,39 @@ local function elapsed_text(elapsed_ms)
   return tostring(math.floor(seconds / 3600)) .. "h" .. tostring(math.floor((seconds % 3600) / 60)) .. "m"
 end
 
---- Render tool header content without row chrome. Timestamps, duration, row caps
---- and refresh metadata stay with the content when a plugin replaces the chrome.
----@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
-function M.render_tool_header_content(block, ctx)
-  ctx = ctx or {}
-  local status = block.status or "pending"
-  local lines, tail, has_summary = tool_header_lines(block, status)
-  -- Background work that still runs counts from the call's start.
-  local running = block.kind ~= "group" and block.background_state == "running"
-    and block.called_at_ms ~= nil and ctx.now_ms ~= nil
-  local elapsed_ms = running and math.max(0, ctx.now_ms - block.called_at_ms) or block.elapsed_ms
-  local duration = status ~= "confirm" and elapsed_text(elapsed_ms) or nil
-  if duration then
-    local first = lines[1] or {}
-    first[#first + 1] = { text = "  " .. duration, selectable = false, style = { dim = true } }
-    lines[1] = first
+-- Cells of the duration slot, enough for `59m59s` and `23h59m`.
+local DURATION_COLS = 6
+function M.header_duration(ctx)
+  if ctx.preview then return end
+  local block, elapsed_ms = ctx.block, ctx.elapsed_ms
+  local duration = block.status ~= "confirm" and elapsed_text(elapsed_ms) or ""
+  if block.elapsed_active and block.status ~= "confirm" then
+    ctx.refresh_after(100)
+  elseif ctx.running then
+    ctx.refresh_after(elapsed_ms < 10000 and 100 or 1000 - elapsed_ms % 1000)
   end
-
-  local header = layout.runs(lines)
-  local called_at, called_at_refresh = M.timestamp(block.called_at_ms, ctx.now_ms)
-  if called_at then
-    header = layout.hbox({
-      { header, weight = 1, copy_owner = true },
-      {
-        layout.line({ { text = "  " .. called_at, selectable = false, style = { dim = true } } }),
-        fit = true,
-      },
-    })
-  end
-  local limits = ctx.limits or {}
-  local header_rows = limits.tool_header_rows
-  if ctx.view_state == "collapsed" then header_rows = limits.collapsed_header_rows or 4 end
-  if header_rows then
-    header = layout.cap(header, { rows = header_rows, keep = "head", marker = "below" })
-  end
-  header = layout.row_prefix(header, {
-    first = tool_header_prefix(block, tail, has_summary),
-    rest = tool_header_rest_prefix(block, tail),
-  })
-  local refresh_after = called_at_refresh
-  local tick
-  if block.elapsed_active and status ~= "confirm" then
-    tick = 100
-  elseif running then
-    -- Tenths show under ten seconds, then whole seconds.
-    tick = elapsed_ms < 10000 and 100 or 1000 - elapsed_ms % 1000
-  end
-  if tick then refresh_after = refresh_after and math.min(refresh_after, tick) or tick end
-  if refresh_after then header = layout.refresh(header, { after_ms = refresh_after }) end
-  return header
+  return { text = string.rep(" ", DURATION_COLS - #duration) .. duration, selectable = false, style = { dim = true } }
 end
 
---- Compose status chrome around the semantic tool label, summary and timings.
----@type fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
-function M.render_tool_header(block, ctx)
+function M.header_timestamp(ctx)
+  if ctx.preview then return end
+  local block = ctx.block
+  local text, refresh = M.timestamp(block.called_at_ms, ctx.now_ms)
+  if refresh then ctx.refresh_after(refresh) end
+  if not text and (block.status == "drafting" or block.status == "pending") then
+    local now = M.timestamp(ctx.now_ms, ctx.now_ms)
+    text = now and string.rep(" ", #now)
+  end
+  if text then return { text = text, selectable = false, style = { dim = true } } end
+end
+
+function M.header_marker(ctx)
+  local block = ctx.block
   local hl = background_hl[block.background_state] or status_hl[block.status or "pending"]
   if block.background_state == "running" then
     hl = tool_presentation(block).background_hl or "SmeltProcess"
   end
-  local marker = { text = "*", style = hl }
-  return layout.row_prefix(smelt.transcript.render_part("tool_header_content", block, ctx), {
-    first = { marker, { text = " ", style = { dim = true } } },
-    rest = { { text = "  ", selectable = false, style = { dim = true } } },
-  })
+  return { text = "*", style = hl }
 end
 
 local function copy_table(t)
@@ -423,16 +388,9 @@ local function summary_lines(summary)
   return out
 end
 
-local function display_width(s)
-  if smelt.text and smelt.text.width then
-    local ok, width = pcall(smelt.text.width, s)
-    if ok and type(width) == "number" then return width end
-  end
-  return #s
-end
-
-function tool_header_prefix(block, tail, has_summary)
-  local tool_name = block.name or "tool"
+function M.header_label(ctx)
+  local tool_name = ctx.block.name or "tool"
+  if ctx.preview then return { text = tool_name, style = ctx.status_style or { dim = true } } end
   local spans = {}
   -- A provider's native tools arrive as `provider/Name`; smelt names never hold `/`.
   local provider, name = tool_name:match("^([^/]+/)(.+)$")
@@ -442,20 +400,13 @@ function tool_header_prefix(block, tail, has_summary)
   else
     spans[#spans + 1] = { text = tool_name, style = { dim = true } }
   end
-  if tail then spans[#spans + 1] = { text = " ", selectable = has_summary } end
   return spans
 end
 
---- Indent for the header rows after the first, as wide as the first row's prefix.
-function tool_header_rest_prefix(block, tail)
-  local width = display_width((block.name or "tool") .. (tail and " " or ""))
-  return { { text = string.rep(" ", width), selectable = false, style = { dim = true } } }
-end
-
-function tool_header_lines(block, status)
-  local lines = summary_lines(block.summary)
+-- Normalize once, without mutating the summary used by the body or permission dialog.
+function M.header_summary(summary, status, fold, expanded)
+  local lines = summary_lines(summary)
   local suffix = {}
-
   if lines[1] then
     local first = lines[1]
     local trailing = {}
@@ -472,26 +423,28 @@ function tool_header_lines(block, status)
     end
   end
 
-  if #lines == 0 then lines[1] = {} end
-  local first = lines[1]
-  local has_summary = has_text(first)
-  local tail = has_summary or #suffix > 0
-  if #suffix > 0 then
-    if has_summary then
-      first[#first + 1] = { text = "  ", selectable = false, style = { dim = true } }
-    end
-    for i, span in ipairs(suffix) do
-      if i > 1 then first[#first + 1] = { text = " ", selectable = false, style = { dim = true } } end
-      local copy = copy_span(span)
-      copy.selectable = false
-      local style = type(copy.style) == "table" and copy_table(copy.style) or { hl_group = copy.style }
-      if style.dim == nil then style.dim = true end
-      copy.style = style
-      first[#first + 1] = copy
-    end
+  for i, span in ipairs(suffix) do
+    if i > 1 then span.text = " " .. span.text end
+    span.selectable = false
+    span.title_suffix = nil
+    local style = type(span.style) == "table" and span.style or { hl_group = span.style }
+    if style.dim == nil then style.dim = true end
+    span.style = style
   end
-
-  return lines, tail, has_summary
+  if #lines == 0 then lines[1] = {} end
+  local hidden = 0
+  if fold then
+    while #lines > 1 do
+      local blank = true
+      for _, span in ipairs(lines[#lines]) do
+        if span_text(span):find("%S") then blank = false; break end
+      end
+      if not blank then break end
+      lines[#lines] = nil
+    end
+    if not expanded then hidden, lines = #lines - 1, { lines[1] } end
+  end
+  return lines, has_text(lines[1]), hidden, suffix
 end
 
 --- Return a compact tool detail for collapsed tool blocks.
@@ -541,9 +494,18 @@ end
 function M.render_tool_body(block, ctx, opts, presentation)
   opts = body_options(ctx, opts)
   presentation = tool_presentation(block, presentation)
-  if presentation.output_rows then
-    local limits = setmetatable({ tool_output_rows = presentation.output_rows }, { __index = ctx.limits })
-    ctx = setmetatable({ limits = limits }, { __index = ctx })
+  local limits
+  if ctx.view_state == "peek" then
+    -- A peek caps the body to a few rows, more when the call failed.
+    local configured = ctx.limits or {}
+    local failed = block.output and block.output.is_error
+    local rows = failed and (configured.peek_error_rows or 10) or (configured.peek_output_rows or 4)
+    limits = { tool_body_rows = rows, tool_output_rows = rows }
+  elseif presentation.output_rows then
+    limits = { tool_output_rows = presentation.output_rows }
+  end
+  if limits then
+    ctx = setmetatable({ limits = setmetatable(limits, { __index = ctx.limits }) }, { __index = ctx })
   end
   local renderer = presentation.body
   local draft_renderer = presentation.draft
@@ -955,6 +917,16 @@ function M.child_failed(child)
   return child.status == "err"
     or child.status == "denied"
     or (child.output and child.output.is_error == true)
+end
+
+--- Highlight for a grouped child's row: failed, running in the background,
+--- pending, or nil when it finished.
+---@type fun(child: smelt.transcript.GroupChild): string|nil
+function M.child_status_hl(child)
+  if M.child_failed(child) then return "ErrorMsg" end
+  if child.background_state == "running" then return "SmeltProcess" end
+  if child.status == "pending" or child.status == "drafting" then return "SmeltToolPending" end
+  return nil
 end
 
 --- Compute tool metadata once for the group and its composed parts.

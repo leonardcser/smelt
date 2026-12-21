@@ -2,10 +2,10 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* edit_file smelt-storybook-session-93e4220e873c55398e6e22f  14:37:03
-            f065d617e27efc1a9b326032e323d00a522764901/plans
-            /20260618-083946-virtual-transcript-performance
-            /plan.md
+* edit_file smelt-storybook-session-93e4220e873c553          14:37:03
+            98e6e22ff065d617e27efc1a9b326032e323d00
+            a522764901/plans/20260618-083946-virtua
+            l-transcript-performance/plan.md
   1 old line, 1 new line
 ──────────────────────────────────────────────────────────────────────
  edit_file:

@@ -183,6 +183,7 @@ app_story!(bash_multiline_header_indent, |ctx| {
         "done",
         Some(28_000),
     );
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot();
 });
 
@@ -190,13 +191,19 @@ app_story!(bash_long_command_header, |ctx| {
     ctx.set_viewport(86, 14);
     ctx.tool_call(
         "bash",
-        &[(
-            "command",
-            json!("line one\nline two\nline three\nline four\nline five\nline six\nline seven"),
-        )],
+        &[
+            (
+                "command",
+                json!("line one\nline two\nline three\nline four\nline five\nline six\nline seven"),
+            ),
+            ("description", json!("Print seven lines")),
+        ],
         "done",
         Some(42_000),
     );
+    ctx.assert_snapshot_named("peek");
+
+    ctx.run_lua("smelt.transcript.fold('all', 'open')");
     ctx.assert_snapshot_named("expanded");
 
     ctx.run_lua("smelt.transcript.fold('all', 'close')");

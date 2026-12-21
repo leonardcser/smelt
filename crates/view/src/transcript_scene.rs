@@ -210,6 +210,7 @@ impl Default for TranscriptDefaultViewPolicy {
         ] {
             policy.tools.insert(tool.to_string(), ViewState::Collapsed);
         }
+        policy.tools.insert("bash".to_string(), ViewState::Peek);
         policy
     }
 }

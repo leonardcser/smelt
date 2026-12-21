@@ -10,7 +10,7 @@ expression: frame.text()
   read_file src/a.rs
   read_file src/b.rs
 
-* bash cargo test  2.4s                                        14:37:03
+* bash cargo test                                        2.4s  14:37:03
   passed
 
 

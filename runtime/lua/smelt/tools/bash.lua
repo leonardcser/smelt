@@ -47,7 +47,29 @@ function M.access(args, mode)
   return access
 end
 
+-- Only the permission dialog needs the timeout. Keep the background badge.
+local function title(block)
+  local mode = type(block.args) == "table" and block.args.run_mode
+  if mode == "background" or mode == "background_no_followup" then return end
+  if type(block.summary) ~= "table" then return end
+  local lines = { {} }
+  for _, span in ipairs(block.summary[1] or {}) do
+    if not span.title_suffix then table.insert(lines[1], span) end
+  end
+  for i = 2, #block.summary do lines[i] = block.summary[i] end
+  return lines
+end
+
 smelt.transcript.register_tool("bash", {
+  title = title,
+  fold_summary = true,
+  preview_syntax = "bash",
+  description = function(block)
+    local text = type(block.args) == "table" and block.args.description
+    if type(text) ~= "string" then return end
+    text = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
+    if text ~= "" then return "# " .. text end
+  end,
   compact = function(block)
     return detach.waiting_hint(block)
   end,

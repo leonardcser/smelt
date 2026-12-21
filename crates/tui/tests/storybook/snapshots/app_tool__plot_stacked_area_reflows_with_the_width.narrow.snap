@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* plot Monthly signups by      14:37:03
+       signups by
        plan
    1k┤
      │

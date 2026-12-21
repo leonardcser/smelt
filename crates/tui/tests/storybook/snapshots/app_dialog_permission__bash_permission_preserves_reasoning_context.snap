@@ -7,7 +7,7 @@ expression: frame.text()
 │ The temporary directory should reveal whether reusable outputs already
 │ exist.
 
-* bash ls -la /tmp/foo                                                 14:37:03
+* bash ls -la /tmp/foo  # List files in /tmp/foo                       14:37:03
 
 
 

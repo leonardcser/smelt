@@ -258,14 +258,33 @@ pub(super) fn register(
     )?;
     m.fn_(
         "runs",
-        "Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.",
+        "Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns. `opts.max_rows` shows at most that many rows; when the text needs more, the last row shown ends with `…`. `opts.tail` is a list of `smelt.Span` shown after the text that the cut never hides: it follows the `…`. `opts.note` is a list of `smelt.Span` after the tail. Each field stays together if it fits on a fresh row; wider fields wrap at spaces. When the last row shown leaves too little room, the text and the note share it, ending cut text with `…`.",
         &["lines", "opts"],
         |_, (lines, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaBlockLayout> {
-            let style = opts_style(opts.as_ref(), &["style", "continuation_indent"], "runs")?;
+            let style = opts_style(
+                opts.as_ref(),
+                &["style", "continuation_indent", "max_rows", "tail", "note"],
+                "runs",
+            )?;
+            let max_rows: Option<u16> = opt(opts.as_ref(), "max_rows")?;
+            if max_rows == Some(0) {
+                return Err(mlua::Error::external(
+                    "smelt.layout.runs: `max_rows` must be positive",
+                ));
+            }
+            let spans = |key: &str| -> LuaResult<Vec<protocol::StyledSpan>> {
+                match opt::<mlua::Value>(opts.as_ref(), key)? {
+                    Some(spans) => crate::lua::styled_line_from_lua(spans, "smelt.layout.runs"),
+                    None => Ok(Vec::new()),
+                }
+            };
             Ok(LuaBlockLayout(BlockLayout::Leaf(LuaLeaf::Runs(RunsSpec {
                 lines: crate::lua::styled_lines_from_lua(lines, "smelt.layout.runs")?,
                 style,
                 continuation_indent: opt(opts.as_ref(), "continuation_indent")?.unwrap_or(0),
+                max_rows,
+                tail: spans("tail")?,
+                note: spans("note")?,
                 syntax_highlights: Default::default(),
             }))))
         },
@@ -522,7 +541,7 @@ pub(super) fn register(
     )?;
     m.fn_(
         "cap",
-        "Cap a child by rendered rows. `opts.rows` is numeric; `opts.keep` is `head`, `tail`, or `head_tail`; edge caps accept `opts.marker = \"above\" | \"below\"`; `head_tail` uses `opts.head_rows` and accepts `opts.marker = \"middle\"`. `opts.total_rows` may provide the full source row count for clearer tail markers.",
+        "Cap a child by rendered rows. `opts.rows` is numeric; `opts.keep` is `head`, `tail`, or `head_tail`; edge caps accept `opts.marker = \"above\" | \"below\"` and show one extra row rather than a marker that would hide it; `head_tail` uses `opts.head_rows` and accepts `opts.marker = \"middle\"`. `opts.total_rows` may provide the full source row count for clearer tail markers.",
         &["child", "opts"],
         |_, (child, opts): (mlua::Value, mlua::Table)| -> LuaResult<LuaBlockLayout> {
             let child = layout_from_value(child, "cap")?;

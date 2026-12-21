@@ -8,7 +8,7 @@ expression: frame.text()
        line four
        line five
        line six
-       line seven
+       line seven  # Print seven lines
   done
 
 

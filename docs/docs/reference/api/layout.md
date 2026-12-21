@@ -19,7 +19,7 @@ fun(child: any, opts: table): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Cap a child by rendered rows. `opts.rows` is numeric; `opts.keep` is `head`, `tail`, or `head_tail`; edge caps accept `opts.marker = "above" | "below"`; `head_tail` uses `opts.head_rows` and accepts `opts.marker = "middle"`. `opts.total_rows` may provide the full source row count for clearer tail markers.
+Cap a child by rendered rows. `opts.rows` is numeric; `opts.keep` is `head`, `tail`, or `head_tail`; edge caps accept `opts.marker = "above" | "below"` and show one extra row rather than a marker that would hide it; `head_tail` uses `opts.head_rows` and accepts `opts.marker = "middle"`. `opts.total_rows` may provide the full source row count for clearer tail markers.
 
 ## `smelt.layout.code`
 
@@ -179,7 +179,7 @@ fun(lines: any, opts: table?): smelt.layout.Node
 
 Types: [`smelt.layout.Node`](types.md#smeltlayoutnode)
 
-Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns.
+Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns. `opts.max_rows` shows at most that many rows; when the text needs more, the last row shown ends with `…`. `opts.tail` is a list of `smelt.Span` shown after the text that the cut never hides: it follows the `…`. `opts.note` is a list of `smelt.Span` after the tail. Each field stays together if it fits on a fresh row; wider fields wrap at spaces. When the last row shown leaves too little room, the text and the note share it, ending cut text with `…`.
 
 ## `smelt.layout.separator`
 

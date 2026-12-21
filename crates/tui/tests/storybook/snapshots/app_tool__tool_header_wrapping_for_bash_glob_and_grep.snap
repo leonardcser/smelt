@@ -2,14 +2,14 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* bash cargo test -p smelt-tui content::display_ren  14:37:03
-       derers::layout_ir::tests::runs_continuation_
-       indent_aligns_soft_wrapped_rows
+* bash cargo test -p smelt-tui content::dis          14:37:03
+       play_renderers::l…  # Run the focus…
   test result: ok
 
 * explore ×2                                         14:37:03
   glob crates/tui/tests/storybook/snapshots/app_tool::*.snap…
   grep "wrap_fragments_with_widths|continuation_indent|ToolS…
+
 
 
 

@@ -8,7 +8,10 @@ dim: 58 22
   0   7   2 fg=Rgb { r: 255, g: 255, b: 255 }
   0   9   4 fg=Rgb { r: 253, g: 151, b: 31 }
   0  13   9 fg=Rgb { r: 255, g: 255, b: 255 }
-  0  47  10 attrs=dim
+  0  22   2 attrs=dim|italic
+  0  39  18 attrs=dim
+  1   0   7 attrs=dim
+  1   7  24 attrs=dim|italic
  11   0  58 fg=AnsiValue(208)
  12   1   6 fg=AnsiValue(244)
  12   7   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold

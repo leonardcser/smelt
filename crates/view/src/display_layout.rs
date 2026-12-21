@@ -2558,6 +2558,9 @@ mod tests {
                 }]]),
                 style: protocol::SpanStyle::group("SmeltToolPending"),
                 continuation_indent: 0,
+                max_rows: None,
+                tail: Vec::new(),
+                note: Vec::new(),
                 syntax_highlights: Default::default(),
             })),
             BlockLayout::Leaf(IrLeaf::Text(TextSpec {
@@ -2608,6 +2611,9 @@ mod tests {
             }]]),
             style: protocol::SpanStyle::group("SmeltToolPending"),
             continuation_indent: 3,
+            max_rows: None,
+            tail: Vec::new(),
+            note: Vec::new(),
             syntax_highlights: Default::default(),
         };
         let fallback = BlockLayout::Leaf(IrLeaf::Runs(spec.clone()));
@@ -2768,6 +2774,9 @@ mod tests {
             lines: protocol::StyledLines(lines),
             style: protocol::SpanStyle::default(),
             continuation_indent: 0,
+            max_rows: None,
+            tail: Vec::new(),
+            note: Vec::new(),
             syntax_highlights: Default::default(),
         }));
         let layout = compile_layout_ir_with_cache(
@@ -2877,6 +2886,9 @@ mod tests {
             }]]),
             style: protocol::SpanStyle::group("SmeltAccent"),
             continuation_indent: 2,
+            max_rows: None,
+            tail: Vec::new(),
+            note: Vec::new(),
             syntax_highlights: Default::default(),
         }));
         let layout = BlockLayout::Refresh {

@@ -47,6 +47,10 @@ transcript.follow_tail = nil
 ---@type fun(name: string): smelt.transcript.ToolPresentation?
 transcript.get_tool_presentation = nil
 
+--- Named sources around the tool summary, also used in folded group previews.
+---@type smelt.transcript.Header
+transcript.header = nil
+
 --- Bump the renderer generation after changing closed-over state that affects
 --- renderer output without calling `set_renderer`, `extend_renderer`, or a
 --- registration's `:remove()`.

@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* bash cargo build --release  (timeout: 2m 0s)  10s            14:37:03
+* bash cargo build --release                              10s  14:37:03
   ctrl+g to run in background
 
 

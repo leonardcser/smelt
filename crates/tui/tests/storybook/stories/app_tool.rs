@@ -10,6 +10,8 @@ use crate::app_story;
 
 app_story!(bash_tool_states, |ctx| {
     ctx.set_viewport(72, 20);
+    // Each call shows its own state, so the calls stay ungrouped.
+    ctx.run_lua("smelt.settings.transcript.view.groups = { execute = false }");
     ctx.tool_draft(
         "bash",
         r#"{"command":"cargo test -p smelt-tui app::drafts","description":"Run draft preview tests"}"#,
@@ -972,6 +974,8 @@ app_story!(lsp_tool_states, |ctx| {
 
 app_story!(background_calls_show_their_work_state, |ctx| {
     ctx.set_viewport(82, 24);
+    // Each call shows its own state, so the calls stay ungrouped.
+    ctx.run_lua("smelt.settings.transcript.view.groups = { execute = false }");
     ctx.tool_call_with_metadata(
         "bash",
         &[

@@ -98,6 +98,18 @@ the returned table has no effect; re-register the tool to change its presentatio
 An agent's tool `provider/tool` without one of its own takes the one
 registered for its kind of agent, as `claude-code/tool` or `acp/tool`.
 
+## `smelt.transcript.header`
+
+```lua
+smelt.transcript.Header
+```
+
+Types: [`smelt.transcript.Header`](types.md#smelttranscriptheader)
+
+**Availability:** Everywhere, including headless mode.
+
+Named sources around the tool summary, also used in folded group previews.
+
 ## `smelt.transcript.invalidate_renderer`
 
 ```lua

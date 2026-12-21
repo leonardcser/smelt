@@ -57,13 +57,12 @@ fn intrinsic_leaf_width(leaf: &IrLeaf, total_width: u16) -> u16 {
             .map(display_width_u16)
             .max()
             .unwrap_or(0),
-        IrLeaf::Runs(spec) => spec
-            .lines
-            .0
-            .iter()
-            .map(|line| {
+        IrLeaf::Runs(spec) => (0..runs_line_count(spec))
+            .map(|index| {
                 smelt_buffer::cell_width::joined_text_width_u16(
-                    line.iter().map(|span| span.text.as_str()),
+                    runs_line_spans(spec, index)
+                        .iter()
+                        .map(|span| span.text.as_str()),
                 )
             })
             .max()

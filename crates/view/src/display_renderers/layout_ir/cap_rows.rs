@@ -123,12 +123,10 @@ pub(super) fn cap_rows(
 ) -> CapRows {
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
-    let cap_rows = usize::from(spec.rows);
-    let truncated = child_rows > cap_rows;
+    let (kept, truncated) = spec.kept_rows(child_rows);
     let mut rows = CapRows::default();
     match spec.keep {
         CapKeep::Head { marker } => {
-            let kept = child_rows.min(cap_rows);
             if truncated && marker == Some(CapMarker::Above) {
                 rows.push(CapSegment::Marker {
                     skipped: child_rows.saturating_sub(kept),
@@ -153,7 +151,6 @@ pub(super) fn cap_rows(
             }
         }
         CapKeep::Tail { marker } => {
-            let kept = child_rows.min(cap_rows);
             if truncated && marker == Some(CapMarker::Above) {
                 rows.push(CapSegment::Marker {
                     skipped: child_rows.saturating_sub(kept),
@@ -184,16 +181,16 @@ pub(super) fn cap_rows(
                     count: child_rows,
                 });
             } else {
-                let head_rows = usize::from(head).min(cap_rows);
-                let tail_rows = cap_rows.saturating_sub(head_rows);
+                let head_rows = usize::from(head).min(kept);
+                let tail_rows = kept.saturating_sub(head_rows);
                 rows.push(CapSegment::Children {
                     start: 0,
                     count: head_rows,
                 });
                 if marker {
                     rows.push(CapSegment::Marker {
-                        skipped: child_rows.saturating_sub(cap_rows),
-                        kept: cap_rows,
+                        skipped: child_rows.saturating_sub(kept),
+                        kept,
                         total: None,
                         direction: "omitted",
                         omitted: Some((head_rows, child_rows.saturating_sub(tail_rows))),

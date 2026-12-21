@@ -1490,16 +1490,291 @@ fn wrap_styled_line(
         .wrap_fragments_with_widths(width, continuation_width)
 }
 
-fn wrap_styled_runs(
-    spans: &[protocol::StyledSpan],
+/// Keep a trailing field together when it fits on a fresh row. Its separator
+/// can stay on the preceding row. Oversized fields wrap at ordinary spaces.
+fn group_trailing_runs(line: &mut StyledLine, spec: &RunsSpec, index: usize, room: usize) {
+    if index + 1 != runs_line_count(spec) {
+        return;
+    }
+    let mut start = runs_text_spans(spec, index);
+    for count in [spec.tail.len(), spec.note.len()] {
+        let field = &mut line.inline.runs[start..start + count];
+        start += count;
+        let Some(first) = field.iter().position(|run| !run.text.trim().is_empty()) else {
+            continue;
+        };
+        let field = &mut field[first..];
+        let width =
+            smelt_buffer::cell_width::joined_text_width(field.iter().map(|run| run.text.as_str()));
+        if width <= room {
+            let (last, leading) = field.split_last_mut().unwrap();
+            for run in leading {
+                run.break_policy = BreakPolicy::AttachNext;
+            }
+            last.break_policy = BreakPolicy::Unbreakable;
+        }
+    }
+}
+
+fn wrapped_runs_line(
+    spec: &RunsSpec,
+    index: usize,
     width: u16,
-    continuation_indent: u16,
-) -> Vec<Vec<WrappedRun<usize>>> {
-    wrap_styled_line(&StyledLine::new(spans), width, continuation_indent)
+) -> (StyledLine, Vec<Vec<WrappedRun<usize>>>) {
+    let indent = runs_continuation_indent(spec, width);
+    let mut line = StyledLine::new(&runs_line_spans(spec, index));
+    group_trailing_runs(&mut line, spec, index, usize::from(width - indent));
+    let wrapped = wrap_styled_line(&line, width, indent);
+    (line, wrapped)
 }
 
 fn runs_continuation_indent(spec: &RunsSpec, width: u16) -> u16 {
     spec.continuation_indent.min(width.saturating_sub(1))
+}
+
+const RUNS_ELLIPSIS: &str = "…";
+
+/// Lines of runs; a tail or note with no text before it takes a line of its
+/// own.
+fn runs_line_count(spec: &RunsSpec) -> usize {
+    let trailing = !spec.tail.is_empty() || !spec.note.is_empty();
+    spec.lines.0.len().max(usize::from(trailing))
+}
+
+/// The spans of runs line `index`. The last line ends with the tail, then the
+/// note.
+fn runs_line_spans(spec: &RunsSpec, index: usize) -> Cow<'_, [protocol::StyledSpan]> {
+    let spans = spec.lines.0.get(index).map_or(&[][..], Vec::as_slice);
+    if (spec.tail.is_empty() && spec.note.is_empty()) || index + 1 != runs_line_count(spec) {
+        return Cow::Borrowed(spans);
+    }
+    Cow::Owned(
+        spans
+            .iter()
+            .chain(&spec.tail)
+            .chain(&spec.note)
+            .cloned()
+            .collect(),
+    )
+}
+
+/// Text spans of runs line `index`: the spans before any tail or note.
+fn runs_text_spans(spec: &RunsSpec, index: usize) -> usize {
+    spec.lines.0.get(index).map_or(0, Vec::len)
+}
+
+/// Split `room` cells between text that needs `text` cells and a note that
+/// needs `note`. When both do not fit, each keeps at least half.
+fn share_runs_row(room: usize, text: usize, note: usize) -> (usize, usize) {
+    if text.saturating_add(note) <= room {
+        return (text, note);
+    }
+    let half = room / 2;
+    if note <= half {
+        (room - note, note)
+    } else if text <= room - half {
+        (text, room - text)
+    } else {
+        (room - half, half)
+    }
+}
+
+/// How the last row kept by a [`RunsClamp`] ends.
+#[derive(Clone, Copy, Debug)]
+struct RunsCut {
+    /// The text is cut, so an ellipsis follows it.
+    ellipsis: bool,
+    /// Cells the note may take after the tail.
+    note_cells: usize,
+    /// The row holds no text, so the tail and note start it without the
+    /// blanks that would part them from the text.
+    bare: bool,
+}
+
+/// Cuts runs to their `max_rows` across lines. The last row kept holds the
+/// text, the whole tail, then the note. When the text and the note do not
+/// both fit, each keeps at least half the room and ends with an ellipsis.
+struct RunsClamp {
+    remaining: Option<usize>,
+    tail: usize,
+    note: usize,
+    /// Leading blank cells of the tail, then the note.
+    lead: usize,
+}
+
+impl RunsClamp {
+    fn new(spec: &RunsSpec) -> Self {
+        Self {
+            remaining: spec.max_rows.map(usize::from),
+            tail: styled_spans_width(&spec.tail),
+            note: styled_spans_width(&spec.note),
+            lead: leading_blank_cells(spec.tail.iter().chain(&spec.note)),
+        }
+    }
+
+    /// Cut one line's `wrapped` rows to those the clamp keeps. Its runs from
+    /// `text_runs` on are tail and note, and its rows hold `row_cells(row)`
+    /// cells. Returns how the last row ends when the clamp cut here.
+    fn cut<T: Clone>(
+        &mut self,
+        line: &InlineLine<T>,
+        wrapped: &mut Vec<Vec<WrappedRun<T>>>,
+        text_runs: usize,
+        more_lines: bool,
+        row_cells: impl Fn(usize) -> usize,
+    ) -> Option<RunsCut> {
+        let remaining = self.remaining.as_mut()?;
+        if wrapped.len() < *remaining || (wrapped.len() == *remaining && !more_lines) {
+            *remaining -= wrapped.len();
+            return None;
+        }
+        let kept = (*remaining).min(wrapped.len());
+        let text_cut = more_lines
+            || wrapped[kept..]
+                .iter()
+                .flatten()
+                .any(|fragment| fragment.run_index < text_runs);
+        wrapped.truncate(kept);
+        *remaining = 0;
+        for row in wrapped.iter_mut() {
+            row.retain(|fragment| fragment.run_index < text_runs);
+        }
+        let last = wrapped.len().checked_sub(1)?;
+        let row = &mut wrapped[last];
+        line.shorten_row(row, usize::MAX, 0);
+        let ellipsis_cells = display_width(RUNS_ELLIPSIS);
+        let text = smelt_buffer::cell_width::joined_text_width(
+            row.iter().map(|fragment| line.fragment_text(fragment)),
+        ) + if text_cut { ellipsis_cells } else { 0 };
+        let bare = text == 0;
+        let lead = if bare { self.lead } else { 0 };
+        let room = (row_cells(last) + lead).saturating_sub(self.tail);
+        let (text_cells, note_cells) = share_runs_row(room, text, self.note);
+        let ellipsis = text_cut || text_cells < text;
+        if ellipsis {
+            line.shorten_row(row, text_cells, ellipsis_cells);
+        }
+        Some(RunsCut {
+            ellipsis,
+            note_cells,
+            bare,
+        })
+    }
+
+    fn rows(spec: &RunsSpec, rows: usize) -> usize {
+        spec.max_rows.map_or(rows, |max| rows.min(usize::from(max)))
+    }
+}
+
+/// Print `spans` up to column `max_cols`.
+fn print_spans_clipped(
+    out: &mut LineBuilder,
+    spans: &[protocol::StyledSpan],
+    base: &protocol::SpanStyle,
+    max_cols: u16,
+) {
+    for span in spans {
+        let keep = out.fitting_prefix_len(&span.text, max_cols);
+        let clipped = protocol::StyledSpan {
+            text: smelt_buffer::text::slice(&span.text, 0..keep).into(),
+            ..span.clone()
+        };
+        print_styled_spans(out, std::slice::from_ref(&clipped), Some(base), None);
+        if keep < span.text.len() {
+            return;
+        }
+    }
+}
+
+/// Print what follows cut text: an ellipsis when the text is cut, the tail,
+/// then the note in its `cut.note_cells`, all clipped at `max_cols`.
+fn print_runs_cut(out: &mut LineBuilder, spec: &RunsSpec, cut: RunsCut, max_cols: u16) {
+    let ellipsis = [protocol::StyledSpan {
+        text: RUNS_ELLIPSIS.into(),
+        selectable: false,
+        style: protocol::SpanStyle {
+            dim: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }];
+    let note = if cut.note_cells < styled_spans_width(&spec.note) {
+        Cow::Owned(shorten_note(&spec.note, cut.note_cells, &ellipsis[0]))
+    } else {
+        Cow::Borrowed(spec.note.as_slice())
+    };
+    let mut shown: Vec<protocol::StyledSpan> = cut
+        .ellipsis
+        .then_some(&ellipsis[..])
+        .into_iter()
+        .chain([&spec.tail[..], &note[..]])
+        .flatten()
+        .cloned()
+        .collect();
+    if cut.bare {
+        trim_leading_blanks(&mut shown);
+    }
+    print_spans_clipped(out, &shown, &spec.style, max_cols);
+}
+
+/// Cells of the blanks that start `spans`.
+fn leading_blank_cells<'a>(spans: impl Iterator<Item = &'a protocol::StyledSpan>) -> usize {
+    let mut cells = 0;
+    for span in spans {
+        let blank = span.text.len() - span.text.trim_start().len();
+        cells += display_width(&span.text[..blank]);
+        if blank < span.text.len() {
+            break;
+        }
+    }
+    cells
+}
+
+/// Drop the blanks that start `spans`.
+fn trim_leading_blanks(spans: &mut Vec<protocol::StyledSpan>) {
+    while let Some(first) = spans.first_mut() {
+        let trimmed = first.text.trim_start();
+        if !trimmed.is_empty() {
+            first.text = trimmed.into();
+            return;
+        }
+        spans.remove(0);
+    }
+}
+
+/// `note` shortened to `cells`. The span it cuts ends with `ellipsis` in its
+/// style, unless the cut leaves no letter or digit of it, which drops it.
+fn shorten_note(
+    note: &[protocol::StyledSpan],
+    cells: usize,
+    ellipsis: &protocol::StyledSpan,
+) -> Vec<protocol::StyledSpan> {
+    let Some(mut budget) = cells.checked_sub(display_width(&ellipsis.text)) else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    for span in note {
+        let width = display_width(&span.text);
+        if width <= budget {
+            budget -= width;
+            kept.push(span.clone());
+            continue;
+        }
+        let end = smelt_buffer::text::cell_to_byte(&span.text, budget);
+        let text = smelt_buffer::text::slice(&span.text, 0..end).trim_end();
+        if text.chars().any(char::is_alphanumeric) {
+            kept.push(protocol::StyledSpan {
+                text: text.into(),
+                ..span.clone()
+            });
+            kept.push(protocol::StyledSpan {
+                style: span.style.clone(),
+                ..ellipsis.clone()
+            });
+        }
+        break;
+    }
+    kept
 }
 
 fn render_runs_spec(
@@ -1511,12 +1786,31 @@ fn render_runs_spec(
     gutter: Option<&GutterSpec>,
 ) -> u16 {
     let continuation_indent = runs_continuation_indent(spec, width);
+    let row_cells = |row: usize| {
+        let width = usize::from(width.max(1));
+        if row == 0 {
+            width
+        } else {
+            width
+                .saturating_sub(usize::from(continuation_indent))
+                .max(1)
+        }
+    };
+    let mut clamp = RunsClamp::new(spec);
     let mut seen = 0usize;
     let mut rows = 0u16;
-    'outer: for (line_index, spans) in spec.lines.0.iter().enumerate() {
-        let line = StyledLine::new(spans);
-        let wrapped = wrap_styled_line(&line, width, continuation_indent);
-        for segment in wrapped_segments(out, &wrapped) {
+    let line_count = runs_line_count(spec);
+    'outer: for line_index in 0..line_count {
+        let (line, mut wrapped) = wrapped_runs_line(spec, line_index, width);
+        let cut = clamp.cut(
+            &line.inline,
+            &mut wrapped,
+            runs_text_spans(spec, line_index),
+            line_index + 1 < line_count,
+            row_cells,
+        );
+        let last_row = wrapped.len().saturating_sub(1);
+        for (row, segment) in wrapped_segments(out, &wrapped).enumerate() {
             if seen < row_start {
                 seen = seen.saturating_add(1);
                 continue;
@@ -1528,6 +1822,7 @@ fn render_runs_spec(
                 if let Some(gutter) = gutter {
                     out.print_gutter(&gutter.text);
                 }
+                let max_cols = out.current_line_width().saturating_add(width);
                 if kind.is_continuation() && continuation_indent > 0 {
                     out.print_with_meta(
                         &" ".repeat(continuation_indent as usize),
@@ -1547,22 +1842,26 @@ fn render_runs_spec(
                         spec.syntax_highlights.spans(line_index, run.meta),
                     );
                 }
+                if let Some(cut) = cut.filter(|_| row == last_row) {
+                    print_runs_cut(out, spec, cut, max_cols);
+                }
             });
             out.newline();
             rows = rows.saturating_add(1);
             seen = seen.saturating_add(1);
+        }
+        if cut.is_some() {
+            break;
         }
     }
     rows
 }
 
 fn measure_runs_spec(spec: &RunsSpec, width: u16) -> usize {
-    let continuation_indent = runs_continuation_indent(spec, width);
-    spec.lines
-        .0
-        .iter()
-        .map(|spans| wrap_styled_runs(spans, width, continuation_indent).len())
-        .sum()
+    let rows = (0..runs_line_count(spec))
+        .map(|index| wrapped_runs_line(spec, index, width).1.len())
+        .sum();
+    RunsClamp::rows(spec, rows)
 }
 
 fn render_line_spec(
@@ -2126,6 +2425,28 @@ struct RowPrefixRunLine {
     rest_prefix_cols: u16,
     child: StyledLine,
     wrapped: Vec<Vec<WrappedRun<usize>>>,
+    /// Cells left for the child on the first row and on later rows.
+    child_cells: (usize, usize),
+}
+
+impl RowPrefixRunLine {
+    /// Cut to the rows `clamp` keeps. Runs from `text_runs` on are tail and
+    /// note.
+    fn clamp(
+        &mut self,
+        clamp: &mut RunsClamp,
+        text_runs: usize,
+        more_lines: bool,
+    ) -> Option<RunsCut> {
+        let (first, rest) = self.child_cells;
+        clamp.cut(
+            &self.child.inline,
+            &mut self.wrapped,
+            text_runs,
+            more_lines,
+            |row| if row == 0 { first } else { rest },
+        )
+    }
 }
 
 fn compose_styled_lines(
@@ -2159,11 +2480,13 @@ fn compose_styled_lines(
 fn row_prefix_run_line(
     row_prefix: &[protocol::StyledSpan],
     rest_prefix: &StyledLine,
-    source_spans: &[protocol::StyledSpan],
+    spec: &RunsSpec,
+    index: usize,
     width: u16,
 ) -> RowPrefixRunLine {
     let total_cells = width.max(1);
-    let (first_prefix, child, moved) = compose_styled_lines(row_prefix, source_spans);
+    let (first_prefix, mut child, moved) =
+        compose_styled_lines(row_prefix, &runs_line_spans(spec, index));
     let reserved_prefix_cells = if child.inline.is_empty() {
         total_cells
     } else {
@@ -2182,6 +2505,12 @@ fn row_prefix_run_line(
         .inline
         .measure_unwrapped()
         .min(reserved_prefix_cells as usize);
+    group_trailing_runs(
+        &mut child,
+        spec,
+        index,
+        usize::from(total_cells) - rest_occupied,
+    );
     let wrapped = child.inline.wrap_fragments_with_occupied_widths(
         total_cells as usize,
         first_occupied,
@@ -2194,25 +2523,29 @@ fn row_prefix_run_line(
         rest_prefix_cols: reserved_prefix_cells,
         child,
         wrapped,
+        child_cells: (
+            usize::from(total_cells).saturating_sub(first_occupied),
+            usize::from(total_cells).saturating_sub(rest_occupied),
+        ),
     }
 }
 
 fn measure_row_prefix_runs(spec: &RunsSpec, prefix: &RowPrefixSpec, width: u16) -> usize {
     let rest_prefix = StyledLine::new(&prefix.rest);
     let mut rows = 0usize;
-    for spans in &spec.lines.0 {
+    for index in 0..runs_line_count(spec) {
         let row_prefix = if rows == 0 {
             &prefix.first
         } else {
             &prefix.rest
         };
         rows = rows.saturating_add(
-            row_prefix_run_line(row_prefix, &rest_prefix, spans, width)
+            row_prefix_run_line(row_prefix, &rest_prefix, spec, index, width)
                 .wrapped
                 .len(),
         );
     }
-    rows
+    RunsClamp::rows(spec, rows)
 }
 
 fn measure_row_prefix_special(
@@ -2254,13 +2587,21 @@ fn render_row_prefix_runs(
     let row_end = row_start.saturating_add(row_count);
     let mut source_row = 0usize;
     let mut written = 0u16;
-    'lines: for (line_index, spans) in spec.lines.0.iter().enumerate() {
+    let mut clamp = RunsClamp::new(spec);
+    let line_count = runs_line_count(spec);
+    'lines: for line_index in 0..line_count {
         let row_prefix = if source_row == 0 {
             &prefix.first
         } else {
             &prefix.rest
         };
-        let line = row_prefix_run_line(row_prefix, &rest_prefix, spans, width);
+        let mut line = row_prefix_run_line(row_prefix, &rest_prefix, spec, line_index, width);
+        let cut = line.clamp(
+            &mut clamp,
+            runs_text_spans(spec, line_index),
+            line_index + 1 < line_count,
+        );
+        let last_segment = line.wrapped.len().saturating_sub(1);
         for (segment_index, fragments) in line.wrapped.iter().enumerate() {
             if source_row >= row_end {
                 break 'lines;
@@ -2293,10 +2634,16 @@ fn render_row_prefix_runs(
                         break;
                     }
                 }
+                if let Some(cut) = cut.filter(|_| segment_index == last_segment) {
+                    print_runs_cut(out, spec, cut, max_line_cols);
+                }
                 out.newline();
                 written = written.saturating_add(1);
             }
             source_row = source_row.saturating_add(1);
+        }
+        if cut.is_some() {
+            break;
         }
     }
     written
@@ -2888,7 +3235,14 @@ impl ExactLayoutBudget {
 fn include_leaf_in_exact_measure_budget(leaf: &IrLeaf, budget: &mut ExactLayoutBudget) -> bool {
     match leaf {
         IrLeaf::Text(spec) => budget.add_bytes(spec.content.len()),
-        IrLeaf::Runs(spec) => budget.add_spans(spec.lines.0.iter().flatten()),
+        IrLeaf::Runs(spec) => budget.add_spans(
+            spec.lines
+                .0
+                .iter()
+                .flatten()
+                .chain(&spec.tail)
+                .chain(&spec.note),
+        ),
         IrLeaf::Line(spec) => budget.add_spans(spec.spans.iter()),
         IrLeaf::Markdown(spec) => budget.add_bytes(spec.content.len()),
         IrLeaf::Code(spec) => budget.add_bytes(spec.content.len()),
@@ -3143,6 +3497,20 @@ impl MeasuredCap {
     }
 }
 
+/// Rows kept of a child probed up to `spec.untruncated_rows() + 1` rows, and
+/// whether any are cut. `probe_truncated` says the child has rows past the probe.
+fn probe_kept_rows(
+    spec: &smelt_transcript::content::block_layout::CapSpec,
+    probed_rows: usize,
+    probe_truncated: bool,
+) -> (usize, bool) {
+    if probe_truncated {
+        (probed_rows.min(usize::from(spec.rows)), true)
+    } else {
+        spec.kept_rows(probed_rows)
+    }
+}
+
 fn measure_cap(
     child: &LayoutIr,
     spec: &smelt_transcript::content::block_layout::CapSpec,
@@ -3150,33 +3518,27 @@ fn measure_cap(
     inline_options: &InlineOptions,
     depth: usize,
 ) -> Option<MeasuredCap> {
-    use smelt_transcript::content::block_layout::CapKeep;
-
-    let cap = usize::from(spec.rows);
     if depth <= MAX_BOUNDED_EDGE_DEPTH {
         if let Some(rows) = bounded_exact_layout_rows(child, width, inline_options) {
-            let kept = rows.min(cap);
+            let (kept, truncated) = spec.kept_rows(rows);
             let visible = cap_rows_for_child(rows, spec, child, width, inline_options).row_count();
             return Some(MeasuredCap {
                 exact_child_rows: Some(rows),
                 kept,
-                truncated: rows > cap,
+                truncated,
                 marker_visible: visible > kept,
             });
         }
     }
-    let window = measure_bounded_layout_edge_inner(child, width, cap + 1, inline_options, depth)?;
-    let truncated = window.truncated || window.row_count > cap;
-    let marker_visible = truncated
-        && match spec.keep {
-            CapKeep::Head { marker } | CapKeep::Tail { marker } => marker.is_some(),
-            CapKeep::HeadTail { marker, .. } => marker,
-        };
+    let probe_rows = spec.untruncated_rows() + 1;
+    let window =
+        measure_bounded_layout_edge_inner(child, width, probe_rows, inline_options, depth)?;
+    let (kept, truncated) = probe_kept_rows(spec, window.row_count, window.truncated);
     Some(MeasuredCap {
         exact_child_rows: None,
-        kept: window.row_count.min(cap),
+        kept,
         truncated,
-        marker_visible,
+        marker_visible: truncated && spec.keep.has_marker(),
     })
 }
 
@@ -3420,10 +3782,9 @@ fn render_retained_text_cap(
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
     let (content, hl, ansi) = retained_text_cap_leaf(child)?;
-    let probe_rows = usize::from(spec.rows).saturating_add(1);
+    let probe_rows = spec.untruncated_rows().saturating_add(1);
     let probe = measure_retained_text_edge(&content.content, width, ansi, probe_rows);
-    let truncated = probe.truncated || probe.row_count > usize::from(spec.rows);
-    let kept = probe.row_count.min(usize::from(spec.rows));
+    let (kept, truncated) = probe_kept_rows(spec, probe.row_count, probe.truncated);
     let mut state = CapRenderRange {
         start: row_start,
         end: row_start.saturating_add(row_count),
@@ -5061,6 +5422,9 @@ mod tests {
                     ),
                     style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
+                    max_rows: None,
+                    tail: Vec::new(),
+                    note: Vec::new(),
                     syntax_highlights: Default::default(),
                 })),
                 copy_owner: true,
@@ -5083,6 +5447,9 @@ mod tests {
                     }]]),
                     style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
+                    max_rows: None,
+                    tail: Vec::new(),
+                    note: Vec::new(),
                     syntax_highlights: Default::default(),
                 })),
                 copy_owner: true,
@@ -5149,6 +5516,9 @@ mod tests {
             ]]),
             style: protocol::SpanStyle::default(),
             continuation_indent: 7,
+            max_rows: None,
+            tail: Vec::new(),
+            note: Vec::new(),
             syntax_highlights: Default::default(),
         }));
 
@@ -5161,6 +5531,168 @@ mod tests {
             ]
         );
         assert_eq!(measure_layout_ir(&layout, 20), 3);
+    }
+
+    #[test]
+    fn runs_max_rows_end_the_last_row_with_an_ellipsis() {
+        let runs = |lines: &[&str]| RunsSpec {
+            lines: protocol::StyledLines(
+                lines
+                    .iter()
+                    .map(|line| {
+                        vec![protocol::StyledSpan {
+                            text: (*line).into(),
+                            ..Default::default()
+                        }]
+                    })
+                    .collect(),
+            ),
+            style: protocol::SpanStyle::default(),
+            continuation_indent: 0,
+            max_rows: Some(2),
+            tail: Vec::new(),
+            note: Vec::new(),
+            syntax_highlights: Default::default(),
+        };
+        let cases = [
+            (
+                "words",
+                runs(&["alpha beta gamma delta epsilon zeta"]),
+                12,
+                vec!["alpha beta ", "gamma delta…"],
+            ),
+            (
+                "full row",
+                runs(&["abcdefghijklmnopqrstuvwxyz"]),
+                10,
+                vec!["abcdefghij", "klmnopqrs…"],
+            ),
+            (
+                "lines",
+                runs(&["one", "two", "three"]),
+                10,
+                vec!["one", "two…"],
+            ),
+            ("fits", runs(&["one", "two"]), 10, vec!["one", "two"]),
+        ];
+        for (name, spec, width, expected) in cases {
+            let layout = BlockLayout::Leaf(LayoutLeaf::Runs(spec));
+            assert_eq!(render_lines(&layout, width), expected, "{name}");
+            assert_eq!(measure_layout_ir(&layout, width), 2, "{name}");
+        }
+
+        let prefix = |text: &str| {
+            vec![protocol::StyledSpan {
+                text: text.into(),
+                selectable: false,
+                ..Default::default()
+            }]
+        };
+        let layout = BlockLayout::RowPrefix {
+            child: Box::new(BlockLayout::Leaf(LayoutLeaf::Runs(runs(&[
+                "alpha beta gamma delta epsilon",
+            ])))),
+            spec: RowPrefixSpec {
+                first: prefix("* bash "),
+                rest: prefix("       "),
+            },
+        };
+        assert_eq!(
+            render_lines(&layout, 20),
+            vec!["* bash alpha beta ", "       gamma delta…"]
+        );
+        assert_eq!(measure_layout_ir(&layout, 20), 2);
+
+        let trailed = |lines: &[&str], tail: &str, note: &str| RunsSpec {
+            max_rows: Some(1),
+            tail: prefix(tail),
+            note: prefix(note),
+            ..runs(lines)
+        };
+        let long = "  # a long description";
+        let cases = [
+            (
+                "fits",
+                trailed(&["one"], "  1s", "  # note"),
+                20,
+                "one  1s  # note",
+            ),
+            (
+                "short note stays whole",
+                trailed(&["alpha beta gamma delta"], "  1s", "  # note"),
+                24,
+                "alpha beta…  1s  # note",
+            ),
+            (
+                "long text and note share the row",
+                trailed(&["alpha beta gamma delta"], "  1s", long),
+                24,
+                "alpha bet…  1s  # a lon…",
+            ),
+            (
+                "short text stays whole",
+                trailed(&["ls"], "  1s", long),
+                24,
+                "ls  1s  # a long descri…",
+            ),
+            (
+                "note cut drops trailing spaces",
+                trailed(&["ls"], "", "  # one two"),
+                11,
+                "ls  # one…",
+            ),
+            (
+                "note cut without words drops",
+                trailed(&["alpha beta gamma delta"], "", long),
+                8,
+                "alp…",
+            ),
+            (
+                "later lines cut",
+                trailed(&["one", "two"], "  +1 line", ""),
+                20,
+                "one…  +1 line",
+            ),
+            (
+                "tail stays whole",
+                trailed(&["abc"], "  +1 line", ""),
+                11,
+                "a…  +1 line",
+            ),
+        ];
+        for (name, spec, width, expected) in cases {
+            let layout = BlockLayout::Leaf(LayoutLeaf::Runs(spec));
+            assert_eq!(render_lines(&layout, width), vec![expected], "{name}");
+            assert_eq!(measure_layout_ir(&layout, width), 1, "{name}");
+        }
+
+        let tail_on_own_row = BlockLayout::Leaf(LayoutLeaf::Runs(RunsSpec {
+            max_rows: Some(2),
+            tail: [prefix("  "), prefix("+15 lines")].concat(),
+            note: [prefix("  "), prefix("# "), prefix("comment")].concat(),
+            ..runs(&["alpha beta"])
+        }));
+        assert_eq!(
+            render_lines(&tail_on_own_row, 20),
+            vec!["alpha beta  ", "+15 lines  # comment"]
+        );
+
+        let layout = BlockLayout::RowPrefix {
+            child: Box::new(BlockLayout::Leaf(LayoutLeaf::Runs(trailed(
+                &["alpha beta gamma delta"],
+                "",
+                "  # note",
+            )))),
+            spec: RowPrefixSpec {
+                first: prefix("* bash "),
+                rest: prefix("       "),
+            },
+        };
+        assert_eq!(
+            render_lines(&layout, 27),
+            vec!["* bash alpha beta…  # note"]
+        );
+        assert_eq!(measure_layout_ir(&layout, 27), 1);
     }
 
     #[test]
@@ -5500,6 +6032,9 @@ mod tests {
                 .collect()]),
             style: protocol::SpanStyle::default(),
             continuation_indent: 0,
+            max_rows: None,
+            tail: Vec::new(),
+            note: Vec::new(),
             syntax_highlights: Default::default(),
         };
         let layout = BlockLayout::RowPrefix {
@@ -5908,6 +6443,51 @@ mod tests {
     }
 
     #[test]
+    fn edge_caps_show_a_single_extra_row_instead_of_a_marker() {
+        let tail_cap = |child, total_rows| BlockLayout::Cap {
+            child: Box::new(child),
+            spec: CapSpec {
+                rows: 2,
+                keep: CapKeep::Tail {
+                    marker: Some(CapMarker::Above),
+                },
+                total_rows: Some(total_rows),
+            },
+        };
+        let text = |content: &str| {
+            BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
+                content: content.into(),
+                style: protocol::SpanStyle::default(),
+                ansi: false,
+            }))
+        };
+        for (name, child) in [
+            ("text", text("one\ntwo\nthree")),
+            ("retained", retained_text_layout("one\ntwo\nthree")),
+        ] {
+            let layout = tail_cap(child, 3);
+            assert_eq!(
+                render_lines(&layout, 40),
+                vec!["one", "two", "three"],
+                "{name}"
+            );
+            assert_eq!(measure_layout_ir(&layout, 40), 3, "{name}");
+        }
+        for (name, child) in [
+            ("text", text("one\ntwo\nthree\nfour")),
+            ("retained", retained_text_layout("one\ntwo\nthree\nfour")),
+        ] {
+            let layout = tail_cap(child, 4);
+            assert_eq!(
+                render_lines(&layout, 40),
+                vec!["… showing last 2 of 4 lines", "three", "four"],
+                "{name}"
+            );
+            assert_eq!(measure_layout_ir(&layout, 40), 3, "{name}");
+        }
+    }
+
+    #[test]
     fn cap_head_tail_suppresses_marker_for_blank_omitted_rows() {
         let layout = BlockLayout::Cap {
             child: Box::new(BlockLayout::Leaf(LayoutLeaf::Text(TextSpec {
@@ -5995,6 +6575,9 @@ mod tests {
                 lines: protocol::StyledLines(vec![spans]),
                 style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
+                max_rows: None,
+                tail: Vec::new(),
+                note: Vec::new(),
                 syntax_highlights: Default::default(),
             }));
             let width = display_width(grapheme).max(1) as u16;
@@ -6045,6 +6628,9 @@ mod tests {
                 }]]),
                 style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
+                max_rows: None,
+                tail: Vec::new(),
+                note: Vec::new(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -6088,6 +6674,9 @@ mod tests {
                 }]]),
                 style: protocol::SpanStyle::default(),
                 continuation_indent: 0,
+                max_rows: None,
+                tail: Vec::new(),
+                note: Vec::new(),
                 syntax_highlights: Default::default(),
             }))),
             spec: RowPrefixSpec {
@@ -6112,6 +6701,9 @@ mod tests {
                     }]]),
                     style: protocol::SpanStyle::default(),
                     continuation_indent: 0,
+                    max_rows: None,
+                    tail: Vec::new(),
+                    note: Vec::new(),
                     syntax_highlights: Default::default(),
                 }))),
                 spec: RowPrefixSpec {

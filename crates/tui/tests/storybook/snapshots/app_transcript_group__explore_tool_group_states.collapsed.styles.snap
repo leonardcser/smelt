@@ -6,7 +6,7 @@ dim: 90 24
   0   0   1 fg=AnsiValue(77)
   0   1   8 attrs=dim
   0  10   2 attrs=dim
-  0  79  10 attrs=dim
+  0  71  18 attrs=dim
   1   2   9 attrs=dim
   2   2   4 attrs=dim
   3   2   4 attrs=dim

@@ -2100,18 +2100,30 @@ mod tests {
         };
         let (_, rest, child) = header_parts(&items[0]);
         assert!(!rest.is_empty(), "expected continued header indentation");
-        let BlockLayout::Leaf(LuaLeaf::Runs(spec)) = child else {
-            panic!("expected Lua-owned runs header, got {child:?}");
+        let right = header_right_column(child);
+        assert!(
+            right.contains("  1m5s"),
+            "unexpected header column: {right:?}"
+        );
+    }
+
+    /// The text of a tool header's right column, after its runs.
+    fn header_right_column(header: &BlockLayout) -> String {
+        let BlockLayout::Hbox(items) = header else {
+            panic!("expected Lua-owned header row, got {header:?}");
         };
-        let text = spec
-            .lines
-            .0
-            .first()
-            .into_iter()
-            .flatten()
-            .map(|span| span.text.as_str())
-            .collect::<String>();
-        assert!(text.ends_with("  1m5s"), "unexpected header text: {text:?}");
+        let [text, right] = items.as_slice() else {
+            panic!("expected text and right column, got {items:?}");
+        };
+        assert!(
+            matches!(text.layout, BlockLayout::Leaf(LuaLeaf::Runs(_))),
+            "expected runs header text, got {:?}",
+            text.layout
+        );
+        let BlockLayout::Leaf(LuaLeaf::Line(line)) = &right.layout else {
+            panic!("expected right column line, got {:?}", right.layout);
+        };
+        line.spans.iter().map(|span| span.text.as_str()).collect()
     }
 
     #[test]
@@ -2198,10 +2210,7 @@ mod tests {
         };
         let (first, rest, content) = header_parts(&items[0]);
         assert_eq!((first.as_str(), rest.as_str()), ("bash ", "     "));
-        let BlockLayout::Leaf(LuaLeaf::Runs(spec)) = content else {
-            panic!("expected semantic header content, got {content:?}");
-        };
-        assert!(spec.lines.0[0].iter().any(|span| span.text == "  1m5s"));
+        assert!(header_right_column(content).contains("  1m5s"));
     }
 
     #[test]
@@ -2386,6 +2395,54 @@ mod tests {
             panic!("expected terminal tool vbox");
         };
         assert!(matches!(&items[0], BlockLayout::RowPrefix { .. }));
+    }
+
+    #[test]
+    fn replaced_header_parts_only_evaluate_their_own_sources() {
+        let rt = LuaRuntime::new();
+        rt.lua
+            .load(
+                r#"
+                local t = smelt.transcript
+                local calls = 0
+                t.header:add("description", function() calls = calls + 1 end)
+                t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_header_content" })
+                t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_preview" })
+                local ctx = { view_state = "collapsed", width = 80 }
+                local child = { name = "bash", summary_text = "echo hi" }
+                t.render_part("tool_header", child, ctx)
+                t.render_part("group_preview", { tools = { child } }, ctx)
+                assert(calls == 0)
+                "#,
+            )
+            .exec()
+            .unwrap();
+    }
+
+    #[test]
+    fn hidden_tool_metadata_releases_space_and_refresh() {
+        let rt = LuaRuntime::new();
+        let (block, mut state) = tool_block("bash", "done");
+        state.status = ToolStatus::Pending;
+        state.elapsed_active = true;
+        state.called_at_ms = Some(1_000);
+        rt.lua
+            .load(
+                r#"
+                local h = smelt.transcript.header
+                h:remove("timestamp")
+                h:remove("duration")
+                h:remove("marker")
+                h:remove("label")
+                "#,
+            )
+            .exec()
+            .unwrap();
+        let layout = render_transcript_block(&rt, &block, Some(&state));
+        let BlockLayout::Vbox(items) = layout else {
+            panic!("expected tool vbox");
+        };
+        assert!(matches!(items[0], BlockLayout::Leaf(LuaLeaf::Runs(_))));
     }
 
     #[test]

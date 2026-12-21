@@ -161,7 +161,7 @@ smelt.settings.transcript = {
     blocks = { thinking = "peek" },
     tools = { read_file = "collapsed", edit_file = "collapsed", write_file = "expanded" },
     events = { process_ended = "collapsed", agent_message = "peek" },
-    groups = { explore = "collapsed", lsp = "collapsed", web = "collapsed" },
+    groups = { execute = "collapsed", explore = "collapsed", lsp = "collapsed", web = "collapsed" },
   },
   limits = { tool_output_rows = 20, thinking_peek_rows = 4 },
 }
@@ -175,14 +175,38 @@ smelt.settings.transcript = {
   `tool_rows`, `tool_body_rows`, `tool_output_rows`, `collapsed_error_rows`,
   `thinking_peek_rows` and `thinking_peek_head_rows`. `tool_rows` is the
   default for the body and output caps.
-- Tool headers, such as a long bash command, show `collapsed_header_rows` rows
-  (default 4) while the block is collapsed, and in full once it is expanded.
-  Set `tool_header_rows` to cap expanded headers too.
+- A peeked tool call, such as `bash` by default, shows the last
+  `peek_output_rows` rows of its output (default 4), or `peek_error_rows`
+  (default 10) when it failed. Expand it to see up to `tool_output_rows`.
+- Tool headers show `collapsed_header_rows` rows (default 2) while the block
+  is collapsed, `peek_header_rows` (default 2) while it is peeked, and in full
+  once it is expanded. Set `tool_header_rows` to cap expanded headers too. A
+  header that needs more rows ends with `…`.
+- A tool's duration and timestamp sit in a column at the right of its header.
+  The column keeps its width before they appear, so the header does not
+  reflow while the call runs.
+- A bash header shows the command, then its description as a grey `#`
+  comment. Until expanded, a command of several lines shows its first line
+  and `+N lines`. The comment stays whole: it moves to the next row when the
+  row is full. When the last row is too narrow for both, the command and the
+  comment each keep at least half of it and end with `…`. The timeout shows
+  in the permission dialog only.
+- Two or more bash calls in a row group as `execute`, one row per call: the
+  command, then its comment. When the commands are about as wide, the
+  comments line up in a column.
+- Output caps never hide a single row: they show the row instead of a marker.
 - `show_timestamps = false` hides timestamps on messages and tool calls. Tool
   durations stay visible.
 
-For tool labels, markers and block presentation, see
-[Transcript rendering](../extend/transcript.md#renderer-parts).
+To hide just the right column of tool headers or the bash comments, remove
+[header sources](../extend/transcript.md#header-sources):
+
+```lua
+local header = smelt.transcript.header
+header:remove("timestamp")
+header:remove("duration")
+header:remove("description", { tool = "bash" })
+```
 
 ## Request audit
 

@@ -10,7 +10,7 @@ dim: 70 22
   0  13  21 fg=Rgb { r: 255, g: 255, b: 255 }
   0  34   1 fg=Rgb { r: 249, g: 38, b: 114 }
   0  35  10 fg=Rgb { r: 255, g: 255, b: 255 }
-  0  59  10 attrs=dim
+  0  51  18 attrs=dim
   1   0   7 attrs=dim
   1   7  21 fg=Rgb { r: 255, g: 255, b: 255 }
   1  28   1 fg=Rgb { r: 190, g: 132, b: 255 }
@@ -19,17 +19,7 @@ dim: 70 22
   1  40   2 fg=Rgb { r: 249, g: 38, b: 114 }
   1  42   5 fg=Rgb { r: 255, g: 255, b: 255 }
   1  47   1 fg=Rgb { r: 249, g: 38, b: 114 }
-  1  48   1 fg=Rgb { r: 255, g: 255, b: 255 }
-  1  49   2 fg=Rgb { r: 102, g: 217, b: 239 }
-  1  51   8 fg=Rgb { r: 255, g: 255, b: 255 }
-  2   0   7 attrs=dim
-  2   7  47 fg=Rgb { r: 255, g: 255, b: 255 }
-  2  54   2 fg=Rgb { r: 249, g: 38, b: 114 }
-  2  56   1 fg=Rgb { r: 255, g: 255, b: 255 }
-  3   0   7 attrs=dim
-  3   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
-  3  17   3 fg=Rgb { r: 253, g: 151, b: 31 }
-  3  20  30 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  48   1 attrs=dim
  10   0  70 fg=AnsiValue(208)
  11   1   6 fg=AnsiValue(244)
  11   7   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold

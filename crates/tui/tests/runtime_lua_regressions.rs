@@ -136,7 +136,7 @@ fn bash_summary_shows_background_or_timeout() {
             builtin = function(name) return { name = name } end,
             register = function(def) bash_tool = def end,
           },
-          transcript = { register_tool = function() end },
+          transcript = { register_tool = function() end, extend_renderer = function() end },
         }
         "#,
     )
@@ -1223,7 +1223,7 @@ fn web_fetch_auto_renders_spa_shell_with_installed_browser() {
             web_fetch_render = "auto",
             web_fetch_renderer_command = "chromium",
           },
-          transcript = { register_tool = function() end },
+          transcript = { register_tool = function() end, extend_renderer = function() end },
           layout = { text = function() return {} end, vbox = function() return {} end },
           tools = {
             register = function(tool) smelt.__tool = tool end,

@@ -10,6 +10,7 @@ Use the smallest change that fits:
 
 | Goal                                | API                                |
 | ----------------------------------- | ---------------------------------- |
+| Change a header component           | `smelt.transcript.header`          |
 | Change one tool's title or body     | `smelt.transcript.register_tool`   |
 | Replace a block or semantic part    | `smelt.transcript.set_renderer`    |
 | Wrap a renderer                     | `smelt.transcript.extend_renderer` |
@@ -51,6 +52,62 @@ smelt.transcript.register_tool("present_plan", {
   end,
 })
 ```
+
+## Header sources
+
+`smelt.transcript.header` works like a statusline around the tool summary.
+Hide a source without reserving its space or running its timer:
+
+```lua
+local header = smelt.transcript.header
+header:remove("timestamp") -- keep timestamps on user messages
+header:remove("duration")
+header:remove("description", { tool = "bash" }) -- includes folded groups
+```
+
+| Section      | Built-in sources        | Placement                                                     |
+| ------------ | ----------------------- | ------------------------------------------------------------- |
+| `marker`     | `marker`                | Status symbol outside `tool_header_content`                   |
+| `prefix`     | `label`                 | Tool name, with matching continuation indent                  |
+| `tail`       | `more`, `suffix`        | Folded line count and pending metadata, kept when text is cut |
+| `annotation` | `description`           | Beside the summary, aligned in compact groups when possible   |
+| `right`      | `duration`, `timestamp` | Right-aligned metadata                                        |
+
+`add` replaces a source by name. Return a string, a span, a list of spans,
+or `nil` to skip it. The header adds spacing. A tool-specific source wins over
+one with the same name registered globally. `reg:remove()` restores the previous
+registration. For example, show descriptions only in expanded calls:
+
+```lua
+local header = smelt.transcript.header
+local describe = header:builtin("description")
+local reg = header:add("description", function(ctx)
+  if ctx.view_state == "expanded" then return describe(ctx) end
+end, { tool = "bash" })
+```
+
+To build your own, start with the summary alone. Sources in each section
+appear in numeric `order`, then registration order. New names default to
+`annotation`. Built-in names retain their default section and order.
+
+```lua
+local header = smelt.transcript.header
+header:clear()
+header:add("marker", header:builtin("marker"))
+header:add("name", function(ctx)
+  return { text = ctx.block.name .. ":", style = "SmeltAccent" }
+end, { section = "prefix" })
+header:add("more", header:builtin("more"))
+header:add("duration", header:builtin("duration"))
+```
+
+`ctx.block` is the tool or group. In a folded group's list, `ctx.preview` is
+true and `ctx.block` is the bounded child. These rows omit the marker and
+built-in timings. `ctx.refresh_after(ms)` schedules a refresh for live sources.
+A tool presentation can supply `description(tool)` and `fold_summary = true`
+for the built-in annotation and line count. Set `preview_syntax` to highlight
+the plain-text summary in folded groups. Header changes do not change the
+permission dialog. For a different layout, replace a renderer part below.
 
 ## Renderer parts
 
@@ -119,6 +176,7 @@ after the change.
 History stays flat, but adjacent related blocks can display as one group.
 Built-in groups are:
 
+- `execute`: `bash`, `stop_process`
 - `explore`: `read_file`, `grep`, `glob`, `outline`, `find_symbol`
 - `lsp`: `inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`, `diagnostics`
 - `web`: `web_search`, `web_fetch`

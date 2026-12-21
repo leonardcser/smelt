@@ -4,9 +4,9 @@ expression: frame.text()
 ---
 * bash line one                                                              14:37:03
        line two
-       line three
-       … 4 lines below
+       line three…  # Print seven lines
   done
+
 
 
 

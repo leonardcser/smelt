@@ -2,8 +2,12 @@
 
 local defaults = require("smelt.transcript.defaults")
 local layout = smelt.layout
+local header = require("smelt.transcript.header")
 
-local M = {}
+local M = {
+  render_tool_header = header.render,
+  render_tool_header_content = header.content,
+}
 local BUILTIN_GROUP_PRIORITY = -100
 local GROUP_LIST_MAX = 5
 
@@ -17,13 +21,6 @@ local function failure_suffix(errors, denied)
   end
   if #parts == 0 then return "" end
   return " (" .. table.concat(parts, ", ") .. ")"
-end
-
-local function child_status_hl(child)
-  if defaults.child_failed(child) then return "ErrorMsg" end
-  if child.background_state == "running" then return "SmeltProcess" end
-  if child.status == "pending" or child.status == "drafting" then return "SmeltToolPending" end
-  return nil
 end
 
 local function tool_group_header(group, ctx)
@@ -84,19 +81,7 @@ local function tool_group_label(child)
 end
 
 function M.render_tool_preview(child, ctx)
-  local name = child.name or "tool"
-  local label = tool_group_label(child):gsub("[\r\n\t]+", " ")
-  local status = child_status_hl(child)
-  local text = smelt.text
-  if text and text.fit then
-    name = text.fit(name, ctx.width, { pad = false })
-    label = text.fit(label, math.max(0, ctx.width - text.width(name) - 1), { pad = false })
-  end
-  local line = { { text = name, style = status or { dim = true } } }
-  if label ~= "" and label ~= name then
-    line[2] = { text = " " .. label, style = status, syntax = child.name == "bash" and "bash" or nil }
-  end
-  return layout.line(line)
+  return header.preview(child, ctx, tool_group_label)
 end
 
 function M.render_group_preview(group, ctx)
@@ -109,6 +94,7 @@ function M.render_group_preview(group, ctx)
   end
   local gutter = "  "
   local preview_ctx = setmetatable({ width = math.max(0, ctx.width - #gutter), group = group }, { __index = ctx })
+  preview_ctx.annotation_col = header.annotation_column(tools, start, preview_ctx.width)
   for i = start, #tools do
     items[#items + 1] = smelt.transcript.render_part("tool_preview", tools[i], preview_ctx)
   end
@@ -207,6 +193,14 @@ function M.register()
         "find_symbol",
       },
     },
+  })
+
+  smelt.transcript.groups.register({
+    name = "execute",
+    priority = BUILTIN_GROUP_PRIORITY,
+    min = 2,
+    default_view = "collapsed",
+    selector = { kind = "tool", names = { "bash", "stop_process" } },
   })
 
   smelt.transcript.groups.register({

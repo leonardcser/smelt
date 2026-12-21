@@ -7,7 +7,7 @@ dim: 86 18
   0   1   5 attrs=dim
   0   7   3 fg=Rgb { r: 102, g: 217, b: 239 }
   0  10  14 fg=Rgb { r: 255, g: 255, b: 255 }
-  0  75  10 attrs=dim
+  0  67  18 attrs=dim
   1   0   7 attrs=dim
   1   7   2 fg=Rgb { r: 255, g: 255, b: 255 }
   1   9   4 fg=Rgb { r: 253, g: 151, b: 31 }

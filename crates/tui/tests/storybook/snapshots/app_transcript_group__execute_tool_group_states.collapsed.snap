@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* execute ×5 (1 error)                                 14:37:03
+  bash git status --short             # Check working tree…
+  bash python3 - <<'EOF'  +3 lines    # Count files
+  bash grep -rn "TODO" src tests…     # Count TODO markers…
+  bash cat missing.txt
+  stop_process proc_1
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─ ● … ──────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────
+ ○ read                                                 1:1 100%

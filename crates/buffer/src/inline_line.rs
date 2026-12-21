@@ -163,6 +163,33 @@ impl<T: Clone> InlineLine<T> {
         &self.runs[fragment.run_index].text[fragment.range.clone()]
     }
 
+    /// Shorten a wrapped `row` from its end, dropping trailing spaces, so its
+    /// text leaves `reserve` of `max_cells` cells free for a marker.
+    pub fn shorten_row(&self, row: &mut Vec<WrappedRun<T>>, max_cells: usize, reserve: usize) {
+        let budget = max_cells.saturating_sub(reserve);
+        while let Some(last) = row.last_mut() {
+            let text = &self.runs[last.run_index].text;
+            let kept = text[last.range.clone()].trim_end();
+            last.range.end = last.range.start + kept.len();
+            if kept.is_empty() {
+                row.pop();
+                continue;
+            }
+            let width = joined_text_width(row.iter().map(|fragment| self.fragment_text(fragment)));
+            if width <= budget {
+                return;
+            }
+            let Some(last) = row.last_mut() else {
+                return;
+            };
+            let text = &self.runs[last.run_index].text[last.range.clone()];
+            let last_grapheme = grapheme_indices(text)
+                .next_back()
+                .map_or(0, |(byte, _)| byte);
+            last.range.end = last.range.start + last_grapheme;
+        }
+    }
+
     pub fn wrap_fragments(&self, max_cells: usize) -> Vec<Vec<WrappedRun<T>>> {
         self.wrap_fragments_with_widths(max_cells, max_cells)
     }

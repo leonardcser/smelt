@@ -6,8 +6,7 @@ dim: 72 10
   0   0   1 fg=AnsiValue(8)
   0   1   5 attrs=dim
   0   7  11 fg=Rgb { r: 255, g: 255, b: 255 }
-  0  18  23 attrs=dim
-  0  61  10 attrs=dim
+  0  53  18 attrs=dim
   1   2   6 fg=AnsiValue(208)
   1   8  21 attrs=dim
   5   2   1 fg=AnsiValue(9) attrs=bold

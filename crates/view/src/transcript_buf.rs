@@ -4589,7 +4589,7 @@ pub mod tests {
             ToolStart {
                 invocation_id,
                 call_id: call_id.into(),
-                name: "bash".into(),
+                name: "run_script".into(),
                 summary: protocol::StyledLines::from_plain(summary),
                 args: std::collections::HashMap::new(),
                 preview_output: None,
@@ -5594,7 +5594,7 @@ pub mod tests {
         let mut projection = TranscriptProjection::new();
 
         let before_group = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
-        assert!(before_group.iter().any(|line| line.contains("bash")));
+        assert!(before_group.iter().any(|line| line.contains("run_script")));
         assert!(!before_group.iter().any(|line| line.starts_with("group:")));
 
         register_terminal_tool_group(&lua, 2);
@@ -5607,7 +5607,7 @@ pub mod tests {
         assert!(grouped
             .iter()
             .any(|line| line == "group:terminal-tools:2:expanded"));
-        for child_header in ["* bash first", "* bash second failed"] {
+        for child_header in ["* run_script first", "* run_script second failed"] {
             assert!(
                 grouped.iter().any(|line| {
                     line.strip_prefix(child_header)
@@ -5635,7 +5635,7 @@ pub mod tests {
                 ToolStart {
                     invocation_id,
                     call_id: call_id.into(),
-                    name: "bash".into(),
+                    name: "run_script".into(),
                     summary: protocol::StyledLines::from_plain(call_id),
                     args: std::collections::HashMap::new(),
                     preview_output: None,
@@ -5706,7 +5706,12 @@ pub mod tests {
             .iter()
             .all(|node| matches!(node, crate::transcript_scene::RenderNode::Block { .. })));
         assert!(!rows.iter().any(|line| line.starts_with("group:")));
-        assert_eq!(rows.iter().filter(|line| line.contains("bash")).count(), 2);
+        assert_eq!(
+            rows.iter()
+                .filter(|line| line.contains("run_script"))
+                .count(),
+            2
+        );
     }
 
     #[test]
@@ -5829,10 +5834,14 @@ pub mod tests {
         ));
         let child_rows: Vec<_> = rows
             .iter()
-            .filter(|line| line.starts_with("* bash "))
+            .filter(|line| line.starts_with("* run_script "))
             .map(String::as_str)
             .collect();
-        let expected_headers = ["* bash ok child", "* bash failed child", "* bash later ok"];
+        let expected_headers = [
+            "* run_script ok child",
+            "* run_script failed child",
+            "* run_script later ok",
+        ];
         assert_eq!(child_rows.len(), expected_headers.len());
         for (row, expected_header) in child_rows.iter().zip(expected_headers) {
             assert!(
@@ -5851,7 +5860,7 @@ pub mod tests {
                 r#"
             smelt.transcript.groups.register({
               name = "shell", default_view = "collapsed",
-              selector = { kind = "tool", names = { "bash", "stop_process" } },
+              selector = { kind = "tool", names = { "run_script", "stop_process" } },
             })
             smelt.transcript.extend_renderer("header-probe", function(next, node, ctx)
               if ctx.part == "tool_header" then
@@ -5876,7 +5885,7 @@ pub mod tests {
         push_named_tool(
             &mut transcript,
             "1",
-            "bash",
+            "run_script",
             &command,
             ToolStatus::Ok,
             tool_args(&[("command", &command)]),
@@ -5896,7 +5905,7 @@ pub mod tests {
         assert!(text.contains("shell ×2 (1 error)"), "{text}");
         assert_eq!(text.matches("printf").count(), 1, "{text}");
         assert_eq!(text.matches("proc_1").count(), 1, "{text}");
-        assert!(text.contains("grouped bash"));
+        assert!(text.contains("grouped run_script"));
         assert!(text.contains("echo last"), "{text}");
         assert!(text.contains("stop_process proc_1"));
         assert!(!text.contains(" output"));
@@ -5937,7 +5946,7 @@ pub mod tests {
             [crate::transcript_scene::RenderNode::Group(group)] if group.name == "explore" && group.children.len() == 2
         ));
         assert!(
-            rows.iter().any(|line| line == "* explore ×2"),
+            rows.iter().any(|line| line.trim_end() == "* explore ×2"),
             "rows: {rows:?}"
         );
         assert!(rows
@@ -5970,7 +5979,9 @@ pub mod tests {
             },
         ));
         let collapsed = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
-        assert!(collapsed.iter().any(|line| line == "* explore ×2"));
+        assert!(collapsed
+            .iter()
+            .any(|line| line.trim_end() == "* explore ×2"));
         assert!(!collapsed.iter().any(|line| line == "  2 lines"));
     }
 
@@ -5995,7 +6006,7 @@ pub mod tests {
 
         let rows = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
 
-        assert!(rows.iter().any(|line| line == "* explore ×6"));
+        assert!(rows.iter().any(|line| line.trim_end() == "* explore ×6"));
         assert!(rows.iter().any(|line| line == "  … 1 above"));
         assert!(!rows.iter().any(|line| line == "  read_file file-1.rs"));
         for i in 2..=6 {
@@ -6105,7 +6116,7 @@ pub mod tests {
             [crate::transcript_scene::RenderNode::Group(group)]
                 if group.name == "explore" && group.children.len() == 5
         ));
-        assert!(rows.iter().any(|line| line == "* explore ×5"));
+        assert!(rows.iter().any(|line| line.trim_end() == "* explore ×5"));
         assert!(rows.iter().any(|line| line == "  read_file src/lib.rs"));
         assert!(rows.iter().any(|line| line == "  grep \"RenderNode\""));
         assert!(rows.iter().any(|line| line == "  glob **/*.rs"));
@@ -6144,7 +6155,7 @@ pub mod tests {
             [crate::transcript_scene::RenderNode::Group(group)]
                 if group.name == "lsp" && group.children.len() == 5
         ));
-        assert!(rows.iter().any(|line| line == "* lsp ×5"));
+        assert!(rows.iter().any(|line| line.trim_end() == "* lsp ×5"));
         for name in names {
             assert!(rows.iter().any(|line| line == &format!("  {name}")));
         }
@@ -6268,7 +6279,7 @@ pub mod tests {
         ));
         assert!(
             rows.iter()
-                .any(|line| line == "* explore ×3 (1 error, 1 denied)"),
+                .any(|line| line.trim_end() == "* explore ×3 (1 error, 1 denied)"),
             "rows: {rows:?}"
         );
         assert!(rows.iter().any(|line| line == "  read_file err.rs"));
@@ -8158,8 +8169,12 @@ pub mod tests {
         assert!(projection.fold_node(&transcript.history, group_id, FoldAction::Open));
         let expanded = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
         assert!(
-            expanded.iter().any(|line| line == "* read_file a.rs")
-                && expanded.iter().any(|line| line == "* read_file b.rs"),
+            expanded
+                .iter()
+                .any(|line| line.trim_end() == "* read_file a.rs")
+                && expanded
+                    .iter()
+                    .any(|line| line.trim_end() == "* read_file b.rs"),
             "expanded rows: {expanded:?}"
         );
         let mut buf = Buffer::new(smelt_edit::BufId(8), Default::default());

@@ -703,7 +703,7 @@ fn streaming_search_tool_summaries_keep_patterns_while_absolute_paths_collapse()
     ] {
         let mut app = TestApp::builder().build();
         assert!(app.run_lua(&format!("require('smelt.plugins.{tool_name}')")));
-        app.set_terminal_size(100, 12);
+        app.set_terminal_size(120, 12);
         app.start_turn(1);
         let stream_id = format!("{tool_name}-stream");
         let call_id = format!("{tool_name}-call");
@@ -2028,6 +2028,8 @@ fn open_sparse_resume_preview(guard: &TestEnvironmentGuard) -> TestApp {
 
     let mut app = TestApp::builder().build_without_test_home_reset(guard);
     app.set_terminal_size(120, 32);
+    // Each call keeps its own rows, so the preview is long.
+    assert!(app.run_lua("smelt.settings.transcript.view.groups = { execute = false }"));
 
     assert!(app.run_lua(r#"smelt.cmd.run("resume")"#));
     app.wait_for_lua_dialog();
@@ -3538,6 +3540,7 @@ fn transcript_plain_text_paths_and_urls_open_from_any_block() {
 
     let mut app = TestApp::builder().with_vim(true).build();
     app.set_terminal_size(40, 30);
+    assert!(app.run_lua("smelt.settings.transcript = { view = { tools = { bash = 'expanded' } } }"));
     app.push_transcript_block(smelt_transcript::transcript_model::Block::Text {
         content: format!("See {path}:7, or https://example.test/docs.").into(),
     });
@@ -3581,7 +3584,7 @@ fn transcript_plain_text_paths_and_urls_open_from_any_block() {
             byte_col: header.byte_col + 5,
             ..header
         },
-        transcript_text_position(&mut app, "arget.rs\""),
+        transcript_text_position(&mut app, "s\""),
     ] {
         assert_eq!(
             app.document_action_at(crate::app::TRANSCRIPT_WIN, header_path),
@@ -4987,6 +4990,7 @@ fn resumed_sparse_jump_to_bottom_after_scroll_up_renders_tail() {
 #[test]
 fn resumed_sparse_transcript_reaches_exact_bottom_while_bash_output_streams() {
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(260, 78, 18);
+    assert!(app.run_lua("smelt.settings.transcript = { view = { tools = { bash = 'expanded' } } }"));
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
     let call_id = "streaming-bash-scroll".to_string();

@@ -5,7 +5,7 @@ expression: frame.styles_text()
 dim: 52 19
   0   0   1 fg=AnsiValue(77)
   0   1   5 attrs=dim
-  0  41  10 attrs=dim
+  0  33  18 attrs=dim
   1   2   3 fg=AnsiValue(244)
   2   2   3 fg=AnsiValue(244)
   2  15   1 fg=AnsiValue(75)

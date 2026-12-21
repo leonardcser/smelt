@@ -181,13 +181,7 @@ impl LuaUserData for LuaWordModel {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::public(
-        lua,
-        smelt,
-        "text",
-        "Terminal-cell measurement and pure text formatting.",
-        Tier::Host,
-    )?;
+    let m = LuaMod::extend(lua, smelt.get("text")?, "smelt.text", Tier::Host);
     m.fn_(
         "prose_words",
         "Return the prose words recognized by `word_model`, in source order with spelling and duplicates preserved. Strips surrounding punctuation and skips paths, numbers and mixed-case identifiers.",
@@ -236,12 +230,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 })
                 .collect()
         },
-    )?;
-    m.fn_(
-        "width",
-        "Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.",
-        &["s"],
-        |_, s: String| Ok(cell_width::text_width(s.as_str()) as u64),
     )?;
     m.fn_(
         "line_count",
@@ -417,11 +405,17 @@ mod tests {
         assert_eq!(truncate_bytes("x🇨🇦".as_bytes(), 4, &tail), "");
     }
 
+    fn text_fixture(lua: &Lua) -> mlua::Table {
+        let smelt = lua.create_table().unwrap();
+        smelt_core::lua::api::text::register(lua, &smelt).unwrap();
+        register(lua, &smelt).unwrap();
+        smelt
+    }
+
     #[test]
     fn lua_truncate_accepts_invalid_byte_strings() {
         let lua = Lua::new();
-        let smelt = lua.create_table().unwrap();
-        register(&lua, &smelt).unwrap();
+        let smelt = text_fixture(&lua);
         let text: mlua::Table = smelt.get("text").unwrap();
         let truncate: mlua::Function = text.get("truncate").unwrap();
         let invalid = lua.create_string([0xff, b'a']).unwrap();
@@ -433,8 +427,7 @@ mod tests {
     #[test]
     fn lua_truncate_supports_tail_option() {
         let lua = Lua::new();
-        let smelt = lua.create_table().unwrap();
-        register(&lua, &smelt).unwrap();
+        let smelt = text_fixture(&lua);
         lua.globals().set("smelt", smelt).unwrap();
         let out: String = lua
             .load("return smelt.text.truncate('x😀abc', 7, { keep = 'tail' })")
@@ -446,8 +439,7 @@ mod tests {
     #[test]
     fn lua_fit_without_padding_only_truncates() {
         let lua = Lua::new();
-        let smelt = lua.create_table().unwrap();
-        register(&lua, &smelt).unwrap();
+        let smelt = text_fixture(&lua);
         lua.globals().set("smelt", smelt).unwrap();
         let out: String = lua
             .load("return smelt.text.fit('hello world', 8, { pad = false }) .. '|' .. smelt.text.fit('hi', 8, { pad = false })")
@@ -476,8 +468,7 @@ mod tests {
     #[test]
     fn lua_fit_is_exact_for_wide_and_boundary_joining_fill() {
         let lua = Lua::new();
-        let smelt = lua.create_table().unwrap();
-        register(&lua, &smelt).unwrap();
+        let smelt = text_fixture(&lua);
         let text: mlua::Table = smelt.get("text").unwrap();
         let fit: mlua::Function = text.get("fit").unwrap();
 
@@ -498,8 +489,7 @@ mod tests {
     #[test]
     fn lua_api_accepts_invalid_byte_strings() {
         let lua = Lua::new();
-        let smelt = lua.create_table().unwrap();
-        register(&lua, &smelt).unwrap();
+        let smelt = text_fixture(&lua);
         let text: mlua::Table = smelt.get("text").unwrap();
         let sanitize: mlua::Function = text.get("sanitize_utf8").unwrap();
         let invalid = lua.create_string([0xff, b'a']).unwrap();

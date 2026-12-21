@@ -169,6 +169,9 @@ smelt.transcript = smelt.transcript or {}
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
 ---@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.Span[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.
+---@field fold_summary? boolean Show the first line and a hidden line count until expanded, including in group previews.
+---@field preview_syntax? string Syntax language for the plain-text summary in a folded group.
+---@field description? fun(tool: smelt.transcript.Block|smelt.transcript.GroupChild): string? Optional single-line annotation shared by tool headers and group previews.
 ---@field body? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Expanded body renderer. Return nil to suppress the body.
 ---@field draft? fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Draft body renderer. Return nil to suppress the body.
 ---@field draft_error? fun(draft: smelt.transcript.Block): string|nil Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts.
@@ -184,13 +187,15 @@ local part_order = {
 }
 local tool_presentations = {}
 local next_token = 0
-local tool_presentation_callbacks = { "render", "summary", "title", "body", "draft", "draft_error", "compact" }
+local tool_presentation_callbacks = { "render", "summary", "title", "description", "body", "draft", "draft_error", "compact" }
 
 local function copy_tool_presentation(presentation)
   local copy = {}
   copy.background_hl = presentation.background_hl
   copy.denied = presentation.denied
   copy.output_rows = presentation.output_rows
+  copy.fold_summary = presentation.fold_summary
+  copy.preview_syntax = presentation.preview_syntax
   for _, field in ipairs(tool_presentation_callbacks) do
     copy[field] = presentation[field]
   end
@@ -323,12 +328,15 @@ function smelt.transcript.register_tool(name, presentation)
       error("smelt.transcript.register_tool: presentation." .. field .. " must be a function", 2)
     end
   end
-  for _, field in ipairs({ "background_hl", "denied" }) do
+  for _, field in ipairs({ "background_hl", "denied", "preview_syntax" }) do
     if presentation[field] ~= nil and type(presentation[field]) ~= "string" then
       error("smelt.transcript.register_tool: presentation." .. field .. " must be a string", 2)
     end
   end
 
+  if presentation.fold_summary ~= nil and type(presentation.fold_summary) ~= "boolean" then
+    error("smelt.transcript.register_tool: presentation.fold_summary must be a boolean", 2)
+  end
   local rows = presentation.output_rows
   if rows ~= nil and (type(rows) ~= "number" or rows < 1 or not math.tointeger(rows)) then
     error("smelt.transcript.register_tool: presentation.output_rows must be a positive integer", 2)
@@ -390,6 +398,29 @@ function smelt.transcript.groups.register(spec)
     internal_transcript.__unregister_group(name, token)
   end)
 end
+
+--- The renderer context with the current header's block and timing. Reading
+--- `width` opts into re-rendering on resize, as in other transcript renderers.
+---@class smelt.transcript.HeaderContext
+---@field view_state "collapsed"|"peek"|"expanded"|"trimmed_head"|"trimmed_tail" Effective view state.
+---@field width integer Available display columns.
+---@field now_ms integer Render time as Unix epoch milliseconds.
+---@field group? smelt.transcript.Block Parent group of a preview child.
+---@field block smelt.transcript.Block|smelt.transcript.GroupChild The tool, group header or visible preview child.
+---@field preview boolean True for a one-row child of a folded group.
+---@field elapsed_ms? integer Elapsed time, including work still running in the background.
+---@field hidden_lines integer Folded summary lines.
+---@field refresh_after fun(ms: integer) Request another render; the earliest request wins.
+
+---@class smelt.transcript.Header
+---@field add fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil), opts?: { section?: "marker"|"prefix"|"tail"|"annotation"|"right", tool?: string, order?: number }): smelt.Reg Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source.
+---@field remove fun(self: smelt.transcript.Header, name: string, opts?: { tool?: string }) Hide a source everywhere or for one tool.
+---@field clear fun(self: smelt.transcript.Header) Remove all sources, leaving the summary.
+---@field builtin fun(self: smelt.transcript.Header, name: string): (fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil))? Original source, even after removal.
+
+--- Named sources around the tool summary, also used in folded group previews.
+---@type smelt.transcript.Header
+smelt.transcript.header = require("smelt.transcript.header").sources
 
 local builtins = require("smelt.transcript.builtins")
 for _, name in ipairs(part_order) do

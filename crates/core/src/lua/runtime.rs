@@ -2845,7 +2845,7 @@ fn transcript_render_ctx_to_lua_table(
     }
     limits.set(
         "collapsed_header_rows",
-        transcript_limit(configured_limits.as_ref(), "collapsed_header_rows")?.unwrap_or(4),
+        transcript_limit(configured_limits.as_ref(), "collapsed_header_rows")?.unwrap_or(2),
     )?;
     limits.set(
         "tool_body_rows",
@@ -2858,6 +2858,18 @@ fn transcript_render_ctx_to_lua_table(
     limits.set(
         "collapsed_error_rows",
         transcript_limit(configured_limits.as_ref(), "collapsed_error_rows")?.unwrap_or(4),
+    )?;
+    limits.set(
+        "peek_header_rows",
+        transcript_limit(configured_limits.as_ref(), "peek_header_rows")?.unwrap_or(2),
+    )?;
+    limits.set(
+        "peek_output_rows",
+        transcript_limit(configured_limits.as_ref(), "peek_output_rows")?.unwrap_or(4),
+    )?;
+    limits.set(
+        "peek_error_rows",
+        transcript_limit(configured_limits.as_ref(), "peek_error_rows")?.unwrap_or(10),
     )?;
     limits.set(
         "thinking_peek_rows",

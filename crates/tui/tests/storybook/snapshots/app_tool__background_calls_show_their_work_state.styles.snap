@@ -1,31 +1,26 @@
 ---
 source: crates/tui/tests/storybook/app_ctx.rs
-assertion_line: 759
 expression: frame.styles_text()
 ---
 dim: 82 24
   0   0   1 fg=AnsiValue(117)
   0   1   5 attrs=dim
   0   7  11 fg=Rgb { r: 255, g: 255, b: 255 }
-  0  18   7 attrs=dim
-  0  71  10 attrs=dim
+  0  63  18 attrs=dim
   2   0   1 fg=AnsiValue(9)
   2   1   5 attrs=dim
   2   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
-  2  17   6 attrs=dim
-  2  71  10 attrs=dim
+  2  63  18 attrs=dim
   4   0   1 fg=AnsiValue(77)
   4   1   1 attrs=dim
   4   2  12 attrs=dim|italic
   4  14   5 attrs=dim
-  4  31   5 attrs=dim
-  4  71  10 attrs=dim
+  4  63  18 attrs=dim
   6   0   1 fg=AnsiValue(213)
   6   1   1 attrs=dim
   6   2  12 attrs=dim|italic
   6  14   5 attrs=dim
-  6  27   7 attrs=dim
-  6  71  10 attrs=dim
+  6  63  18 attrs=dim
   8   0   1 fg=AnsiValue(9)
   8   1   1 attrs=dim
   8   2  12 attrs=dim|italic
@@ -33,15 +28,13 @@ dim: 82 24
   8  22   4 fg=Rgb { r: 255, g: 255, b: 255 }
   8  26   3 fg=Rgb { r: 253, g: 151, b: 31 }
   8  29   4 fg=Rgb { r: 255, g: 255, b: 255 }
-  8  33   7 attrs=dim
-  8  71  10 attrs=dim
+  8  63  18 attrs=dim
  10   0   1 fg=AnsiValue(8)
  10   1   5 attrs=dim
  10   7  11 fg=Rgb { r: 255, g: 255, b: 255 }
  10  18   2 attrs=dim
  10  20  10 fg=AnsiValue(117) attrs=dim
- 10  30   7 attrs=dim
- 10  71  10 attrs=dim
+ 10  63  18 attrs=dim
  11   2   6 fg=AnsiValue(208)
  11   8  21 attrs=dim
  13   0  19 fg=AnsiValue(9) attrs=italic
