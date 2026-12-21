@@ -25,8 +25,8 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Ctrl+T`                        | Cycle reasoning effort                                    |
 | `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                   |
 | `Ctrl+End`                      | Jump the transcript to the bottom and follow it           |
-| `Esc`                           | Dismiss / unqueue messages / jump to latest output        |
-| `Esc Esc`                       | Cancel agent / compaction / rewind                        |
+| `Esc`                           | Dismiss / unqueue messages                                |
+| `Esc Esc`                       | Jump to latest output / cancel agent / rewind             |
 | `↑` / `↓` / `Ctrl+P` / `Ctrl+N` | Previous / next line (history at edges)                   |
 | `Tab`                           | Accept the suggestion                                     |
 | `Ctrl+→`                        | Accept the next part of the suggestion                    |
