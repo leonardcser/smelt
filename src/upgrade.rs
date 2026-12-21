@@ -1,8 +1,7 @@
 //! `smelt upgrade`: check for and install newer smelt builds.
 //!
-//! The stable channel follows GitHub's `releases/latest` redirect. It points
-//! at the newest published, non-prerelease app release (crate releases opt out
-//! of "latest") and costs no API quota. An install downloads the release
+//! Stable checks share the changelog feed and fall back to GitHub's
+//! `releases/latest` redirect. An install downloads the release
 //! archive, verifies it against the release's `SHA256SUMS`, runs the extracted
 //! binary once, and atomically swaps it into place. A running smelt keeps
 //! executing its old image; the next launch uses the new one.
@@ -20,7 +19,9 @@
 //! Older sessions run the new binary's CLI, so keep report fields backward
 //! compatible (see `json_report_keeps_its_field_names`).
 
+use tui::releases;
 mod status;
+mod unstable;
 
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -34,17 +35,14 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 const WEB_URL: &str = "https://github.com/leonardcser/smelt";
-const API_URL: &str = "https://api.github.com/repos/leonardcser/smelt";
 const REPO_URL: &str = "https://github.com/leonardcser/smelt.git";
 const MAIN_INSTALL_ARGS: &[&str] = &[
     "install",
     "--git",
     REPO_URL,
-    "--branch",
-    "main",
+    "--locked",
     "smelt-agent",
     "--force",
-    "--locked",
 ];
 const STAGING_PREFIX: &str = ".smelt-upgrade-";
 const LOCK_FILE: &str = ".smelt-upgrade.lock";
@@ -111,6 +109,7 @@ pub fn command() -> smelt_cli::Command {
                 .value("POLICY")
                 .choices(&["always", "auto"])
                 .default_value("always")
+                .global()
                 .hidden(),
         )
         .conflict("background", "worker")
@@ -173,6 +172,8 @@ struct Report {
     /// Build that this run installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     installed: Option<String>,
+    #[serde(skip)]
+    revision: Option<String>,
 }
 
 /// The running binary.
@@ -190,7 +191,7 @@ impl Build {
             env!("CARGO_PKG_VERSION"),
             tui::BUILD_TAG,
             tui::DISPLAY,
-            tui::BUILD_SHA,
+            tui::BUILD_REVISION,
             tui::BUILD_TARGET,
         )
     }
@@ -211,16 +212,21 @@ impl Build {
 }
 
 /// Where releases and source live. Tests point this at a local server.
+#[derive(Clone)]
 struct Source {
     web: String,
-    api: String,
+    feed: String,
+    cache: PathBuf,
+    force: bool,
 }
 
 impl Default for Source {
     fn default() -> Self {
         Self {
             web: WEB_URL.to_string(),
-            api: API_URL.to_string(),
+            feed: releases::FEED_URL.to_string(),
+            cache: releases::cache_dir(),
+            force: true,
         }
     }
 }
@@ -288,7 +294,10 @@ async fn execute(
         .user_agent(concat!("smelt-upgrade/", env!("CARGO_PKG_VERSION")))
         .build()
         .unwrap_or_else(|_| smelt_llm::http_client());
-    let source = Source::default();
+    let source = Source {
+        force: matches!(args.policy, InstallPolicy::Always),
+        ..Source::default()
+    };
     let build = Build::current();
     if matches!(args.command, Some(UpgradeCommand::Check)) {
         return check(&client, &source, &build, channel)
@@ -339,13 +348,22 @@ async fn check(
     build: &Build,
     channel: Channel,
 ) -> Result<Report, String> {
-    let (latest, update) = match channel {
+    let (latest, update, revision) = match channel {
         Channel::Stable => {
-            let tag = latest_stable_tag(client, &source.web).await?;
+            let cache = releases::refresh(client, &source.cache, &source.feed, source.force).await;
+            let tag = match cache.latest() {
+                Some(version) => format!("v{version}"),
+                None => latest_stable_tag(client, &source.web).await?,
+            };
             let update = parse_version(&tag).is_some_and(|latest| latest > build.version);
-            (tag, update)
+            (tag, update, None)
         }
-        Channel::Unstable => unstable_status(client, &source.api, build.sha.as_deref()).await?,
+        Channel::Unstable => {
+            let (head, update) =
+                unstable::check(&source.cache, REPO_URL, build.sha.as_deref(), source.force)
+                    .await?;
+            (format!("main@{}", short_sha(&head)), update, Some(head))
+        }
     };
     Ok(Report {
         channel,
@@ -354,6 +372,7 @@ async fn check(
         update,
         auto_install: update && channel == Channel::Stable && build.release,
         installed: None,
+        revision,
     })
 }
 
@@ -444,7 +463,8 @@ async fn upgrade_inner(
                 report.installed = Some(report.latest.clone());
             }
             Channel::Unstable => {
-                report.installed = Some(install_main(&report.latest, exe, &mut status).await?);
+                let revision = report.revision.as_deref().ok_or("missing main revision")?;
+                report.installed = Some(install_main(revision, exe, &mut status).await?);
             }
         }
         status.failed_target = None;
@@ -547,65 +567,6 @@ fn release_tag(path: &str) -> Option<String> {
     let (_, tag) = path.trim_end_matches('/').rsplit_once("/releases/tag/")?;
     let version = Version::parse(tag.strip_prefix('v')?).ok()?;
     (version.pre.is_empty() && version.build.is_empty()).then(|| tag.to_string())
-}
-
-#[derive(Deserialize)]
-struct Commit {
-    sha: String,
-}
-
-#[derive(Deserialize)]
-struct Comparison {
-    status: String,
-}
-
-/// `(latest, update)` for the `main` branch.
-async fn unstable_status(
-    client: &reqwest::Client,
-    api: &str,
-    local_sha: Option<&str>,
-) -> Result<(String, bool), String> {
-    let local_sha = local_sha.ok_or_else(|| {
-        "the unstable channel needs the build commit; this binary was built without git".to_string()
-    })?;
-    let head: Commit = github_json(client, &format!("{api}/commits/main"))
-        .await?
-        .ok_or_else(|| "github has no `main` branch for smelt".to_string())?;
-    let latest = format!("main@{}", short_sha(&head.sha));
-    if head.sha.starts_with(local_sha) {
-        return Ok((latest, false));
-    }
-    // GitHub reports `head` relative to `base`: `ahead` means main has commits
-    // this build lacks. `diverged` means the build also has commits main lacks,
-    // and a missing commit means it was never pushed; keep that work.
-    let comparison: Option<Comparison> =
-        github_json(client, &format!("{api}/compare/{local_sha}...{}", head.sha)).await?;
-    let update = comparison.is_some_and(|comparison| comparison.status == "ahead");
-    Ok((latest, update))
-}
-
-/// GET a GitHub API resource. `None` when it does not exist.
-async fn github_json<T: serde::de::DeserializeOwned>(
-    client: &reqwest::Client,
-    url: &str,
-) -> Result<Option<T>, String> {
-    let response = client
-        .get(url)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(REQUEST_TIMEOUT)
-        .send()
-        .await
-        .map_err(|e| format!("github request failed: {e}"))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    response
-        .error_for_status()
-        .map_err(|e| format!("github request failed: {e}"))?
-        .json()
-        .await
-        .map(Some)
-        .map_err(|e| format!("github response was not valid JSON: {e}"))
 }
 
 async fn install_release(
@@ -1038,9 +999,9 @@ impl InstallLock {
     }
 }
 
-fn main_install_args(root: &Path) -> Result<Vec<&str>, String> {
+fn main_install_args<'a>(root: &'a Path, revision: &'a str) -> Result<Vec<&'a str>, String> {
     let mut args = MAIN_INSTALL_ARGS.to_vec();
-    args.extend(["--root", path_str(root)?]);
+    args.extend(["--rev", revision, "--root", path_str(root)?]);
     Ok(args)
 }
 
@@ -1048,7 +1009,7 @@ async fn install_main(latest: &str, exe: &Path, status: &mut Status) -> Result<S
     // Cargo never receives the live install root. If this worker dies, its
     // orphaned child can finish building but cannot replace the live executable.
     let staging = Staging::create(exe)?;
-    let args = main_install_args(&staging.root)?;
+    let args = main_install_args(&staging.root, latest)?;
     say_err(format_args!(
         "building {latest} with cargo install; this may take a few minutes..."
     ));
@@ -1162,7 +1123,9 @@ mod tests {
     fn source(server: &MockServer) -> Source {
         Source {
             web: server.uri(),
-            api: server.uri(),
+            feed: format!("{}/releases.json", server.uri()),
+            cache: PathBuf::new(),
+            force: true,
         }
     }
 
@@ -1185,7 +1148,7 @@ mod tests {
     #[test]
     fn unstable_install_arguments_are_accepted_by_cargo() {
         // Exercise Cargo's parser without fetching, building, or installing.
-        let args = main_install_args(Path::new("/tmp/root")).unwrap();
+        let args = main_install_args(Path::new("/tmp/root"), "abc1234").unwrap();
         let output = Command::new("cargo")
             .args(args)
             .arg("--help")
@@ -1257,6 +1220,7 @@ mod tests {
             update: true,
             auto_install: true,
             installed: Some("v0.6.3".into()),
+            revision: None,
         };
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
@@ -1341,6 +1305,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stable_checks_and_notes_share_one_refresh_and_preserve_good_data() {
+        let server = MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = source(&server);
+        source.cache = dir.path().into();
+        source.force = false;
+        let build = release_build("98.0.0");
+        let snapshot = || releases::Cache::read(&source.cache).notes(&build.version);
+        let bundled = snapshot();
+        assert!(bundled["releases"].as_array().unwrap().len() >= 3);
+        assert_eq!(bundled["refresh"], true);
+        Mock::given(method("GET"))
+            .and(path("/releases.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"releases":[
+                    {"version":"99.0.0","date":"2026-12-15","notes":"Newest"},
+                    {"version":"98.0.0","date":"2026-12-14","notes":"Installed"}
+                ]})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let client = smelt_llm::http_client();
+        let (report, notes) = tokio::join!(
+            check(&client, &source, &build, Channel::Stable),
+            releases::refresh(&client, &source.cache, &source.feed, false)
+        );
+        assert_eq!(report.unwrap().latest, "v99.0.0");
+        let notes = notes.notes(&build.version);
+        assert_eq!(snapshot(), notes);
+        assert_eq!(notes["releases"][0]["new"], true);
+        assert_eq!(notes["releases"][1]["running"], true);
+        assert_eq!(notes["refresh"], false);
+        server.verify().await;
+        server.reset().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("bad"))
+            .expect(1)
+            .mount(&server)
+            .await;
+        serve_latest_release(&server, "v99.0.1").await;
+        let manual = Source {
+            force: true,
+            ..source.clone()
+        };
+        assert_eq!(
+            check(&client, &manual, &build, Channel::Stable)
+                .await
+                .unwrap()
+                .latest,
+            "v99.0.1"
+        );
+        assert_eq!(snapshot(), notes);
+    }
+
+    #[tokio::test]
     async fn stable_check_follows_the_latest_release_redirect() {
         let server = MockServer::start().await;
         serve_latest_release(&server, "v0.6.3").await;
@@ -1422,40 +1442,66 @@ mod tests {
 
     #[tokio::test]
     async fn unstable_check_offers_main_only_when_it_is_ahead() {
-        let head = "def5678000000000000000000000000000000000";
-        let server = MockServer::start().await;
-        Mock::given(method("GET"))
-            .and(path("/commits/main"))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_json(serde_json::json!({ "sha": head })),
-            )
-            .mount(&server)
-            .await;
-        for (base, status) in [("behind1", "ahead"), ("diverge", "diverged")] {
-            Mock::given(method("GET"))
-                .and(path(format!("/compare/{base}...{head}")))
-                .respond_with(
-                    ResponseTemplate::new(200)
-                        .set_body_json(serde_json::json!({ "status": status })),
-                )
-                .mount(&server)
-                .await;
-        }
-        let client = smelt_llm::http_client();
-        let api = server.uri();
-
-        let status = |sha: &'static str| {
-            let client = client.clone();
-            let api = api.clone();
-            async move { unstable_status(&client, &api, Some(sha)).await.unwrap() }
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        let repo = dir.path().to_str().unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(repo)
+                .args([
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.org",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
         };
-        assert_eq!(status("behind1").await, ("main@def5678".to_string(), true));
-        assert_eq!(status("diverge").await, ("main@def5678".to_string(), false));
-        assert_eq!(status("def5678").await, ("main@def5678".to_string(), false));
-        // Never pushed: GitHub does not know the commit.
-        assert_eq!(status("local00").await, ("main@def5678".to_string(), false));
-
-        let error = unstable_status(&client, &api, None).await.unwrap_err();
+        git(&["init", "-b", "main"]);
+        git(&["commit", "--allow-empty", "-m", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-m", "main"]);
+        let head = git(&["rev-parse", "HEAD"]);
+        git(&["checkout", "-b", "local", "HEAD~"]);
+        git(&["commit", "--allow-empty", "-m", "unpublished"]);
+        let local = git(&["rev-parse", "HEAD"]);
+        for (sha, update) in [
+            (base.as_str(), true),
+            (head.as_str(), false),
+            (local.as_str(), false),
+        ] {
+            assert_eq!(
+                unstable::check(&cache, repo, Some(sha), false)
+                    .await
+                    .unwrap(),
+                (head.clone(), update)
+            );
+        }
+        // Another process can reuse the check offline, but a manual check
+        // must contact the source again.
+        assert_eq!(
+            unstable::check(&cache, "missing", Some(&local), false)
+                .await
+                .unwrap(),
+            (head, false)
+        );
+        assert!(unstable::check(&cache, "missing", Some(&local), true)
+            .await
+            .is_err());
+        assert!(unstable::check(&cache, repo, Some(&local), false)
+            .await
+            .is_err());
+        assert!(unstable::check(&cache, repo, Some(&local), true)
+            .await
+            .is_ok());
+        let error = unstable::check(&cache, repo, None, false)
+            .await
+            .unwrap_err();
         assert!(error.contains("built without git"), "{error}");
     }
 
@@ -1553,7 +1599,7 @@ mod tests {
             .await?
             {
                 Outcome::Complete(report) => Ok(report),
-                Outcome::Following(_) => Err("unexpected concurrent installer".into()),
+                Outcome::Following(_) => Err("unexpected installer reply".into()),
             }
         }
 
@@ -1780,7 +1826,7 @@ echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
                 .await
                 .unwrap()
                 .iter()
-                .all(|r| r.method == "HEAD"));
+                .all(|r| r.method == "HEAD" || r.url.path() == "/releases.json"));
         }
 
         #[tokio::test]
@@ -1815,7 +1861,7 @@ echo done > "$SMELT_BUILD_WORKER_FIXTURE/done"
                 .await
                 .unwrap()
                 .iter()
-                .all(|r| r.method == "HEAD"));
+                .all(|r| r.method == "HEAD" || r.url.path() == "/releases.json"));
             assert!(upgrade_in(dir.path(), &fixed)
                 .await
                 .unwrap()

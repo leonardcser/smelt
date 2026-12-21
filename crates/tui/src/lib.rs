@@ -26,8 +26,10 @@ pub mod lua;
 pub use lua::{
     is_release_build, BUILD_SHA, BUILD_TAG, BUILD_TARGET, DISPLAY, SOURCE_BUILD_VERSION,
 };
+pub const BUILD_REVISION: &str = env!("SMELT_BUILD_REVISION");
 pub use smelt_mcp;
 pub mod program_resume;
+pub mod releases;
 pub(crate) mod sleep_inhibit;
 pub use smelt_core::state;
 pub use smelt_transcript::content::highlight::warm_up_syntect;

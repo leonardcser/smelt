@@ -104,6 +104,33 @@ pub(super) fn register_host_extensions(
     theme::register(lua, smelt)?;
     smelt.set("keymap", keymap.clone())?;
     let host_root = LuaMod::extend(lua, smelt.clone(), "smelt", Tier::Host);
+    let running = if is_release_build() {
+        APP_VERSION
+    } else {
+        BUILD_TAG
+    };
+    let running = semver::Version::parse(running.trim_start_matches('v'))
+        .unwrap_or_else(|_| semver::Version::new(0, 0, 0));
+    let sink = shared.resume_sink();
+    host_root.private_live_only_fn(
+        "__release_notes",
+        &["task_id", "refresh"],
+        move |_, (id, refresh): (u64, bool)| {
+            let running = running.clone();
+            sink.clone().spawn_resolve(id, async move {
+                crate::releases::changelog(&running, refresh).await
+            });
+            Ok(())
+        },
+    )?;
+    host_root.private_fn("__check_delay_ms", &["failed"], |_, failed: bool| {
+        Ok(1000
+            * if failed {
+                crate::releases::RETRY
+            } else {
+                crate::releases::HOUR
+            })
+    })?;
     host_root.private_fn("__ui_host_available", &[], |_, ()| {
         Ok(crate::lua::app_ref::ui_host_available())
     })?;

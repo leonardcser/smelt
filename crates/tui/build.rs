@@ -2,6 +2,7 @@
 //!
 //! Emits `cargo:rustc-env=KEY=VAL` lines so the binary can report:
 //!   - SMELT_BUILD_SHA       short git commit, or "unknown"
+//!   - SMELT_BUILD_REVISION  full commit for ancestry checks, or "unknown"
 //!   - SMELT_BUILD_DATE      committer ISO date, or "unknown"
 //!   - SMELT_TARGET          target triple (e.g. aarch64-apple-darwin)
 //!   - SMELT_BUILD_TAG       most recent reachable app version tag, or "unknown"
@@ -50,6 +51,8 @@ fn main() {
     .unwrap_or_else(|error| panic!("{error}"));
     let sha = sha.unwrap_or_else(|| "unknown".into());
 
+    let revision = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    println!("cargo:rustc-env=SMELT_BUILD_REVISION={revision}");
     println!("cargo:rustc-env=SMELT_BUILD_SHA={sha}");
     println!("cargo:rustc-env=SMELT_BUILD_DATE={date}");
     println!("cargo:rustc-env=SMELT_TARGET={target}");

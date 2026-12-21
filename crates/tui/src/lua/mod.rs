@@ -3883,7 +3883,7 @@ mod tests {
                     _G.cli.config = report("")
                     function _G.failure(stderr) return {{ exit_code = 1, stdout = "", stderr = stderr }} end
                     function _G.tick()
-                      smelt.state.get("upgrade").last_check_ms = 0
+                      smelt.state.get("upgrade").next_check_ms = 0
                       _G.upgrade_check()
                     end
                     {setup}
@@ -3918,7 +3918,8 @@ mod tests {
         )
     }
 
-    const CHECK: &str = "upgrade check --json --channel stable";
+    const CHECK: &str = "upgrade check --policy auto --json --channel stable";
+    const MANUAL_CHECK: &str = "upgrade check --json --channel stable";
     const AUTO: &str = "upgrade --background --policy auto --json --channel stable";
     const INSTALL: &str = "upgrade --background --json --channel stable";
     const UPGRADE_STATUS: &str = "upgrade status --json --channel stable";
@@ -4167,7 +4168,10 @@ mod tests {
         assert_eq!(lua_eval::<i64>(&rt, "return _G.check_delay_ms"), 0);
 
         rt.lua.load("_G.upgrade_check()").exec().unwrap();
-        assert_eq!(cli_calls(&rt), ["upgrade check --json --channel unstable"]);
+        assert_eq!(
+            cli_calls(&rt),
+            ["upgrade check --policy auto --json --channel unstable"]
+        );
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
             Some("→ main@abc1234  /upgrade")
@@ -4295,7 +4299,7 @@ mod tests {
         "#,
         );
         assert!(rt.run_command("upgrade", Some("check".into())));
-        assert_eq!(cli_calls(&rt), [CHECK]);
+        assert_eq!(cli_calls(&rt), [MANUAL_CHECK]);
         assert_eq!(drain_notifications(&rt), ["smelt is up to date (v0.6.2)"]);
         rt.lua.load(r#"
             _G.cli.install = status_report('{"stage":"installed","target":"v0.6.3","running":false}', 'v0.6.3')
@@ -4406,7 +4410,7 @@ mod tests {
             .unwrap();
         assert_eq!(cli_calls(&rt), [INSTALL]);
         rt.lua.load("table.remove(_G.pending, 1)()").exec().unwrap();
-        assert_eq!(cli_calls(&rt), [CHECK]);
+        assert_eq!(cli_calls(&rt), [MANUAL_CHECK]);
         assert_eq!(
             lua_eval::<String>(
                 &rt,
@@ -4455,7 +4459,7 @@ mod tests {
             )
             .exec()
             .unwrap();
-        assert_eq!(cli_calls(&rt), [CHECK]);
+        assert_eq!(cli_calls(&rt), [MANUAL_CHECK]);
         assert!(drain_notifications(&rt).is_empty());
         assert!(drain_warnings(&rt).is_empty());
     }
@@ -4538,6 +4542,38 @@ mod tests {
             ["main@abc1234 (unstable): interrupted, run /upgrade to retry"]
         );
         assert!(drain_errors(&rt).is_empty());
+    }
+
+    #[test]
+    fn changelog_shows_offline_notes_and_keeps_cached_releases_on_refresh_failure() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            r#"
+            smelt.buf.new = function()
+              return { set_source = function(_, text) _G.notes = text end }
+            end
+            smelt.ui.text = function() return { configure = function() end } end
+            smelt.dialog.new = function() end
+            _G.upgrade_lock = false
+            smelt.task.external = function()
+              if not _G.snapshot then
+                _G.snapshot = true
+                return { refresh = true, releases = {
+                  {version='0.6.3',new=true,notes='Newest',date='2026-01-01'},
+                  {version='0.6.2',running=true,notes='Installed',date='2025-12-31'},
+                } }
+              end
+              _G.before_refresh = _G.notes
+              return {}
+            end
+            "#,
+        );
+        assert!(rt.run_command("changelog", None));
+        let notes = lua_eval::<String>(&rt, "return _G.before_refresh");
+        assert!(notes.contains("new\n\nNewest"));
+        assert!(notes.contains("running\n\nInstalled"));
+        assert_eq!(lua_eval::<String>(&rt, "return _G.notes"), notes);
     }
 
     #[test]

@@ -43,6 +43,8 @@ smelt-tools.workspace = true
 smelt-session.workspace = true
 smelt-harness.workspace = true
 smelt-mcp.workspace = true
+reqwest.workspace = true
+semver = { version = "1.0.28", features = ["serde"] }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }

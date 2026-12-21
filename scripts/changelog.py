@@ -8,11 +8,12 @@ Usage:
 `draft` writes <version>.md from the feat and fix commits in the range (the
 latest stable tag up to HEAD by default), with a TODO summary. Curate the page
 for users, then run `sync`, which rebuilds the index table and the sidebar
-entries from the version pages, so neither is edited by hand.
+entries and bundles the three newest releases for offline reading.
 """
 
 import argparse
 import datetime
+import json
 import re
 import subprocess
 import sys
@@ -58,6 +59,15 @@ def notes(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def plain_notes(body: str) -> str:
+    """Strip website-only media and relative links for GitHub and the terminal."""
+    body = re.sub(r"<(figure|video|picture|audio)\b[^>]*>.*?</\1\s*>", "", body, flags=re.S | re.I)
+    body = re.sub(r"<(?:img|source)\b[^>]*>", "", body, flags=re.I)
+    body = re.sub(r"!\[[^\]\n]*\]\((?:[^()\n]|\([^()\n]*\))*\)", "", body)
+    body = re.sub(r"\[([^\]\n]+)\]\(\.\.?/[^)]+\)", r"\1", body)
+    return re.sub(r"\n[ \t]*\n(?:[ \t]*\n)+", "\n\n", body).strip()
+
+
 def versions() -> list[tuple[str, dict[str, str]]]:
     found = [
         (path.stem, front_matter(path.read_text(encoding="utf-8")))
@@ -67,12 +77,41 @@ def versions() -> list[tuple[str, dict[str, str]]]:
     return sorted(found, key=lambda v: tuple(map(int, v[0].split("."))), reverse=True)
 
 
+BUNDLE = ROOT / "crates/tui/src/releases.json"
+
+
+def releases() -> list[dict[str, str]]:
+    releases = []
+    for version, meta in versions():
+        if meta.get("summary") in (None, "", PLACEHOLDER):
+            continue
+        body = plain_notes(notes((PAGES / f"{version}.md").read_text(encoding="utf-8")))
+        if body:
+            releases.append({"version": version, "date": meta["date"], "notes": body})
+    return releases
+
+
+def feed(items: list[dict[str, str]]) -> str:
+    return json.dumps({"releases": items}, ensure_ascii=False, indent=2) + "\n"
+
+
+def publish_feed(site: Path, tags: list[str], *, preview: bool) -> None:
+    items = releases()
+    if BUNDLE.read_text(encoding="utf-8") != feed(items[:3]):
+        sys.exit("Offline changelog is stale. Run scripts/changelog.py sync")
+    published = [item for item in items if "v" + item["version"] in tags]
+    if not preview and not published:
+        sys.exit("Refusing to deploy an empty release feed")
+    (site / "releases.json").write_text(feed(published[:20]), encoding="utf-8")
+
+
 def replace_between(text: str, marks: tuple[str, str], block: str) -> str:
     start, end = (text.index(m) for m in marks)
     return text[: start + len(marks[0])] + "\n" + block + "\n" + text[end:]
 
 
 def sync() -> None:
+    BUNDLE.write_text(feed(releases()[:3]), encoding="utf-8")
     found = versions()
     rows = ["| Version | Date | Highlights |", "| --- | --- | --- |"]
     rows += [

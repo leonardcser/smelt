@@ -6,6 +6,8 @@ on:
     paths:
       - ".github/workflows/docs.yml"
       - "docs/**"
+      - "scripts/changelog.py"
+      - "crates/tui/src/releases.json"
       - "crates/core/src/config.rs"
       - "crates/core/src/lua/**"
       - "crates/tui/src/lua/**"
@@ -21,6 +23,8 @@ on:
     paths:
       - ".github/workflows/docs.yml"
       - "docs/**"
+      - "scripts/changelog.py"
+      - "crates/tui/src/releases.json"
       - "crates/core/src/config.rs"
       - "crates/core/src/lua/**"
       - "crates/tui/src/lua/**"
@@ -57,6 +61,15 @@ jobs:
 
       - name: Install zensical
         run: pip install zensical==0.0.50
+
+      - name: List published releases for the update feed
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/published-tags"
+          echo "SMELT_PUBLISHED_TAGS=$RUNNER_TEMP/published-tags" >> "$GITHUB_ENV"
 
       - name: Build docs
         run: python3 docs/build_versions.py

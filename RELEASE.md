@@ -46,7 +46,8 @@ Until 1.0:
    It writes `docs/docs/changelog/<X.Y.Z>.md` from the `feat` and `fix` commits
    since the last stable tag and updates the index and sidebar. Curate the
    page for users: merge duplicates, drop internal items, reword, and replace
-   the `TODO` summary with one line of highlights. Merge that to `main`. The
+   the `TODO` summary with one line of highlights. Run `scripts/changelog.py sync`
+   to refresh the index, sidebar and offline `/changelog` notes. Merge that to `main`. The
    release workflow publishes the page as the GitHub release notes, stripping
    media and relative links, and fails when it is missing or still has the draft
    summary. Pre-release tags need no page.

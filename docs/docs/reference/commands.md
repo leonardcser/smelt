@@ -91,7 +91,9 @@ occupy context. Unsent prompt text and in-flight request snapshots are excluded.
 ### Upgrade status
 
 - `/upgrade` starts or follows a background installation.
-- `/upgrade check` checks availability in this session without installing.
+- `/upgrade check` checks now without installing, bypassing the hourly cache.
+- `/changelog` shows cached or bundled release notes while refreshing stale data
+  in the background. It shares the stable release feed with `/upgrade`.
 - `/upgrade status` shows live installation progress across sessions.
 
 Closing smelt or the status view does not stop installation. Restart smelt to

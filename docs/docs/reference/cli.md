@@ -229,7 +229,10 @@ Without `--channel`, the command uses the `autoupgrade_channel` setting from
 your user config (`init.lua` and global plugins; project config is ignored). If
 that config fails to load, the command stops and asks for `--channel`.
 
-`smelt upgrade check` accepts `--channel` and `--json` and never installs.
+`smelt upgrade check` accepts `--channel` and `--json`. It checks now, bypassing
+the shared hourly cache, and never installs. Stable checks use the same release
+feed as `/changelog`, falling back to GitHub's latest release redirect. Unstable
+checks need Git to verify that `main` contains the running commit.
 `smelt upgrade status [--json]` reads shared installation status without
 contacting GitHub.
 

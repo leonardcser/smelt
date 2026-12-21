@@ -28,9 +28,6 @@
 --   /restart        restart into the installed version and resume
 --   /changelog      release notes of recent releases
 
-local RELEASES_URL = "https://api.github.com/repos/leonardcser/smelt/releases?per_page=20"
-local CHECK_EVERY_MS = 3600 * 1000
-local RETRY_MS = 300 * 1000
 local REQUEST_TIMEOUT_MS = 60000
 -- How long without input counts as away while the terminal keeps focus.
 local RESTART_AWAY_MS = 10 * 60 * 1000
@@ -46,7 +43,7 @@ local session = smelt.state.get("upgrade")
 -- Captured once at startup: after an upgrade replaces the file, the OS may
 -- report the running image under another name.
 if session.exe == nil then session.exe = smelt.os.exe_path() or false end
-session.last_check_ms = session.last_check_ms or 0
+session.next_check_ms = session.next_check_ms or 0
 
 local function mode()
   local m = smelt.settings.autoupgrade
@@ -284,7 +281,7 @@ local function request(action, verbose)
       end
       local snapshot, read_err = run_cli(args)
       if not snapshot then
-        session.last_check_ms = smelt.time.now_ms() - CHECK_EVERY_MS + RETRY_MS
+        session.next_check_ms = smelt.time.now_ms() + __smelt_internal.__check_delay_ms(true)
         schedule_check()
         update_view(nil, read_err)
         if verbose then smelt.notify.warn("upgrade request failed: " .. read_err, "upgrade") end
@@ -309,7 +306,7 @@ local function request(action, verbose)
   end)
 end
 
--- Availability checks are session-local and do not serialize with installers.
+-- Manual checks bypass the shared hourly cache.
 local checking, check_verbose = false, false
 local function check_updates(automatic, verbose)
   check_verbose = check_verbose or verbose
@@ -317,14 +314,15 @@ local function check_updates(automatic, verbose)
   checking = true
   smelt.spawn(function()
     local ok, err = pcall(function()
-      local report, check_err = run_cli({ "check" })
+      local report, check_err = run_cli(verbose and { "check" } or { "check", "--policy", "auto" })
       if not report then
-        session.last_check_ms = smelt.time.now_ms() - CHECK_EVERY_MS + RETRY_MS
+        session.next_check_ms = smelt.time.now_ms() + __smelt_internal.__check_delay_ms(true)
         if check_verbose then smelt.notify.warn("upgrade check failed: " .. check_err, "upgrade") end
         return
       end
       -- The channel changed while this check ran; the next check follows it.
       if report.channel ~= channel() then return end
+      session.next_check_ms = smelt.time.now_ms() + __smelt_internal.__check_delay_ms(false)
       apply_check(report, check_verbose)
       if automatic and installs() and report.update and report.auto_install == true then
         request("auto", false)
@@ -362,11 +360,10 @@ function schedule_check()
   if next_check then next_check:remove() end
   next_check = nil
   if mode() == "off" then return end
-  local delay = math.max(0, session.last_check_ms + CHECK_EVERY_MS - smelt.time.now_ms())
+  local delay = math.max(0, session.next_check_ms - smelt.time.now_ms())
   next_check = smelt.timer.after(delay, function()
     next_check = nil
     if mode() == "off" or checking then return end
-    session.last_check_ms = smelt.time.now_ms()
     check_updates(installs(), false)
   end)
 end
@@ -382,7 +379,7 @@ smelt.signal.on("settings_autoupgrade_channel", function()
   if session.check and session.check.channel == channel() then return end
   local previous_banner = banner_text()
   session.check = nil
-  session.last_check_ms = 0
+  session.next_check_ms = 0
   if previous_banner ~= banner_text() then smelt.banner.refresh() end
   schedule_check()
 end)
@@ -631,44 +628,14 @@ smelt.keymap.scope("changelog", {
   keys = { { "n", "u", "upgrade" } },
 })
 
-local function semver(tag)
-  local a, b, c = tostring(tag or ""):match("^v?(%d+)%.(%d+)%.(%d+)")
-  if not a then return nil end
-  return tonumber(a) * 1e8 + tonumber(b) * 1e4 + tonumber(c)
-end
-
--- Release notes of recent stable releases as markdown, newest first. Each
--- heading marks the running release and the ones after it.
-local function fetch_release_notes()
-  local response, err = smelt.http.get(RELEASES_URL, {
-    headers = {
-      ["Accept"] = "application/vnd.github+json",
-      ["User-Agent"] = "smelt/" .. smelt.build.version,
-    },
-    timeout_ms = 15000,
-  })
-  if not response then return nil, err end
-  if response.status ~= 200 then return nil, "github returned HTTP " .. tostring(response.status) end
-  local releases = smelt.json.decode(response.body or "")
-  if type(releases) ~= "table" then return nil, "unexpected response from github" end
-  local running = semver(smelt.build.display) or semver(smelt.build.version)
+local function release_notes(list)
   local sections = {}
-  for _, release in ipairs(releases) do
-    local tag = release.tag_name
-    if not release.draft and not release.prerelease
-        and type(tag) == "string" and tag:match("^v%d+%.%d+%.%d+$") then
-      local heading = "# " .. tag
-      if type(release.published_at) == "string" then
-        heading = heading .. " " .. glyphs.sep .. " " .. release.published_at:sub(1, 10)
-      end
-      if running and semver(tag) == running then heading = heading .. " " .. glyphs.sep .. " running"
-      elseif running and semver(tag) > running then heading = heading .. " " .. glyphs.sep .. " new" end
-      local body = type(release.body) == "string" and release.body ~= "" and release.body
-        or "_No release notes._"
-      sections[#sections + 1] = heading .. "\n\n" .. body:gsub("\r\n", "\n")
-    end
+  for _, item in ipairs(list) do
+    local heading = "# v" .. item.version .. " " .. glyphs.sep .. " " .. item.date
+    if item.running then heading = heading .. " " .. glyphs.sep .. " running"
+    elseif item.new then heading = heading .. " " .. glyphs.sep .. " new" end
+    sections[#sections + 1] = heading .. "\n\n" .. item.notes
   end
-  if #sections == 0 then return nil, "no releases found" end
   return table.concat(sections, "\n\n")
 end
 
@@ -679,12 +646,14 @@ local function update_known()
   if status and status.stage == "available" then return status.target end
 end
 
+-- Reopening the dialog while a refresh is in flight shares the same request.
+local changelog_buf, refreshing
 smelt.cmd.register("changelog", function()
   local buf = smelt.buf.new({ mode = "markdown", readonly = true })
-  buf:set_source(session.notes or ("_Fetching release notes" .. glyphs.ell .. "_"))
+  buf:set_source(session.notes or "_Loading release notes..._")
   local text = smelt.ui.text({ buf = buf, interactive = true })
   text:configure({ hide_cursor = true })
-  local closed = false
+  changelog_buf = buf
   local running = smelt.build.display ~= "" and smelt.build.display or ("v" .. smelt.build.version)
   smelt.dialog.new({
     name = CHANGELOG,
@@ -705,12 +674,20 @@ smelt.cmd.register("changelog", function()
         smelt.cmd.run("/upgrade")
       end,
     },
-    on_close = function() closed = true end,
+    on_close = function() if changelog_buf == buf then changelog_buf = nil end end,
   })
-  if session.notes then return end
+  if refreshing then return end
+  refreshing = true
   smelt.spawn(function()
-    local notes, err = fetch_release_notes()
-    session.notes = notes
-    if not closed then buf:set_source(notes or ("could not fetch release notes: " .. tostring(err))) end
+    local function show(refresh)
+      local reply = smelt.task.external(function(id) __smelt_internal.__release_notes(id, refresh) end)
+      if not reply.releases then return end
+      local notes = release_notes(reply.releases)
+      if changelog_buf and notes ~= session.notes then changelog_buf:set_source(notes) end
+      session.notes = notes
+      return reply.refresh
+    end
+    if show(false) then show(true) end
+    refreshing = false
   end)
 end, { desc = "show release notes of recent smelt releases" })

@@ -239,6 +239,14 @@ def main() -> None:
         shutil.rmtree(SITE)
     SITE.mkdir()
     tags = release_tags()
+    sys.path.insert(0, str(REPO / "scripts"))
+    import changelog
+
+    # A release tag exists while the installers are still building. Only
+    # advertise published releases on Pages; local previews use local tags.
+    published = os.environ.get("SMELT_PUBLISHED_TAGS")
+    feed_tags = Path(published).read_text().splitlines() if published else tags
+    changelog.publish_feed(SITE, feed_tags, preview=not published)
     versions = []
     with tempfile.TemporaryDirectory() as tmp:
         if not build(checkout(None, Path(tmp) / "main"), "main", strict=True):
