@@ -188,6 +188,24 @@ app_story!(execute_tool_group_states, |ctx| {
 
 app_story!(execute_group_mixed_command_lengths, |ctx| {
     ctx.set_viewport(120, 16);
+    ctx.tool_call_error(
+        "bash",
+        &[
+            ("command", json!("cargo clippy --workspace")),
+            ("description", json!("Lint every crate")),
+        ],
+        "error: unused variable",
+        Some(40),
+    );
+    ctx.tool_call(
+        "bash",
+        &[
+            ("command", json!("cargo fmt --all --check")),
+            ("description", json!("Check formatting")),
+        ],
+        "",
+        Some(40),
+    );
     for (command, description) in [
         (
             "rg -n 'annotation_col' runtime crates docs --glob '!*.snap' | sort | uniq -c | tail -120",
@@ -200,7 +218,7 @@ app_story!(execute_group_mixed_command_lengths, |ctx| {
         ),
         (
             "git status --short --branch; rg -n 'check config|config check|--lua|--headless' docs src",
-            "Check config overrides",
+            "Check config overrides in the docs and sources, then every flag that can replace one",
         ),
     ] {
         ctx.tool_call(
@@ -214,6 +232,9 @@ app_story!(execute_group_mixed_command_lengths, |ctx| {
         );
     }
     ctx.assert_snapshot_named("collapsed");
+
+    ctx.set_viewport(100, 20);
+    ctx.assert_snapshot_named("collapsed_narrow");
 });
 
 app_story!(custom_tool_header_sources, |ctx| {

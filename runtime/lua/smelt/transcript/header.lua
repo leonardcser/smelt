@@ -241,16 +241,25 @@ function M.render(block, ctx)
   return node
 end
 
--- Render `part`, `tool_header` or `tool_preview`, under its `above` line. The
--- line sits outside the part, so a custom renderer keeps it.
+-- Render `part`, `tool_header` or `tool_preview`, with its `above` text on a
+-- line above it, or in the last `ctx.beside_cols` columns of its row. The text
+-- sits outside the part, so a custom renderer keeps it.
 function M.compose(part, block, ctx, preview_label)
-  local node = smelt.transcript.render_part(part, block, ctx)
-  if condensed(ctx) then return node end
   local row = { above = {} }
-  collect(row, block, ctx, preview_label)
-  if #row.above > 0 then
+  if not condensed(ctx) then collect(row, block, ctx, preview_label) end
+  local above, beside = row.above, ctx.beside_cols
+  local node
+  if #above == 0 then
+    node = smelt.transcript.render_part(part, block, ctx)
+  elseif beside then
+    local cols = ctx.width - beside
+    node = layout.hbox({
+      { smelt.transcript.render_part(part, block, setmetatable({ width = cols }, { __index = ctx })), cols = cols, copy_owner = true },
+      { layout.gutter(layout.runs({ above }, { max_rows = 1 }), { text = "  " }), cols = beside },
+    })
+  else
     local rows = ctx.view_state ~= "expanded" and 1 or nil
-    node = layout.vbox({ layout.runs({ row.above }, { max_rows = rows }), node })
+    node = layout.vbox({ layout.runs({ above }, { max_rows = rows }), smelt.transcript.render_part(part, block, ctx) })
   end
   if row.refresh then node = layout.refresh(node, { after_ms = row.refresh }) end
   return node

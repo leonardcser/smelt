@@ -1407,7 +1407,7 @@
 ---@field title? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string|smelt.Span[][]|nil Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary.
 ---@field fold_summary? boolean Show the first line and a hidden line count until expanded, including in group previews.
 ---@field preview_syntax? string Syntax language for the plain-text summary in a folded group.
----@field description? fun(tool: smelt.transcript.Block|smelt.transcript.GroupChild): string? What the call is for, shown on a line above its header and its row in a folded group.
+---@field description? fun(tool: smelt.transcript.Block|smelt.transcript.GroupChild): string? What the call is for, shown on a line above its header. In a folded group it is above the call's row, or at its right when the group is wide.
 ---@field body? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Expanded body renderer. Return nil to suppress the body.
 ---@field draft? fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node|nil Draft body renderer. Return nil to suppress the body.
 ---@field draft_error? fun(draft: smelt.transcript.Block): string|nil Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts.

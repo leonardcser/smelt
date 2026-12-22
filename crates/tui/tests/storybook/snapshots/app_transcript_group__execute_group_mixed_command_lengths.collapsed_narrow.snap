@@ -1,0 +1,24 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* execute ×6 (1 error)                                                                     14:37:03
+  … 1 hidden
+  # Lint every crate
+  bash cargo clippy --workspace
+  # Find every use of the shared column
+  bash rg -n 'annotation_col' runtime crates docs --glob '!*.snap' | sort | uniq -c | tail -120
+  # Push main
+  bash git push origin main
+  # Install release build
+  bash cargo install --locked --path . --bin smelt --profile release-fast --force && smelt…
+  # Check config overrides in the docs and sources, then every flag that can replace one
+  bash git status --short --branch; rg -n 'check config|config check|--lua|--headless' docs src
+
+
+
+
+─ ● … ──────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+ ○ read                                                                                     1:1 100%

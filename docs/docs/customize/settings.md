@@ -229,7 +229,8 @@ smelt.settings.transcript = {
   permission dialog only. To hide the comments, see
   [Header sources](../extend/transcript.md#header-sources).
 - Two or more bash calls in a row group as `execute`: each call shows its
-  comment, then its command.
+  comment above its command, or at the right of the row when the terminal is wide,
+  from about 112 columns.
 - A folded group lists five calls: the latest three, then earlier ones that
   failed, then the most recent others. `… N hidden` counts the rest.
 - In the `condensed` preset, a collapsed bash call shows its description in place

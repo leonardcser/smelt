@@ -67,7 +67,7 @@ header:remove("description", { tool = "bash" }) -- includes folded groups
 
 | Section      | Built-in sources        | Placement                                                     |
 | ------------ | ----------------------- | ------------------------------------------------------------- |
-| `above`      | `description`           | On its own line, outside `tool_header` and `tool_preview`     |
+| `above`      | `description`           | Above the header, or at the right in a wide folded group      |
 | `marker`     | `marker`                | Status symbol outside `tool_header_content`                   |
 | `prefix`     | `label`                 | Tool name, with matching continuation indent                  |
 | `tail`       | `more`, `suffix`        | Folded line count and pending metadata, kept when text is cut |
@@ -77,7 +77,8 @@ header:remove("description", { tool = "bash" }) -- includes folded groups
 In the `condensed` preset, the `above` text of a collapsed call replaces its
 summary instead.
 
-`add` replaces a source by name. Return a string, a span, a list of spans,
+The `above` text sits outside `tool_header` and `tool_preview`, so a custom part
+keeps it. `add` replaces a source by name. Return a string, a span, a list of spans,
 or `nil` to skip it. The header adds spacing. A tool-specific source wins over
 one with the same name registered globally. `reg:remove()` restores the previous
 registration. For example, show descriptions only in expanded calls:

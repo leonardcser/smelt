@@ -12,6 +12,10 @@ local BUILTIN_GROUP_PRIORITY = -100
 local GROUP_LIST_MAX = 5
 -- The latest calls that a folded group lists whether or not others failed.
 local GROUP_LATEST = 3
+-- From this width, a grouped call has its `above` text at the right of its
+-- row, in half of the columns up to a limit.
+local GROUP_WIDE_COLS = 110
+local GROUP_BESIDE_MAX_COLS = 66
 
 local function failure_suffix(errors, denied)
   local parts = {}
@@ -113,7 +117,11 @@ function M.render_group_preview(group, ctx)
     items[1] = layout.line({ { text = "… " .. (#tools - #calls) .. " hidden", style = { dim = true }, selectable = false } })
   end
   local gutter = "  "
-  local preview_ctx = setmetatable({ width = math.max(0, ctx.width - #gutter), group = group }, { __index = ctx })
+  local width = math.max(0, ctx.width - #gutter)
+  local preview_ctx = setmetatable({
+    width = width, group = group,
+    beside_cols = width >= GROUP_WIDE_COLS and math.min(width // 2, GROUP_BESIDE_MAX_COLS) or nil,
+  }, { __index = ctx })
   for _, call in ipairs(calls) do
     items[#items + 1] = header.compose("tool_preview", call, preview_ctx, tool_group_label)
   end
