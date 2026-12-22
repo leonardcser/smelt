@@ -1,6 +1,7 @@
 //! An inline diff: the runs that show one text turned into another.
 
 use similar::{DiffOp, TextDiff};
+use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,9 +26,11 @@ pub struct DiffRun {
 /// fixed typo shows as its changed letters.
 pub fn inline_diff(old: &str, new: &str) -> Vec<DiffRun> {
     // This runs on the UI thread. A coarser edit is preferable to blocking input.
-    let diff = TextDiff::configure()
-        .timeout(std::time::Duration::from_millis(10))
-        .diff_words(old, new);
+    inline_diff_within(old, new, Duration::from_millis(10))
+}
+
+fn inline_diff_within(old: &str, new: &str, timeout: Duration) -> Vec<DiffRun> {
+    let diff = TextDiff::configure().timeout(timeout).diff_words(old, new);
     let old_words: Vec<&str> = diff.iter_old_slices().collect();
     let new_words: Vec<&str> = diff.iter_new_slices().collect();
     let mut runs = Vec::new();
@@ -99,6 +102,11 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
 mod tests {
     use super::*;
 
+    /// The diff of texts far too short to reach the time limit on a busy machine.
+    fn exact_diff(old: &str, new: &str) -> Vec<DiffRun> {
+        inline_diff_within(old, new, Duration::from_secs(60))
+    }
+
     fn show(runs: &[DiffRun]) -> String {
         runs.iter()
             .map(|run| match run.kind {
@@ -111,13 +119,13 @@ mod tests {
 
     #[test]
     fn replaced_words_narrow_to_the_graphemes_that_differ() {
-        let runs = inline_diff("pleas updaet the tets", "please update the tests");
+        let runs = exact_diff("pleas updaet the tets", "please update the tests");
         assert_eq!(show(&runs), "pleas{+e+} upda[-et-]{+te+} the te{+s+}ts");
     }
 
     #[test]
     fn an_addition_is_one_inserted_run() {
-        let runs = inline_diff(
+        let runs = exact_diff(
             "rename getOrder to",
             "rename getOrder to fetchOrder in order.go",
         );
@@ -127,7 +135,7 @@ mod tests {
     #[test]
     fn runs_rebuild_both_texts() {
         let (old, new) = ("e\u{301}tait la 中文 ok", "était le 中国 ok!");
-        let runs = inline_diff(old, new);
+        let runs = exact_diff(old, new);
         let side = |skip: RunKind| -> String {
             runs.iter()
                 .filter(|run| run.kind != skip)
