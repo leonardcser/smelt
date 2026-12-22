@@ -36,7 +36,7 @@ pub use shared::{
     AskCallbacks, CommandBusyBehavior, Hooks, LaunchInputs, LuaResumeSink, LuaShared, LuaWorkGuard,
     Phase, RegisteredCommand, RegisteredWinRenderer, SessionServices, ToolHandles,
     TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
-    LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
+    Wakeup, LUA_BUF_ID_BASE, LUA_WORK_BATCH, MAX_LUA_WORK_PER_PUMP,
 };
 pub(crate) use task::step_task_owned;
 pub use task::{

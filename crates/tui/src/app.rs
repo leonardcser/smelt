@@ -3200,7 +3200,6 @@ impl TuiApp {
                     self.lua.take_wakeups();
                     self.flush_lua_callbacks();
                     self.drive_lua_tasks();
-                    self.request_continuation_render();
                 }
 
                 setup = async {
@@ -3247,8 +3246,14 @@ impl TuiApp {
                 _ = tokio::time::sleep(next_idle_delay.unwrap_or(Duration::MAX)), if next_idle_delay.is_some() => {
                     self.tick_timers();
                     self.drive_lua_tasks();
-                    self.expire_pending_keymap_chord();
-                    self.request_continuation_render();
+                    let now = self.core.clock.instant_now();
+                    if self
+                        .conversation
+                        .next_transcript_refresh_at()
+                        .is_some_and(|due| due <= now)
+                    {
+                        self.request_continuation_render();
+                    }
                 }
 
                 reply = term_replies.recv(kitty_probe.pending()) => {

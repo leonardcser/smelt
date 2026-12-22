@@ -305,7 +305,7 @@ impl TuiApp {
         // value captures, until the registry slot is expired.
         self.lua.lua().expire_registry_values();
         if self.has_queued_lua_work() {
-            let _ = self.lua.wakeup_sender().send(());
+            let _ = self.lua.wakeup_sender().send(smelt_core::lua::Wakeup::Work);
         }
     }
 
@@ -334,12 +334,15 @@ impl TuiApp {
             {
                 break;
             }
-            match shared.pop_command() {
-                Some(crate::lua::DeferredCommand::Line(line)) => self.apply_lua_command(&line),
-                Some(crate::lua::DeferredCommand::SubmitPrompt { text, stage }) => {
+            let Some(command) = shared.pop_command() else {
+                break;
+            };
+            shared.request_frame();
+            match command {
+                crate::lua::DeferredCommand::Line(line) => self.apply_lua_command(&line),
+                crate::lua::DeferredCommand::SubmitPrompt { text, stage } => {
                     self.submit_prompt(text, stage)
                 }
-                None => break,
             }
         }
         shared.end_command_drain();
@@ -406,6 +409,7 @@ impl TuiApp {
         let Some((func, payload)) = self.lua.prepare_invocation(handle, win, payload) else {
             return false;
         };
+        self.lua.shared().request_frame();
         let lua = self.lua.execution();
         crate::lua::scope_app(self, move || {
             let _perf = smelt_perf::perf::begin("lua:event_cb");

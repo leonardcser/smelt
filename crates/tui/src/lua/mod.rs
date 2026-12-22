@@ -971,7 +971,7 @@ impl LuaCandidate {
 pub struct CandidateInputs<'a> {
     pub target_cwd: &'a std::path::Path,
     pub skills: std::sync::Arc<smelt_core::skills::SkillLoader>,
-    pub wakeup: tokio::sync::mpsc::UnboundedSender<()>,
+    pub wakeup: tokio::sync::mpsc::UnboundedSender<smelt_core::lua::Wakeup>,
     pub source: smelt_core::lua::LoadSource,
 }
 

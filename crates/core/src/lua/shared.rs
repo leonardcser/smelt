@@ -616,8 +616,8 @@ impl LuaShared {
     }
 
     /// Ask for a frame: Lua may have changed what windows show. Renderer
-    /// invalidations ask, and so does every task step, timer and signal
-    /// handler, whatever drove it.
+    /// invalidations ask, and so does every task step, timer, signal
+    /// handler, window callback and command, whatever drove it.
     pub fn request_frame(&self) {
         self.frame_requested.store(true, Ordering::Release);
     }
@@ -1153,27 +1153,41 @@ impl LuaShared {
     }
 }
 
+/// Why the main loop wakes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wakeup {
+    /// Work is ready. Whatever it changes on screen asks for its own frame.
+    Work,
+    /// Something a window shows changed, so the loop owes a frame.
+    Paint,
+}
+
 /// Wakes the main loop. The host installs its sender after the Lua API has
 /// registered, so clones share one cell and read it only when they wake.
 #[derive(Clone, Default)]
-pub struct Waker(Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<()>>>);
+pub struct Waker(Arc<std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<Wakeup>>>);
 
 impl Waker {
     /// Installs the main loop's sender. The first one stays.
-    pub fn install(&self, sender: tokio::sync::mpsc::UnboundedSender<()>) {
+    pub fn install(&self, sender: tokio::sync::mpsc::UnboundedSender<Wakeup>) {
         let _ = self.0.set(sender);
     }
 
     pub fn wake(&self) {
-        if let Some(sender) = self.0.get() {
-            let _ = sender.send(());
-        }
+        self.send(Wakeup::Work);
     }
 
-    /// This waker as a callback for transcript background work.
+    /// This waker as a callback for background work that a window shows, such
+    /// as syntax colours or search matches.
     pub fn as_wake(&self) -> smelt_transcript::Wake {
         let waker = self.clone();
-        smelt_transcript::Wake::new(move || waker.wake())
+        smelt_transcript::Wake::new(move || waker.send(Wakeup::Paint))
+    }
+
+    fn send(&self, wakeup: Wakeup) {
+        if let Some(sender) = self.0.get() {
+            let _ = sender.send(wakeup);
+        }
     }
 }
 

@@ -79,7 +79,7 @@ impl PreparedProjectContext {
 }
 
 fn spawn_workspace_preparation<T: Send + 'static>(
-    wakeup: tokio::sync::mpsc::UnboundedSender<()>,
+    wakeup: tokio::sync::mpsc::UnboundedSender<smelt_core::lua::Wakeup>,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<std::sync::mpsc::Receiver<Result<T, String>>, String> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -89,7 +89,7 @@ fn spawn_workspace_preparation<T: Send + 'static>(
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Err("workspace preparation worker panicked".into()));
             let _ = tx.send(result);
-            let _ = wakeup.send(());
+            let _ = wakeup.send(smelt_core::lua::Wakeup::Work);
         })
         .map_err(|error| format!("prepare workspace: {error}"))?;
     Ok(rx)

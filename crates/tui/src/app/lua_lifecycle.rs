@@ -9,7 +9,7 @@
 
 use crate::app::cwd::{LuaPreparation, PreparedLuaInputs, StagedCwdTransition};
 use crate::app::{ContextWindowRequest, LuaBringUpError, NotificationOperation, TuiApp};
-use smelt_core::lua::LoadSource;
+use smelt_core::lua::{LoadSource, Wakeup};
 use smelt_core::signals::GenerationEvent;
 
 /// Budgeted Lua pumps a retiring generation gets to finish its queued work.
@@ -127,8 +127,8 @@ struct PendingTransition {
 
 pub(crate) struct LuaRuntimeController {
     generation: crate::lua::LuaGeneration,
-    wakeup_tx: tokio::sync::mpsc::UnboundedSender<()>,
-    wakeup_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+    wakeup_tx: tokio::sync::mpsc::UnboundedSender<Wakeup>,
+    wakeup_rx: tokio::sync::mpsc::UnboundedReceiver<Wakeup>,
     pending_runtime_reconcile: bool,
     pending: Option<PendingTransition>,
     failure: Option<LuaBringUpError>,
@@ -148,18 +148,27 @@ impl LuaRuntimeController {
         }
     }
 
-    pub(super) fn wakeup_sender(&self) -> tokio::sync::mpsc::UnboundedSender<()> {
+    pub(super) fn wakeup_sender(&self) -> tokio::sync::mpsc::UnboundedSender<Wakeup> {
         self.wakeup_tx.clone()
     }
 
     pub(super) async fn receive_wakeup(&mut self) -> Option<()> {
-        self.wakeup_rx.recv().await
+        let wakeup = self.wakeup_rx.recv().await?;
+        self.note_wakeup(wakeup);
+        Some(())
+    }
+
+    fn note_wakeup(&self, wakeup: Wakeup) {
+        if wakeup == Wakeup::Paint {
+            self.generation.shared().request_frame();
+        }
     }
 
     /// Consume every pending wakeup; returns whether there was one.
     pub(super) fn take_wakeups(&mut self) -> bool {
         let mut woken = false;
-        while self.wakeup_rx.try_recv().is_ok() {
+        while let Ok(wakeup) = self.wakeup_rx.try_recv() {
+            self.note_wakeup(wakeup);
             woken = true;
         }
         woken
@@ -1313,8 +1322,14 @@ mod tests {
         assert!(controller.take_runtime_reconcile());
         assert!(!controller.take_runtime_reconcile());
 
-        controller.wakeup_sender().send(()).unwrap();
+        controller.shared().take_frame_request();
+        controller.wakeup_sender().send(Wakeup::Work).unwrap();
         assert!(controller.take_wakeups());
         assert!(!controller.take_wakeups());
+        assert!(!controller.shared().take_frame_request());
+
+        controller.shared().waker().as_wake().wake();
+        assert!(controller.take_wakeups());
+        assert!(controller.shared().take_frame_request());
     }
 }

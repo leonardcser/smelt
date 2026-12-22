@@ -1759,7 +1759,7 @@ impl LuaRuntime {
         }
     }
 
-    pub fn set_wakeup_sender(&self, tx: tokio::sync::mpsc::UnboundedSender<()>) {
+    pub fn set_wakeup_sender(&self, tx: tokio::sync::mpsc::UnboundedSender<super::Wakeup>) {
         self.shared.waker().install(tx);
     }
 

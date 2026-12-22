@@ -45,7 +45,7 @@ pub struct Session {
     core: Core,
     runtime: SessionRuntime<NoRecords>,
     lua: smelt_core::lua::LuaRuntime,
-    lua_wakeup_rx: mpsc::UnboundedReceiver<()>,
+    lua_wakeup_rx: mpsc::UnboundedReceiver<smelt_core::lua::Wakeup>,
     pending_mode: Option<protocol::AgentMode>,
     commands: mpsc::UnboundedReceiver<Command>,
     /// To the attached client.
@@ -1107,7 +1107,7 @@ async fn forward(mut pipe: ProcessOutput, mut sink: handle::ShellWriter) -> std:
 }
 
 async fn wait_for_lua_wakeup(
-    rx: &mut mpsc::UnboundedReceiver<()>,
+    rx: &mut mpsc::UnboundedReceiver<smelt_core::lua::Wakeup>,
     wakeup: Option<std::time::Instant>,
 ) {
     match wakeup {
