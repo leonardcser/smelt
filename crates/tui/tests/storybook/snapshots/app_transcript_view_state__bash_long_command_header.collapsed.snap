@@ -2,8 +2,8 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* bash line one  +6 lines  # Print seven lines                               14:37:03
-
+# Print seven lines
+* bash line one  +6 lines                                                    14:37:03
 
 
 

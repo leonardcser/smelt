@@ -1860,7 +1860,7 @@ transcript renderer owns presentation for the resulting semantic group node.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `add` | `fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string\|smelt.Span\|smelt.Span[]\|nil), opts?: { section?: "marker"\|"prefix"\|"tail"\|"annotation"\|"right", tool?: string, order?: number }): smelt.Reg` | yes | Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source. |
+| `add` | `fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string\|smelt.Span\|smelt.Span[]\|nil), opts?: { section?: "above"\|"marker"\|"prefix"\|"tail"\|"annotation"\|"right", tool?: string, order?: number }): smelt.Reg` | yes | Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source. |
 | `remove` | `fun(self: smelt.transcript.Header, name: string, opts?: { tool?: string })` | yes | Hide a source everywhere or for one tool. |
 | `clear` | `fun(self: smelt.transcript.Header)` | yes | Remove all sources, leaving the summary. |
 | `builtin` | `fun(self: smelt.transcript.Header, name: string): (fun(ctx: smelt.transcript.HeaderContext): (string\|smelt.Span\|smelt.Span[]\|nil))?` | yes | Original source, even after removal. |
@@ -1995,7 +1995,7 @@ Registrations are copied and immutable.
 | `title` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): string\|smelt.Span[][]\|nil` |  | Semantic title after the status marker, for headers that also read the call's result. Return nil to use the tool summary. |
 | `fold_summary` | `boolean` |  | Show the first line and a hidden line count until expanded, including in group previews. |
 | `preview_syntax` | `string` |  | Syntax language for the plain-text summary in a folded group. |
-| `description` | `fun(tool: smelt.transcript.Block\|smelt.transcript.GroupChild): string?` |  | Optional single-line annotation shared by tool headers and group previews. |
+| `description` | `fun(tool: smelt.transcript.Block\|smelt.transcript.GroupChild): string?` |  | What the call is for, shown on a line above its header and its row in a folded group. |
 | `body` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node\|nil` |  | Expanded body renderer. Return nil to suppress the body. |
 | `draft` | `fun(draft: smelt.transcript.Block, ctx: smelt.transcript.Context, opts?: smelt.transcript.ToolBodyOptions): smelt.layout.Node\|nil` |  | Draft body renderer. Return nil to suppress the body. |
 | `draft_error` | `fun(draft: smelt.transcript.Block): string\|nil` |  | Reason smelt's tool preflight will reject the streamed call. When it returns a string the draft shows that error instead of the `draft` body. Not consulted for `native` drafts. |

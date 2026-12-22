@@ -8,7 +8,7 @@ local header = {}
 M.sources = header
 
 local builtins = {}
-local sections = { marker = true, prefix = true, tail = true, annotation = true, right = true }
+local sections = { above = true, marker = true, prefix = true, tail = true, annotation = true, right = true }
 -- Resolve scopes on registration, not for every row in the transcript.
 local sources = Registry.new()
 local global, scoped
@@ -93,7 +93,7 @@ builtin("more", "tail", function(ctx)
   end
 end)
 builtin("suffix", "tail", function(ctx) return ctx.suffix end)
-builtin("description", "annotation", function(ctx)
+builtin("description", "above", function(ctx)
   local describe = ctx.presentation.description
   local text = describe and describe(ctx.block)
   if not text or text == "" then return end
@@ -125,15 +125,13 @@ local function append(spans, value, gap, section)
 end
 
 local function prepare_summary(row, context, preview_label)
-  local block = context.block
-  local presentation = smelt.transcript.get_tool_presentation(block.name or "") or {}
+  local block, presentation = context.block, context.presentation
   local summary = block.summary
   if preview_label then
     context.status_style = defaults.child_status_hl(block)
     summary = preview_label(block)
     if not presentation.fold_summary then summary = summary:gsub("[\r\n\t]+", " ") end
   end
-  context.presentation = presentation
   row.lines, row.has_text, context.hidden_lines, context.suffix = defaults.header_summary(
     summary, block.status or "pending", presentation.fold_summary, not preview_label and context.view_state == "expanded"
   )
@@ -153,7 +151,11 @@ local function collect(row, block, ctx, preview_label)
     elapsed_ms = running and math.max(0, ctx.now_ms - block.called_at_ms) or block.elapsed_ms,
     refresh_after = function(ms) row.refresh = math.min(row.refresh or ms, ms) end,
   }, { __index = function(self, key)
-    if key == "hidden_lines" or key == "suffix" or key == "presentation" then
+    if key == "presentation" then
+      self.presentation = smelt.transcript.get_tool_presentation(block.name or "") or {}
+      return rawget(self, key)
+    end
+    if key == "hidden_lines" or key == "suffix" then
       prepare_summary(row, self, preview_label)
       return rawget(self, key)
     end
@@ -166,6 +168,7 @@ local function collect(row, block, ctx, preview_label)
     if spans then
       local gap = 2
       if section == "prefix" or section == "marker" then gap = #spans > 0 and 1 or 0 end
+      if section == "above" and #spans == 0 then gap = 0 end
       if section == "tail" and not row.has_text and #spans == 0 then gap = 0 end
       append(spans, entry.render(context), gap, section)
     end
@@ -180,10 +183,6 @@ local function prefix(node, spans)
   })
 end
 
--- Rows that would need more padding than this to reach the shared annotation
--- column keep their annotation right after the summary.
-local MAX_ANNOTATION_GAP = 16
-
 local function content(block, ctx, max_rows, preview_label)
   local row = { prefix = {}, tail = {}, annotation = {}, right = {} }
   collect(row, block, ctx, preview_label)
@@ -195,25 +194,10 @@ local function content(block, ctx, max_rows, preview_label)
   if #row.prefix > 0 and (row.has_text or #row.tail > 0 or #row.annotation > 0) then
     table.insert(row.prefix, { text = " ", selectable = row.has_text, style = preview_label and first and first.style or nil })
   end
-  local cols
-  if preview_label and #row.annotation > 0 then
-    local room = ctx.width - width(row.prefix) - width(row.right)
-    local target = ctx.annotation_col and ctx.annotation_col - width(row.prefix)
-    local tail = width(row.tail)
-    if room - tail < 16 then
-      row.annotation = {}
-    elseif target and target > tail + 1 and room - target >= 14
-      and target - width(row.lines[1]) - tail <= MAX_ANNOTATION_GAP then
-      cols = target
-    end
+  if preview_label and ctx.width - width(row.prefix) - width(row.right) - width(row.tail) < 16 then
+    row.annotation = {}
   end
-  local node = layout.runs(row.lines, { max_rows = max_rows, tail = row.tail, note = not cols and row.annotation or nil })
-  if cols then
-    node = layout.hbox({
-      { node, cols = cols },
-      { layout.runs({ row.annotation }, { max_rows = 1 }), weight = 1 },
-    })
-  end
+  local node = layout.runs(row.lines, { max_rows = max_rows, tail = row.tail, note = row.annotation })
   if #row.right > 0 then
     node = layout.hbox({ { node, weight = 1, copy_owner = true }, { layout.line(row.right), fit = true } })
   end
@@ -242,17 +226,18 @@ function M.render(block, ctx)
   return node
 end
 
--- Pick a common target from bounded first lines, without invoking renderers
--- for other children.
-function M.annotation_column(tools, first, cols)
-  local cap = math.floor(cols * 0.6) - 2
-  local widest = 0
-  for i = first, #tools do
-    local child = tools[i]
-    local text = (child.summary_text or ""):match("^[^\n]*")
-    widest = math.max(widest, smelt.text.width((child.name or "tool") .. " " .. text))
+-- Render `part`, `tool_header` or `tool_preview`, under its `above` line. The
+-- line sits outside the part, so a custom renderer keeps it.
+function M.compose(part, block, ctx, preview_label)
+  local node = smelt.transcript.render_part(part, block, ctx)
+  local row = { above = {} }
+  collect(row, block, ctx, preview_label)
+  if #row.above > 0 then
+    local rows = ctx.view_state ~= "expanded" and 1 or nil
+    node = layout.vbox({ layout.runs({ row.above }, { max_rows = rows }), node })
   end
-  return math.min(cap, widest)
+  if row.refresh then node = layout.refresh(node, { after_ms = row.refresh }) end
+  return node
 end
 
 function M.preview(child, ctx, label)

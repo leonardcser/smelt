@@ -7,13 +7,13 @@ dim: 80 22
   1   0   2 attrs=dim|italic
   2   0  73 attrs=dim|italic
   3   0   8 attrs=dim|italic
-  5   0   1 fg=AnsiValue(208)
-  5   1   5 attrs=dim
-  5   7   2 fg=Rgb { r: 255, g: 255, b: 255 }
-  5   9   4 fg=Rgb { r: 253, g: 151, b: 31 }
-  5  13   9 fg=Rgb { r: 255, g: 255, b: 255 }
-  5  22  26 attrs=dim|italic
-  5  61  18 attrs=dim
+  5   0  24 attrs=dim|italic
+  6   0   1 fg=AnsiValue(208)
+  6   1   5 attrs=dim
+  6   7   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  6   9   4 fg=Rgb { r: 253, g: 151, b: 31 }
+  6  13   9 fg=Rgb { r: 255, g: 255, b: 255 }
+  6  61  18 attrs=dim
  12   0  80 fg=AnsiValue(208)
  13   1   6 fg=AnsiValue(244)
  13   7   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold

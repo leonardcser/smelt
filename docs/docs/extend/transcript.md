@@ -67,10 +67,11 @@ header:remove("description", { tool = "bash" }) -- includes folded groups
 
 | Section      | Built-in sources        | Placement                                                     |
 | ------------ | ----------------------- | ------------------------------------------------------------- |
+| `above`      | `description`           | On its own line, outside `tool_header` and `tool_preview`     |
 | `marker`     | `marker`                | Status symbol outside `tool_header_content`                   |
 | `prefix`     | `label`                 | Tool name, with matching continuation indent                  |
 | `tail`       | `more`, `suffix`        | Folded line count and pending metadata, kept when text is cut |
-| `annotation` | `description`           | Beside the summary, aligned in compact groups when possible   |
+| `annotation` |                         | Beside the summary                                            |
 | `right`      | `duration`, `timestamp` | Right-aligned metadata                                        |
 
 `add` replaces a source by name. Return a string, a span, a list of spans,
@@ -104,10 +105,10 @@ header:add("duration", header:builtin("duration"))
 `ctx.block` is the tool or group. In a folded group's list, `ctx.preview` is
 true and `ctx.block` is the bounded child. These rows omit the marker and
 built-in timings. `ctx.refresh_after(ms)` schedules a refresh for live sources.
-A tool presentation can supply `description(tool)` and `fold_summary = true`
-for the built-in annotation and line count. Set `preview_syntax` to highlight
-the plain-text summary in folded groups. Header changes do not change the
-permission dialog. For a different layout, replace a renderer part below.
+A tool presentation can supply `description(tool)` for the line above the header
+and `fold_summary = true` for the hidden line count. Set `preview_syntax` to
+highlight the plain-text summary in folded groups. Header changes do not change
+the permission dialog. For a different layout, replace a renderer part below.
 
 ## Renderer parts
 

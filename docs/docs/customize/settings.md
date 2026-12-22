@@ -205,15 +205,13 @@ smelt.settings.transcript = {
 - A tool's duration and timestamp sit in a column at the right of its header.
   The column keeps its width before they appear, so the header does not
   reflow while the call runs.
-- A bash header shows the command, then its description as a grey `#`
-  comment. Until expanded, a command of several lines shows its first line
-  and `+N lines`. The comment stays whole: it moves to the next row when the
-  row is full. When the last row is too narrow for both, the command and the
-  comment each keep at least half of it and end with `…`. The timeout shows
-  in the permission dialog only.
-- Two or more bash calls in a row group as `execute`, one row per call: the
-  command, then its comment. When the commands are about as wide, the
-  comments line up in a column.
+- A bash call shows its description as a grey `#` comment on the line above
+  the command. Until expanded, the comment takes one row, and a command of
+  several lines shows its first line and `+N lines`. The timeout shows in the
+  permission dialog only. To hide the comments, see
+  [Header sources](../extend/transcript.md#header-sources).
+- Two or more bash calls in a row group as `execute`: each call shows its
+  comment, then its command.
 - Output caps never hide a single row: they show the row instead of a marker.
 - `show_timestamps = false` hides timestamps on messages and tool calls. Tool
   durations stay visible.

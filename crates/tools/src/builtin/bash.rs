@@ -54,8 +54,9 @@ impl Tool for Bash {
         let mut parameters = json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string" },
+                // First, so a streamed call says what it is for before its command.
                 "description": { "type": "string", "description": "Summary, max 10 words." },
+                "command": { "type": "string" },
                 "timeout_ms": { "type": "integer", "description": "Foreground: default 120000, max 600000." },
                 "run_mode": {
                     "type": "string",

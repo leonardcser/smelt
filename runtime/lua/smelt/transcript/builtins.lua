@@ -27,14 +27,14 @@ local function tool_group_header(group, ctx)
   local count = #group.tools
   if count == 0 then count = group.child_count or #defaults.group_children(group) end
   local suffix = failure_suffix(group.errors, group.denied)
-  local header = setmetatable({
+  local block = setmetatable({
     name = group.group_kind or group.name or "group",
     summary = { {
       { text = "×" .. tostring(count), style = { dim = true }, selectable = false },
       { text = suffix, style = suffix ~= "" and "ErrorMsg" or nil, selectable = false },
     } },
   }, { __index = group })
-  return smelt.transcript.render_part("tool_header", header, ctx)
+  return header.compose("tool_header", block, ctx)
 end
 
 local function display_path(path)
@@ -94,9 +94,8 @@ function M.render_group_preview(group, ctx)
   end
   local gutter = "  "
   local preview_ctx = setmetatable({ width = math.max(0, ctx.width - #gutter), group = group }, { __index = ctx })
-  preview_ctx.annotation_col = header.annotation_column(tools, start, preview_ctx.width)
   for i = start, #tools do
-    items[#items + 1] = smelt.transcript.render_part("tool_preview", tools[i], preview_ctx)
+    items[#items + 1] = header.compose("tool_preview", tools[i], preview_ctx, tool_group_label)
   end
   return layout.gutter(layout.vbox(items), { text = gutter })
 end

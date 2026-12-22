@@ -2404,15 +2404,16 @@ mod tests {
             .load(
                 r#"
                 local t = smelt.transcript
-                local calls = 0
-                t.header:add("description", function() calls = calls + 1 end)
+                local labels, descriptions = 0, 0
+                t.header:add("label", function() labels = labels + 1 end)
+                t.header:add("description", function() descriptions = descriptions + 1 end)
                 t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_header_content" })
                 t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_preview" })
                 local ctx = { view_state = "collapsed", width = 80 }
                 local child = { name = "bash", summary_text = "echo hi" }
                 t.render_part("tool_header", child, ctx)
                 t.render_part("group_preview", { tools = { child } }, ctx)
-                assert(calls == 0)
+                assert(labels == 0 and descriptions == 1)
                 "#,
             )
             .exec()

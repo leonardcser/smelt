@@ -2,8 +2,9 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
+# Check header wrapping
 * bash cargo test --workspace                  14:37:03
-       --features sme…  # Check head…
+       --features smelt-tui/harness…
   all checks passed
 
 * explore ×2                                   14:37:03
@@ -11,7 +12,6 @@ expression: frame.text()
   grep "beta"
 
 * bash cargo clippy --workspace          1.2s  14:37:03
-
 
 
 

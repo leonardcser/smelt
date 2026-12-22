@@ -187,7 +187,7 @@ app_story!(execute_tool_group_states, |ctx| {
 });
 
 app_story!(execute_group_mixed_command_lengths, |ctx| {
-    ctx.set_viewport(120, 12);
+    ctx.set_viewport(120, 16);
     for (command, description) in [
         (
             "rg -n 'annotation_col' runtime crates docs --glob '!*.snap' | sort | uniq -c | tail -120",
@@ -247,6 +247,20 @@ app_story!(custom_tool_header_sources, |ctx| {
     assert_eq!(columns[0], columns[1], "{frame}");
     ctx.run_lua(
         r#"
+        beside = function()
+            local h = smelt.transcript.header
+            h:add("description", h:builtin("description"), { tool = "bash", section = "annotation" })
+        end
+        beside()
+        "#,
+    );
+    let beside = ctx.frame_text();
+    assert!(
+        beside.contains("  bash git diff  # Inspect changes"),
+        "{beside}"
+    );
+    ctx.run_lua(
+        r#"
         local h = smelt.transcript.header
         h:remove("timestamp")
         h:remove("duration")
@@ -262,6 +276,12 @@ app_story!(custom_tool_header_sources, |ctx| {
     let open = ctx.frame_text();
     assert!(open.contains("* $ git status"), "{open}");
     assert!(!open.contains('#') && !open.contains("1.5s") && !open.contains("14:37:"));
+    ctx.run_lua("beside()");
+    let beside = ctx.frame_text();
+    assert!(
+        beside.contains("* $ git status  # Inspect changes"),
+        "{beside}"
+    );
     ctx.run_lua(
         r#"
         local h = smelt.transcript.header

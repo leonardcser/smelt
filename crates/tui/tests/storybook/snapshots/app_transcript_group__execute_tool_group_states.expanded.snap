@@ -2,16 +2,17 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
+# Check working tree status
 * bash git status --short                              14:37:03
-       # Check working tree status
    M src/lib.rs
 
+# Count files
 * bash python3 - <<'EOF'  +3 lines                     14:37:03
-       # Count files
   12
 
+# Count TODO markers across the source, tests and docs
 * bash grep -rn "TODO" src tests docs                  14:37:03
-       --include=*.rs | s…  # Count TODO mar…
+       --include=*.rs | sort | uniq -c
   3 src/lib.rs
 
 * bash cat missing.txt                                 14:37:03
@@ -19,7 +20,6 @@ expression: frame.text()
 
 * stop_process proc_1                                  14:37:03
   stopped proc_1
-
 
 
 ─ ● … ──────────────────────────────────────────────────────────

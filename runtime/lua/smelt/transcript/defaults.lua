@@ -109,7 +109,8 @@ local function render_tool_header(block, ctx, presentation)
     local title = require_title_result(block, presentation.title(block, ctx))
     if title ~= nil then block = setmetatable({ summary = title }, { __index = block }) end
   end
-  return smelt.transcript.render_part("tool_header", block, ctx)
+  -- Required here because the header module builds on this one.
+  return require("smelt.transcript.header").compose("tool_header", block, ctx)
 end
 
 local block_parts = {
