@@ -1,7 +1,3 @@
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 smelt.transcript.register_tool("switch_cwd", {
   body = function() return nil end,
 })
@@ -24,13 +20,13 @@ smelt.tools.register({
     required = { "path" },
   },
   summary = function(args, ctx)
-    return smelt.tools.path_summary(trim(args.path or ""), ctx)
+    return smelt.tools.path_summary(smelt.text.trim(args.path or ""), ctx)
   end,
   paths = function(args)
-    return { trim(args.path or "") }
+    return { smelt.text.trim(args.path or "") }
   end,
   execute = function(args)
-    local path = trim(args.path or "")
+    local path = smelt.text.trim(args.path or "")
     if path == "" then
       return { content = "path is required", is_error = true }
     end

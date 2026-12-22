@@ -68,10 +68,6 @@ local function iso_time()
   return smelt.time.format("%Y-%m-%dT%H:%M:%SZ", { utc = true })
 end
 
-local function trim(value)
-  return tostring(value or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function slugify(value)
   local slug = smelt.text.slugify(tostring(value or ""))
   if slug == "" then return "plan" end
@@ -79,7 +75,7 @@ local function slugify(value)
 end
 
 local function title_for(args, slug)
-  local title = trim(args.title)
+  local title = smelt.text.trim(args.title or "")
   if title ~= "" then return title end
   return (slug:gsub("-", " "))
 end
@@ -174,8 +170,8 @@ end
 local function save_new_plan(args, status)
   local plans_dir, dir_err = session_plans_dir()
   if not plans_dir then return nil, nil, dir_err end
-  if trim(args.title) == "" then return nil, nil, "missing title" end
-  if trim(args.slug) == "" then return nil, nil, "missing slug" end
+  if smelt.text.trim(args.title or "") == "" then return nil, nil, "missing title" end
+  if smelt.text.trim(args.slug or "") == "" then return nil, nil, "missing slug" end
   if type(args.plan) ~= "string" or args.plan == "" then return nil, nil, "missing plan" end
 
   local slug = slugify(args.slug)
@@ -256,13 +252,13 @@ local function register_present_plan()
         plan = read_text(path) or ""
       elseif plan == "" then
         return { content = "present_plan requires either plan_path or title, slug, and plan", is_error = true }
-      elseif trim(args.title) == "" then
+      elseif smelt.text.trim(args.title or "") == "" then
         return { content = "present_plan requires title for a new plan", is_error = true }
-      elseif trim(args.slug) == "" then
+      elseif smelt.text.trim(args.slug or "") == "" then
         return { content = "present_plan requires slug for a new plan", is_error = true }
       end
 
-      local name = trim(args.title)
+      local name = smelt.text.trim(args.title or "")
       if name == "" then name = (args.plan_path or ""):match("([^/]+)/plan%.md$") or "" end
       local action = kit.choose({
         name = TARGET, title = "plan", context = name,

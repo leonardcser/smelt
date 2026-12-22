@@ -141,8 +141,8 @@ end
 
 local function first_nonempty_line(body)
   for line in body:gmatch("([^\n]*)\n?") do
-    local t = line:match("^%s*(.-)%s*$")
-    if t and t ~= "" then return t end
+    local t = smelt.text.trim(line)
+    if t ~= "" then return t end
   end
   return nil
 end
@@ -184,7 +184,7 @@ local function file_overrides_existing(path)
   local v = fm.override
   if type(v) == "boolean" then return v end
   if type(v) == "string" then
-    v = v:lower():match("^%s*(.-)%s*$")
+    v = smelt.text.trim(v:lower())
     return v == "true" or v == "yes" or v == "1"
   end
   return v == 1

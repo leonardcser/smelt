@@ -15,7 +15,7 @@ local M = {}
 local function text(args, name)
   local value = (args or {})[name]
   if type(value) ~= "string" then return nil end
-  value = value:gsub("^%s+", ""):gsub("%s+$", "")
+  value = smelt.text.trim(value)
   if value == "" then return nil end
   return value
 end

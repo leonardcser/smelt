@@ -209,9 +209,9 @@ if smelt.worktree then
   ---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
   function smelt.worktree.enter(opts)
     require_yieldable("smelt.worktree.enter")
-    local name = tostring(opts and opts.name or ""):match("^%s*(.-)%s*$")
+    local name = smelt.text.trim(opts and opts.name or "")
     if name == "" then return nil, "worktree name is required" end
-    local base = tostring(opts.base or ""):match("^%s*(.-)%s*$")
+    local base = smelt.text.trim(opts.base or "")
     local result = smelt.task.external(function(id)
       internal.worktree.__start_enter(id, name, base ~= "" and base or nil)
     end)

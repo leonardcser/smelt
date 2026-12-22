@@ -23,12 +23,8 @@ local observed_context_sessions = {}
 local auto_continue = require("smelt.auto_continue")
 local setup_done = false
 
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function present(s)
-  s = trim(s)
+  s = smelt.text.trim(s or "")
   return s ~= "" and s or nil
 end
 
@@ -92,9 +88,9 @@ local function sessions()
 end
 
 local function normalize_goal(goal)
-  if type(goal) ~= "table" or trim(goal.objective) == "" then return nil end
+  if type(goal) ~= "table" or smelt.text.trim(goal.objective or "") == "" then return nil end
   local now = now_ms()
-  goal.objective = trim(goal.objective)
+  goal.objective = smelt.text.trim(goal.objective or "")
   goal.summary = present(goal.summary)
   goal.activity = nil
   goal.progress = normalize_progress(goal.progress)
@@ -246,7 +242,7 @@ local function apply(action, opts)
   local now = now_ms()
 
   if action == "create" then
-    local objective = trim(opts.objective)
+    local objective = smelt.text.trim(opts.objective or "")
     if objective == "" then return nil, "goal objective is required" end
     return store_and_sync({
       id = next_goal_id(now),
@@ -290,12 +286,12 @@ local function apply(action, opts)
     goal.agent_block = opts.agent and { auto_continue = goal.auto_continue ~= false } or nil
     goal.state = STATE.BLOCKED
     goal.auto_continue = false
-    local reason = trim(opts.reason)
+    local reason = smelt.text.trim(opts.reason or "")
     goal.reason = reason ~= "" and reason or nil
   elseif action == "complete" then
     goal.state = STATE.DONE
     goal.auto_continue = false
-    local reason = trim(opts.reason)
+    local reason = smelt.text.trim(opts.reason or "")
     if reason ~= "" then goal.reason = reason end
   elseif action == "set_auto" then
     goal.auto_continue = opts.enabled == true
@@ -523,10 +519,10 @@ local function show_status()
 end
 
 local function parse_command(arg)
-  arg = trim(arg or "")
+  arg = smelt.text.trim(arg or "")
   if arg == "" or arg == "status" then return show_status end
   local sub, rest = arg:match("^(%S+)%s*(.*)$")
-  rest = trim(rest or "")
+  rest = smelt.text.trim(rest or "")
   local handler = command_handlers[sub]
   if handler then return handler, rest end
   return nil, sub == "set" and rest ~= "" and rest or arg

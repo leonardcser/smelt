@@ -71,6 +71,8 @@ fn install_explicit_api_fixtures(lua: &mlua::Lua) {
           }
         end
 
+        function __smelt_trim_stub(s) return s:match("^%s*(.-)%s*$") end
+
         function __smelt_signal_stub(cells, values)
           values = values or {}
           return {
@@ -803,7 +805,7 @@ fn worktree_command_fixture(list: &str) -> mlua::Lua {
         notices, errors, switched = {{}}, {{}}, {{}}
         smelt = {{
           keymap = {{ scope = function() end }},
-          text = {{ width = utf8.len }},
+          text = {{ width = utf8.len, trim = __smelt_trim_stub }},
           notify = __smelt_notify_stub(notices, errors),
           os = {{ cwd = function() return "/repo" end }},
           path = {{ expand = function() return "/home/user" end }},
@@ -2667,7 +2669,7 @@ fn turn_notifications_are_disabled_by_default() {
             bell = function() _G.bell_count = (_G.bell_count or 0) + 1; return true end,
             osc9_notify = function(message, opts) _G.osc9 = { message = message, opts = opts }; return true end,
           },
-          text = { truncate = function(s) return s end },
+          text = { truncate = function(s) return s end, trim = __smelt_trim_stub },
         }
         _G.handlers = handlers
         "#,
@@ -2713,7 +2715,7 @@ fn turn_notifications_choose_osc9_for_supported_terminals() {
             bell = function() _G.bell_count = (_G.bell_count or 0) + 1; return true end,
             osc9_notify = function(message, opts) _G.osc9 = { message = message, opts = opts }; return true end,
           },
-          text = { truncate = function(s) return s end },
+          text = { truncate = function(s) return s end, trim = __smelt_trim_stub },
         }
         _G.handlers = handlers
         "#,
@@ -2759,7 +2761,7 @@ fn turn_notifications_support_one_shot_and_session_overrides() {
             bell = function() _G.bell_count = (_G.bell_count or 0) + 1; return true end,
             osc9_notify = function(message, opts) _G.osc9_count = (_G.osc9_count or 0) + 1; return true end,
           },
-          text = { truncate = function(s) return s end },
+          text = { truncate = function(s) return s end, trim = __smelt_trim_stub },
         }
         _G.handlers = handlers
         "#,
@@ -2876,7 +2878,7 @@ fn turn_notifications_session_override_can_suppress_config() {
             bell = function() _G.bell_count = (_G.bell_count or 0) + 1; return true end,
             osc9_notify = function() _G.osc9_count = (_G.osc9_count or 0) + 1; return true end,
           },
-          text = { truncate = function(s) return s end },
+          text = { truncate = function(s) return s end, trim = __smelt_trim_stub },
         }
         _G.handlers = handlers
         "#,
@@ -2933,7 +2935,7 @@ fn turn_notifications_fall_back_to_bel_and_skip_cancelled_or_retrying_turns() {
             bell = function() _G.bell_count = (_G.bell_count or 0) + 1; return true end,
             osc9_notify = function() _G.osc9_count = (_G.osc9_count or 0) + 1; return true end,
           },
-          text = { truncate = function(s) return s end },
+          text = { truncate = function(s) return s end, trim = __smelt_trim_stub },
         }
         _G.handlers = handlers
         "#,

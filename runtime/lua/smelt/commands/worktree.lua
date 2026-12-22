@@ -17,10 +17,6 @@ smelt.keymap.scope("worktree.status", {
   keys = { { "n", "y", "copy" } },
 })
 
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function usage()
   return "usage: /worktree <name> [--base <ref>]"
 end
@@ -121,7 +117,7 @@ local function picker_rows(worktrees, list_error)
   end
 
   return function(query)
-    query = trim(query)
+    query = smelt.text.trim(query or "")
     local page = search.named(rows, query)
     if names[query] then return page end
     local items = table.move(page.items, 1, #page.items, 1, {})
@@ -169,11 +165,11 @@ local function open_picker()
 end
 
 local function command(text, args, flags)
-  if trim(text) == "" then
+  if smelt.text.trim(text or "") == "" then
     open_picker()
     return
   end
-  local name = trim(table.concat(args, " "))
+  local name = smelt.text.trim(table.concat(args, " "))
   if name == "" then
     smelt.notify.error("worktree name is required\n" .. usage())
     return

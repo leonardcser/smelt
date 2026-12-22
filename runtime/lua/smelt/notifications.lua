@@ -14,10 +14,6 @@ local M = {}
 local once = false
 local session_override = nil
 
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function configured()
   local ok, value = pcall(function() return smelt.settings.notifications end)
   return ok and type(value) == "table" and value.turn_end == true
@@ -58,7 +54,7 @@ end
 --- Send a terminal notification using the best supported terminal primitive.
 ---@type fun(message: string): boolean
 function M.send(message)
-  message = trim(message)
+  message = smelt.text.trim(message or "")
   if message == "" then return false end
 
   local info = smelt.terminal.info()

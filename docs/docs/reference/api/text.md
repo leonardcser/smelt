@@ -107,6 +107,14 @@ fun(s: string): string
 
 Lowercase `s`, replace non-alphanumeric runs with `-`, drop empty segments. Same algorithm the title plugin uses for fallback slugs.
 
+## `smelt.text.trim`
+
+```lua
+fun(s: string): string
+```
+
+Remove leading and trailing whitespace from `s`.
+
 ## `smelt.text.truncate`
 
 ```lua

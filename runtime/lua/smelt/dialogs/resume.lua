@@ -49,7 +49,7 @@ local PLACE_MIN = 48
 
 local function is_junk(s)
   if s == nil then return true end
-  local t = s:match("^%s*(.-)%s*$") or ""
+  local t = smelt.text.trim(s)
   if t == "" then return true end
   if t:lower() == "untitled" then return true end
   local first = t:sub(1, 1)
@@ -66,8 +66,7 @@ local function display_title(entry)
   end
   local title = "Untitled"
   if raw ~= nil then
-    local line = raw:match("([^\n]*)") or raw
-    title = line:match("^%s*(.-)%s*$") or line
+    title = smelt.text.trim(raw:match("[^\n]*"))
   end
   return title
 end

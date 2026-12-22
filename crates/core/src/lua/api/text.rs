@@ -18,5 +18,11 @@ pub fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         &["s"],
         |_, s: String| Ok(smelt_buffer::cell_width::text_width(s.as_str()) as u64),
     )?;
+    m.fn_(
+        "trim",
+        "Remove leading and trailing whitespace from `s`.",
+        &["s"],
+        |_, s: mlua::LuaString| Ok(smelt_text::trim_whitespace(&s.to_string_lossy()).to_owned()),
+    )?;
     Ok(())
 }

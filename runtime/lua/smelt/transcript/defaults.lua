@@ -413,7 +413,7 @@ function M.header_summary(summary, status, fold, expanded)
     local trailing = {}
     while #first > 0 and first[#first].title_suffix do
       local span = table.remove(first)
-      local text = span_text(span):gsub("^%s+", ""):gsub("%s+$", "")
+      local text = smelt.text.trim(span_text(span))
       if status == "pending" and text ~= "" then
         span.text = text
         trailing[#trailing + 1] = span

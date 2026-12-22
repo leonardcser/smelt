@@ -570,7 +570,7 @@ smelt.cmd.register("restart", function()
 end, { desc = "restart into the installed smelt and resume this session" })
 
 smelt.cmd.register("upgrade", function(args)
-  local action = (args or ""):match("^%s*(.-)%s*$")
+  local action = smelt.text.trim(args or "")
   if action == "status" then
     if not status_view then
       local view = { refresh = function() end }

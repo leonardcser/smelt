@@ -41,7 +41,7 @@ local SCHEMA = {
 local function fallback_title(text)
   local first = text:match("^[^\n]*") or "Untitled"
   if first == "" then first = "Untitled" end
-  first = smelt.text.truncate(first, 48):gsub("^%s+", ""):gsub("%s+$", "")
+  first = smelt.text.trim(smelt.text.truncate(first, 48))
   if first == "" then first = "Untitled" end
   return first, smelt.text.slugify(first)
 end
@@ -71,7 +71,7 @@ smelt.signal.on("history_epoch", reset_sent_messages)
 local function update_title(new_text)
 
   if new_text and new_text ~= "" then
-    local submitted = new_text:gsub("^%s+", ""):gsub("%s+$", "")
+    local submitted = smelt.text.trim(new_text)
     if submitted == "" or submitted:sub(1, 1) == "!" then return end
   end
 
@@ -99,7 +99,7 @@ local function update_title(new_text)
   -- Skip empty history.
   local last = user_msgs[#user_msgs]
   if not last then return end
-  local trimmed = last:gsub("^%s+", ""):gsub("%s+$", "")
+  local trimmed = smelt.text.trim(last)
   if trimmed == "" then return end
 
   -- Build messages from accumulated user texts.
@@ -137,7 +137,7 @@ local function update_title(new_text)
       end
       local parsed = parse_response((response and response.content) or "")
       if parsed and type(parsed.title) == "string" and parsed.title ~= "" then
-        local title = smelt.text.truncate(parsed.title, 64):gsub("^%s+", ""):gsub("%s+$", "")
+        local title = smelt.text.trim(smelt.text.truncate(parsed.title, 64))
         local slug = (type(parsed.slug) == "string" and parsed.slug ~= "")
           and parsed.slug
           or smelt.text.slugify(title)

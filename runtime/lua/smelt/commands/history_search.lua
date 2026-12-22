@@ -12,7 +12,7 @@ local search = require("smelt.widgets.search")
 local function entry_label(entry, find)
   local best, score = "", -1
   for line in entry:gmatch("[^\r\n]+") do
-    local trimmed = line:match("^%s*(.-)%s*$")
+    local trimmed = smelt.text.trim(line)
     if trimmed ~= "" then
       if not find then return trimmed end
       -- Literal hits anywhere outrank a first-line abbreviation.

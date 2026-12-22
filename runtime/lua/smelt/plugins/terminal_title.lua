@@ -5,10 +5,6 @@
 
 local last_title = nil
 
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function terminal_title_enabled()
   local ok, value = pcall(function() return smelt.settings.terminal_title end)
   return ok and value ~= false
@@ -16,13 +12,13 @@ end
 
 local function preferred_title()
   local info = smelt.session.info()
-  local title = trim(info.title)
+  local title = smelt.text.trim(info.title or "")
   if title ~= "" then return title end
 
-  local slug = trim(info.slug)
+  local slug = smelt.text.trim(info.slug or "")
   if slug ~= "" then return slug end
 
-  slug = trim(smelt.signal.get("task_label"))
+  slug = smelt.text.trim(smelt.signal.get("task_label") or "")
   if slug ~= "" then return slug end
 
   return "smelt"

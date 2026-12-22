@@ -465,7 +465,7 @@ function Viewer:close_query()
 end
 
 function Viewer:submit_query()
-  local value = self.query_input:text():match("^%s*(.-)%s*$")
+  local value = smelt.text.trim(self.query_input:text())
   if value == "" then return end
   local purpose = self.query
   self:close_query()

@@ -114,7 +114,7 @@ local function predict()
       if err then return end
       local content = (response and response.content) or ""
       -- Keep only the first line: a prediction is one short message.
-      local text = (content:match("[^\n]+") or ""):match("^%s*(.-)%s*$")
+      local text = smelt.text.trim(content:match("[^\n]+") or "")
       if text ~= "" and not has_queued_messages() then
         prediction = text
         sync()

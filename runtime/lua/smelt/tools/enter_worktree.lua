@@ -1,7 +1,3 @@
-local function trim(s)
-  return (s or ""):gsub("^%s+", ""):gsub("%s+$", "")
-end
-
 local function instructions(info)
   return table.concat({
     "entered managed worktree " .. (info.name or ""),
@@ -62,7 +58,7 @@ smelt.tools.register({
     required = { "name" },
   },
   summary = function(args)
-    return trim(args.name)
+    return smelt.text.trim(args.name or "")
   end,
   execute = function(args)
     local info, err = smelt.worktree.enter({ name = args.name or "", base = args.base })

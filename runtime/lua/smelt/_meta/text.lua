@@ -56,6 +56,10 @@ text.sanitize_utf8 = nil
 ---@type fun(s: string): string
 text.slugify = nil
 
+--- Remove leading and trailing whitespace from `s`.
+---@type fun(s: string): string
+text.trim = nil
+
 --- Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = "head"|"tail", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = "tail" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
 ---@see smelt.text.fit
 ---@type fun(s: string, max_bytes: integer, opts: any?): string
