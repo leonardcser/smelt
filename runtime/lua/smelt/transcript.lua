@@ -149,7 +149,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field name string Unique group name. Registering the same name replaces it.
 ---@field priority? integer Higher priority plans first. Defaults to 0.
 ---@field min? integer Minimum adjacent matching blocks required. Defaults to 2.
----@field default_view? "collapsed"|"peek"|"expanded" Initial presentation when the group first appears.
+---@field default_view? "collapsed"|"peek"|"expanded"|false Initial presentation when the group first appears. `false` keeps the group off until `smelt.settings.transcript.view.groups` gives it a view.
 ---@field selector smelt.transcript.GroupSelector Declarative block matcher.
 ---@field bucket? string|string[] Stable field names used to split adjacent matching runs.
 ---@field through? smelt.transcript.GroupSelector[] Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`.
@@ -165,6 +165,7 @@ smelt.transcript = smelt.transcript or {}
 ---@class smelt.transcript.ToolPresentation
 ---@field background_hl? string Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`.
 ---@field denied? string What a denied call left undone, such as `"not written"`, for a tool whose body shows the proposed change. The block reads `denied, not written` above it.
+---@field default_view? "collapsed"|"peek"|"expanded" View state a call starts in with the `default` transcript preset. Defaults to expanded, or for a built-in tool to its usual view. The `full` preset expands `"peek"`, and `condensed` collapses every call.
 ---@field output_rows? integer Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer.
 ---@field render? fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node Complete replacement renderer.
 ---@field summary? fun(args: table<string, any>, ctx: { final: boolean }): string|smelt.Span[][]|nil What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream.
@@ -193,6 +194,7 @@ local function copy_tool_presentation(presentation)
   local copy = {}
   copy.background_hl = presentation.background_hl
   copy.denied = presentation.denied
+  copy.default_view = presentation.default_view
   copy.output_rows = presentation.output_rows
   copy.fold_summary = presentation.fold_summary
   copy.preview_syntax = presentation.preview_syntax
@@ -343,6 +345,7 @@ function smelt.transcript.register_tool(name, presentation)
   end
 
   local retained = copy_tool_presentation(presentation)
+  internal_transcript.__set_tool_view(name, retained.default_view)
   next_token = next_token + 1
   local token = next_token
   tool_presentations[name] = { presentation = retained, token = token }
@@ -352,6 +355,7 @@ function smelt.transcript.register_tool(name, presentation)
     local entry = tool_presentations[name]
     if not entry or entry.token ~= token then return end
     tool_presentations[name] = nil
+    internal_transcript.__set_tool_view(name, nil)
     rebuild_renderer()
   end)
 end

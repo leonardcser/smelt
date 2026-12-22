@@ -249,6 +249,10 @@ for _, tip in ipairs({
     text = "while the agent works, queue a message for the next turn",
   },
   {
+    id = "customize.ask",
+    text = "ask smelt to change its theme, its keys or how much it shows",
+  },
+  {
     id = "esc.esc.cancel",
     key = "esc esc",
     text = "cancel the running turn",

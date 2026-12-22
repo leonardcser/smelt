@@ -14,7 +14,8 @@ syntax highlighting together. Your terminal keeps its own background.
 <figure class="term" style="--cols: 80; --rows: 24" data-scheme="light" data-replay="../../assets/replays/themes-light.json" aria-label="An answer recolored by one bundled light theme after another" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
 Use `/theme <name>` to preview a bundled theme for the session and `/color` to
-change the session's slug color. To keep a theme, set it in `init.lua`:
+change the session's slug color. To keep a theme, ask smelt to make it your default
+or set it in `init.lua`:
 
 ```lua
 smelt.theme.apply("catppuccin-mocha")

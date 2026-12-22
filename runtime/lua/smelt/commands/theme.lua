@@ -21,21 +21,21 @@ local function use(name)
   return ok
 end
 
+local function notify_used(name)
+  smelt.notify.info("theme for this session: " .. name .. "; ask smelt to make it your default")
+end
+
 appearance_picker("theme", {
   desc = "preview UI and syntax themes",
   args = names,
   items = items,
   apply = function(arg)
-    if use(arg) then
-      smelt.notify.info("theme preview is session-local; add smelt.theme.apply(\"" .. arg .. "\") to init.lua to keep it")
-    end
+    if use(arg) then notify_used(arg) end
   end,
   on_select = function(item)
     if item and item.label and item.label ~= smelt.theme.session().theme then use(item.label) end
   end,
   on_enter = function(item)
-    if item and item.label and use(item.label) then
-      smelt.notify.info("theme preview selected for this session: " .. item.label)
-    end
+    if item and item.label and use(item.label) then notify_used(item.label) end
   end,
 })

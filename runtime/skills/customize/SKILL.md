@@ -1,8 +1,8 @@
 ---
 name: customize
 description:
-  Customize smelt: settings, themes, keybindings, providers, MCP, permissions,
-  slash commands, tools, plugins and skills.
+  Customize smelt: settings, themes, transcript detail, keybindings, providers,
+  MCP, permissions, slash commands, tools, plugins and skills.
 ---
 
 # Customizing smelt

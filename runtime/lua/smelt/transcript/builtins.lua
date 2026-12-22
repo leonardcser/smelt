@@ -195,6 +195,14 @@ function M.register()
   })
 
   smelt.transcript.groups.register({
+    name = "edit",
+    priority = BUILTIN_GROUP_PRIORITY,
+    min = 2,
+    default_view = false,
+    selector = { kind = "tool", names = { "edit_file", "write_file", "edit_notebook" } },
+  })
+
+  smelt.transcript.groups.register({
     name = "execute",
     priority = BUILTIN_GROUP_PRIORITY,
     min = 2,

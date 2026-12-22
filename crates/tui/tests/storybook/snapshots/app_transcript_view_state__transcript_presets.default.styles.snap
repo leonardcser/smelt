@@ -1,0 +1,74 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.styles_text()
+---
+dim: 72 48
+  0   0  63 bg=AnsiValue(236)
+  0  63   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+  1   0   1 bg=AnsiValue(236)
+  1   1  17 bg=AnsiValue(236) attrs=bold
+  1  18  53 bg=AnsiValue(236)
+  2   0  71 bg=AnsiValue(236)
+  4   0  34 attrs=dim|italic
+  5   0  21 attrs=dim
+  6   0  26 attrs=dim|italic
+  7   0  25 attrs=dim|italic
+  8   0  24 attrs=dim|italic
+ 10   0   1 fg=AnsiValue(77)
+ 10   1  10 attrs=dim
+ 10  53  18 attrs=dim
+ 11   2   7 attrs=dim
+ 13   0  34 attrs=dim|italic
+ 14   0  21 attrs=dim
+ 15   0  26 attrs=dim|italic
+ 16   0  25 attrs=dim|italic
+ 17   0  24 attrs=dim|italic
+ 19   0   1 fg=AnsiValue(77)
+ 19   1  10 attrs=dim
+ 19  53  18 attrs=dim
+ 20   2   7 attrs=dim
+ 22   0   1 fg=AnsiValue(77)
+ 22   1  11 attrs=dim
+ 22  53  18 attrs=dim
+ 23   2   6 fg=AnsiValue(244)
+ 23  10   2 fg=Rgb { r: 102, g: 217, b: 239 }
+ 23  12   1 fg=Rgb { r: 248, g: 248, b: 242 }
+ 23  13   5 fg=Rgb { r: 166, g: 226, b: 46 }
+ 23  18   5 fg=Rgb { r: 248, g: 248, b: 242 }
+ 25   0   1 fg=AnsiValue(9)
+ 25   1   8 attrs=dim
+ 25  10   2 attrs=dim
+ 25  12  10 fg=AnsiValue(9)
+ 25  53  18 attrs=dim
+ 26   2   4 attrs=dim
+ 26   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
+ 27   2  17 attrs=dim|italic
+ 28   2   4 attrs=dim
+ 28   7  11 fg=Rgb { r: 255, g: 255, b: 255 }
+ 29   2   4 attrs=dim
+ 29   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
+ 30   2  16 attrs=dim|italic
+ 31   2   5 fg=AnsiValue(9)
+ 31   7  12 fg=Rgb { r: 255, g: 255, b: 255 }
+ 33   0  63 bg=AnsiValue(236)
+ 33  63   8 fg=Rgb { r: 128, g: 128, b: 128 } bg=AnsiValue(236)
+ 34   0   1 bg=AnsiValue(236)
+ 34   1  16 bg=AnsiValue(236) attrs=bold
+ 34  17  54 bg=AnsiValue(236)
+ 35   0  71 bg=AnsiValue(236)
+ 37   0  24 attrs=dim|italic
+ 38   0   1 fg=AnsiValue(77)
+ 38   1   5 attrs=dim
+ 38   7   8 fg=Rgb { r: 255, g: 255, b: 255 }
+ 38  15   7 fg=Rgb { r: 253, g: 151, b: 31 }
+ 38  53  18 attrs=dim
+ 39   2  15 attrs=dim
+ 44   0   1 fg=AnsiValue(237)
+ 44   2   1 fg=Rgb { r: 46, g: 45, b: 47 } attrs=bold
+ 44   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold
+ 44   6  66 fg=AnsiValue(237)
+ 45   1   1 fg=Black bg=White
+ 46   0  72 fg=AnsiValue(237)
+ 47   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
+ 47   8  56 bg=AnsiValue(233)
+ 47  64   8 fg=AnsiValue(244) bg=AnsiValue(233)

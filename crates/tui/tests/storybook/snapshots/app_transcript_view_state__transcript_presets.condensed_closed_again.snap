@@ -1,0 +1,52 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+                                                               14:37:03
+ Fix the discount.
+
+
+* explore ×2                                                   14:37:03
+  read_file a.rs
+  read_file b.rs
+
+* write_file c.rs                                              14:37:03
+  wrote 1 line
+
+* execute ×4 (1 error)                                         14:37:03
+  bash cargo test
+  bash # Build the crate
+  bash git status
+  bash # Lint the crate
+
+                                                               14:37:03
+ And the changes?
+
+
+* bash # Show the changed files                                14:37:03
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+─ ● … ──────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read                                                         1:1 100%

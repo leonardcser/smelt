@@ -169,28 +169,46 @@ reading a file, use [path rules](../reference/permissions.md).
 
 ## Transcript
 
-`smelt.settings.transcript` controls how the conversation is displayed. It is a
-Lua table, not a `--set` key. Only `show_timestamps`, `view` and `limits` are
-accepted at the top level; unknown keys raise, including on table replacement.
-The nested `view` and `limits` tables remain extensible.
+Pick how much of each turn to show:
+
+```lua
+smelt.settings.transcript.preset = "condensed"
+```
+
+| Preset      | Thinking | Tool calls                                                               |
+| ----------- | -------- | ------------------------------------------------------------------------ |
+| `condensed` | Hidden   | One line each, with related calls in groups and commands by description  |
+| `default`   | Preview  | Commands previewed, file changes in full, reads and searches on one line |
+| `full`      | Expanded | Like `default`, with command output expanded                             |
+
+`limits` still caps long output in every preset. Press `O` on a block in the
+transcript to open all of its output.
+
+`smelt.settings.transcript` is a Lua table, not a `--set` key. Only `preset`,
+`show_timestamps`, `view` and `limits` are accepted at the top level; unknown keys
+raise, including on table replacement. The nested `view` and `limits` tables remain
+extensible. Use `view` to change parts of a preset:
 
 ```lua
 smelt.settings.transcript = {
+  preset = "condensed",
   show_timestamps = true,
   view = {
-    blocks = { thinking = "peek" },
-    tools = { read_file = "collapsed", edit_file = "collapsed", write_file = "expanded" },
+    blocks = { thinking = "collapsed" },
+    tools = { bash = "peek", write_file = "expanded" },
     events = { process_ended = "collapsed", agent_message = "peek" },
-    groups = { execute = "collapsed", explore = "collapsed", lsp = "collapsed", web = "collapsed" },
+    groups = { execute = false, explore = "collapsed" },
   },
   limits = { tool_output_rows = 20, thinking_peek_rows = 4 },
 }
 ```
 
-- `view` sets the default fold state (`"collapsed"`, `"peek"` or `"expanded"`)
-  for block kinds, tools, delivery events and groups. A tool's state wins over
-  its kind's, and so does a delivery event's, such as `process_ended`. Use
-  `false` for a group to switch it off.
+- `view` sets the default view state (`"hidden"`, `"collapsed"`, `"peek"` or
+  `"expanded"`) for block kinds, tools, delivery events and groups. A tool's state
+  wins over its kind's, and so does a delivery event's, such as `process_ended`.
+  Use `false` for a group to switch it off.
+- Groups run through hidden blocks such as thinking. `/thinking open` shows
+  hidden thinking for the session, except inside groups.
 - `limits` caps how many rows tool output and thinking previews show:
   `tool_rows`, `tool_body_rows`, `tool_output_rows`, `collapsed_error_rows`,
   `thinking_peek_rows` and `thinking_peek_head_rows`. `tool_rows` is the
@@ -212,6 +230,8 @@ smelt.settings.transcript = {
   [Header sources](../extend/transcript.md#header-sources).
 - Two or more bash calls in a row group as `execute`: each call shows its
   comment, then its command.
+- In the `condensed` preset, a collapsed bash call shows its description in place
+  of the command. Unfold it to see the command.
 - Output caps never hide a single row: they show the row instead of a marker.
 - `show_timestamps = false` hides timestamps on messages and tool calls. Tool
   durations stay visible.

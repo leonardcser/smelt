@@ -977,16 +977,48 @@ pub enum ViewState {
     Peek,
     /// One summary line only.
     Collapsed,
+    /// No rows at all.
+    Hidden,
     /// Show the first `keep` rows of the block's content, elide the rest.
     TrimmedHead { keep: u16 },
     /// Show the last `keep` rows of the block's content, elide the rest.
     TrimmedTail { keep: u16 },
 }
 
+impl std::str::FromStr for ViewState {
+    type Err = String;
+
+    /// Reads a view state that settings and registrations can name.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        match name {
+            "hidden" => Ok(Self::Hidden),
+            "collapsed" => Ok(Self::Collapsed),
+            "peek" => Ok(Self::Peek),
+            "expanded" => Ok(Self::Expanded),
+            other => Err(format!(
+                "unknown view state `{other}`; expected \"hidden\", \"collapsed\", \"peek\", or \"expanded\""
+            )),
+        }
+    }
+}
+
 impl ViewState {
+    /// The name that renderers see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Collapsed => "collapsed",
+            Self::Peek => "peek",
+            Self::Expanded => "expanded",
+            Self::TrimmedHead { .. } => "trimmed_head",
+            Self::TrimmedTail { .. } => "trimmed_tail",
+        }
+    }
+
     pub fn measured_height(self, total_rows: u64) -> u64 {
         match self {
             Self::Expanded | Self::Peek => total_rows,
+            Self::Hidden => 0,
             Self::Collapsed => {
                 if total_rows > 1 {
                     2
@@ -1007,7 +1039,7 @@ impl ViewState {
 
     pub fn elides_rows(self, total_rows: u64) -> bool {
         match self {
-            Self::Expanded | Self::Peek => false,
+            Self::Expanded | Self::Peek | Self::Hidden => false,
             Self::Collapsed => total_rows > 1,
             Self::TrimmedHead { keep } | Self::TrimmedTail { keep } => total_rows > keep as u64,
         }

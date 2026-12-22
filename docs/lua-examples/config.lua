@@ -150,24 +150,17 @@ smelt.settings.notifications = {
 }
 
 -- Transcript display settings
--- Fold-state values: "collapsed", "peek", "expanded".
--- Set a group to false to disable that built-in grouping.
+-- Preset: "condensed" shows one line per tool call and no thinking, "full"
+-- expands thinking and command output. `view` changes parts of a preset.
 smelt.settings.transcript = {
-  view = {
-    blocks = { thinking = "peek" },
-    tools = {
-      bash = "peek",
-      load_skill = "collapsed",
-      read_file = "collapsed",
-      grep = "collapsed",
-      glob = "collapsed",
-      web_fetch = "collapsed",
-      write_file = "expanded",
-      edit_file = "collapsed",
-      edit_notebook = "expanded",
-    },
-    groups = { explore = "collapsed", lsp = "collapsed", web = "collapsed" },
-  },
+  preset = "default",
+  -- View states: "hidden", "collapsed", "peek", "expanded".
+  -- Set a group to false to disable that built-in grouping.
+  -- view = {
+  --   blocks = { thinking = "hidden" },
+  --   tools = { bash = "collapsed" },
+  --   groups = { explore = false },
+  -- },
   limits = {
     tool_rows = 20,
     tool_body_rows = 20,

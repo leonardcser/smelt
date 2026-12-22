@@ -28,7 +28,7 @@ use smelt_transcript::tool_presentation::{
     TranscriptContentMetadata, TranscriptToolOutputMetadata,
 };
 use smelt_transcript::transcript_model::{
-    Block, BlockId, KeptHistoryItem, ToolOutput, ToolOutputRef, ToolState, ToolStatus,
+    Block, BlockId, KeptHistoryItem, ToolOutput, ToolOutputRef, ToolState, ToolStatus, ViewState,
 };
 
 const DEFAULT_TOOL_TIMEOUT_MS: u64 = 30_000;
@@ -2438,6 +2438,32 @@ impl LuaRuntime {
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Default views that tool presentations declare, by tool name. Tools of a
+    /// provider that runs an agent take the views declared for that agent.
+    pub fn transcript_tool_views(&self) -> HashMap<String, ViewState> {
+        let mut views = self
+            .shared
+            .transcript_tool_views
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (provider, agent) in self.shared.agent_providers() {
+            let inherited: Vec<_> = views
+                .iter()
+                .filter_map(|(name, view)| {
+                    let tool = name
+                        .strip_prefix(agent.as_config_str())?
+                        .strip_prefix('/')?;
+                    Some((format!("{provider}/{tool}"), *view))
+                })
+                .collect();
+            for (name, view) in inherited {
+                views.entry(name).or_insert(view);
+            }
+        }
+        views
+    }
+
     pub fn transcript_group_specs(&self) -> Vec<TranscriptGroupSpec> {
         self.shared
             .transcript_groups
@@ -2454,7 +2480,7 @@ impl LuaRuntime {
         &self,
         node: &TranscriptRenderNode,
         part: GroupChildPart,
-        view_state: smelt_transcript::transcript_model::ViewState,
+        view_state: ViewState,
         now_ms: u64,
         width: u16,
     ) -> TranscriptRender {
@@ -2824,19 +2850,9 @@ impl LuaRuntime {
     }
 }
 
-fn view_state_label(view_state: smelt_transcript::transcript_model::ViewState) -> &'static str {
-    match view_state {
-        smelt_transcript::transcript_model::ViewState::Expanded => "expanded",
-        smelt_transcript::transcript_model::ViewState::Peek => "peek",
-        smelt_transcript::transcript_model::ViewState::Collapsed => "collapsed",
-        smelt_transcript::transcript_model::ViewState::TrimmedHead { .. } => "trimmed_head",
-        smelt_transcript::transcript_model::ViewState::TrimmedTail { .. } => "trimmed_tail",
-    }
-}
-
 fn transcript_render_ctx_to_lua_table(
     lua: &Lua,
-    view_state: smelt_transcript::transcript_model::ViewState,
+    view_state: ViewState,
     renderer_generation: u64,
     now_ms: u64,
     part: GroupChildPart,
@@ -2845,7 +2861,7 @@ fn transcript_render_ctx_to_lua_table(
     if part == GroupChildPart::ToolHeader {
         ctx.set("part", "tool_header")?;
     }
-    ctx.set("view_state", view_state_label(view_state))?;
+    ctx.set("view_state", view_state.label())?;
     ctx.set("renderer_generation", renderer_generation)?;
     ctx.set("surface", "transcript")?;
     ctx.set("now_ms", now_ms)?;
@@ -5246,7 +5262,7 @@ mod tests {
         let rendered = rt.render_transcript_layout(
             &node,
             GroupChildPart::Full,
-            smelt_transcript::transcript_model::ViewState::Expanded,
+            ViewState::Expanded,
             1_742_573_823_000,
             80,
         );

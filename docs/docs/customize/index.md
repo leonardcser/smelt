@@ -51,7 +51,8 @@ smelt.settings.defaults.mode = "write"
 smelt.settings.remember.mode = false
 ```
 
-Use the built-in `customize` skill to edit settings from a session. To add
+Or ask smelt for the change in a session, such as "turn on vim keys" or "show less
+of each turn". The built-in `customize` skill edits these files for you. To add
 tools or respond to events, see [Plugins](../extend/index.md).
 
 `init.lua` is the only file that runs on its own. Put larger pieces of config in

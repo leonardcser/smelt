@@ -1167,7 +1167,7 @@ fn is_explicit_fold_target(view_state: ViewState, row_offset: RowIndex, rows: Ro
         ViewState::Collapsed | ViewState::Peek => true,
         ViewState::TrimmedHead { .. } => row_offset.saturating_add(1) == rows,
         ViewState::TrimmedTail { .. } => row_offset == 0,
-        ViewState::Expanded => false,
+        ViewState::Expanded | ViewState::Hidden => false,
     }
 }
 
@@ -1547,6 +1547,7 @@ impl TranscriptProjection {
         let policy_changed = policy != self.default_view_policy;
         if policy_changed {
             self.default_view_policy = policy;
+            self.transcript_scene.invalidate_groups();
             self.reset_layout_cache();
             self.measurements.clear();
             self.clear_visible_state();
@@ -1558,11 +1559,9 @@ impl TranscriptProjection {
             || self.transcript_scene.history_generation != history.generation()
             || self.transcript_scene.group_generation != group_generation
         {
-            let groups: Vec<_> = lua
-                .transcript_group_specs()
-                .into_iter()
-                .filter(|spec| self.default_view_policy.group_enabled(&spec.name))
-                .collect();
+            let groups = self
+                .default_view_policy
+                .planned_groups(lua.transcript_group_specs());
             let refresh = self.transcript_scene.refresh_for_history_with_groups(
                 history,
                 &groups,

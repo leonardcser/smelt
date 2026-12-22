@@ -124,6 +124,13 @@ local function append(spans, value, gap, section)
   end
 end
 
+-- The condensed preset keeps a collapsed call on one line, where the text of
+-- its `above` section stands in for the summary.
+local function condensed(ctx)
+  local settings = smelt.settings and smelt.settings.transcript
+  return ctx.view_state == "collapsed" and settings and settings.preset == "condensed"
+end
+
 local function prepare_summary(row, context, preview_label)
   local block, presentation = context.block, context.presentation
   local summary = block.summary
@@ -135,7 +142,9 @@ local function prepare_summary(row, context, preview_label)
   row.lines, row.has_text, context.hidden_lines, context.suffix = defaults.header_summary(
     summary, block.status or "pending", presentation.fold_summary, not preview_label and context.view_state == "expanded"
   )
-  if preview_label and row.has_text then
+  if row.headline then
+    row.lines, row.has_text, context.hidden_lines = { row.headline }, true, 0
+  elseif preview_label and row.has_text then
     local span = row.lines[1][1]
     span.style, span.syntax = context.status_style, presentation.preview_syntax
   end
@@ -184,7 +193,13 @@ local function prefix(node, spans)
 end
 
 local function content(block, ctx, max_rows, preview_label)
-  local row = { prefix = {}, tail = {}, annotation = {}, right = {} }
+  local row = {}
+  if condensed(ctx) then
+    row.above = {}
+    collect(row, block, ctx, preview_label)
+    row.headline, row.above = #row.above > 0 and row.above or nil, nil
+  end
+  row.prefix, row.tail, row.annotation, row.right = {}, {}, {}, {}
   collect(row, block, ctx, preview_label)
   -- Some tools fall back to their name as the entire preview summary.
   local first = row.lines[1][1]
@@ -230,6 +245,7 @@ end
 -- line sits outside the part, so a custom renderer keeps it.
 function M.compose(part, block, ctx, preview_label)
   local node = smelt.transcript.render_part(part, block, ctx)
+  if condensed(ctx) then return node end
   local row = { above = {} }
   collect(row, block, ctx, preview_label)
   if #row.above > 0 then

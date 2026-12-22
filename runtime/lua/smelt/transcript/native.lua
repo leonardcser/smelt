@@ -584,8 +584,8 @@ end
 -- and one without `summary` its arguments. A tool not listed shows both.
 M.presentations = {
   -- Claude Code names the tool `Agent`; older versions call it `Task`.
-  Agent = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent" },
-  Task = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent" },
+  Agent = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent", default_view = "collapsed" },
+  Task = { summary = agent_summary, body = agent_body, compact = agent_compact, background_hl = "SmeltAgent", default_view = "collapsed" },
   SendMessage = { summary = message_summary, body = markdown_body("message") },
   TodoWrite = { summary = todo_summary, body = todo_body },
   TaskCreate = { summary = task_create_summary, title = task_create_title, body = markdown_body("description") },
@@ -621,9 +621,6 @@ M.presentations = {
   ReportFindings = { summary = report_findings_summary, body = report_findings_body },
 }
 
--- Native tools whose calls start collapsed to their header.
-M.collapsed = { "Agent", "Task" }
-
 --- An ACP agent titles each of its calls, which says what the call does
 --- better than its arguments.
 local function acp_summary(args)
@@ -635,8 +632,7 @@ end
 M.acp_kinds = { "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other" }
 
 --- Register the presentations for the native tools of every Claude Code and
---- ACP provider, and start the calls of `M.collapsed` collapsed unless the
---- user's settings say otherwise.
+--- ACP provider.
 ---@type fun()
 function M.register()
   for name, presentation in pairs(M.presentations) do
@@ -644,15 +640,6 @@ function M.register()
   end
   for _, kind in ipairs(M.acp_kinds) do
     smelt.transcript.register_tool("acp/" .. kind, { summary = acp_summary })
-  end
-  local transcript = smelt.settings and smelt.settings.transcript
-  if type(transcript) ~= "table" then return end
-  if type(transcript.view) ~= "table" then transcript.view = {} end
-  if type(transcript.view.tools) ~= "table" then transcript.view.tools = {} end
-  local tools = transcript.view.tools
-  for _, name in ipairs(M.collapsed) do
-    local tool = "claude-code/" .. name
-    if tools[tool] == nil then tools[tool] = "collapsed" end
   end
 end
 

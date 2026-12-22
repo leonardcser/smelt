@@ -538,7 +538,7 @@ fn theme_picker_previews_on_input_and_confirms_selection() {
     app.press(KeyCode::Enter);
     drive_lua_tasks(&mut app);
 
-    assert!(app.lua_messages_contain("theme preview selected for this session:"));
+    assert!(app.lua_messages_contain("theme for this session:"));
     assert!(!app.lua_messages_contain("cmd.register_picker on_enter:"));
 }
 

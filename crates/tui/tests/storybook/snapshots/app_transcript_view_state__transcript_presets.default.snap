@@ -1,0 +1,52 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+                                                               14:37:03
+ Fix the discount.
+
+
+│ Read the transcript model first.
+│ … 2 lines omitted …
+│ Update the stories last.
+│ Run the snapshot tests.
+│ Review the final diff.
+
+* read_file a.rs                                               14:37:03
+  2 lines
+
+│ Read the transcript model first.
+│ … 2 lines omitted …
+│ Update the stories last.
+│ Run the snapshot tests.
+│ Review the final diff.
+
+* read_file b.rs                                               14:37:03
+  2 lines
+
+* write_file c.rs                                              14:37:03
+      1   fn clamp() {}
+
+* execute ×4 (1 error)                                         14:37:03
+  bash cargo test
+  # Build the crate
+  bash cargo build
+  bash git status
+  # Lint the crate
+  bash cargo clippy
+
+                                                               14:37:03
+ And the changes?
+
+
+# Show the changed files
+* bash git diff --stat                                         14:37:03
+  2 files changed
+
+
+
+
+─ ● … ──────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read                                                         1:1 100%

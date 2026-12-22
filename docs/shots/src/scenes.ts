@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import type { Scheme, Step } from "./session";
 
 /** Still screens embedded in the docs: a one-frame replay per `shot`. */
@@ -94,7 +92,11 @@ const busyTurn = (plugins: Record<string, string> = {}): Scene => ({
   fromSubmit: true,
   cols: 100,
   rows: 32,
-  plugins: { yolo: `smelt.settings.defaults = { model = "codex/gpt-6-luna", mode = "yolo" }\n`, ...plugins },
+  plugins: {
+    yolo: `smelt.settings.defaults = { model = "codex/gpt-6-luna", mode = "yolo" }\n`,
+    grep: `require("smelt.plugins.grep")\n`,
+    ...plugins,
+  },
   steps: [
     { pause: 1200 },
     { type: "the lamp discount is wrong, fix it and clamp the percent" },
@@ -105,14 +107,12 @@ const busyTurn = (plugins: Record<string, string> = {}): Scene => ({
   ],
 });
 
-const minimalTranscript = readFileSync(path.join(import.meta.dir, "../plugins/minimal-transcript.lua"), "utf8");
-
 export const scenes: Record<string, Scene> = {
-  /** A turn with many tool calls in the default transcript, to compare with `transcript-minimal`. */
+  /** A turn with many tool calls in the default transcript, to compare with `transcript-condensed`. */
   "transcript-default": busyTurn(),
 
-  /** The same turn with the minimal transcript recipe. */
-  "transcript-minimal": busyTurn({ minimal_transcript: minimalTranscript }),
+  /** The same turn with the condensed transcript preset. */
+  "transcript-condensed": busyTurn({ condensed: `smelt.settings.transcript.preset = "condensed"\n` }),
 
   /** Find a source file, open it in Neovim, then return without a model call. */
   files: {

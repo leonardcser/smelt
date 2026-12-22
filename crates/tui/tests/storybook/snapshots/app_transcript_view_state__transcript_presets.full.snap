@@ -1,0 +1,52 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+ ↑ Fix the discount.
+* read_file a.rs                                               14:37:03
+  2 lines
+
+│ Read the transcript model first.
+│ Check the Lua defaults next.
+│ Compare the rendered rows.
+│ Update the stories last.
+│ Run the snapshot tests.
+│ Review the final diff.
+
+* read_file b.rs                                               14:37:03
+  2 lines
+
+* write_file c.rs                                              14:37:03
+      1   fn clamp() {}
+
+* bash cargo test                                              14:37:03
+  one
+  two
+  three
+  four
+  five
+  six
+
+# Build the crate
+* bash cargo build                                             14:37:03
+  done
+
+* bash git status                                              14:37:03
+  done
+
+# Lint the crate
+* bash cargo clippy                                            14:37:03
+  error: unused variable
+
+                                                               14:37:03
+ And the changes?
+
+
+# Show the changed files
+* bash git diff --stat                                         14:37:03
+  2 files changed
+
+─ ● … ──────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read                                                         1:1 100%

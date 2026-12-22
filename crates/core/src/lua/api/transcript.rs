@@ -66,18 +66,38 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
+    let shared_tool_view = Arc::clone(shared);
+    m.private_fn(
+        "__set_tool_view",
+        &["name", "view"],
+        move |_, (name, view): (String, Option<String>)| -> LuaResult<()> {
+            let view = view
+                .map(super::transcript_groups::parse_view_state)
+                .transpose()?;
+            let mut views = shared_tool_view
+                .transcript_tool_views
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            match view {
+                Some(view) => views.insert(name, view),
+                None => views.remove(&name),
+            };
+            Ok(())
+        },
+    )?;
+
     let shared_register_group = Arc::clone(shared);
     m.private_fn(
         "__register_group",
         &["spec"],
-        move |_, spec: mlua::Table| -> LuaResult<u64> {
+        move |lua, spec: mlua::Table| -> LuaResult<u64> {
             let mut registry = shared_register_group
                 .transcript_groups
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             let order = registry.next_order;
             registry.next_order = registry.next_order.wrapping_add(1).max(1);
-            let group = super::transcript_groups::parse_registration(spec, order)?;
+            let group = super::transcript_groups::parse_registration(lua, spec, order)?;
             let token = group.token;
             registry.entries.insert(group.spec.name.clone(), group);
             shared_register_group

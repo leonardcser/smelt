@@ -456,18 +456,10 @@ local function tool_summary(name, args, ctx)
 end
 
 local function configure_transcript_defaults()
-  if smelt.settings and type(smelt.settings.transcript) == "table" then
-    local transcript = smelt.settings.transcript
-    if type(transcript.view) ~= "table" then transcript.view = {} end
-    if type(transcript.view.tools) ~= "table" then transcript.view.tools = {} end
-    for _, name in ipairs(COLLAPSED_TOOLS) do
-      if transcript.view.tools[name] == nil then transcript.view.tools[name] = "collapsed" end
-    end
-  end
-
   local defaults = require("smelt.transcript.defaults")
   for _, name in ipairs(COLLAPSED_TOOLS) do
     add_reg(smelt.transcript.register_tool(name, {
+      default_view = "collapsed",
       compact = function(block)
         local metadata = block.output and block.output.metadata
         if type(metadata) ~= "table" or type(metadata.display_count) ~= "table" then return nil end

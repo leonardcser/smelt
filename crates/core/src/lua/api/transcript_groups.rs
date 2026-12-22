@@ -3,6 +3,7 @@ use crate::lua::shared::{
     TranscriptGroupSelector, TranscriptGroupSpec,
 };
 use mlua::prelude::*;
+use smelt_transcript::transcript_model::ViewState;
 
 fn non_empty_string(value: Option<String>, label: &str) -> LuaResult<String> {
     let Some(value) = value else {
@@ -186,7 +187,13 @@ fn parse_bucket(value: mlua::Value) -> LuaResult<Option<TranscriptGroupBucket>> 
     }
 }
 
+pub(super) fn parse_view_state(name: String) -> LuaResult<ViewState> {
+    name.parse()
+        .map_err(|error: String| mlua::Error::external(format!("default_view: {error}")))
+}
+
 pub(crate) fn parse_registration(
+    lua: &Lua,
     spec: mlua::Table,
     order: u64,
 ) -> LuaResult<RegisteredTranscriptGroup> {
@@ -196,7 +203,11 @@ pub(crate) fn parse_registration(
     if min < 2 {
         return Err(mlua::Error::external("min must be at least 2"));
     }
-    let default_view = optional_non_empty_string(&spec, "default_view", "default_view")?;
+    let default_view = match spec.get("default_view")? {
+        mlua::Value::Boolean(false) => None,
+        mlua::Value::Nil => Some(ViewState::Expanded),
+        value => Some(parse_view_state(String::from_lua(value, lua)?)?),
+    };
     let selector_table = spec.get::<mlua::Table>("selector")?;
     let selector = parse_selector(selector_table)?;
     let bucket = parse_bucket(spec.get::<mlua::Value>("bucket")?)?;

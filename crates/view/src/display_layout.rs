@@ -1554,7 +1554,7 @@ fn group_render_node(
         node_index,
         group.name.clone(),
         group.bucket.clone(),
-        view_state_label(view_state),
+        view_state.label(),
         group
             .children
             .iter()
@@ -1599,6 +1599,9 @@ fn group_child_compile_sources<'a>(
                     },
                 )
             };
+            if view_state == ViewState::Hidden {
+                return None;
+            }
             Some(GroupChildCompileSource {
                 node: block_render_node(history, child.id, block_index)?,
                 view_state,
@@ -1624,16 +1627,6 @@ fn block_render_node(
     )
 }
 
-fn view_state_label(view_state: ViewState) -> &'static str {
-    match view_state {
-        ViewState::Expanded => "expanded",
-        ViewState::Peek => "peek",
-        ViewState::Collapsed => "collapsed",
-        ViewState::TrimmedHead { .. } => "trimmed_head",
-        ViewState::TrimmedTail { .. } => "trimmed_tail",
-    }
-}
-
 fn compile_node_with_lua(
     env: TranscriptRenderEnv<'_>,
     node: &TranscriptRenderNode,
@@ -1642,6 +1635,13 @@ fn compile_node_with_lua(
     width: u16,
     cache: &mut CompileLayoutCache<'_>,
 ) -> CompiledLayout {
+    if view_state == ViewState::Hidden {
+        return CompiledLayout {
+            layout: BlockLayout::Vbox(Vec::new()),
+            refresh_after_ms: None,
+            reads_width: false,
+        };
+    }
     let kind = node.kind();
     let index = node.index();
     let rendered = env
@@ -2043,7 +2043,7 @@ fn render_projected_view_range(
     };
 
     match ctx.view_state {
-        ViewState::Expanded | ViewState::Peek => {
+        ViewState::Expanded | ViewState::Peek | ViewState::Hidden => {
             render_expanded_block_range(
                 &mut out,
                 layout,
@@ -2173,7 +2173,7 @@ fn apply_view_state(
     let target_total = state.measured_height(total as u64) as usize;
     let start = buf.line_count().saturating_sub(total);
     match state {
-        ViewState::Expanded | ViewState::Peek => outcome,
+        ViewState::Expanded | ViewState::Peek | ViewState::Hidden => outcome,
         ViewState::Collapsed => {
             if state.elides_rows(total as u64) {
                 let hidden = total - 1;

@@ -5,6 +5,7 @@ use super::hooks::HookRegistry;
 use super::{LuaHandle, LuaHandleLedger, LuaTaskRuntime, TaskEvent};
 use crate::messages::Notice;
 use smelt_tools::file_rules::FileRules;
+use smelt_transcript::transcript_model::ViewState;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
@@ -120,7 +121,8 @@ pub struct TranscriptGroupSpec {
     pub priority: i64,
     pub registration_order: u64,
     pub min: usize,
-    pub default_view: Option<String>,
+    /// None keeps the group off until settings give it a view.
+    pub default_view: Option<ViewState>,
     pub selector: TranscriptGroupSelector,
     pub bucket: Option<TranscriptGroupBucket>,
     /// Blocks a run continues through when a matching block follows.
@@ -232,6 +234,8 @@ pub struct LuaShared {
     pub(crate) tool_preparations: Mutex<HashMap<protocol::InvocationId, ToolPreparation>>,
     pub transcript_renderer: Mutex<Option<LuaHandle>>,
     pub transcript_groups: Mutex<TranscriptGroupRegistry>,
+    /// Default views that tool presentations declare, by tool name.
+    pub transcript_tool_views: Mutex<HashMap<String, ViewState>>,
     /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
     pub transcript_block_kinds: Mutex<HashMap<char, Vec<&'static str>>>,
     /// Rows at the top of the transcript viewport that overlays cover; block
@@ -501,6 +505,18 @@ impl LuaShared {
         smelt_llm::BackendKind::agent_of(provider_type)
     }
 
+    /// Registered providers that run an agent, with the agent.
+    pub fn agent_providers(&self) -> Vec<(String, smelt_llm::AgentKind)> {
+        let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        providers
+            .iter()
+            .filter_map(|provider| {
+                let agent = smelt_llm::BackendKind::agent_of(provider.provider_type.as_deref()?)?;
+                Some((provider.name.clone()?, agent))
+            })
+            .collect()
+    }
+
     /// Registries for one generation of `session`. Session services are
     /// shared; every other field starts empty.
     pub fn new(session: &SessionServices) -> Self {
@@ -516,6 +532,7 @@ impl LuaShared {
             tool_preparations: Mutex::new(HashMap::new()),
             transcript_renderer: Mutex::new(None),
             transcript_groups: Mutex::new(TranscriptGroupRegistry::default()),
+            transcript_tool_views: Mutex::new(HashMap::new()),
             transcript_block_kinds: Mutex::new(HashMap::new()),
             transcript_top_inset: AtomicU64::new(0),
             callbacks: Mutex::new(HashMap::new()),

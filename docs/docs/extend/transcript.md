@@ -74,6 +74,9 @@ header:remove("description", { tool = "bash" }) -- includes folded groups
 | `annotation` |                         | Beside the summary                                            |
 | `right`      | `duration`, `timestamp` | Right-aligned metadata                                        |
 
+In the `condensed` preset, the `above` text of a collapsed call replaces its
+summary instead.
+
 `add` replaces a source by name. Return a string, a span, a list of spans,
 or `nil` to skip it. The header adds spacing. A tool-specific source wins over
 one with the same name registered globally. `reg:remove()` restores the previous
@@ -177,6 +180,7 @@ after the change.
 History stays flat, but adjacent related blocks can display as one group.
 Built-in groups are:
 
+- `edit`: `edit_file`, `write_file`, `edit_notebook`. Off except in the `condensed` preset.
 - `execute`: `bash`, `stop_process`
 - `explore`: `read_file`, `grep`, `glob`, `outline`, `find_symbol`
 - `lsp`: `inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`, `diagnostics`
@@ -265,11 +269,5 @@ smelt.transcript.groups.register({
 })
 ```
 
-To hide thinking, render it as nothing:
-
-```lua
-smelt.transcript.set_renderer(function() return smelt.layout.empty() end, { part = "thinking" })
-```
-
-The [condensed transcript recipe](../customize/recipes.md#condense-the-transcript)
-uses both.
+Every group also runs through blocks whose view state is `"hidden"`, such as
+thinking in the [condensed preset](../customize/settings.md#transcript).

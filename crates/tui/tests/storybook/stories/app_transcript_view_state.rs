@@ -240,3 +240,78 @@ app_story!(transcript_settings_view_and_limits, |ctx| {
     );
     ctx.assert_snapshot();
 });
+
+app_story!(transcript_presets, |ctx| {
+    ctx.set_viewport(72, 48);
+    ctx.push_user_turn("Fix the discount.");
+    let think = |ctx: &mut crate::storybook::app_ctx::AppStoryCtx| {
+        ctx.engine(EngineEvent::Turn(TurnEvent::Reasoning {
+            kind: protocol::ReasoningKind::Raw,
+            title: None,
+            content: THINKING_UNTITLED.into(),
+        }));
+    };
+    think(ctx);
+    let source = "fn price() {}\nfn total() {}";
+    ctx.tool_call("read_file", &[("file_path", json!("a.rs"))], source, None);
+    think(ctx);
+    ctx.tool_call("read_file", &[("file_path", json!("b.rs"))], source, None);
+    ctx.tool_call(
+        "write_file",
+        &[
+            ("file_path", json!("c.rs")),
+            ("content", json!("fn clamp() {}\n")),
+        ],
+        "created c.rs",
+        None,
+    );
+    ctx.tool_call(
+        "bash",
+        &[("command", json!("cargo test"))],
+        "one\ntwo\nthree\nfour\nfive\nsix",
+        None,
+    );
+    for (command, description) in [("cargo build", "Build the crate"), ("git status", "")] {
+        ctx.tool_call(
+            "bash",
+            &[
+                ("command", json!(command)),
+                ("description", json!(description)),
+            ],
+            "done",
+            None,
+        );
+    }
+    ctx.tool_call_error(
+        "bash",
+        &[
+            ("command", json!("cargo clippy")),
+            ("description", json!("Lint the crate")),
+        ],
+        "error: unused variable",
+        None,
+    );
+    ctx.push_user_turn("And the changes?");
+    ctx.tool_call(
+        "bash",
+        &[
+            ("command", json!("git diff --stat")),
+            ("description", json!("Show the changed files")),
+        ],
+        "2 files changed",
+        None,
+    );
+    ctx.assert_snapshot_named("default");
+
+    ctx.run_lua("smelt.settings.transcript.preset = 'full'");
+    ctx.assert_snapshot_named("full");
+
+    ctx.run_lua("smelt.settings.transcript.preset = 'condensed'");
+    ctx.assert_snapshot_named("condensed");
+
+    ctx.run_lua("smelt.transcript.fold({ kind = 'thinking' }, 'open')");
+    ctx.assert_snapshot_named("condensed_thinking_open");
+
+    ctx.run_lua("smelt.transcript.fold('all', 'close')");
+    ctx.assert_snapshot_named("condensed_closed_again");
+});

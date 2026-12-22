@@ -539,26 +539,19 @@ fn default_config_lua() -> String {
     lua.push_str("}\n\n");
 
     lua.push_str("-- Transcript display settings\n");
-    lua.push_str("-- Fold-state values: \"collapsed\", \"peek\", \"expanded\".\n");
-    lua.push_str("-- Set a group to false to disable that built-in grouping.\n");
-    lua.push_str("smelt.settings.transcript = {\n");
-    lua.push_str("  view = {\n");
-    lua.push_str("    blocks = { thinking = \"peek\" },\n");
-    lua.push_str("    tools = {\n");
-    lua.push_str("      bash = \"peek\",\n");
-    lua.push_str("      load_skill = \"collapsed\",\n");
-    lua.push_str("      read_file = \"collapsed\",\n");
-    lua.push_str("      grep = \"collapsed\",\n");
-    lua.push_str("      glob = \"collapsed\",\n");
-    lua.push_str("      web_fetch = \"collapsed\",\n");
-    lua.push_str("      write_file = \"expanded\",\n");
-    lua.push_str("      edit_file = \"collapsed\",\n");
-    lua.push_str("      edit_notebook = \"expanded\",\n");
-    lua.push_str("    },\n");
     lua.push_str(
-        "    groups = { explore = \"collapsed\", lsp = \"collapsed\", web = \"collapsed\" },\n",
+        "-- Preset: \"condensed\" shows one line per tool call and no thinking, \"full\"\n",
     );
-    lua.push_str("  },\n");
+    lua.push_str("-- expands thinking and command output. `view` changes parts of a preset.\n");
+    lua.push_str("smelt.settings.transcript = {\n");
+    lua.push_str("  preset = \"default\",\n");
+    lua.push_str("  -- View states: \"hidden\", \"collapsed\", \"peek\", \"expanded\".\n");
+    lua.push_str("  -- Set a group to false to disable that built-in grouping.\n");
+    lua.push_str("  -- view = {\n");
+    lua.push_str("  --   blocks = { thinking = \"hidden\" },\n");
+    lua.push_str("  --   tools = { bash = \"collapsed\" },\n");
+    lua.push_str("  --   groups = { explore = false },\n");
+    lua.push_str("  -- },\n");
     lua.push_str("  limits = {\n");
     lua.push_str("    tool_rows = 20,\n");
     lua.push_str("    tool_body_rows = 20,\n");

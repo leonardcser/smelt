@@ -75,7 +75,7 @@ impl Rule {
 }
 `;
 
-/** A turn with many tool calls for the minimal transcript recipe: reads the code, fixes the divisor,
+/** A turn with many tool calls to compare transcript presets: reads the code, fixes the divisor,
  * clamps the percent, adds a test, then builds, tests and checks the diff, thinking between the
  * commands. `results` counts the tool results so far, so a step with several calls answers them all
  * before the next one starts. */

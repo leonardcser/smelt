@@ -1,5 +1,5 @@
 use mlua::{Lua, Table, Value};
-use smelt_core::lua::TranscriptGroupSpec;
+use smelt_core::lua::{TranscriptGroupSelector, TranscriptGroupSpec};
 use smelt_transcript::transcript_content::ContentId;
 use smelt_transcript::transcript_model::{
     BlockHistory, BlockId, ContentChannel, LayoutKey, TranscriptGroupChildMetadata,
@@ -170,84 +170,169 @@ pub struct TranscriptDefaultViewPolicy {
     tools: HashMap<String, ViewState>,
     /// Delivery events, which take precedence over the `delivery` kind.
     events: HashMap<String, ViewState>,
-    groups: HashMap<String, ViewState>,
-    disabled_groups: HashSet<String>,
+    /// Views that replace a group's own default, or None to keep it off.
+    groups: HashMap<String, Option<ViewState>>,
 }
 
 impl Default for TranscriptDefaultViewPolicy {
     fn default() -> Self {
-        let mut policy = Self {
-            block_kinds: HashMap::new(),
-            tools: HashMap::new(),
-            events: HashMap::new(),
-            groups: HashMap::new(),
-            disabled_groups: HashSet::new(),
-        };
-        policy
-            .block_kinds
-            .insert("thinking".to_string(), ViewState::Peek);
-        policy
-            .block_kinds
-            .insert("compacted".to_string(), ViewState::Collapsed);
-        policy
-            .block_kinds
-            .insert("delivery".to_string(), ViewState::Peek);
-        for event in ["notice", "process_ended"] {
-            policy
-                .events
-                .insert(event.to_string(), ViewState::Collapsed);
-        }
-        policy
-            .block_kinds
-            .insert("compaction_preview".to_string(), ViewState::Peek);
-        for tool in [
-            "load_skill",
-            "read_file",
-            "grep",
-            "glob",
-            "web_fetch",
-            "enter_worktree",
-        ] {
-            policy.tools.insert(tool.to_string(), ViewState::Collapsed);
-        }
-        policy.tools.insert("bash".to_string(), ViewState::Peek);
-        policy
+        Self::for_preset(TranscriptPreset::Default, HashMap::new())
     }
 }
 
+/// How much of a turn `smelt.settings.transcript.preset` shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TranscriptPreset {
+    /// Previews of thinking and commands, one line per read, full new files.
+    #[default]
+    Default,
+    /// One line per tool call in groups of related calls, without thinking.
+    Condensed,
+    /// The default with all that it previews expanded, such as thinking and
+    /// commands.
+    Full,
+}
+
+impl TranscriptPreset {
+    fn parse(value: &str) -> mlua::Result<Self> {
+        match value {
+            "default" => Ok(Self::Default),
+            "condensed" => Ok(Self::Condensed),
+            "full" => Ok(Self::Full),
+            other => Err(mlua::Error::external(format!(
+                "unknown preset `{other}`; expected \"default\", \"condensed\", or \"full\""
+            ))),
+        }
+    }
+}
+
+fn view_states<const N: usize>(entries: [(&str, ViewState); N]) -> HashMap<String, ViewState> {
+    entries
+        .into_iter()
+        .map(|(name, state)| (name.to_string(), state))
+        .collect()
+}
+
 impl TranscriptDefaultViewPolicy {
+    /// The policy of `preset`, before the user's `view` settings. The
+    /// condensed preset treats every tool alike, so it ignores `tool_views`,
+    /// the views tools declare.
+    fn for_preset(preset: TranscriptPreset, tool_views: HashMap<String, ViewState>) -> Self {
+        use ViewState::{Collapsed, Expanded, Hidden, Peek};
+
+        let mut policy = Self {
+            block_kinds: view_states([
+                ("thinking", Peek),
+                ("compacted", Collapsed),
+                ("compaction_preview", Peek),
+                ("delivery", Peek),
+            ]),
+            tools: HashMap::new(),
+            events: view_states([("notice", Collapsed), ("process_ended", Collapsed)]),
+            groups: HashMap::new(),
+        };
+        if preset == TranscriptPreset::Condensed {
+            policy
+                .block_kinds
+                .extend(view_states([("thinking", Hidden), ("tool", Collapsed)]));
+            policy.groups.insert("edit".to_string(), Some(Collapsed));
+            return policy;
+        }
+        // Listed here instead of in each presentation, so that they hold when a
+        // user replaces the presentation or the plugin of the tool is off.
+        policy.tools = view_states([
+            ("load_skill", Collapsed),
+            ("read_file", Collapsed),
+            ("grep", Collapsed),
+            ("glob", Collapsed),
+            ("web_fetch", Collapsed),
+            ("enter_worktree", Collapsed),
+            ("bash", Peek),
+        ]);
+        policy.tools.extend(tool_views);
+        if preset == TranscriptPreset::Full {
+            for state in policy
+                .block_kinds
+                .values_mut()
+                .chain(policy.tools.values_mut())
+            {
+                if *state == Peek {
+                    *state = Expanded;
+                }
+            }
+            policy.groups.insert("execute".to_string(), Some(Expanded));
+        }
+        policy
+    }
+
     pub fn from_lua(lua: &smelt_core::lua::runtime::LuaRuntime) -> Self {
-        let mut policy = Self::default();
-        if let Err(err) = policy.apply_lua_config(&lua.lua) {
+        let tool_views = lua.transcript_tool_views();
+        let settings = transcript_settings(&lua.lua).unwrap_or_else(|err| {
+            lua.record_error(format!("smelt.settings.transcript: {err}"));
+            None
+        });
+        let Some(settings) = settings else {
+            return Self::for_preset(TranscriptPreset::Default, tool_views);
+        };
+        let preset = settings
+            .get::<Option<String>>("preset")
+            .and_then(|preset| {
+                preset.map_or(Ok(TranscriptPreset::Default), |preset| {
+                    TranscriptPreset::parse(&preset)
+                })
+            })
+            .unwrap_or_else(|err| {
+                lua.record_error(format!("smelt.settings.transcript.preset: {err}"));
+                TranscriptPreset::Default
+            });
+        let mut policy = Self::for_preset(preset, tool_views);
+        if let Err(err) = policy.apply_view_settings(&settings) {
             lua.record_error(format!("smelt.settings.transcript.view: {err}"));
         }
         policy
     }
 
-    fn apply_lua_config(&mut self, lua: &Lua) -> mlua::Result<()> {
-        let globals = lua.globals();
-        let smelt = globals.get::<Option<Table>>("smelt")?;
-        let Some(smelt) = smelt else { return Ok(()) };
-        let settings = smelt.get::<Option<Table>>("settings")?;
-        let Some(settings) = settings else {
-            return Ok(());
-        };
-        let transcript = settings.get::<Option<Table>>("transcript")?;
-        let Some(transcript) = transcript else {
-            return Ok(());
-        };
+    fn apply_view_settings(&mut self, transcript: &Table) -> mlua::Result<()> {
         let config = transcript.get::<Option<Table>>("view")?;
         let Some(config) = config else { return Ok(()) };
 
         apply_view_section(&config, "blocks", &mut self.block_kinds)?;
         apply_view_section(&config, "tools", &mut self.tools)?;
         apply_view_section(&config, "events", &mut self.events)?;
-        apply_group_view_section(&config, &mut self.groups, &mut self.disabled_groups)?;
+        apply_group_view_section(&config, &mut self.groups)?;
         Ok(())
     }
 
-    pub fn group_enabled(&self, name: &str) -> bool {
-        !self.disabled_groups.contains(name)
+    /// The registered groups to plan. Runs continue through hidden blocks, so
+    /// a block nobody sees does not split a group.
+    pub fn planned_groups(&self, specs: Vec<TranscriptGroupSpec>) -> Vec<TranscriptGroupSpec> {
+        // Single tools and events can show although their kind is hidden.
+        let mut hidden: Vec<_> = self
+            .block_kinds
+            .iter()
+            .filter(|(kind, state)| {
+                **state == ViewState::Hidden && !matches!(kind.as_str(), "tool" | "delivery")
+            })
+            .map(|(kind, _)| TranscriptGroupSelector {
+                kind: Some(kind.clone()),
+                name: None,
+                names: Vec::new(),
+                terminal: None,
+                fields: Vec::new(),
+            })
+            .collect();
+        hidden.sort_unstable_by(|left, right| left.kind.cmp(&right.kind));
+        specs
+            .into_iter()
+            .filter(|spec| {
+                let view = self.groups.get(&spec.name).copied();
+                view.unwrap_or(spec.default_view).is_some()
+            })
+            .map(|mut spec| {
+                spec.through.extend_from_slice(&hidden);
+                spec
+            })
+            .collect()
     }
 
     pub fn node_default_view_state(&self, history: &BlockHistory, node: &RenderNode) -> ViewState {
@@ -261,6 +346,7 @@ impl TranscriptDefaultViewPolicy {
                 .groups
                 .get(&group.name)
                 .copied()
+                .flatten()
                 .unwrap_or(group.default_view_state),
         }
     }
@@ -293,6 +379,17 @@ impl TranscriptDefaultViewPolicy {
     }
 }
 
+/// The `smelt.settings.transcript` table.
+fn transcript_settings(lua: &Lua) -> mlua::Result<Option<Table>> {
+    let Some(smelt) = lua.globals().get::<Option<Table>>("smelt")? else {
+        return Ok(None);
+    };
+    let Some(settings) = smelt.get::<Option<Table>>("settings")? else {
+        return Ok(None);
+    };
+    settings.get("transcript")
+}
+
 fn apply_view_section(
     config: &Table,
     name: &str,
@@ -313,8 +410,7 @@ fn apply_view_section(
 
 fn apply_group_view_section(
     config: &Table,
-    groups: &mut HashMap<String, ViewState>,
-    disabled: &mut HashSet<String>,
+    groups: &mut HashMap<String, Option<ViewState>>,
 ) -> mlua::Result<()> {
     let section = config.get::<Option<Table>>("groups")?;
     let Some(section) = section else {
@@ -323,13 +419,9 @@ fn apply_group_view_section(
     for pair in section.pairs::<String, Value>() {
         let (key, value) = pair?;
         if matches!(value, Value::Boolean(false) | Value::Nil) {
-            groups.remove(&key);
-            disabled.insert(key);
-            continue;
-        }
-        if let Some(view_state) = lua_view_state(value)? {
-            disabled.remove(&key);
-            groups.insert(key, view_state);
+            groups.insert(key, None);
+        } else if let Some(view_state) = lua_view_state(value)? {
+            groups.insert(key, Some(view_state));
         }
     }
     Ok(())
@@ -337,27 +429,29 @@ fn apply_group_view_section(
 
 fn lua_view_state(value: Value) -> mlua::Result<Option<ViewState>> {
     match value {
-        Value::String(s) => parse_lua_view_state(s.to_str()?.as_ref()).map(Some),
+        Value::String(s) => parse_view_state(&s.to_str()?).map(Some),
         Value::Table(t) => match t.get::<Option<String>>("default_view")?.as_deref() {
-            Some(value) => parse_lua_view_state(value).map(Some),
+            Some(value) => parse_view_state(value).map(Some),
             None => Ok(None),
         },
         Value::Nil | Value::Boolean(false) => Ok(None),
         other => Err(mlua::Error::external(format!(
-            "expected \"collapsed\", \"peek\", or \"expanded\", got {}",
+            "expected \"hidden\", \"collapsed\", \"peek\", or \"expanded\", got {}",
             other.type_name()
         ))),
     }
 }
 
-fn parse_lua_view_state(value: &str) -> mlua::Result<ViewState> {
-    match value {
-        "collapsed" => Ok(ViewState::Collapsed),
-        "peek" => Ok(ViewState::Peek),
-        "expanded" => Ok(ViewState::Expanded),
-        other => Err(mlua::Error::external(format!(
-            "unknown view state `{other}`; expected \"collapsed\", \"peek\", or \"expanded\""
-        ))),
+fn parse_view_state(name: &str) -> mlua::Result<ViewState> {
+    name.parse().map_err(mlua::Error::external::<String>)
+}
+
+/// `requested` for a node with view `default`: closing a node that is hidden by
+/// default hides it again.
+fn folded_to(default: ViewState, requested: ViewState) -> ViewState {
+    match (default, requested) {
+        (ViewState::Hidden, ViewState::Collapsed) => ViewState::Hidden,
+        _ => requested,
     }
 }
 
@@ -423,6 +517,7 @@ impl TranscriptPresentationState {
         let Some(default) = plan.node_default_view_state_by_id(policy, history, id) else {
             return false;
         };
+        let view_state = folded_to(default, view_state);
         let changed = if view_state == default {
             self.overrides.remove(&id).is_some()
         } else if self.overrides.get(&id) == Some(&view_state) {
@@ -485,6 +580,7 @@ impl TranscriptPresentationState {
             let Some(default) = plan.node_default_view_state(policy, history, index) else {
                 continue;
             };
+            let view_state = folded_to(default, view_state);
             changed |= if view_state == default {
                 self.overrides.remove(&id).is_some()
             } else {
@@ -587,6 +683,12 @@ impl TranscriptScene {
     ) -> Self {
         let _perf = smelt_perf::perf::begin("transcript:transcript_scene");
         Self::build_for_history_with_groups(history, groups, group_generation)
+    }
+
+    /// Makes the next refresh plan every group again, for a policy change that
+    /// the registry's group generation does not show.
+    pub fn invalidate_groups(&mut self) {
+        self.group_generation = u64::MAX;
     }
 
     pub fn refresh_for_history_with_groups(
@@ -1119,7 +1221,7 @@ fn build_nodes_from(
             child_range: index..end,
             children,
             presentation_revision,
-            default_view_state: view_state(spec.default_view.as_deref()),
+            default_view_state: spec.default_view.unwrap_or_default(),
         })));
         index = end;
     }
@@ -1325,16 +1427,6 @@ fn block_kind(block: &smelt_transcript::transcript_model::Block) -> &'static str
     block.kind()
 }
 
-fn view_state(value: Option<&str>) -> ViewState {
-    match value {
-        Some("collapsed") => ViewState::Collapsed,
-        Some("peek") => ViewState::Peek,
-        Some("trimmed_head") => ViewState::TrimmedHead { keep: 1 },
-        Some("trimmed_tail") => ViewState::TrimmedTail { keep: 1 },
-        _ => ViewState::Expanded,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1356,7 +1448,9 @@ mod tests {
         .exec()
         .unwrap();
         let mut policy = TranscriptDefaultViewPolicy::default();
-        policy.apply_lua_config(&lua).unwrap();
+        policy
+            .apply_view_settings(&transcript_settings(&lua).unwrap().unwrap())
+            .unwrap();
         let delivery = |event| Block::Delivery {
             text: String::new(),
             event,
@@ -1375,6 +1469,92 @@ mod tests {
             (process, ViewState::Collapsed),
         ] {
             assert_eq!(policy.block_default_view_state(&delivery(event)), state);
+        }
+    }
+
+    fn policy_from_config(config: &str) -> TranscriptDefaultViewPolicy {
+        let runtime = smelt_core::lua::runtime::LuaRuntime::new();
+        runtime.lua.load(config).exec().unwrap();
+        TranscriptDefaultViewPolicy::from_lua(&runtime)
+    }
+
+    fn tool_call(name: &str) -> Block {
+        Block::ToolCall {
+            call_id: format!("call-{name}"),
+            name: name.into(),
+            summary: protocol::StyledLines::default(),
+            args: HashMap::new().into(),
+        }
+    }
+
+    fn thinking() -> Block {
+        Block::Thinking {
+            title: None,
+            summary_titles: Vec::new(),
+            kind: protocol::ReasoningKind::Raw,
+            content: "next step".into(),
+        }
+    }
+
+    #[test]
+    fn presets_set_the_view_of_blocks_and_view_settings_apply_on_top() {
+        use ViewState::{Collapsed, Expanded, Hidden, Peek};
+        for (preset, thinking_state, bash, read_file, write_file, collapsed, peeked) in [
+            (
+                "condensed",
+                Hidden,
+                Collapsed,
+                Collapsed,
+                Collapsed,
+                Collapsed,
+                Collapsed,
+            ),
+            ("default", Peek, Peek, Collapsed, Expanded, Collapsed, Peek),
+            (
+                "full", Expanded, Expanded, Collapsed, Expanded, Collapsed, Expanded,
+            ),
+        ] {
+            let policy = policy_from_config(&format!(
+                r#"smelt.transcript.register_tool("collapsed", {{ default_view = "collapsed" }})
+                smelt.transcript.register_tool("peeked", {{ default_view = "peek" }})
+                smelt.settings = {{ transcript = {{
+                    preset = "{preset}", view = {{ tools = {{ grep = "peek" }} }},
+                }} }}"#
+            ));
+            assert_eq!(policy.block_default_view_state(&thinking()), thinking_state);
+            for (tool, state) in [
+                ("bash", bash),
+                ("read_file", read_file),
+                ("write_file", write_file),
+                ("collapsed", collapsed),
+                ("peeked", peeked),
+                ("grep", Peek),
+            ] {
+                assert_eq!(
+                    policy.block_default_view_state(&tool_call(tool)),
+                    state,
+                    "{tool} with {preset}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn tools_of_an_agent_provider_take_the_views_declared_for_its_agent() {
+        let policy = policy_from_config(
+            r#"smelt.provider.register("work", { type = "claude-code" })
+            smelt.transcript.register_tool("claude-code/Agent", { default_view = "collapsed" })"#,
+        );
+        for (tool, state) in [
+            ("claude-code/Agent", ViewState::Collapsed),
+            ("work/Agent", ViewState::Collapsed),
+            ("other/Agent", ViewState::Expanded),
+        ] {
+            assert_eq!(
+                policy.block_default_view_state(&tool_call(tool)),
+                state,
+                "{tool}"
+            );
         }
     }
 
@@ -1481,7 +1661,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("delivery".into()),
@@ -1537,7 +1717,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("delivery".into()),
@@ -1583,7 +1763,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: Some("collapsed".into()),
+            default_view: Some(ViewState::Collapsed),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
@@ -1623,7 +1803,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: vec![smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("thinking".into()),
                 name: None,
@@ -1707,7 +1887,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: Some("collapsed".into()),
+            default_view: Some(ViewState::Collapsed),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
@@ -1763,7 +1943,7 @@ mod tests {
             priority: 10,
             registration_order: 0,
             min: 3,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
@@ -1779,7 +1959,7 @@ mod tests {
             priority: 0,
             registration_order: 1,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
@@ -1999,7 +2179,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: Some("expanded".into()),
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("tool".into()),
@@ -2097,7 +2277,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
@@ -2131,7 +2311,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
@@ -2219,7 +2399,7 @@ mod tests {
             priority: 0,
             registration_order: 0,
             min: 2,
-            default_view: None,
+            default_view: Some(ViewState::Expanded),
             through: Vec::new(),
             selector: smelt_core::lua::TranscriptGroupSelector {
                 kind: Some("assistant".into()),
@@ -2253,7 +2433,7 @@ mod tests {
         let mut policy = TranscriptDefaultViewPolicy::default();
         policy
             .groups
-            .insert("tools".to_string(), ViewState::Expanded);
+            .insert("tools".to_string(), Some(ViewState::Expanded));
         let transcript = smelt_transcript::content::transcript::Transcript::new();
         let node = RenderNode::Group(Box::new(RenderGroupNode {
             id: 1,

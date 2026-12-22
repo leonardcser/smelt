@@ -1853,7 +1853,7 @@ transcript renderer owns presentation for the resulting semantic group node.
 | `name` | `string` | yes | Unique group name. Registering the same name replaces it. |
 | `priority` | `integer` |  | Higher priority plans first. Defaults to 0. |
 | `min` | `integer` |  | Minimum adjacent matching blocks required. Defaults to 2. |
-| `default_view` | `"collapsed"\|"peek"\|"expanded"` |  | Initial presentation when the group first appears. |
+| `default_view` | `"collapsed"\|"peek"\|"expanded"\|false` |  | Initial presentation when the group first appears. `false` keeps the group off until `smelt.settings.transcript.view.groups` gives it a view. |
 | `selector` | [smelt.transcript.GroupSelector](types.md#smelttranscriptgroupselector) | yes | Declarative block matcher. |
 | `bucket` | `string\|string[]` |  | Stable field names used to split adjacent matching runs. |
 | `through` | [smelt.transcript.GroupSelector[]](types.md#smelttranscriptgroupselector) |  | Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`. |
@@ -1993,6 +1993,7 @@ Registrations are copied and immutable.
 | --- | --- | --- | --- |
 | `background_hl` | `string` |  | Highlight group of the status marker while the work a call left in the background runs. Default `SmeltProcess`. |
 | `denied` | `string` |  | What a denied call left undone, such as `"not written"`, for a tool whose body shows the proposed change. The block reads `denied, not written` above it. |
+| `default_view` | `"collapsed"\|"peek"\|"expanded"` |  | View state a call starts in with the `default` transcript preset. Defaults to expanded, or for a built-in tool to its usual view. The `full` preset expands `"peek"`, and `condensed` collapses every call. |
 | `output_rows` | `integer` |  | Positive row limit for this tool's output preview. Overrides `ctx.limits.tool_output_rows` for the body renderer. |
 | `render` | `fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context, presentation: smelt.transcript.ToolPresentation): smelt.layout.Node` |  | Complete replacement renderer. |
 | `summary` | `fun(args: table<string, any>, ctx: { final: boolean }): string\|smelt.Span[][]\|nil` |  | What a call does, from its arguments, for a tool that has no `summary` of its own. The header, the permission dialog and group labels all show it. `ctx.final` is false while the arguments still stream. |
