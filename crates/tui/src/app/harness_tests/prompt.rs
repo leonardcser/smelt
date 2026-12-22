@@ -2282,7 +2282,7 @@ fn regaining_focus_keeps_a_clipped_kitty_image_resident() {
             0,
             &kitty::placeholder_row(1, 1),
             Style::new().fg(Color::Rgb { r: 1, g: 2, b: 3 }),
-            image.clone(),
+            &image,
         );
         let mut out = Vec::new();
         app.tui.ui.flush_frame(&mut out, grid).unwrap();

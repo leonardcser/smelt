@@ -1,6 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod ansi;
+mod cell;
 pub mod color_depth;
 pub mod colors;
 pub mod compositor;

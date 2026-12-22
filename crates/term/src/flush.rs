@@ -27,7 +27,7 @@ pub fn flush_diff_at<'a, W: Write>(
         } else if update.x > cursor_x {
             w.queue(cursor::MoveRight(update.x - cursor_x))?;
         }
-        let style = depth.style(update.cell.style);
+        let style = depth.style(update.cell.style());
         if style != current {
             emit_style_diff(w, &current, &style)?;
             current = style;
@@ -524,7 +524,7 @@ mod tests {
         let mut curr = Grid::new(2, 1);
         let cell = curr.cell_mut(1, 0).expect("right edge cell");
         cell.symbol = CellSymbol::new("漢");
-        cell.style = Style::default();
+        cell.set_style(Style::default());
 
         let s = flush_to_string(&curr, &prev);
         assert!(

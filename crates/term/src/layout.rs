@@ -2102,13 +2102,13 @@ mod tests {
                 ..ChromePaintCtx::default()
             },
         );
-        assert_eq!(grid.cell(9, 2).style.fg, Some(crate::grid::Color::Yellow));
-        assert_eq!(grid.cell(9, 0).style.fg, Some(crate::grid::Color::Yellow));
-        assert_eq!(grid.cell(9, 4).style.fg, Some(crate::grid::Color::Yellow));
-        assert_eq!(grid.cell(5, 4).style.fg, Some(crate::grid::Color::Yellow));
-        assert_eq!(grid.cell(0, 4).style.fg, Some(crate::grid::Color::Yellow));
-        assert_eq!(grid.cell(5, 0).style.fg, None);
-        assert_eq!(grid.cell(0, 0).style.fg, None);
+        assert_eq!(grid.cell(9, 2).style().fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(9, 0).style().fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(9, 4).style().fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(5, 4).style().fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(0, 4).style().fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(5, 0).style().fg, None);
+        assert_eq!(grid.cell(0, 0).style().fg, None);
     }
 
     #[test]
@@ -2139,9 +2139,9 @@ mod tests {
             },
         );
 
-        assert_eq!(grid.cell(7, 0).style.fg, Some(crate::grid::Color::Yellow));
+        assert_eq!(grid.cell(7, 0).style().fg, Some(crate::grid::Color::Yellow));
         assert_eq!(grid.cell(1, 0).symbol, 't');
-        assert_eq!(grid.cell(1, 0).style.fg, None);
+        assert_eq!(grid.cell(1, 0).style().fg, None);
     }
 
     #[test]
@@ -2163,9 +2163,9 @@ mod tests {
             ChromePaintCtx::default(),
         );
         assert_eq!(grid.cell(1, 0).symbol, 'o');
-        assert_eq!(grid.cell(1, 0).style.fg, None);
+        assert_eq!(grid.cell(1, 0).style().fg, None);
         assert_eq!(grid.cell(4, 0).symbol, 'F');
-        assert_eq!(grid.cell(4, 0).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(4, 0).style().fg, Some(Color::Red));
     }
 
     #[test]

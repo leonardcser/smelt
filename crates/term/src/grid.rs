@@ -1,7 +1,9 @@
+pub use super::cell::{Cell, CellSymbol};
 use super::color_depth::ColorDepth;
 use super::geometry::Rect;
 pub use smelt_style::style::{Color, Style};
 use smelt_style::{cell_width, image::RasterImage};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// A free function because the orphan rule prevents a `From` impl.
@@ -99,153 +101,6 @@ fn write_line(
     col.min(limit)
 }
 
-/// The text one cell shows: usually one short grapheme, stored inline so a
-/// grid of cells does not allocate per cell.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct CellSymbol(Symbol);
-
-/// Inline storage for symbols up to [`INLINE`] bytes, zero padded so the
-/// derived equality and hash agree with the text. Longer symbols live on the
-/// heap; a symbol that fits is always inline, so each text has one form.
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum Symbol {
-    Inline { len: u8, bytes: [u8; INLINE] },
-    Heap(Box<str>),
-}
-
-const INLINE: usize = 22;
-
-impl CellSymbol {
-    const CONTINUATION: &'static str = "\0";
-
-    pub(crate) fn new(symbol: &str) -> Self {
-        let mut this = Self(Symbol::Heap(Box::default()));
-        this.set(symbol);
-        this
-    }
-
-    pub fn space() -> Self {
-        Self::new(" ")
-    }
-
-    pub fn as_str(&self) -> &str {
-        match &self.0 {
-            Symbol::Inline { len, bytes } => {
-                // SAFETY: inline bytes are always copied from a whole `&str`.
-                unsafe { std::str::from_utf8_unchecked(&bytes[..usize::from(*len)]) }
-            }
-            Symbol::Heap(text) => text,
-        }
-    }
-
-    pub fn is_continuation(&self) -> bool {
-        self.as_str() == Self::CONTINUATION
-    }
-
-    pub fn width(&self) -> u16 {
-        if self.is_continuation() {
-            0
-        } else {
-            symbol_width(self.as_str())
-        }
-    }
-
-    fn push_str(&mut self, suffix: &str) {
-        match &mut self.0 {
-            Symbol::Inline { len, bytes } if usize::from(*len) + suffix.len() <= INLINE => {
-                let start = usize::from(*len);
-                bytes[start..start + suffix.len()].copy_from_slice(suffix.as_bytes());
-                *len += suffix.len() as u8;
-            }
-            _ => {
-                let joined = [self.as_str(), suffix].concat();
-                self.0 = Symbol::Heap(joined.into_boxed_str());
-            }
-        }
-    }
-
-    /// Replace the symbol, reusing inline storage.
-    fn set(&mut self, symbol: &str) {
-        self.0 = if symbol.len() <= INLINE {
-            let mut bytes = [0; INLINE];
-            bytes[..symbol.len()].copy_from_slice(symbol.as_bytes());
-            Symbol::Inline {
-                len: symbol.len() as u8,
-                bytes,
-            }
-        } else {
-            Symbol::Heap(symbol.into())
-        };
-    }
-}
-
-impl std::fmt::Debug for CellSymbol {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("CellSymbol").field(&self.as_str()).finish()
-    }
-}
-
-impl PartialEq<char> for CellSymbol {
-    fn eq(&self, other: &char) -> bool {
-        let mut chars = self.as_str().chars();
-        chars.next() == Some(*other) && chars.next().is_none()
-    }
-}
-
-impl PartialEq<&str> for CellSymbol {
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cell {
-    pub symbol: CellSymbol,
-    pub style: Style,
-    /// Retains the raster independently of document/cache lifetime.
-    pub image: Option<Arc<RasterImage>>,
-}
-
-impl Cell {
-    #[inline]
-    fn differs_at(&self, old: &Self, depth: ColorDepth) -> bool {
-        // Most cells are unchanged. Only snap colors for a style-only change.
-        if self == old {
-            return false;
-        }
-        depth == ColorDepth::TrueColor
-            || self.symbol != old.symbol
-            || self.image != old.image
-            || depth.style(self.style) != depth.style(old.style)
-    }
-
-    fn new(symbol: &str, style: Style) -> Self {
-        Self {
-            symbol: CellSymbol::new(symbol),
-            style,
-            image: None,
-        }
-    }
-}
-
-/// Kitty Unicode placeholders carry the image id in their foreground color.
-fn image_style(mut style: Style, image: &RasterImage) -> Style {
-    let id = image.id;
-    style.fg = Some(Color::Rgb {
-        r: (id >> 16) as u8,
-        g: (id >> 8) as u8,
-        b: id as u8,
-    });
-    style.reverse = false;
-    style
-}
-
-impl Default for Cell {
-    fn default() -> Self {
-        Self::new(" ", Style::default())
-    }
-}
-
 /// A set of grid rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct RowSet(Vec<bool>);
@@ -294,6 +149,9 @@ pub struct Grid {
     /// Rows written since the grid last copied another; the rest still equal
     /// it. A fresh or cleared grid has every row written.
     written: RowSet,
+    /// The images its cells may show, kept alive independently of documents
+    /// and caches.
+    images: Vec<Arc<RasterImage>>,
 }
 
 impl Grid {
@@ -307,6 +165,7 @@ impl Grid {
             height,
             terminal_cursor_position: None,
             written,
+            images: Vec::new(),
         }
     }
 
@@ -338,6 +197,7 @@ impl Grid {
         self.width = other.width;
         self.height = other.height;
         self.terminal_cursor_position = other.terminal_cursor_position;
+        self.images.clone_from(&other.images);
         self.written.clear();
     }
 
@@ -355,8 +215,10 @@ impl Grid {
         for y in rows.iter() {
             let span = usize::from(y) * width..(usize::from(y) + 1) * width;
             old.extend_from_slice(&self.cells[span.clone()]);
-            self.cells[span.clone()].clone_from_slice(&base.cells[span]);
+            self.cells[span.clone()].copy_from_slice(&base.cells[span]);
         }
+        // Rows that were not written can only show images of `base`.
+        self.images.clone_from(&base.images);
         self.terminal_cursor_position = base.terminal_cursor_position;
         self.written.clear();
     }
@@ -371,6 +233,31 @@ impl Grid {
 
     pub fn cell(&self, x: u16, y: u16) -> &Cell {
         &self.cells[self.idx(x, y)]
+    }
+
+    /// The image `cell`, a cell of this grid, shows a part of.
+    pub fn image_of(&self, cell: &Cell) -> Option<&Arc<RasterImage>> {
+        let id = cell.image_id()?;
+        self.images.iter().find(|image| image.id == id)
+    }
+
+    /// The images on screen, by id.
+    pub(crate) fn visible_images(&self) -> HashMap<u32, Arc<RasterImage>> {
+        let mut visible = HashMap::new();
+        if self.images.is_empty() {
+            return visible;
+        }
+        for cell in &self.cells {
+            if let Some(image) = self.image_of(cell) {
+                visible.entry(image.id).or_insert_with(|| Arc::clone(image));
+            }
+        }
+        visible
+    }
+
+    /// Whether row `y` shows a part of an image.
+    pub(crate) fn row_has_image(&self, y: u16) -> bool {
+        !self.images.is_empty() && self.row(y).iter().any(|cell| cell.image_id().is_some())
     }
 
     /// Mutable cell access; returns `None` when out of bounds.
@@ -397,6 +284,18 @@ impl Grid {
         style: Style,
         right_limit: u16,
     ) {
+        // A plain character over a plain cell disturbs no neighbour.
+        if let [b' '..=b'~'] = symbol.as_bytes() {
+            if x < self.width.min(right_limit) && y < self.height {
+                let idx = self.idx(x, y);
+                let cell = &mut self.cells[idx];
+                if cell.symbol.is_ascii() {
+                    *cell = Cell::new(CellSymbol::new(symbol), style);
+                    self.written.insert(y);
+                    return;
+                }
+            }
+        }
         if symbol_width(symbol) == 0 {
             self.append_zero_width(x, y, symbol, right_limit);
         } else {
@@ -420,10 +319,9 @@ impl Grid {
             return;
         }
 
-        let mut combined = self.cells[idx].symbol.clone();
-        combined.push_str(symbol);
-        let style = self.cells[idx].style;
-        self.write_cell_clipped(lead_x, y, combined.as_str(), style, None, right_limit);
+        let combined = [self.cells[idx].symbol.as_str(), symbol].concat();
+        let style = self.cells[idx].style();
+        self.write_cell_clipped(lead_x, y, &combined, style, None, right_limit);
     }
 
     /// Single mutation entry point. Every cell write - `set`, `put_char`,
@@ -456,7 +354,7 @@ impl Grid {
         y: u16,
         symbol: &str,
         new_style: Style,
-        image: Option<Arc<RasterImage>>,
+        image: Option<&Arc<RasterImage>>,
         right_limit: u16,
     ) {
         if x >= self.width || y >= self.height {
@@ -478,20 +376,26 @@ impl Grid {
         if x + 1 < self.width && old_width == 2 {
             let cont = self.idx(x + 1, y);
             if self.cells[cont].symbol.is_continuation() {
-                self.cells[cont] = Cell::new(" ", new_style);
+                self.cells[cont] = Cell::blank(new_style);
             }
         }
         if old_was_continuation && x > 0 {
             let lead = self.idx(x - 1, y);
             if self.cells[lead].symbol.width() == 2 {
-                self.cells[lead] = Cell::new(" ", new_style);
+                self.cells[lead] = Cell::blank(new_style);
             }
         }
 
-        let cell = &mut self.cells[idx];
-        cell.symbol.set(symbol);
-        cell.style = new_style;
-        cell.image = image;
+        let symbol = CellSymbol::new(symbol);
+        self.cells[idx] = match image {
+            Some(image) => {
+                if !self.images.iter().any(|known| known.id == image.id) {
+                    self.images.push(Arc::clone(image));
+                }
+                Cell::image(symbol, new_style, image.id)
+            }
+            None => Cell::new(symbol, new_style),
+        };
 
         if new_width == 2 && x + 1 < self.width {
             let cont = self.idx(x + 1, y);
@@ -499,13 +403,10 @@ impl Grid {
             if displaced_width == 2 && x + 2 < self.width {
                 let dispcont = self.idx(x + 2, y);
                 if self.cells[dispcont].symbol.is_continuation() {
-                    self.cells[dispcont] = Cell::new(" ", new_style);
+                    self.cells[dispcont] = Cell::blank(new_style);
                 }
             }
-            let cell = &mut self.cells[cont];
-            cell.symbol.set(CellSymbol::CONTINUATION);
-            cell.style = new_style;
-            cell.image = None;
+            self.cells[cont] = Cell::new(CellSymbol::CONTINUATION, new_style);
         }
     }
 
@@ -523,9 +424,22 @@ impl Grid {
             return;
         }
         let idx = self.idx(x, y);
-        let mut style = self.cells[idx].style;
+        let mut style = self.cells[idx].style();
         style.fg = Some(fg);
         self.write_cell_clipped(x, y, symbol, style, None, right_limit);
+    }
+
+    /// Blank both halves of a wide glyph that spans the edge left of `x`, so
+    /// the cells on either side can be written on their own.
+    fn split_wide(&mut self, x: u16, y: u16, style: Style) {
+        if x == 0 || x >= self.width {
+            return;
+        }
+        let idx = self.idx(x, y);
+        if self.cells[idx].symbol.is_continuation() {
+            self.cells[idx - 1] = Cell::blank(style);
+            self.cells[idx] = Cell::blank(style);
+        }
     }
 
     fn fill(&mut self, area: Rect, symbol: char, style: Style) {
@@ -538,24 +452,25 @@ impl Grid {
         };
         let right = area.right().min(self.width);
         let width = symbol_width(symbol);
+        let cell = Cell::new(CellSymbol::new(symbol), style);
         for row in area.y..area.bottom().min(self.height) {
-            let mut col = area.x;
-            while col < right {
+            if width == 1 && area.x < right {
+                self.split_wide(area.x, row, style);
+                self.split_wide(right, row, style);
+                let start = self.idx(area.x, row);
+                self.cells[start..start + usize::from(right - area.x)].fill(cell);
+                self.written.insert(row);
+                continue;
+            }
+            for col in (area.x..right).step_by(2) {
                 self.write_cell_clipped(col, row, symbol, style, None, right);
-                let step = if width == 2 && col.saturating_add(1) < right {
-                    2
-                } else {
-                    1
-                };
-                col = col.saturating_add(step);
             }
         }
     }
 
     pub fn clear_all(&mut self) {
-        for cell in &mut self.cells {
-            *cell = Cell::default();
-        }
+        self.cells.fill(Cell::default());
+        self.images.clear();
         self.terminal_cursor_position = None;
         self.written.clear();
         self.written.insert_range(0..self.height);
@@ -693,13 +608,12 @@ impl Grid {
         &self.cells[y as usize * width..(y as usize + 1) * width]
     }
 
-    /// A hash of row `y`'s symbols and styles. Images are left out.
-    pub fn row_hash(&self, y: u16) -> u64 {
-        use std::hash::{Hash, Hasher};
+    /// A hash of row `y`'s text.
+    pub fn text_hash(&self, y: u16) -> u64 {
+        use std::hash::Hasher;
         let mut hasher = rustc_hash::FxHasher::default();
         for cell in self.row(y) {
-            cell.symbol.hash(&mut hasher);
-            cell.style.hash(&mut hasher);
+            hasher.write_u32(cell.symbol.bits());
         }
         hasher.finish()
     }
@@ -730,6 +644,7 @@ impl Grid {
             &mut other.terminal_cursor_position,
         );
         std::mem::swap(&mut self.written, &mut other.written);
+        std::mem::swap(&mut self.images, &mut other.images);
     }
 
     fn idx(&self, x: u16, y: u16) -> usize {
@@ -807,14 +722,14 @@ impl<'a> GridSlice<'a> {
         y: u16,
         symbol: &str,
         style: Style,
-        image: Arc<RasterImage>,
+        image: &Arc<RasterImage>,
     ) {
         if x < self.area.width && y < self.area.height {
             self.grid.write_cell_clipped(
                 self.area.x + x,
                 self.area.y + y,
                 symbol,
-                image_style(style, &image),
+                style,
                 Some(image),
                 self.area.right(),
             );
@@ -823,6 +738,16 @@ impl<'a> GridSlice<'a> {
 
     pub fn set_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style) {
         if x >= self.area.width || y >= self.area.height {
+            return;
+        }
+        if symbol.len() == 1 {
+            self.grid.write_symbol_clipped(
+                self.area.x + x,
+                self.area.y + y,
+                symbol,
+                style,
+                self.area.right(),
+            );
             return;
         }
         let mut graphemes = cell_width::graphemes(symbol);
@@ -853,12 +778,13 @@ impl<'a> GridSlice<'a> {
                     || (x + 1 == self.area.width && cell.symbol.width() == 2);
                 let idx = out.idx(x, y);
                 out.cells[idx] = if cut {
-                    Cell::new(" ", cell.style)
+                    Cell::blank(cell.style())
                 } else {
-                    cell.clone()
+                    *cell
                 };
             }
         }
+        out.images.clone_from(&self.grid.images);
         out
     }
 
@@ -866,6 +792,29 @@ impl<'a> GridSlice<'a> {
     pub fn cell(&self, x: u16, y: u16) -> Option<&Cell> {
         (x < self.area.width && y < self.area.height)
             .then(|| self.grid.cell(self.area.x + x, self.area.y + y))
+    }
+
+    /// The image the cell at slice-local coords shows a part of.
+    pub fn image(&self, x: u16, y: u16) -> Option<&Arc<RasterImage>> {
+        self.grid.image_of(self.cell(x, y)?)
+    }
+
+    /// Restyle the glyph at slice-local coords and keep its text. The right
+    /// half of a wide glyph follows its left half and is skipped on its own.
+    pub fn restyle(&mut self, x: u16, y: u16, style: Style) {
+        if x >= self.area.width || y >= self.area.height {
+            return;
+        }
+        let y = self.area.y + y;
+        let idx = self.grid.idx(self.area.x + x, y);
+        if self.grid.cells[idx].symbol.is_continuation() {
+            return;
+        }
+        self.grid.cells[idx].set_style(style);
+        if x + 1 < self.area.width && self.grid.cells[idx + 1].symbol.is_continuation() {
+            self.grid.cells[idx + 1].set_style(style);
+        }
+        self.grid.written.insert(y);
     }
 
     /// Mutable cell access at slice-local coords. See [`Grid::cell_mut`] for caveats.
@@ -1036,23 +985,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cell_symbol_equality_ignores_how_it_was_built() {
-        let mut grown = CellSymbol::new("e");
-        grown.push_str("\u{301}");
-        assert_eq!(grown, CellSymbol::new("e\u{301}"));
-
-        let long = "👩\u{200d}👩\u{200d}👧\u{200d}👦";
-        let mut crossing = CellSymbol::new(&long[..4]);
-        crossing.push_str(&long[4..]);
-        assert_eq!(crossing, CellSymbol::new(long));
-        assert_eq!(crossing.as_str(), long);
-
-        let mut reused = CellSymbol::new(long);
-        reused.set("x");
-        assert_eq!(reused, CellSymbol::new("x"));
-    }
-
-    #[test]
     fn private_use_icons_are_narrow_cells() {
         let mut grid = Grid::new(4, 1);
         grid.as_mut_slice().set(0, 0, '\u{e6b2}', Style::default());
@@ -1139,7 +1071,7 @@ mod tests {
         let style = Style::new().fg(Color::Red);
         grid.as_mut_slice().set(3, 2, 'X', style);
         assert_eq!(grid.cell(3, 2).symbol, 'X');
-        assert_eq!(grid.cell(3, 2).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(3, 2).style().fg, Some(Color::Red));
     }
 
     #[test]
@@ -1247,7 +1179,7 @@ mod tests {
         assert_eq!(grid.cell(1, 0).symbol, 'h');
         assert_eq!(grid.cell(2, 0).symbol, 'i');
         assert_eq!(grid.cell(3, 0).symbol, ' ');
-        assert_eq!(grid.cell(4, 0).style.bg, Some(Color::Blue));
+        assert_eq!(grid.cell(4, 0).style().bg, Some(Color::Blue));
     }
 
     #[test]
@@ -1340,9 +1272,9 @@ mod tests {
         grid.as_mut_slice().put_char(2, 1, 'X', Color::Red);
         let cell = grid.cell(2, 1);
         assert_eq!(cell.symbol, 'X');
-        assert_eq!(cell.style.fg, Some(Color::Red));
-        assert_eq!(cell.style.bg, Some(Color::Blue));
-        assert!(cell.style.bold);
+        assert_eq!(cell.style().fg, Some(Color::Red));
+        assert_eq!(cell.style().bg, Some(Color::Blue));
+        assert!(cell.style().bold);
     }
 
     #[test]
@@ -1351,8 +1283,8 @@ mod tests {
         grid.as_mut_slice().put_char(0, 0, 'A', Color::Green);
         let cell = grid.cell(0, 0);
         assert_eq!(cell.symbol, 'A');
-        assert_eq!(cell.style.fg, Some(Color::Green));
-        assert_eq!(cell.style.bg, None);
+        assert_eq!(cell.style().fg, Some(Color::Green));
+        assert_eq!(cell.style().bg, None);
     }
 
     #[test]
@@ -1363,11 +1295,11 @@ mod tests {
         let line = Line::from_spans([Span::raw("ab"), Span::styled("CD", red), Span::raw("ef")]);
         grid.as_mut_slice().put_line(1, 0, &line);
         assert_eq!(grid.cell(1, 0).symbol, 'a');
-        assert_eq!(grid.cell(1, 0).style.fg, None);
+        assert_eq!(grid.cell(1, 0).style().fg, None);
         assert_eq!(grid.cell(3, 0).symbol, 'C');
-        assert_eq!(grid.cell(3, 0).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(3, 0).style().fg, Some(Color::Red));
         assert_eq!(grid.cell(5, 0).symbol, 'e');
-        assert_eq!(grid.cell(5, 0).style.fg, None);
+        assert_eq!(grid.cell(5, 0).style().fg, None);
     }
 
     #[test]
@@ -1392,9 +1324,9 @@ mod tests {
             slice.put_str_fg(1, 0, "hi", Color::Red);
         }
         assert_eq!(grid.cell(1, 0).symbol, 'h');
-        assert_eq!(grid.cell(1, 0).style.fg, Some(Color::Red));
-        assert_eq!(grid.cell(1, 0).style.bg, Some(Color::Cyan));
-        assert_eq!(grid.cell(2, 0).style.bg, Some(Color::Cyan));
+        assert_eq!(grid.cell(1, 0).style().fg, Some(Color::Red));
+        assert_eq!(grid.cell(1, 0).style().bg, Some(Color::Cyan));
+        assert_eq!(grid.cell(2, 0).style().bg, Some(Color::Cyan));
     }
 
     #[test]
@@ -1593,7 +1525,7 @@ mod tests {
         grid.as_mut_slice().set(1, 0, '漢', style);
 
         assert_eq!(grid.cell(1, 0).symbol, ' ');
-        assert_eq!(grid.cell(1, 0).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(1, 0).style().fg, Some(Color::Red));
         assert_grid_invariants(&grid);
     }
 
@@ -1607,7 +1539,7 @@ mod tests {
         }
 
         assert_eq!(grid.cell(2, 0).symbol, ' ');
-        assert_eq!(grid.cell(2, 0).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(2, 0).style().fg, Some(Color::Red));
         assert_eq!(grid.cell(3, 0).symbol, ' ');
         assert_ne!(grid.cell(3, 0).symbol, '\0');
         assert_grid_invariants(&grid);
@@ -1622,7 +1554,7 @@ mod tests {
         }
 
         assert_eq!(grid.cell(2, 0).symbol, ' ');
-        assert_eq!(grid.cell(2, 0).style.fg, Some(Color::Red));
+        assert_eq!(grid.cell(2, 0).style().fg, Some(Color::Red));
         assert_eq!(grid.cell(3, 0).symbol, ' ');
         assert_grid_invariants(&grid);
     }
@@ -1648,9 +1580,9 @@ mod tests {
         grid.fill(Rect::new(1, 0, 1, 1), '漢', style);
 
         assert_eq!(grid.cell(1, 0).symbol, ' ');
-        assert_eq!(grid.cell(1, 0).style.bg, Some(Color::Blue));
+        assert_eq!(grid.cell(1, 0).style().bg, Some(Color::Blue));
         assert_eq!(grid.cell(2, 0).symbol, ' ');
-        assert_ne!(grid.cell(2, 0).style.bg, Some(Color::Blue));
+        assert_ne!(grid.cell(2, 0).style().bg, Some(Color::Blue));
         assert_grid_invariants(&grid);
     }
 
@@ -1666,7 +1598,7 @@ mod tests {
         assert_eq!(grid.cell(3, 0).symbol, '\0');
         assert_eq!(grid.cell(4, 0).symbol, ' ');
         for x in 0..5 {
-            assert_eq!(grid.cell(x, 0).style.bg, Some(Color::Blue));
+            assert_eq!(grid.cell(x, 0).style().bg, Some(Color::Blue));
         }
         assert_grid_invariants(&grid);
     }
@@ -1818,7 +1750,7 @@ mod tests {
             .set(0, 0, 'X', Style::new().fg(Color::Red));
         let updates: Vec<_> = curr.diff(&prev).collect();
         assert_eq!(updates.len(), 1);
-        assert_eq!(updates[0].cell.style.fg, Some(Color::Red));
+        assert_eq!(updates[0].cell.style().fg, Some(Color::Red));
     }
 
     // ── Bounds ───────────────────────────────────────────────────────────

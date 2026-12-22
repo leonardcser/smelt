@@ -44,7 +44,7 @@ impl SnapshotFrame {
                 } else {
                     row.push_str(cell.symbol.as_str());
                 }
-                row_styles.push(cell.style);
+                row_styles.push(cell.style());
             }
             rows.push(row);
             styles.push(row_styles);

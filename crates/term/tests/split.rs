@@ -424,7 +424,7 @@ fn divider_styles_preserve_backgrounds_and_allow_per_split_overrides() {
             );
             assert_eq!(grid.cell(30, 2).symbol.as_str(), "│");
             assert_eq!(
-                grid.cell(30, 2).style,
+                grid.cell(30, 2).style(),
                 custom.unwrap_or(defaults).get(active)
             );
             let mut surface = Surface::new(101, 8);

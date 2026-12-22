@@ -4,9 +4,7 @@ use super::grid::{Cell, Grid, RowSet};
 use super::kitty;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use crossterm::QueueableCommand;
-use std::collections::HashMap;
 use std::io::Write;
-use std::sync::Arc;
 
 /// Most grids a frame holds at once: the composed frame and its presented copy.
 const MAX_SPARE_GRIDS: usize = 2;
@@ -34,6 +32,8 @@ pub struct Compositor {
     height: u16,
     force_redraw: bool,
     images: kitty::ResidentImages,
+    /// Where the last frame left the terminal's cursor, when it placed it.
+    cursor: Option<(u16, u16)>,
 }
 
 /// What `previous` holds besides the last flushed frame.
@@ -84,6 +84,7 @@ impl Compositor {
             height,
             force_redraw: true,
             images: kitty::ResidentImages::default(),
+            cursor: None,
         }
     }
 
@@ -178,17 +179,15 @@ impl Compositor {
         let incremental = self.screen == Screen::Lent(id)
             && (grid.width(), grid.height()) == size
             && (base.width(), base.height()) == size
-            && !rows
-                .iter()
-                .any(|y| grid.row(y).iter().any(|cell| cell.image.is_some()));
+            && !rows.iter().any(|y| grid.row_has_image(y));
         if !incremental {
             self.reverted = reverted;
             return self.flush_presented(w, grid, base_id);
         }
         let placeholder = std::mem::replace(&mut self.previous, grid);
         self.recycle(placeholder);
+        let mut update = Update::new(w);
         let result = (|| {
-            w.queue(BeginSynchronizedUpdate)?;
             let depth = color_depth();
             let mut before = reverted.cells.chunks(usize::from(self.width).max(1));
             let updates = rows.iter().flat_map(|y| {
@@ -199,21 +198,18 @@ impl Compositor {
                 };
                 self.previous.row_diff(y, old, depth)
             });
-            flush_diff_at(w, updates, depth)?;
-            if let Some((x, y)) = self.previous.terminal_cursor_position() {
-                w.queue(crossterm::cursor::MoveTo(x, y))?;
-            }
-            w.queue(EndSynchronizedUpdate)?;
-            w.flush()
+            flush_diff_at(&mut update, updates, depth)?;
+            update.finish(self.cursor, self.previous.terminal_cursor_position())
         })();
         self.reverted = reverted;
+        self.cursor = result.as_ref().copied().unwrap_or_default();
         if result.is_ok() {
             self.screen = Screen::Presented(base_id);
         } else {
             self.screen = Screen::Unknown;
             self.force_redraw = true;
         }
-        result
+        result.map(drop)
     }
 
     fn flush_presented<W: Write>(
@@ -234,40 +230,29 @@ impl Compositor {
         // A lent screen grid left a placeholder to diff against.
         self.force_redraw |= matches!(self.screen, Screen::Lent(_));
         self.screen = Screen::Unknown;
-        let mut visible = HashMap::new();
-        for y in 0..frame.height() {
-            for x in 0..frame.width() {
-                if let Some(image) = &frame.cell(x, y).image {
-                    visible.entry(image.id).or_insert_with(|| Arc::clone(image));
-                }
-            }
-        }
+        let visible = frame.visible_images();
         let offscreen_cells =
             OFFSCREEN_IMAGE_SCREENS * usize::from(self.width) * usize::from(self.height);
         let changes = self
             .images
             .changes(&visible, self.force_redraw, offscreen_cells);
+        let mut update = Update::new(w);
         let result = (|| {
-            w.queue(BeginSynchronizedUpdate)?;
             for id in &changes.deletes {
-                kitty::delete_image(w, *id)?;
+                kitty::delete_image(&mut update, *id)?;
             }
             for image in &changes.uploads {
-                kitty::transmit_image(w, image.id, image)?;
+                kitty::transmit_image(&mut update, image.id, image)?;
             }
 
             if self.force_redraw || !changes.uploads.is_empty() {
-                flush_full(&frame, w)?;
+                flush_full(&frame, &mut update)?;
             } else {
-                flush_changes(&frame, &mut self.previous, w)?;
+                flush_changes(&frame, &mut self.previous, &mut update)?;
             }
-
-            if let Some((x, y)) = frame.terminal_cursor_position() {
-                w.queue(crossterm::cursor::MoveTo(x, y))?;
-            }
-            w.queue(EndSynchronizedUpdate)?;
-            w.flush()
+            update.finish(self.cursor, frame.terminal_cursor_position())
         })();
+        self.cursor = result.as_ref().copied().unwrap_or_default();
 
         if result.is_ok() {
             frame.swap_with(&mut self.previous);
@@ -277,7 +262,7 @@ impl Compositor {
             self.force_redraw = true;
         }
         self.recycle(frame);
-        result
+        result.map(drop)
     }
 
     /// Render one frame. The hardware caret stays hidden for the lifetime of
@@ -310,6 +295,54 @@ impl Compositor {
     /// The most recently flushed grid (snapshot harnesses read this after a discard-writer render).
     pub fn previous(&self) -> &Grid {
         &self.previous
+    }
+}
+
+/// One synchronized terminal update. It opens with the first byte written, so
+/// a frame that changes nothing sends nothing.
+struct Update<'a, W: Write> {
+    terminal: &'a mut W,
+    open: bool,
+}
+
+impl<'a, W: Write> Update<'a, W> {
+    fn new(terminal: &'a mut W) -> Self {
+        Self {
+            terminal,
+            open: false,
+        }
+    }
+
+    /// Leaves the cursor, now at `from` unless the update wrote something, at
+    /// `to`. Returns where the terminal's cursor is, when that is known.
+    fn finish(
+        &mut self,
+        from: Option<(u16, u16)>,
+        to: Option<(u16, u16)>,
+    ) -> std::io::Result<Option<(u16, u16)>> {
+        if !self.open && (to.is_none() || to == from) {
+            return Ok(from);
+        }
+        if let Some((x, y)) = to {
+            self.queue(crossterm::cursor::MoveTo(x, y))?;
+        }
+        self.terminal.queue(EndSynchronizedUpdate)?;
+        self.terminal.flush()?;
+        Ok(to)
+    }
+}
+
+impl<W: Write> Write for Update<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !self.open {
+            self.terminal.queue(BeginSynchronizedUpdate)?;
+            self.open = true;
+        }
+        self.terminal.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.terminal.flush()
     }
 }
 
@@ -368,17 +401,18 @@ fn flush_changes<W: Write>(frame: &Grid, previous: &mut Grid, w: &mut W) -> std:
 }
 
 /// The scroll that spares the diff the most changed cells, when that is at
-/// least a row's worth. A candidate is a run of rows that equal the rows `dy`
-/// away in `previous`, as when the transcript moves by whole lines. Rows are
-/// matched by hash: a collision costs cells, not correctness, because the diff
-/// that follows repairs every cell the scroll got wrong.
+/// least a row's worth. A candidate is a run of rows with the text of the rows
+/// `dy` away in `previous`, as when the transcript moves by whole lines. Their
+/// colors may differ, as while new text fades in. Rows are matched by hash: a
+/// collision costs cells, not correctness, because the diff that follows
+/// repairs every cell the scroll got wrong.
 fn find_scroll(frame: &Grid, previous: &Grid, changed: &[usize]) -> Option<Scroll> {
     let (width, height) = (frame.width(), frame.height());
     let mut best_saved = usize::from(width);
     if changed.iter().sum::<usize>() <= best_saved {
         return None;
     }
-    let hashes = |grid: &Grid| (0..height).map(|y| grid.row_hash(y)).collect::<Vec<_>>();
+    let hashes = |grid: &Grid| (0..height).map(|y| grid.text_hash(y)).collect::<Vec<_>>();
     let (now, before) = (hashes(frame), hashes(previous));
     let mut best = None;
     for distance in 1..height as i16 {
@@ -453,7 +487,7 @@ fn flush_full<W: Write>(grid: &Grid, w: &mut W) -> std::io::Result<()> {
                 (symbol, width)
             };
 
-            let style = depth.style(cell.style);
+            let style = depth.style(cell.style());
             if style != current_style {
                 super::flush::emit_style_diff(w, &current_style, &style)?;
                 current_style = style;
@@ -474,6 +508,7 @@ mod tests {
     use super::*;
     use crate::Style;
     use smelt_style::cell_width;
+    use std::sync::Arc;
     use std::sync::{Mutex, OnceLock};
 
     fn registry_test_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -510,7 +545,7 @@ mod tests {
             y,
             "\u{10eeee}\u{0305}\u{0305}",
             Style::default(),
-            Arc::clone(image),
+            image,
         );
     }
 
@@ -648,7 +683,7 @@ mod tests {
                     1,
                     "\u{10eeee}\u{030d}\u{0305}",
                     style,
-                    Arc::clone(&image),
+                    &image,
                 );
             })
             .unwrap();
@@ -664,7 +699,7 @@ mod tests {
                     0,
                     "\u{10eeee}\u{030d}\u{0305}",
                     style,
-                    Arc::clone(&image),
+                    &image,
                 );
             })
             .unwrap();
@@ -684,7 +719,7 @@ mod tests {
                     0,
                     "\u{10eeee}\u{030d}\u{0305}",
                     style,
-                    Arc::clone(&image),
+                    &image,
                 );
             })
             .unwrap();
@@ -734,6 +769,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_frame_that_changes_nothing_sends_nothing() {
+        let _lock = registry_test_lock();
+        let mut compositor = Compositor::new(4, 2);
+        let mut frame = |cursor: (u16, u16)| {
+            let mut output = Vec::new();
+            compositor
+                .render_with(&mut output, |grid| {
+                    grid.as_mut_slice().set(0, 0, 'x', Style::default());
+                    grid.set_terminal_cursor_position(cursor.0, cursor.1);
+                })
+                .unwrap();
+            output
+        };
+        assert!(!frame((2, 1)).is_empty());
+        assert_eq!(frame((2, 1)), b"");
+        assert_eq!(frame((3, 1)), b"\x1b[?2026h\x1b[2;4H\x1b[?2026l");
+    }
+
     /// Renders each frame of `rows` per line through a compositor into a
     /// terminal emulator; returns what each frame wrote and the final screen.
     fn present(frames: &[Vec<&str>]) -> (Vec<Vec<u8>>, Vec<String>) {
@@ -777,6 +831,35 @@ mod tests {
     }
 
     #[test]
+    fn text_that_changes_color_while_it_moves_scrolls() {
+        let _lock = registry_test_lock();
+        crossterm::style::force_color_output(true);
+        let mut compositor = Compositor::new(12, 4);
+        let mut frame = |lines: [&str; 4], faded: u16| {
+            let mut output = Vec::new();
+            compositor
+                .render_with(&mut output, |grid| {
+                    for (y, line) in lines.iter().enumerate() {
+                        let y = y as u16;
+                        let style = if y == faded {
+                            Style::new().dim()
+                        } else {
+                            Style::default()
+                        };
+                        grid.as_mut_slice().put_str(0, y, line, style);
+                    }
+                })
+                .unwrap();
+            String::from_utf8(output).unwrap()
+        };
+        frame(["first line", "second line", "third line", "> prompt"], 2);
+        let scrolled = frame(["second line", "third line", "fourth line", "> prompt"], 2);
+        assert!(scrolled.contains("\x1b[1;3r\x1b[1S\x1b[r"), "{scrolled:?}");
+        assert!(!scrolled.contains("second"), "{scrolled:?}");
+        assert!(scrolled.contains("third line"), "{scrolled:?}");
+    }
+
+    #[test]
     fn text_moving_down_scrolls_back() {
         let _lock = registry_test_lock();
         let before = vec!["third", "fourth", "fifth", "sixth", "seventh", "> prompt"];
@@ -803,7 +886,7 @@ mod tests {
                     image_y,
                     cell,
                     Style::default(),
-                    Arc::clone(&image),
+                    &image,
                 );
             }
         };
@@ -1144,7 +1227,7 @@ mod tests {
             2,
             "\u{10eeee}\u{030d}\u{0305}",
             style,
-            Arc::clone(&image),
+            &image,
         );
         let mut uploaded = Vec::new();
         compositor

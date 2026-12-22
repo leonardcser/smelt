@@ -436,7 +436,7 @@ fn assert_screen_shows(screen: &vt100::Screen, grid: &Grid, path: &str) {
                 cell.symbol.as_str(),
                 "{at}: wrong text"
             );
-            let mut style = cell.style;
+            let mut style = cell.style();
             if depth == ColorDepth::Palette256 {
                 style.fg = style.fg.map(Color::to_palette);
                 style.bg = style.bg.map(Color::to_palette);

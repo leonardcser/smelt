@@ -24,9 +24,17 @@ trait Canvas {
     fn height(&self) -> u16;
     fn cell(&self, x: u16, y: u16) -> Option<&Cell>;
     fn set_symbol(&mut self, x: u16, y: u16, symbol: &str, style: Style);
-    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>);
+    fn set_image(
+        &mut self,
+        x: u16,
+        y: u16,
+        symbol: &str,
+        style: Style,
+        image: &Arc<smelt_term::RasterImage>,
+    );
     /// Write a copy of `cell`, image included.
-    fn put_cell(&mut self, x: u16, y: u16, cell: &Cell);
+    /// The image the cell at `(x, y)` shows a part of.
+    fn image(&self, x: u16, y: u16) -> Option<&Arc<smelt_term::RasterImage>>;
     fn restyle(&mut self, x: u16, y: u16, style: Style);
     fn snapshot(&self) -> Grid;
     /// Place the hidden terminal cursor.
@@ -54,22 +62,24 @@ impl Canvas for GridSlice<'_> {
         GridSlice::set_symbol(self, x, y, symbol, style);
     }
 
-    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>) {
-        self.set_image_symbol(x, y, symbol, Style::default(), Arc::clone(image));
+    fn set_image(
+        &mut self,
+        x: u16,
+        y: u16,
+        symbol: &str,
+        style: Style,
+        image: &Arc<smelt_term::RasterImage>,
+    ) {
+        self.set_image_symbol(x, y, symbol, style, image);
     }
 
-    fn put_cell(&mut self, x: u16, y: u16, cell: &Cell) {
-        match &cell.image {
-            Some(image) => {
-                self.set_image_symbol(x, y, cell.symbol.as_str(), cell.style, Arc::clone(image))
-            }
-            None => GridSlice::set_symbol(self, x, y, cell.symbol.as_str(), cell.style),
-        }
+    fn image(&self, x: u16, y: u16) -> Option<&Arc<smelt_term::RasterImage>> {
+        GridSlice::image(self, x, y)
     }
 
     fn restyle(&mut self, x: u16, y: u16, style: Style) {
         if let Some(cell) = self.cell_mut(x, y) {
-            cell.style = style;
+            cell.set_style(style);
         }
     }
 
@@ -131,16 +141,22 @@ impl Canvas for WindowCanvas<'_> {
         }
     }
 
-    fn set_image(&mut self, x: u16, y: u16, symbol: &str, image: &Arc<smelt_term::RasterImage>) {
+    fn set_image(
+        &mut self,
+        x: u16,
+        y: u16,
+        symbol: &str,
+        style: Style,
+        image: &Arc<smelt_term::RasterImage>,
+    ) {
         if let Some((x, y)) = self.shown(x, y) {
-            self.screen.set_image(x, y, symbol, image);
+            self.screen.set_image(x, y, symbol, style, image);
         }
     }
 
-    fn put_cell(&mut self, x: u16, y: u16, cell: &Cell) {
-        if let Some((x, y)) = self.shown(x, y) {
-            self.screen.put_cell(x, y, cell);
-        }
+    fn image(&self, x: u16, y: u16) -> Option<&Arc<smelt_term::RasterImage>> {
+        let (x, y) = self.shown(x, y)?;
+        self.screen.image(x, y)
     }
 
     fn restyle(&mut self, x: u16, y: u16, style: Style) {
@@ -153,8 +169,19 @@ impl Canvas for WindowCanvas<'_> {
         let mut grid = Grid::new(self.rect.width, self.rect.height);
         for y in 0..self.rect.height {
             for x in 0..self.rect.width {
-                if let (Some(cell), Some(out)) = (self.cell(x, y), grid.cell_mut(x, y)) {
-                    *out = cell.clone();
+                let Some(cell) = self.cell(x, y) else {
+                    continue;
+                };
+                if let Some(image) = self.image(x, y) {
+                    grid.as_mut_slice().set_image_symbol(
+                        x,
+                        y,
+                        cell.symbol.as_str(),
+                        cell.style(),
+                        image,
+                    );
+                } else if let Some(out) = grid.cell_mut(x, y) {
+                    *out = *cell;
                 }
             }
         }
@@ -253,7 +280,7 @@ fn clip(canvas: &dyn Canvas, x: i32, y: i32, width: i32, height: i32) -> Rect {
 fn over(canvas: &dyn Canvas, x: u16, y: u16, style: Style) -> Style {
     let explicit = |color: Option<Color>| color.filter(|color| *color != Color::Reset);
     let bg = match style.bg {
-        None => canvas.cell(x, y).and_then(|cell| cell.style.bg),
+        None => canvas.cell(x, y).and_then(|cell| cell.style().bg),
         bg => explicit(bg),
     };
     Style {
@@ -311,7 +338,11 @@ fn blit(canvas: &mut dyn Canvas, grid: &Grid, x: i32, y: i32) {
                 y.saturating_add(i32::from(sy)),
             );
             if let Some((tx, ty)) = at {
-                canvas.put_cell(tx, ty, cell);
+                let symbol = cell.symbol.as_str();
+                match grid.image_of(cell) {
+                    Some(image) => canvas.set_image(tx, ty, symbol, cell.style(), image),
+                    None => canvas.set_symbol(tx, ty, symbol, cell.style()),
+                }
             }
         }
     }
@@ -376,10 +407,10 @@ fn recolor(canvas: &mut dyn Canvas, f: &mlua::Function, defaults: bool) -> LuaRe
     };
     for y in 0..canvas.height() {
         for x in 0..canvas.width() {
-            let Some(cell) = canvas.cell(x, y).filter(|cell| cell.image.is_none()) else {
+            let Some(cell) = canvas.cell(x, y).filter(|cell| cell.image_id().is_none()) else {
                 continue;
             };
-            let mut style = cell.style;
+            let mut style = cell.style();
             let fg = map(Layer::Fg, style.fg)?;
             let bg = map(Layer::Bg, style.bg)?;
             if fg.is_none() && bg.is_none() {
@@ -464,14 +495,14 @@ fn cell_to_lua(lua: &Lua, cell: &Cell) -> LuaResult<mlua::Table> {
         t.set("ch", cell.symbol.as_str())?;
         t.set("width", cell.symbol.width())?;
     }
-    let style = crate::lua::parse::style_to_lua(lua, cell.style)?;
+    let style = crate::lua::parse::style_to_lua(lua, cell.style())?;
     // The terminal background reads as `bg = false`, so a cell written back
     // with `set` keeps it instead of taking the background underneath.
-    if cell.style.bg.is_none() {
+    if cell.style().bg.is_none() {
         style.set("bg", false)?;
     }
     t.set("style", style)?;
-    if cell.image.is_some() {
+    if cell.image_id().is_some() {
         t.set("image", true)?;
     }
     Ok(t)
@@ -538,7 +569,13 @@ impl mlua::UserData for PaintSliceUd {
                         let row = top + i as u16;
                         if let Some(span) = pic.row_meta(i).atomic {
                             for (col, symbol) in cell_width::graphemes(&runs[0].0).enumerate() {
-                                c.set_image(left + col as u16, row, symbol, &span.object.image);
+                                c.set_image(
+                                    left + col as u16,
+                                    row,
+                                    symbol,
+                                    Style::default(),
+                                    &span.object.image,
+                                );
                             }
                         } else {
                             let mut col = i32::from(left);
@@ -625,7 +662,7 @@ impl mlua::UserData for PaintSliceUd {
                             let Some(cell) = c.cell(x, y) else {
                                 continue;
                             };
-                            let style = patch.apply(cell.style);
+                            let style = patch.apply(cell.style());
                             c.restyle(x, y, style);
                         }
                     }
@@ -649,8 +686,8 @@ impl mlua::UserData for PaintSliceUd {
                         let out: Option<LuaCellPatch> = f.call((cell_to_lua(lua, &cell)?, x, y))?;
                         if let Some(out) = out {
                             let style = match out.style {
-                                Some(patch) => patch.apply(cell.style),
-                                None => cell.style,
+                                Some(patch) => patch.apply(cell.style()),
+                                None => cell.style(),
                             };
                             match out.ch {
                                 Some(ch) => {
@@ -869,12 +906,12 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            grid.cell(0, 0).style.bg,
+            grid.cell(0, 0).style().bg,
             Some(Color::Blue),
             "unset keeps it"
         );
-        assert_eq!(grid.cell(1, 0).style.bg, None);
-        assert_eq!(grid.cell(2, 0).style, Style::default(), "stored as unset");
+        assert_eq!(grid.cell(1, 0).style().bg, None);
+        assert_eq!(grid.cell(2, 0).style(), Style::default(), "stored as unset");
     }
 
     #[test]
@@ -931,7 +968,7 @@ mod tests {
 
         assert_eq!(row(&grid, 0), "cd #");
         assert_eq!(row(&grid, 1), " b #");
-        assert!(grid.cell(1, 1).style.bold);
+        assert!(grid.cell(1, 1).style().bold);
     }
 
     #[test]
@@ -948,9 +985,9 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(grid.cell(0, 0).style.fg, Some(Color::Red));
-        assert_eq!(grid.cell(0, 0).style.bg, Some(Color::Green));
-        assert_eq!(grid.cell(1, 0).style.bg, Some(Color::Blue));
+        assert_eq!(grid.cell(0, 0).style().fg, Some(Color::Red));
+        assert_eq!(grid.cell(0, 0).style().bg, Some(Color::Green));
+        assert_eq!(grid.cell(1, 0).style().bg, Some(Color::Blue));
         assert_eq!(grid.cell(2, 0).symbol, 'X');
     }
 
@@ -969,8 +1006,8 @@ mod tests {
         .unwrap();
 
         for x in 0..2 {
-            assert_eq!(grid.cell(x, 0).style.fg, None);
-            assert_eq!(grid.cell(x, 0).style.bg, None);
+            assert_eq!(grid.cell(x, 0).style().fg, None);
+            assert_eq!(grid.cell(x, 0).style().bg, None);
         }
     }
 
@@ -1003,11 +1040,11 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(grid.cell(0, 0).style.bg, None);
+        assert_eq!(grid.cell(0, 0).style().bg, None);
         assert_eq!(grid.cell(1, 0).symbol, 'b');
-        assert_eq!(grid.cell(1, 0).style.fg, Some(Color::Red));
-        assert_eq!(grid.cell(1, 0).style.bg, Some(Color::Blue));
-        assert!(!grid.cell(2, 0).style.bold);
+        assert_eq!(grid.cell(1, 0).style().fg, Some(Color::Red));
+        assert_eq!(grid.cell(1, 0).style().bg, Some(Color::Blue));
+        assert!(!grid.cell(2, 0).style().bold);
     }
 
     #[test]
@@ -1031,7 +1068,7 @@ mod tests {
         assert_eq!(grid.cell(0, 0).symbol, 'z');
         assert_eq!(grid.cell(1, 0).symbol, '語');
         assert_eq!(grid.cell(3, 0).symbol, 'b');
-        assert!(grid.cell(3, 0).style.underline);
+        assert!(grid.cell(3, 0).style().underline);
     }
 
     #[test]
@@ -1059,10 +1096,10 @@ mod tests {
             b: 255,
         });
         for x in 0..3 {
-            assert_eq!(grid.cell(x, 0).style.fg, halved);
-            assert_eq!(grid.cell(x, 0).style.bg, None, "default bg stays default");
+            assert_eq!(grid.cell(x, 0).style().fg, halved);
+            assert_eq!(grid.cell(x, 0).style().bg, None, "default bg stays default");
         }
-        assert_eq!(grid.cell(3, 0).style.fg, None, "default fg stays default");
+        assert_eq!(grid.cell(3, 0).style().fg, None, "default fg stays default");
     }
 
     #[test]
@@ -1081,14 +1118,14 @@ mod tests {
         let (r, g, b) = palette::terminal().bg;
         let lift = |c: u8| c.saturating_add(1);
         assert_eq!(
-            grid.cell(0, 0).style.bg,
+            grid.cell(0, 0).style().bg,
             Some(Color::Rgb {
                 r: lift(r),
                 g: lift(g),
                 b: lift(b)
             })
         );
-        assert_eq!(grid.cell(0, 0).style.fg, None);
+        assert_eq!(grid.cell(0, 0).style().fg, None);
     }
 
     #[test]

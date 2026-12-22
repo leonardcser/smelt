@@ -7,9 +7,7 @@
 //! typing, and the typing costs a present per step rather than a document edit,
 //! a layout and a compose.
 
-use crate::smelt_edit::{
-    row_to_usize, CellSymbol, ComposedFrame, Grid, PaintedWindow, RowIndex, Style,
-};
+use crate::smelt_edit::{row_to_usize, Cell, ComposedFrame, Grid, PaintedWindow, RowIndex, Style};
 use std::collections::HashMap;
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -406,8 +404,7 @@ fn is_glyph(composed: &ComposedFrame, painted: PaintedWindow, x: u16, y: u16) ->
 
 /// Whether screen cell `(x, y)` starts a visible glyph, whoever owns it.
 fn shows_glyph(composed: &ComposedFrame, x: u16, y: u16) -> bool {
-    let symbol = &composed.grid().cell(x, y).symbol;
-    !symbol.is_continuation() && !symbol.as_str().chars().all(char::is_whitespace)
+    composed.grid().cell(x, y).symbol.is_visible()
 }
 
 /// What screen row `y` of `painted`'s text shows.
@@ -454,8 +451,8 @@ fn hide_tail(
         let last = text.right().saturating_sub(1);
         let fill = owns(composed, painted, last, y)
             .then(|| composed.grid().cell(last, y))
-            .filter(|cell| cell.symbol.as_str().chars().all(char::is_whitespace))
-            .map(|cell| cell.style);
+            .filter(|cell| !cell.symbol.is_visible())
+            .map(|cell| cell.style());
         for x in (text.x..text.right()).rev() {
             if left == 0 {
                 break;
@@ -466,11 +463,10 @@ fn hide_tail(
             let wide = composed.grid().cell(x, y).symbol.width() > 1;
             for x in x..x + if wide { 2 } else { 1 } {
                 if let Some(cell) = grid.cell_mut(x, y) {
-                    cell.symbol = CellSymbol::space();
-                    cell.style = fill.unwrap_or(Style {
-                        bg: cell.style.bg,
+                    *cell = Cell::blank(fill.unwrap_or(Style {
+                        bg: cell.style().bg,
                         ..Default::default()
-                    });
+                    }));
                 }
             }
             left -= 1;
@@ -905,7 +901,7 @@ mod tests {
         );
         assert_eq!(row(&out, 0).trim_end(), "ab c");
         assert_eq!(
-            out.cell(4, 0).style,
+            out.cell(4, 0).style(),
             Style::default(),
             "a hidden glyph takes the trailing blank's style, not its underline"
         );

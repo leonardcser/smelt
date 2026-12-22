@@ -3800,8 +3800,6 @@ impl Window {
         let range_layers = crate::RangeLayer::paint_order()
             .map(|layer| (layer, self.painted_ranges(buf, layer, ctx, viewport_height)));
         // Reused per-row scratch - avoids `height` allocations of each Vec.
-        let mut col_to_grapheme: Vec<usize> = Vec::with_capacity(content_width as usize);
-        let mut painted_graphemes: Vec<&str> = Vec::with_capacity(content_width as usize);
         let mut spans_buf: Vec<smelt_buffer::buffer::Span> = Vec::new();
         let mut vt_buf: Vec<smelt_buffer::buffer::VirtualText> = Vec::new();
         let mut mask_buf: Vec<bool> = Vec::with_capacity(content_width as usize);
@@ -3879,15 +3877,12 @@ impl Window {
             // so the bg lines up with `pad_row_to_layout_width`-padded rows
             // and doesn't leak into chrome columns.
             if base_row_style != Style::default() {
-                for col in 0..width {
-                    slice.set(col, row, ' ', base_row_style);
-                }
+                slice.fill_row(row, base_row_style);
             }
             if row_style != base_row_style {
                 let end = content_offset.saturating_add(content_width).min(width);
-                for col in content_offset..end {
-                    slice.set(col, row, ' ', row_style);
-                }
+                let content = Rect::new(content_offset, row, end.saturating_sub(content_offset), 1);
+                slice.fill(content, ' ', row_style);
             }
             if let (Some(prefix), Some((_, chunk))) = (self.config.prefix.as_ref(), logical) {
                 let text = if absolute_visual_row == 0 && chunk == 0 {
@@ -3940,14 +3935,10 @@ impl Window {
             let Some(line) = layout.visual_line(buf.lines(), visual_row) else {
                 continue;
             };
-            col_to_grapheme.clear();
-            painted_graphemes.clear();
             // Two-axis pan: `src_col` walks the source row in cell space (drives
             // skip/clip against `scroll_left`); `dst_col` is where each surviving
             // glyph lands in the viewport. A wide grapheme straddling the left edge
             // collapses to a leading space so it cannot smear across the boundary.
-            // `painted_graphemes` records that clipped symbol so later style passes
-            // repaint exactly what the base pass emitted.
             //
             // `to_viewport_col` translates a span/selection column (in source-row
             // cell space, after chunk_cell_offset for wrapped continuations) into
@@ -3978,13 +3969,6 @@ impl Window {
                     break;
                 }
                 slice.set_symbol(content_offset + dst_col, row, painted, row_style);
-                if visible_width > 0 {
-                    let grapheme_index = painted_graphemes.len();
-                    painted_graphemes.push(painted);
-                    for _ in 0..visible_width {
-                        col_to_grapheme.push(grapheme_index);
-                    }
-                }
                 dst_col = dst_col.saturating_add(visible_width);
                 src_col = src_col.saturating_add(width);
             }
@@ -4032,8 +4016,6 @@ impl Window {
                         row,
                         start,
                         end,
-                        &col_to_grapheme,
-                        &painted_graphemes,
                         style,
                         None,
                         span.meta.atomic.as_ref().map(|atomic| &atomic.object.image),
@@ -4043,9 +4025,13 @@ impl Window {
                     }
                 }
                 if span.hl_eol {
-                    for c in end..content_width {
-                        slice.set(content_offset + c, row, ' ', style);
-                    }
+                    let rest = Rect::new(
+                        content_offset.saturating_add(end),
+                        row,
+                        content_width.saturating_sub(end),
+                        1,
+                    );
+                    slice.fill(rest, ' ', style);
                 }
             }
             // Selection painting: after highlights (wins over base) but before virt-text.
@@ -4091,8 +4077,6 @@ impl Window {
                                     row,
                                     start,
                                     end,
-                                    &col_to_grapheme,
-                                    &painted_graphemes,
                                     style,
                                     mask_slice,
                                     None,
@@ -4110,18 +4094,7 @@ impl Window {
             // inside a Visual range.
             if let Some((start, end, style)) = caret_cover {
                 caret_covered = true;
-                paint_span_cells(
-                    slice,
-                    content_offset,
-                    row,
-                    start,
-                    end,
-                    &col_to_grapheme,
-                    &painted_graphemes,
-                    style,
-                    None,
-                    None,
-                );
+                paint_span_cells(slice, content_offset, row, start, end, style, None, None);
             }
             vt_buf.clear();
             // Virtual text attaches to the logical row's first chunk only; we
@@ -4187,7 +4160,7 @@ impl Window {
                 let Some(boundary) = candidates.into_iter().flatten().find(|col| {
                     slice
                         .cell(*col, screen_row)
-                        .is_none_or(|cell| cell.image.is_none())
+                        .is_none_or(|cell| cell.image_id().is_none())
                 }) else {
                     return;
                 };
@@ -4196,7 +4169,7 @@ impl Window {
             if !caret_covered {
                 let under = slice
                     .cell(cursor_col, screen_row)
-                    .map(|cell| cell.symbol.clone())
+                    .map(|cell| cell.symbol)
                     .filter(|under| !under.is_continuation() && *under != ' ');
                 match under {
                     Some(under) => slice.set_symbol(cursor_col, screen_row, under.as_str(), style),
@@ -4301,11 +4274,9 @@ fn resolve_cursor_col(buf: &Buffer, logical_row: usize, col: usize) -> usize {
     last_selectable_edge(&spans, line_width).unwrap_or(line_width)
 }
 
-/// Skips wide-grapheme continuation cells: their `col_to_grapheme` index repeats the
-/// leading cell, and `Grid::set_symbol` marks the next slot as `\0`, so a second
-/// paint at the continuation column would clobber the cell after the wide char.
+/// Style the already painted glyphs in `start..end`, relative to `pad_left`.
 /// `mask`, when present, gates each column (used by selection paint to honor
-/// `selectable = false` spans).
+/// `selectable = false` spans). With `image`, the cells become its placeholders.
 #[allow(clippy::too_many_arguments)]
 fn paint_span_cells(
     slice: &mut GridSlice<'_>,
@@ -4313,36 +4284,22 @@ fn paint_span_cells(
     row: u16,
     start: u16,
     end: u16,
-    col_to_grapheme: &[usize],
-    painted_graphemes: &[&str],
     style: Style,
     mask: Option<&[bool]>,
     image: Option<&std::sync::Arc<smelt_term::RasterImage>>,
 ) {
     for c in start..end {
-        if let Some(mask) = mask {
-            if !mask.get(c as usize).copied().unwrap_or(true) {
-                continue;
-            }
-        }
-        let grapheme_index = col_to_grapheme.get(c as usize).copied();
-        if c > 0
-            && grapheme_index.is_some()
-            && grapheme_index == col_to_grapheme.get((c - 1) as usize).copied()
-        {
+        if mask.is_some_and(|mask| !mask.get(usize::from(c)).copied().unwrap_or(true)) {
             continue;
         }
-        let grapheme = grapheme_index
-            .and_then(|index| painted_graphemes.get(index))
-            .copied()
-            .unwrap_or(" ");
-        let image = image
-            .or_else(|| slice.cell(pad_left + c, row)?.image.as_ref())
-            .cloned();
-        if let Some(image) = image {
-            slice.set_image_symbol(pad_left + c, row, grapheme, style, image);
-        } else {
-            slice.set_symbol(pad_left + c, row, grapheme, style);
+        let x = pad_left + c;
+        match image {
+            Some(image) => {
+                if let Some(symbol) = slice.cell(x, row).map(|cell| cell.symbol) {
+                    slice.set_image_symbol(x, row, symbol.as_str(), style, image);
+                }
+            }
+            None => slice.restyle(x, row, style),
         }
     }
 }
@@ -7195,12 +7152,12 @@ mod tests {
         w.render(&buf, &mut slice, &ctx);
         // Cursor row text picks up the highlight bg.
         assert_eq!(grid.cell(0, 1).symbol, 'b');
-        assert_eq!(grid.cell(0, 1).style.bg, bg.bg);
+        assert_eq!(grid.cell(0, 1).style().bg, bg.bg);
         // Trailing cells of the cursor row also pick up the bg.
-        assert_eq!(grid.cell(9, 1).style.bg, bg.bg);
+        assert_eq!(grid.cell(9, 1).style().bg, bg.bg);
         // Non-cursor rows stay default.
-        assert_ne!(grid.cell(0, 0).style.bg, bg.bg);
-        assert_ne!(grid.cell(0, 2).style.bg, bg.bg);
+        assert_ne!(grid.cell(0, 0).style().bg, bg.bg);
+        assert_ne!(grid.cell(0, 2).style().bg, bg.bg);
     }
 
     #[test]
@@ -7236,12 +7193,16 @@ mod tests {
 
         assert_eq!(grid.cell(2, 0).symbol, 'a');
         for (col, row) in [(0, 0), (2, 0), (9, 0), (0, 2), (9, 2)] {
-            assert_eq!(grid.cell(col, row).style.bg, base.bg, "cell ({col}, {row})");
+            assert_eq!(
+                grid.cell(col, row).style().bg,
+                base.bg,
+                "cell ({col}, {row})"
+            );
         }
-        assert_eq!(grid.cell(2, 0).style.fg, base.fg);
-        assert_eq!(grid.cell(2, 1).style.bg, cursor.bg);
+        assert_eq!(grid.cell(2, 0).style().fg, base.fg);
+        assert_eq!(grid.cell(2, 1).style().bg, cursor.bg);
         assert_eq!(
-            grid.cell(2, 1).style.fg,
+            grid.cell(2, 1).style().fg,
             base.fg,
             "row highlight keeps the window fg"
         );
@@ -7250,7 +7211,7 @@ mod tests {
         let mut grid = Grid::new(10, 3);
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 3));
         w.render(&buf, &mut slice, &ctx);
-        assert_ne!(grid.cell(0, 0).style.bg, base.bg);
+        assert_ne!(grid.cell(0, 0).style().bg, base.bg);
     }
 
     #[test]
@@ -7283,7 +7244,7 @@ mod tests {
         w.render(&buf, &mut slice, &ctx);
 
         assert_eq!(grid.cell(0, 0).symbol, '>');
-        assert_eq!(grid.cell(0, 0).style.fg, accent.fg);
+        assert_eq!(grid.cell(0, 0).style().fg, accent.fg);
         assert_eq!(grid.cell(2, 0).symbol, 'a', "text keeps its column");
         assert_eq!(grid.cell(0, 1).symbol, '·');
         assert_eq!(grid.cell(2, 1).symbol, 'b');
@@ -7328,7 +7289,7 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 2));
         w.render(&buf, &mut slice, &ctx);
         // No cursor highlight even when focused, because opt-in flag is off.
-        assert_ne!(grid.cell(0, 0).style.bg, bg.bg);
+        assert_ne!(grid.cell(0, 0).style().bg, bg.bg);
     }
 
     #[test]
@@ -7354,12 +7315,12 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 1));
         w.render(&buf, &mut slice, &ctx);
         assert_eq!(grid.cell(2, 0).symbol, 'c');
-        assert!(grid.cell(2, 0).style.dim);
-        assert!(grid.cell(4, 0).style.dim);
+        assert!(grid.cell(2, 0).style().dim);
+        assert!(grid.cell(4, 0).style().dim);
         // Cell at col 5 is the exclusive end - not dim.
-        assert!(!grid.cell(5, 0).style.dim);
+        assert!(!grid.cell(5, 0).style().dim);
         // Cell before the span - not dim.
-        assert!(!grid.cell(1, 0).style.dim);
+        assert!(!grid.cell(1, 0).style().dim);
     }
 
     #[test]
@@ -7374,7 +7335,7 @@ mod tests {
         w.render(&buf, &mut slice, &ctx());
 
         assert_eq!(grid.cell(0, 0).symbol, "a\u{308}");
-        assert!(grid.cell(0, 0).style.bold);
+        assert!(grid.cell(0, 0).style().bold);
         assert_eq!(grid.cell(1, 0).symbol, 'b');
     }
 
@@ -7391,7 +7352,7 @@ mod tests {
         w.render(&buf, &mut slice, &ctx());
 
         assert_eq!(grid.cell(0, 0).symbol, ' ');
-        assert!(grid.cell(0, 0).style.bold);
+        assert!(grid.cell(0, 0).style().bold);
         assert_eq!(grid.cell(1, 0).symbol, 'x');
     }
 
@@ -7428,8 +7389,8 @@ mod tests {
         assert_eq!(grid.cell(5, 0).symbol, 'l');
         assert_eq!(grid.cell(6, 0).symbol, 'o');
         // Highlight style applied to the wide char's leading cell.
-        assert!(grid.cell(1, 0).style.bold);
-        assert!(grid.cell(3, 0).style.bold);
+        assert!(grid.cell(1, 0).style().bold);
+        assert!(grid.cell(3, 0).style().bold);
     }
 
     #[test]
@@ -7458,11 +7419,11 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 1));
         w.render(&buf, &mut slice, &ctx);
         // Span-covered cell: bg from cursor row + bold from span.
-        assert_eq!(grid.cell(0, 0).style.bg, bg.bg);
-        assert!(grid.cell(0, 0).style.bold);
+        assert_eq!(grid.cell(0, 0).style().bg, bg.bg);
+        assert!(grid.cell(0, 0).style().bold);
         // Outside span: bg from cursor row, no bold.
-        assert_eq!(grid.cell(4, 0).style.bg, bg.bg);
-        assert!(!grid.cell(4, 0).style.bold);
+        assert_eq!(grid.cell(4, 0).style().bg, bg.bg);
+        assert!(!grid.cell(4, 0).style().bold);
     }
 
     #[test]
@@ -7489,7 +7450,7 @@ mod tests {
         let mut grid = Grid::new(10, 2);
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 2));
         w.render(&buf, &mut slice, &ctx);
-        assert_eq!(grid.cell(0, 0).style.bg, bg.bg);
+        assert_eq!(grid.cell(0, 0).style().bg, bg.bg);
     }
 
     #[test]
@@ -7525,11 +7486,11 @@ mod tests {
         let mut grid = Grid::new(10, 4);
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 4));
         w.render(&buf, &mut slice, &ctx);
-        assert_ne!(grid.cell(0, 0).style.bg, bg.bg);
-        assert_eq!(grid.cell(0, 1).style.bg, bg.bg);
-        assert_eq!(grid.cell(9, 1).style.bg, bg.bg);
-        assert_eq!(grid.cell(0, 2).style.bg, bg.bg);
-        assert_ne!(grid.cell(0, 3).style.bg, bg.bg);
+        assert_ne!(grid.cell(0, 0).style().bg, bg.bg);
+        assert_eq!(grid.cell(0, 1).style().bg, bg.bg);
+        assert_eq!(grid.cell(9, 1).style().bg, bg.bg);
+        assert_eq!(grid.cell(0, 2).style().bg, bg.bg);
+        assert_ne!(grid.cell(0, 3).style().bg, bg.bg);
     }
 
     #[test]
@@ -7590,10 +7551,10 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 1));
         w.render(&buf, &mut slice, &ctx);
         assert_eq!(grid.cell(0, 0).symbol, 'g');
-        assert!(grid.cell(0, 0).style.dim);
-        assert!(grid.cell(4, 0).style.dim);
+        assert!(grid.cell(0, 0).style().dim);
+        assert!(grid.cell(4, 0).style().dim);
         // No virt_text paints past col 5; cell still default.
-        assert!(!grid.cell(5, 0).style.dim);
+        assert!(!grid.cell(5, 0).style().dim);
     }
 
     #[test]
@@ -7650,8 +7611,8 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 1));
         w.render(&buf, &mut slice, &ctx);
         assert_eq!(grid.cell(0, 0).symbol, 'g');
-        assert_eq!(grid.cell(0, 0).style.bg, bg.bg);
-        assert!(grid.cell(0, 0).style.dim);
+        assert_eq!(grid.cell(0, 0).style().bg, bg.bg);
+        assert!(grid.cell(0, 0).style().dim);
     }
 
     #[test]
@@ -7677,7 +7638,7 @@ mod tests {
         // Block cursor paints the glyph, overrides the buffer-text bg, and
         // anchors terminal-managed preedit text at the same cell.
         assert_eq!(grid.cell(1, 0).symbol, 'b');
-        assert_eq!(grid.cell(1, 0).style.bg, cursor_style.bg);
+        assert_eq!(grid.cell(1, 0).style().bg, cursor_style.bg);
         assert_eq!(grid.terminal_cursor_position(), Some((1, 0)));
         // Adjacent cells keep the buffer text untouched.
         assert_eq!(grid.cell(0, 0).symbol, 'a');
@@ -7722,12 +7683,12 @@ mod tests {
             let grid = render(cpos);
             for col in 1..6 {
                 assert_eq!(
-                    grid.cell(col, 0).style.bg,
+                    grid.cell(col, 0).style().bg,
                     object.bg,
                     "cpos {cpos} col {col}"
                 );
                 assert_eq!(
-                    grid.cell(col, 0).style.fg,
+                    grid.cell(col, 0).style().fg,
                     object.fg,
                     "cpos {cpos} col {col}"
                 );
@@ -7737,9 +7698,9 @@ mod tests {
         }
 
         let grid = render(6);
-        assert_eq!(grid.cell(6, 0).style.bg, caret.bg, "caret past the span");
+        assert_eq!(grid.cell(6, 0).style().bg, caret.bg, "caret past the span");
         for col in 1..6 {
-            assert_ne!(grid.cell(col, 0).style.bg, object.bg);
+            assert_ne!(grid.cell(col, 0).style().bg, object.bg);
         }
     }
 
@@ -7783,8 +7744,8 @@ mod tests {
             w.text_state_mut().cpos = prefix.len();
             let mut grid = Grid::new(10, 1);
             w.render(&buf, &mut grid.slice_mut(Rect::new(0, 0, 10, 1)), &ctx);
-            assert_eq!(grid.cell(first, 0).style.fg, Some(image_color));
-            assert_eq!(grid.cell(first + 1, 0).style.fg, Some(image_color));
+            assert_eq!(grid.cell(first, 0).style().fg, Some(image_color));
+            assert_eq!(grid.cell(first + 1, 0).style().fg, Some(image_color));
             assert_eq!(grid.terminal_cursor_position(), Some((cursor, 0)));
         }
     }
@@ -7822,8 +7783,8 @@ mod tests {
         w.render(&buf, &mut slice, &ctx);
 
         assert_eq!(grid.cell(0, 0).symbol, 'g');
-        assert_eq!(grid.cell(0, 0).style.bg, cursor_style.bg);
-        assert_ne!(grid.cell(5, 0).style.bg, cursor_style.bg);
+        assert_eq!(grid.cell(0, 0).style().bg, cursor_style.bg);
+        assert_ne!(grid.cell(5, 0).style().bg, cursor_style.bg);
     }
 
     #[test]
@@ -7914,8 +7875,8 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 20, 10));
         w.render(&buf, &mut slice, &ctx);
         // At scroll_top=0, thumb paints from row 0; track fills lower rows.
-        assert_eq!(grid.cell(19, 0).style.bg, Some(thumb_bg));
-        assert_eq!(grid.cell(19, 9).style.bg, Some(track_bg));
+        assert_eq!(grid.cell(19, 0).style().bg, Some(thumb_bg));
+        assert_eq!(grid.cell(19, 9).style().bg, Some(track_bg));
     }
 
     #[test]
@@ -7982,9 +7943,9 @@ mod tests {
         let mut slice = grid.slice_mut(rect);
         w.render(&buf, &mut slice, &ctx);
 
-        assert_eq!(grid.cell(7, 0).style.bg, Some(thumb_bg));
-        assert_ne!(grid.cell(6, 0).style.bg, Some(thumb_bg));
-        assert_ne!(grid.cell(6, 0).style.bg, Some(track_bg));
+        assert_eq!(grid.cell(7, 0).style().bg, Some(thumb_bg));
+        assert_ne!(grid.cell(6, 0).style().bg, Some(thumb_bg));
+        assert_ne!(grid.cell(6, 0).style().bg, Some(track_bg));
         assert_ne!(grid.cell(7, 0).symbol, '\0');
     }
 
@@ -8020,7 +7981,7 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 20, 10));
         w.render(&buf, &mut slice, &ctx);
         // No scrollbar: rightmost column's bg untouched (Reset/None).
-        assert_ne!(grid.cell(19, 0).style.bg, Some(track_bg));
+        assert_ne!(grid.cell(19, 0).style().bg, Some(track_bg));
     }
 
     #[test]
@@ -8428,8 +8389,8 @@ mod tests {
         w.render(&buf, &mut slice, &ctx);
 
         assert_eq!(grid.cell(p99_col, 0).symbol, '2');
-        assert_eq!(grid.cell(p99_col, 0).style.fg, Some(Color::Yellow));
-        assert_eq!(grid.cell(p99_col + p99_w, 0).style.fg, None);
+        assert_eq!(grid.cell(p99_col, 0).style().fg, Some(Color::Yellow));
+        assert_eq!(grid.cell(p99_col + p99_w, 0).style().fg, None);
     }
 
     #[test]
@@ -8552,13 +8513,13 @@ mod tests {
         let mut slice = grid.slice_mut(Rect::new(0, 0, 10, 3));
         w.render(&buf, &mut slice, &ctx);
 
-        assert_eq!(grid.cell(0, 0).style.bg, visual_bg.bg, "row 0 selected");
+        assert_eq!(grid.cell(0, 0).style().bg, visual_bg.bg, "row 0 selected");
         assert_eq!(
-            grid.cell(0, 1).style.bg,
+            grid.cell(0, 1).style().bg,
             visual_bg.bg,
             "row 1 fallback cell selected despite being all-chrome"
         );
-        assert_eq!(grid.cell(0, 2).style.bg, visual_bg.bg, "row 2 selected");
+        assert_eq!(grid.cell(0, 2).style().bg, visual_bg.bg, "row 2 selected");
     }
 
     #[test]
@@ -8582,9 +8543,9 @@ mod tests {
         w.render(&buf, &mut slice, &ctx);
 
         assert_eq!(grid.cell(0, 0).symbol, '你');
-        assert!(!grid.cell(0, 0).style.bold);
+        assert!(!grid.cell(0, 0).style().bold);
         assert_eq!(grid.cell(2, 0).symbol, 'x');
-        assert!(grid.cell(2, 0).style.bold);
+        assert!(grid.cell(2, 0).style().bold);
     }
 
     #[test]
@@ -8638,12 +8599,12 @@ mod tests {
         };
         let mut grid = Grid::new(10, 1);
         w.render(&buf, &mut grid.slice_mut(Rect::new(0, 0, 10, 1)), &ctx);
-        assert_eq!(grid.cell(0, 0).style.fg, Some(image_color));
-        assert!(grid.cell(0, 0).image.is_some());
-        assert_eq!(grid.cell(0, 0).style.bg, Some(selection_bg));
-        assert!(!grid.cell(0, 0).style.reverse);
-        assert_eq!(grid.cell(1, 0).style.fg, Some(selection_fg));
-        assert!(grid.cell(1, 0).style.reverse);
+        assert_eq!(grid.cell(0, 0).style().fg, Some(image_color));
+        assert!(grid.cell(0, 0).image_id().is_some());
+        assert_eq!(grid.cell(0, 0).style().bg, Some(selection_bg));
+        assert!(!grid.cell(0, 0).style().reverse);
+        assert_eq!(grid.cell(1, 0).style().fg, Some(selection_fg));
+        assert!(grid.cell(1, 0).style().reverse);
     }
 
     #[test]
@@ -8684,7 +8645,7 @@ mod tests {
         for char_col in [0, 1, 3, 4, 5, 7, 8, 9, 10] {
             let cell = text::byte_to_cell(line, text::byte_of_char(line, char_col as usize)) as u16;
             assert_ne!(
-                grid.cell(cell, 0).style.bg,
+                grid.cell(cell, 0).style().bg,
                 visual_bg.bg,
                 "chrome char at {char_col} should not be selected"
             );
@@ -8692,7 +8653,7 @@ mod tests {
         for char_col in [2, 6] {
             let cell = text::byte_to_cell(line, text::byte_of_char(line, char_col as usize)) as u16;
             assert_eq!(
-                grid.cell(cell, 0).style.bg,
+                grid.cell(cell, 0).style().bg,
                 visual_bg.bg,
                 "cell text at {char_col} should be selected"
             );

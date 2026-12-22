@@ -11,7 +11,7 @@ fn first_focus_retries_hidden_startup_image_on_unchanged_base() {
         0,
         &kitty::placeholder_row(0, 1),
         Style::default(),
-        image,
+        &image,
     );
     let mut compositor = Compositor::new(4, 2);
     let uploads = |compositor: &mut Compositor| {
