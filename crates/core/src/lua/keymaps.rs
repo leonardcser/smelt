@@ -155,6 +155,24 @@ pub(super) fn call_handler(
     })
 }
 
+/// Run `action` of the innermost of `frames` that implements it, with
+/// `resolve(frame, name)` as in [`super::runtime::LuaRuntime::run_keymap`].
+pub fn run_action(
+    lua: &mlua::Lua,
+    shared: &super::LuaShared,
+    frames: &[Frame<'_>],
+    action: &str,
+    resolve: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
+) -> mlua::Result<KeymapResult> {
+    for (index, frame) in frames.iter().enumerate() {
+        let result = dispatch_action(lua, shared, *frame, action, &[], || resolve(index, action))?;
+        if result != KeymapResult::NoBinding {
+            return Ok(result);
+        }
+    }
+    Ok(KeymapResult::NoBinding)
+}
+
 /// Both chord dispatch and `keymap.run` consult the focused scope's handlers
 /// before its owner. Snapshot first: a handler may edit its own registration.
 pub fn dispatch_action(

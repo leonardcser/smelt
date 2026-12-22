@@ -1,10 +1,12 @@
 use std::sync::{Arc, Mutex};
 
+use smelt_buffer::attachment::Attachment;
 use smelt_session::document::{
     DocumentChange, HistoryMutation, MetadataMutation, TurnStateMutation, UsageMutation,
 };
 use smelt_session::{ContextTokenIdentity, OpenSession, RuntimeSessionMetadata, SessionDocument};
 use smelt_transcript::transcript_model::BlockId;
+use smelt_view::picture::Image;
 
 use super::session_document::{StreamMutation, TranscriptChange, TranscriptMutation};
 use super::stream_reveal::{Baseline, StreamReveal};
@@ -429,14 +431,38 @@ impl ConversationRuntime {
             .node_metadata_at_row(lua, width, row)
     }
 
-    pub(crate) fn transcript_display_field(
-        &self,
-        id: smelt_transcript::transcript_model::BlockId,
-        name: &str,
-    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
+    /// The image tool block `id` shows, named after its file.
+    pub(crate) fn transcript_tool_image(&self, id: BlockId) -> Option<Image> {
         let history = self.runtime.open.document().records().history();
         let output = history.tool_state(id)?.output.as_deref()?;
-        output.content_field(name).cloned()
+        let content = output.content_field("image")?.clone();
+        let path = output
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("path")?.as_str())
+            .unwrap_or_default();
+        Some(Image::snapshot(
+            protocol::image::image_label_from_path(path),
+            content,
+        ))
+    }
+
+    /// The image behind label `label` of user message block `id`.
+    pub(crate) fn transcript_message_image(&self, id: BlockId, label: usize) -> Option<Image> {
+        let history = self.runtime.open.document().records().history();
+        let (name, image) = history.block(id)?.labelled_image(label)?;
+        let Some(smelt_core::BlockOrigin::History(item)) = history.block_origin(id) else {
+            return None;
+        };
+        let items = self.history_range(item..item + 1).ok()?;
+        let protocol::HistoryItem::User { content, .. } = items.first()? else {
+            return None;
+        };
+        let (_, data_url) = content.images().nth(image)?;
+        Some(Image::attachment(Attachment::image(
+            name.to_owned(),
+            data_url.to_owned(),
+        )))
     }
 
     /// The complete output transcript block `id` carries, if any.

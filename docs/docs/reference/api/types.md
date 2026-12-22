@@ -40,6 +40,7 @@ Styled text for buffer lines, titles, bar runs, transcript layout and tool summa
 | `id` | `string` |  | Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`. |
 | `syntax` | `string` |  | Buffer lines, transcript layout and tool summaries only: highlight the text as this language. |
 | `title_suffix` | `boolean` |  | Tool summaries only: transient pending-state metadata shown after the live timer. |
+| `image` | `integer` |  | User messages only: marks the label of an image by its index in the message's labels, from 0, so opening the label shows the image. |
 
 ### `smelt.Style`
 
@@ -731,6 +732,26 @@ One distinct prompt in ranked history results.
 | --- | --- | --- | --- |
 | `limit` | `integer` |  | Maximum number of results. Defaults to 50. |
 
+### `smelt.image.Image`
+
+An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | `fun(): integer` | yes | Opaque content key, shared by identical images. |
+| `label` | `fun(): string` | yes | Name to show for the image, such as its file name. |
+| `fit` | `fun(cols: integer, rows: integer, align: string?): smelt.image.Picture?` | yes | Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image. |
+| `prewarm` | `fun(cols: integer, rows: integer, align: string?): nil` | yes | Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy. |
+
+### `smelt.image.Picture`
+
+A fitted terminal image with graphics or half-block rows.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `size` | `fun(): integer, integer` | yes | Return the picture's actual width and height in cells. |
+| `buffer` | `fun(): smelt.buf.Buf` | yes | Create a read-only buffer with the picture's rows and graphics metadata. |
+
 ### `smelt.input.Input`
 
 Single-line input handle returned by `smelt.input.new(opts)`.
@@ -1051,7 +1072,7 @@ The area a paint callback draws into: its layout leaf, or the whole screen for `
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `image` | `fun(field: smelt.transcript.DisplayField, zoom: integer?, x: number?, y: number?): table?` | yes | Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable. |
+| `image` | `fun(image: smelt.image.Image, zoom: integer?, x: number?, y: number?): table?` | yes | Paint `image` centered, enlarging it to fit. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable. |
 | `width` | `fun(): integer` | yes | Return the slice width in cells. |
 | `height` | `fun(): integer` | yes | Return the slice height in cells. |
 | `get` | `fun(x: integer, y: integer): smelt.paint.Cell?` | yes | Return the cell at `(x, y)`, or `nil` outside the slice. |
@@ -1228,16 +1249,6 @@ the events happen; a handler that yields delays the next events.
 | `on_stderr` | `fun(data: string)` |  | Error output, like `on_stdout`. |
 | `on_exit` | `fun(exit: { code?: integer, signal?: integer })` |  | Called once, after the last output. `code` when the child exited, `signal` when a signal ended it. |
 
-### `smelt.prompt.Attachment`
-
-Immutable image attachment. The handle shares the original bytes even after an edit.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `key` | `fun(): integer` | yes | Opaque content key, shared by identical images. |
-| `fit` | `fun(cols: integer, rows: integer, align: string?): smelt.prompt.Picture?` | yes | Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image. |
-| `prewarm` | `fun(cols: integer, rows: integer, align: string?): nil` | yes | Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy. |
-
 ### `smelt.prompt.Change`
 
 A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced with `text`.
@@ -1316,15 +1327,6 @@ already-ranked providers.
 | `loading_poll_ms` | `integer` |  | Quiet polling interval before the initial loading row appears. |
 | `on_select` | `fun(item: table): nil` |  | Live selection callback. |
 | `render` | `fun(item: table): string\|smelt.picker.Item` |  | Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows. |
-
-### `smelt.prompt.Picture`
-
-A fitted terminal image with graphics or half-block rows.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `size` | `fun(): integer, integer` | yes | Return the picture's actual width and height in cells. |
-| `buffer` | `fun(): smelt.buf.Buf` | yes | Create a read-only buffer with the picture's rows and graphics metadata. |
 
 ### `smelt.prompt.Suggestion`
 
@@ -1765,14 +1767,6 @@ Visible transcript cursor position relative to the committed viewport.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `viewport_row` | `integer` | yes | Zero-based row inside the transcript viewport. |
-
-### `smelt.transcript.DisplayField`
-
-A retained tool display field. Keep this handle while painting, then release it with the view.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `content_id` | `integer` | yes | Identity of the backing transcript content. |
 
 ### `smelt.transcript.Group`
 

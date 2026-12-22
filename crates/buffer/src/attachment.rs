@@ -53,16 +53,19 @@ impl Attachment {
         self.0.content_key
     }
 
-    /// The `[label]` the prompt shows, with control chars made visible.
+    /// The `[label]` the prompt shows.
     pub fn display_label(&self) -> String {
-        let label: String = self
-            .0
-            .label
-            .chars()
-            .map(|ch| if ch.is_control() { '\u{FFFD}' } else { ch })
-            .collect();
-        format!("[{label}]")
+        display_label(&self.0.label)
     }
+}
+
+/// `[label]` with control chars made visible.
+pub fn display_label(label: &str) -> String {
+    let label: String = label
+        .chars()
+        .map(|ch| if ch.is_control() { '\u{FFFD}' } else { ch })
+        .collect();
+    format!("[{label}]")
 }
 
 /// `source` without its attachment markers: the text plugins see.

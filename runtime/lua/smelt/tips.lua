@@ -402,6 +402,11 @@ for _, tip in ipairs({
     text = "in the transcript, open an image full screen",
   },
   {
+    id = "prompt.image",
+    key = "ctrl+click",
+    text = "on an image in the prompt, view it full screen",
+  },
+  {
     id = "transcript.messages",
     key = "alt+shift+up/down",
     text = "jump between your messages",

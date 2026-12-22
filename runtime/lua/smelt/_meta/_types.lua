@@ -20,6 +20,7 @@
 ---@field id? string Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`.
 ---@field syntax? string Buffer lines, transcript layout and tool summaries only: highlight the text as this language.
 ---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
+---@field image? integer User messages only: marks the label of an image by its index in the message's labels, from 0, so opening the label shows the image.
 
 --- Shared style fields for Paint, spans, marks, bars and window chrome. A string theme-group name is shorthand for { hl_group = name }.
 ---@class smelt.Style
@@ -512,6 +513,18 @@
 ---@class smelt.history.MatchOpts
 ---@field limit? integer Maximum number of results. Defaults to 50.
 
+--- An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
+---@class smelt.image.Image
+---@field key fun(): integer Opaque content key, shared by identical images.
+---@field label fun(): string Name to show for the image, such as its file name.
+---@field fit fun(cols: integer, rows: integer, align: string?): smelt.image.Picture? Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.
+---@field prewarm fun(cols: integer, rows: integer, align: string?): nil Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy.
+
+--- A fitted terminal image with graphics or half-block rows.
+---@class smelt.image.Picture
+---@field size fun(): integer, integer Return the picture's actual width and height in cells.
+---@field buffer fun(): smelt.buf.Buf Create a read-only buffer with the picture's rows and graphics metadata.
+
 --- Single-line input handle returned by `smelt.input.new(opts)`.
 ---@class smelt.input.Input
 ---@field win fun(): smelt.win.Win Return the underlying Win handle for layout, focus, and advanced event bindings.
@@ -733,7 +746,7 @@
 
 --- The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.
 ---@class smelt.paint.Slice
----@field image fun(field: smelt.transcript.DisplayField, zoom: integer?, x: number?, y: number?): table? Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.
+---@field image fun(image: smelt.image.Image, zoom: integer?, x: number?, y: number?): table? Paint `image` centered, enlarging it to fit. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.
 ---@field width fun(): integer Return the slice width in cells.
 ---@field height fun(): integer Return the slice height in cells.
 ---@field get fun(x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the slice.
@@ -856,12 +869,6 @@
 ---@field on_stderr? fun(data: string) Error output, like `on_stdout`.
 ---@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
 
---- Immutable image attachment. The handle shares the original bytes even after an edit.
----@class smelt.prompt.Attachment
----@field key fun(): integer Opaque content key, shared by identical images.
----@field fit fun(cols: integer, rows: integer, align: string?): smelt.prompt.Picture? Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.
----@field prewarm fun(cols: integer, rows: integer, align: string?): nil Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy.
-
 --- A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced with `text`.
 ---@class smelt.prompt.Change
 ---@field start integer Byte offset of `text()` where the range starts.
@@ -916,11 +923,6 @@
 ---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
 ---@field on_select? fun(item: table): nil Live selection callback.
 ---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
-
---- A fitted terminal image with graphics or half-block rows.
----@class smelt.prompt.Picture
----@field size fun(): integer, integer Return the picture's actual width and height in cells.
----@field buffer fun(): smelt.buf.Buf Create a read-only buffer with the picture's rows and graphics metadata.
 
 --- A suggestion for `smelt.prompt.suggest`.
 ---@class smelt.prompt.Suggestion
@@ -1246,10 +1248,6 @@
 --- Visible transcript cursor position relative to the committed viewport.
 ---@class smelt.transcript.Cursor
 ---@field viewport_row integer Zero-based row inside the transcript viewport.
-
---- A retained tool display field. Keep this handle while painting, then release it with the view.
----@class smelt.transcript.DisplayField
----@field content_id integer Identity of the backing transcript content.
 
 --- Semantic transcript group snapshot passed to default renderer helpers.
 ---@class smelt.transcript.Group

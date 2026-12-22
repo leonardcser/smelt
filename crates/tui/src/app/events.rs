@@ -440,13 +440,26 @@ impl TuiApp {
         seq: &str,
         context: &[(&str, String)],
     ) -> Option<EventOutcome> {
+        self.run_on_keymap_chain(reach, |lua, frames, action| {
+            lua.run_keymap(frames, seq, context, action)
+        })
+    }
+
+    fn run_on_keymap_chain(
+        &mut self,
+        reach: KeymapReach,
+        run: impl FnOnce(
+            &smelt_core::lua::runtime::LuaExecution,
+            &[smelt_core::lua::keymaps::Frame<'_>],
+            &mut dyn FnMut(usize, &str) -> Option<smelt_core::lua::runtime::ScopeActionImpl>,
+        ) -> smelt_core::lua::runtime::KeymapResult,
+    ) -> Option<EventOutcome> {
         self.deliver_window_events();
         let chain = self.keymap_chain().reach(reach);
         let lua = self.lua.execution();
-        let frames = chain.frames();
         let mut native = None;
         let result = crate::lua::scope_app(self, || {
-            lua.run_keymap(&frames, seq, context, &mut |frame, name| {
+            run(&lua, &chain.frames(), &mut |frame, name| {
                 chain.action(frame, name, |call| native = Some(call))
             })
         });
@@ -668,6 +681,10 @@ impl TuiApp {
                 return self.handle_empty_submit();
             }
             Action::Redraw => {}
+            Action::ViewImage => {
+                let opened = self.view_image();
+                self.notice_unless_opened(opened);
+            }
             Action::CenterScroll => {
                 self.prompt_win_mut().pending_recenter = true;
             }
@@ -864,6 +881,11 @@ impl TuiApp {
                 submission, cut, ..
             } => EventOutcome::Submit { submission, cut },
             Action::SubmitEmpty => self.handle_empty_submit(),
+            Action::ViewImage => {
+                let opened = self.view_image();
+                self.notice_unless_opened(opened);
+                EventOutcome::Noop
+            }
             Action::CenterScroll => {
                 self.prompt_win_mut().pending_recenter = true;
                 EventOutcome::Noop
@@ -878,6 +900,28 @@ impl TuiApp {
                 EventOutcome::Redraw
             }
             Action::Noop => EventOutcome::Noop,
+        }
+    }
+
+    /// View the image under the cursor of the focused prompt or transcript.
+    /// Returns `false` without one.
+    pub(super) fn view_image(&mut self) -> bool {
+        self.run_on_keymap_chain(KeymapReach::Scoped, |lua, frames, resolve| {
+            lua.run_action(frames, "view_image", resolve)
+        })
+        .is_some()
+    }
+
+    /// Open what is under the cursor of document `win`: a link, a file or an
+    /// image. Returns `false` when there is nothing to open.
+    pub(super) fn open_at_cursor(&mut self, win: crate::smelt_edit::WinId) -> bool {
+        let pos = self
+            .ui
+            .win(win)
+            .and_then(|win| win.viewer_doc_cursor(self.ui.buf(win.buf)?));
+        match pos.and_then(|pos| self.document_action_at(win, pos)) {
+            Some(action) => self.dispatch_span_action(action),
+            None => self.view_image(),
         }
     }
 
@@ -1375,25 +1419,8 @@ impl TuiApp {
         use crate::smelt_edit::{DocumentCommand, Status};
 
         if matches!(command, DocumentCommand::OpenAction) {
-            let pos = {
-                let Some(win) = self.ui.win(win_id) else {
-                    return Status::Ignored;
-                };
-                let Some(buf) = self.ui.buf(buf_id) else {
-                    return Status::Ignored;
-                };
-                win.viewer_doc_cursor(buf)
-            };
-            let action = pos.and_then(|pos| self.document_action_at(win_id, pos));
-            if let Some(action) = action {
-                self.dispatch_span_action(action);
-            } else {
-                self.record_notice(
-                    smelt_core::messages::MessageKind::Info,
-                    "actions".into(),
-                    "no action under cursor".into(),
-                );
-            }
+            let opened = self.open_at_cursor(win_id);
+            self.notice_unless_opened(opened);
             return Status::Consumed;
         }
 
@@ -1474,11 +1501,24 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn dispatch_span_action(&mut self, action: smelt_core::buffer::SpanAction) {
+    fn notice_unless_opened(&mut self, opened: bool) {
+        if opened {
+            return;
+        }
+        self.record_notice(
+            smelt_core::messages::MessageKind::Info,
+            "actions".into(),
+            "nothing to open under cursor".into(),
+        );
+    }
+
+    /// Returns `false` when `action` has nothing to open.
+    fn dispatch_span_action(&mut self, action: smelt_core::buffer::SpanAction) -> bool {
         use smelt_core::buffer::SpanAction;
         use smelt_core::messages::MessageKind;
 
         let (result, fallback_text) = match action {
+            SpanAction::ViewImage(_) => return self.view_image(),
             SpanAction::OpenUrl(url) => {
                 let result =
                     smelt_core::opener::open_url_if_available_in(&url, &self.core.env.cwd());
@@ -1509,6 +1549,7 @@ impl TuiApp {
                 self.record_action_open_fallback(&err, &fallback_text);
             }
         }
+        true
     }
 
     fn record_action_open_fallback(&mut self, reason: &str, text: &str) {
@@ -2177,6 +2218,11 @@ mod tests {
         {
             let pctx = crate::input::prompt_ctx_mut(&mut app.tui.ui);
             let pos = pctx.buf.source().len();
+            let copy = smelt_buffer::attachment::Attachment::image(
+                "copy.png".into(),
+                id.data_url().to_owned(),
+            );
+            pctx.buf.text_mut().insert_marker(pos, copy);
             pctx.buf.text_mut().insert_marker(pos, id);
             pctx.win.set_cpos(pctx.buf.source().len());
         }
@@ -2190,7 +2236,8 @@ mod tests {
 
         assert_eq!(app.state().prompt_text, expected);
         let pctx = crate::input::prompt_ctx_ref(&app.tui.ui);
-        assert_eq!(pctx.buf.attachments.len(), 2);
+        let labels: Vec<_> = pctx.buf.attachments.iter().map(|a| a.label()).collect();
+        assert_eq!(labels, ["pic.png", "pic.png", "copy.png"]);
         assert_eq!(pctx.buf.attachments[0], pctx.buf.attachments[1]);
         assert_eq!(
             app.tui

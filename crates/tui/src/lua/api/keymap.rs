@@ -531,20 +531,18 @@ pub(super) fn register(
                 let Some(chain) = focus_chain() else {
                     return Ok(false);
                 };
-                use smelt_core::lua::runtime::KeymapResult;
-                for (index, frame) in chain.frames().into_iter().enumerate() {
-                    let mut native = None;
-                    let result = smelt_core::lua::keymaps::dispatch_action(lua, &s, frame, &action, &[], || {
-                        chain.action(index, &action, |call| native = Some(call))
-                    })?;
-                    if let Some(call) = native {
-                        crate::lua::with_ui_host(|host| host.run_native_action(call))?;
-                    }
-                    if result != KeymapResult::NoBinding {
-                        return Ok(result == KeymapResult::Consumed);
-                    }
+                let mut native = None;
+                let result = smelt_core::lua::keymaps::run_action(
+                    lua,
+                    &s,
+                    &chain.frames(),
+                    &action,
+                    &mut |frame, name| chain.action(frame, name, |call| native = Some(call)),
+                )?;
+                if let Some(call) = native {
+                    crate::lua::with_ui_host(|host| host.run_native_action(call))?;
                 }
-                Ok(false)
+                Ok(result == smelt_core::lua::runtime::KeymapResult::Consumed)
             },
         )?;
     }

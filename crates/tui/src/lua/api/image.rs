@@ -1,42 +1,35 @@
-//! Read-only attachment handles. Keep encoded data, pixels and the picture
-//! cache native; Lua chooses when to prepare and display a picture.
+//! Image handles for prompt attachments and transcript images. Keep encoded
+//! data, pixels and the picture cache native; Lua chooses when to prepare and
+//! display a picture.
 
 use std::sync::Arc;
 
-use smelt_buffer::attachment::Attachment;
-use smelt_view::picture::{self, Align, Picture};
+use smelt_view::picture::{Align, Image, Picture};
 
 use super::buf::LuaBuf;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, visibility_for_type};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaType};
-use smelt_core::lua::module::LuaMod;
 
-struct LuaAttachment(Attachment);
+pub(crate) struct LuaImage(pub(crate) Image);
 struct LuaPicture(Arc<Picture>);
 
-impl LuaType for LuaAttachment {
+impl LuaType for LuaImage {
     fn lua_type() -> String {
-        "smelt.prompt.Attachment".into()
+        "smelt.image.Image".into()
     }
 }
 
 impl LuaType for LuaPicture {
     fn lua_type() -> String {
-        "smelt.prompt.Picture".into()
+        "smelt.image.Picture".into()
     }
-}
-
-fn fit(image: &Attachment, cols: u16, rows: u16, align: Align) -> Option<Arc<Picture>> {
-    picture::fitted(image.content_key(), cols, rows, align, || {
-        smelt_transcript::image::decode_data_url(image.data_url())
-    })
 }
 
 /// Speculative work must neither queue unbounded image references nor delay
 /// a visible picture. The cache coalesces identical requests, including `fit`.
 fn prewarm(
-    image: &Attachment,
+    image: &Image,
     cols: u16,
     rows: u16,
     align: Align,
@@ -47,7 +40,7 @@ fn prewarm(
     let image = image.clone();
     Some(runtime.spawn_blocking(move || {
         let _permit = permit;
-        fit(&image, cols, rows, align);
+        image.fit(cols, rows, align);
     }))
 }
 
@@ -69,12 +62,13 @@ fn bounds((cols, rows, align): (u16, u16, Option<String>)) -> LuaResult<(u16, u1
     Ok((cols, rows, align))
 }
 
-impl mlua::UserData for LuaAttachment {
+impl mlua::UserData for LuaImage {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_method("key", |_, this, ()| Ok(this.0.content_key() as i64));
+        methods.add_method("key", |_, this, ()| Ok(this.0.key() as i64));
+        methods.add_method("label", |_, this, ()| Ok(this.0.label().to_owned()));
         methods.add_method("fit", |_, this, args| {
             let (cols, rows, align) = bounds(args)?;
-            Ok(fit(&this.0, cols, rows, align).map(LuaPicture))
+            Ok(this.0.fit(cols, rows, align).map(LuaPicture))
         });
         methods.add_method("prewarm", |_, this, args| {
             let (cols, rows, align) = bounds(args)?;
@@ -106,36 +100,34 @@ impl mlua::UserData for LuaPicture {
     }
 }
 
-pub(super) fn register(m: &LuaMod<'_>) -> LuaResult<()> {
+pub(super) fn register() {
     record_class(LuaClassDecl {
-        name: "smelt.prompt.Attachment",
-        visibility: visibility_for_type("smelt.prompt.Attachment"),
-        doc: "Immutable image attachment. The handle shares the original bytes even after an edit.",
+        name: "smelt.image.Image",
+        visibility: visibility_for_type("smelt.image.Image"),
+        doc: "An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.",
         fields: smelt_core::class_methods! {
             "key" => fn() -> i64, "Opaque content key, shared by identical images.",
+            "label" => fn() -> String, "Name to show for the image, such as its file name.",
             "fit" => fn(cols: u16, rows: u16, align: Option<String>) -> Option<LuaPicture>, "Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.",
             "prewarm" => fn(cols: u16, rows: u16, align: Option<String>) -> (), "Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy.",
         },
     });
     record_class(LuaClassDecl {
-        name: "smelt.prompt.Picture",
-        visibility: visibility_for_type("smelt.prompt.Picture"),
+        name: "smelt.image.Picture",
+        visibility: visibility_for_type("smelt.image.Picture"),
         doc: "A fitted terminal image with graphics or half-block rows.",
         fields: smelt_core::class_methods! {
             "size" => fn() -> (u16, usize), "Return the picture's actual width and height in cells.",
             "buffer" => fn() -> LuaBuf, "Create a read-only buffer with the picture's rows and graphics metadata.",
         },
     });
-    m.fn_("attachments", "Return image handles in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.", &[], |_, ()| {
-        Ok(crate::lua::try_with_ui_host(|host| host.with_ui(|ui| {
-            ui.buf(crate::app::PROMPT_EDIT_BUF).map(|buf| buf.attachments.iter().cloned().map(LuaAttachment).collect::<Vec<_>>()).unwrap_or_default()
-        })).unwrap_or_default())
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smelt_buffer::attachment::Attachment;
+    use smelt_view::picture;
 
     #[tokio::test]
     async fn prewarmed_previews_are_cache_hits() {
@@ -144,8 +136,8 @@ mod tests {
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
         let data_url = protocol::image::data_url_from_bytes(&png, "image/png");
-        let attachment = Attachment::image("blue.png".into(), data_url.clone());
-        prewarm(&attachment, 48, 12, Align::Bottom)
+        let image = Image::attachment(Attachment::image("blue.png".into(), data_url.clone()));
+        prewarm(&image, 48, 12, Align::Bottom)
             .unwrap()
             .await
             .unwrap();

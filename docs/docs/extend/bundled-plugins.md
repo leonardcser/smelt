@@ -51,7 +51,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | `smelt.plugins.esc_chord` | Esc returns to the prompt or unqueues messages; Esc Esc jumps to the latest output, then cancels or rewinds. |
 | `smelt.plugins.file_finder` | /files and /search: find workspace or Git-tracked files by name, or search their contents, with a source preview beside the results. |
 | `smelt.plugins.herdr` | Reports smelt's status and resume command to herdr in a herdr pane. |
-| `smelt.plugins.image_viewer` | Enter on a show_image block: inspect its saved snapshot full screen. |
+| `smelt.plugins.image_viewer` | Inspect a transcript image or prompt attachment full screen. |
 | `smelt.plugins.inspector_session` | The inspector's session tab: model, context, tokens, cost, compaction and location. |
 | `smelt.plugins.inspector_timing` | The inspector's timing tab: live frame times, and scopes ranked by total time. |
 | `smelt.plugins.output_view` | `O` in the transcript: open the full output of the block under the cursor. |

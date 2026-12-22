@@ -112,33 +112,6 @@ impl LuaTranscriptTarget {
     }
 }
 
-/// Retain the backing content across transcript eviction. Derived pixels live
-/// only as long as the handle, independently of other open views.
-pub(crate) struct DisplayField {
-    content: smelt_transcript::transcript_content::TranscriptContent,
-    pixels: std::sync::OnceLock<Option<smelt_view::picture::Source>>,
-}
-
-impl DisplayField {
-    pub(crate) fn image(&self) -> Option<&smelt_view::picture::Source> {
-        self.pixels
-            .get_or_init(|| smelt_view::picture::Source::decode(&self.content))
-            .as_ref()
-    }
-}
-
-impl LuaType for DisplayField {
-    fn lua_type() -> String {
-        "smelt.transcript.DisplayField".into()
-    }
-}
-
-impl mlua::UserData for DisplayField {
-    fn add_fields<F: mlua::UserDataFields<Self>>(fields: &mut F) {
-        fields.add_field_method_get("content_id", |_, this| Ok(this.content.id().get()));
-    }
-}
-
 impl LuaType for LuaTranscriptTarget {
     fn lua_type() -> String {
         "smelt.transcript.Target".into()
@@ -464,12 +437,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let _ = LuaTranscriptMoveBlockOpts::lua_type();
     let role_type = LuaTranscriptRole::lua_type();
     record_class(LuaClassDecl {
-        name: "smelt.transcript.DisplayField",
-        visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.DisplayField"),
-        doc: "A retained tool display field. Keep this handle while painting, then release it with the view.",
-        fields: vec![LuaClassField { name: "content_id", ty: "integer".into(), optional: false, doc: "Identity of the backing transcript content." }],
-    });
-    record_class(LuaClassDecl {
         name: "smelt.transcript.Stream",
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.transcript.Stream"),
         doc: "Transcript-shaped streaming renderer for plugin-owned buffers. Append model text deltas and it renders through the same incremental markdown block pipeline as the main transcript.",
@@ -770,11 +737,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
     m.declaration_fn(
-        "display_field_at_row",
-        "Retain a tool's `display_content` field by name at absolute display row `row`, or under the transcript cursor when omitted. Returns nil if absent. Pass image fields to `slice:image` without copying their bytes into Lua.",
-        &["name", "row"],
-        |_, (name, row): (String, Option<crate::smelt_edit::RowIndex>)| -> LuaResult<Option<DisplayField>> {
-            Ok(crate::lua::try_with_conversation_host(|host| host.transcript_display_field_at_row(&name, row)).flatten().map(|content| DisplayField { content, pixels: Default::default() }))
+        "image_at_cursor",
+        "Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool block shows as its `display_content` field named `image`. Nil if absent.",
+        &[],
+        |_, ()| -> LuaResult<Option<super::image::LuaImage>> {
+            Ok(crate::lua::try_with_conversation_host(|host| host.transcript_image_at_cursor())
+                .flatten()
+                .map(super::image::LuaImage))
         },
     )?;
     m.declaration_fn(

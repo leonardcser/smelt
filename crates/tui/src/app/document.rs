@@ -261,6 +261,17 @@ impl TuiApp {
         .flatten()
     }
 
+    /// The action of the span at `pos`, without looking for a link or path in
+    /// plain text.
+    pub(crate) fn document_span_action_at(
+        &mut self,
+        win: WinId,
+        pos: DocPosition,
+    ) -> Option<SpanAction> {
+        self.with_display_document_for_win(win, |document| document.action_at(pos))
+            .flatten()
+    }
+
     pub(crate) fn document_view_position_at_mouse_for_win(
         &mut self,
         win: WinId,

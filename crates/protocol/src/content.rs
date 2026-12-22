@@ -128,29 +128,28 @@ impl Content {
         }
     }
 
+    /// The images as `(label, data URL)`.
+    pub fn images(&self) -> impl Iterator<Item = (&str, &str)> {
+        let parts = match self {
+            Content::Text(_) => &[][..],
+            Content::Parts(parts) => parts,
+        };
+        parts.iter().filter_map(|part| match part {
+            ContentPart::ImageUrl { url, label } => {
+                Some((label.as_deref().unwrap_or("image"), url.as_str()))
+            }
+            ContentPart::Text { .. } => None,
+        })
+    }
+
     pub fn image_labels(&self) -> Vec<String> {
-        match self {
-            Content::Text(_) => vec![],
-            Content::Parts(parts) => parts
-                .iter()
-                .filter_map(|p| match p {
-                    ContentPart::ImageUrl { label, .. } => {
-                        Some(format!("[{}]", label.as_deref().unwrap_or("image")))
-                    }
-                    _ => None,
-                })
-                .collect(),
-        }
+        self.images()
+            .map(|(label, _)| format!("[{label}]"))
+            .collect()
     }
 
     pub fn image_count(&self) -> usize {
-        match self {
-            Content::Text(_) => 0,
-            Content::Parts(parts) => parts
-                .iter()
-                .filter(|p| matches!(p, ContentPart::ImageUrl { .. }))
-                .count(),
-        }
+        self.images().count()
     }
 
     pub fn is_empty(&self) -> bool {

@@ -185,6 +185,7 @@ smelt.keymap.scope("prompt", {
     history_prev   = "Recall the previous prompt",
     history_next   = "Recall the next prompt",
     paste_image    = "Paste an image from the clipboard",
+    view_image     = "View the image under the cursor full screen",
   },
   keys = concat({
     { "",  "<C-c>",      "interrupt"      },
@@ -252,6 +253,7 @@ smelt.keymap.scope("transcript", {
     fold_close  = "Fold the block under the cursor",
     unfold_all  = "Unfold every block",
     fold_all    = "Fold every block",
+    view_image  = "View the image under the cursor full screen",
   },
   keys = {
     { "", "<C-c>", "leave"       },

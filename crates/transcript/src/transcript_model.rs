@@ -3,6 +3,7 @@
 //! `app::transcript::Transcript`, which adds streaming and paint orchestration.
 
 use crate::content::tool_draft::{ToolArguments, ToolDraft, ToolDraftAppend};
+use crate::image_label::ImageLabel;
 use crate::paused_timer::PausedTimer;
 use crate::transcript_content::{ContentId, ContentStore, SharedContentSlice, TranscriptContent};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -405,10 +406,11 @@ impl KeptHistoryItem {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Block {
+    #[serde(deserialize_with = "crate::image_label::deserialize_user")]
     User {
         text: String,
-        /// Accent-highlighted in the rendered message.
-        image_labels: Vec<String>,
+        /// Labels of the message's images, in text order.
+        image_labels: Vec<ImageLabel>,
         /// Whether the leading slash-command token receives accent styling.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         command: bool,
@@ -2014,14 +2016,11 @@ impl Block {
         match self {
             Self::User {
                 text, image_labels, ..
-            } => text
-                .capacity()
-                .saturating_add(
-                    image_labels
-                        .capacity()
-                        .saturating_mul(std::mem::size_of::<String>()),
-                )
-                .saturating_add(image_labels.iter().map(String::capacity).sum::<usize>()),
+            } => text.capacity().saturating_add(
+                image_labels
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<ImageLabel>()),
+            ),
             Self::Mode {
                 text,
                 icon,
@@ -6430,7 +6429,7 @@ mod tests {
     fn raw_text_returns_user_text_verbatim() {
         let block = Block::User {
             text: "Explain **this** in detail.".into(),
-            image_labels: vec!["[screenshot.png]".into()],
+            image_labels: Vec::new(),
             command: false,
             sent_at_ms: None,
         };

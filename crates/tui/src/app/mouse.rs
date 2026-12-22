@@ -441,6 +441,14 @@ impl TuiApp {
                     self.ui.set_focus(win);
                 }
                 self.handle_prompt_mouse(me, count);
+                if is_down
+                    && me.modifiers.contains(KeyModifiers::CONTROL)
+                    && self.prompt_attachment_at_cursor().is_some()
+                {
+                    // The press ends here: what opens takes the pointer.
+                    self.ui.finish_pointer_interaction_for_keyboard();
+                    self.view_image();
+                }
             } else if win == crate::app::TRANSCRIPT_WIN {
                 // Empty transcript: don't start a drag-select on the void.
                 if is_down && !self.has_transcript_content() {
@@ -458,8 +466,8 @@ impl TuiApp {
                 }
                 if is_down && me.modifiers.contains(KeyModifiers::CONTROL) {
                     if let Some(pos) = self.document_view_position_at_mouse_for_win(win, me) {
-                        if let Some(action) = self.document_action_at(win, pos) {
-                            self.dispatch_span_action(action);
+                        self.set_document_cursor(win, pos);
+                        if self.open_at_cursor(win) {
                             return EventOutcome::Redraw;
                         }
                     }
@@ -786,6 +794,15 @@ impl TuiApp {
         }
     }
 
+    fn set_document_cursor(&mut self, win: WinId, pos: crate::smelt_edit::DocPosition) {
+        let Some(buf) = self.ui.win(win).map(|win| win.buf) else {
+            return;
+        };
+        if let (Some(win), Some(buf)) = self.ui.win_and_buf_mut(win, buf) {
+            win.set_viewer_doc_cursor(buf, pos);
+        }
+    }
+
     /// Report a list row a click selected.
     fn notify_list_selection(&mut self, win: WinId, before: RowIndex) {
         let Some(row) = self.ui.win(win).map(|w| w.cursor_abs_row()) else {
@@ -881,21 +898,6 @@ impl TuiApp {
         };
         if !has_rows {
             return None;
-        }
-
-        if matches!(me.kind, MouseEventKind::Down(MouseButton::Left))
-            && me.modifiers.contains(KeyModifiers::CONTROL)
-        {
-            let pos = {
-                let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
-                win.expect("transcript window")
-                    .viewer_doc_pos_at_mouse(buf?, me)
-            }?;
-            let action = self.document_action_at(win_id, pos);
-            if let Some(action) = action {
-                self.dispatch_span_action(action);
-                return None;
-            }
         }
 
         if self.transcript_win().has_materialized_rows() {

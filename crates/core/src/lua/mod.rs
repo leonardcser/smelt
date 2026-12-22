@@ -304,6 +304,9 @@ fn styled_span_to_lua(lua: &Lua, span: &protocol::StyledSpan) -> LuaResult<mlua:
     if span.title_suffix {
         out.set("title_suffix", true)?;
     }
+    if let Some(image) = span.image {
+        out.set("image", image)?;
+    }
     Ok(out)
 }
 
@@ -410,7 +413,14 @@ fn styled_span_from_lua(span: mlua::Value, label: &str) -> LuaResult<protocol::S
     };
     options::validate_keys(
         &span,
-        &["text", "style", "syntax", "selectable", "title_suffix"],
+        &[
+            "text",
+            "style",
+            "syntax",
+            "selectable",
+            "title_suffix",
+            "image",
+        ],
         &format!("{label} span"),
     )?;
     Ok(protocol::StyledSpan {
@@ -419,6 +429,7 @@ fn styled_span_from_lua(span: mlua::Value, label: &str) -> LuaResult<protocol::S
         style: span_style_from_lua(span.get("style")?, label)?,
         selectable: span.get::<Option<bool>>("selectable")?.unwrap_or(true),
         title_suffix: span.get::<Option<bool>>("title_suffix")?.unwrap_or(false),
+        image: span.get("image")?,
     })
 }
 

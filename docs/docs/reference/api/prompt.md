@@ -39,6 +39,18 @@ pop while the caller owns the screen. Returns a `Reg` whose
 `:remove()` releases the lock; the last release re-runs the
 recompute pass. Idempotent - multiple acquirers stack.
 
+## `smelt.prompt.attachment_at_cursor`
+
+```lua
+fun(): smelt.image.Image?
+```
+
+Types: [`smelt.image.Image`](types.md#smeltimageimage)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return the attached image whose label is under the prompt cursor, or nil.
+
 ## `smelt.prompt.attachment_preview`
 
 ```lua
@@ -55,14 +67,14 @@ Observe `prompt_attachment` to display pictures in your own layout.
 ## `smelt.prompt.attachments`
 
 ```lua
-fun(): smelt.prompt.Attachment[]
+fun(): smelt.image.Image[]
 ```
 
-Types: [`smelt.prompt.Attachment`](types.md#smeltpromptattachment)
+Types: [`smelt.image.Image`](types.md#smeltimageimage)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return image handles in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
+Return the attached images in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
 
 ## `smelt.prompt.aux`
 

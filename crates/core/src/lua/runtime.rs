@@ -19,6 +19,7 @@ use smelt_transcript::content::block_layout::{
 use smelt_transcript::content::display_safe_text;
 #[cfg(test)]
 use smelt_transcript::content::markdown_stream::thinking_summary;
+use smelt_transcript::image_label::ImageLabel;
 #[cfg(test)]
 use smelt_transcript::tool_presentation::LUA_CONTENT_PREVIEW_BYTES;
 use smelt_transcript::tool_presentation::{
@@ -1491,6 +1492,21 @@ impl LuaRuntime {
         } else {
             KeymapResult::NoBinding
         }
+    }
+
+    /// Run `action` as [`super::keymaps::run_action`] does, recording its error.
+    pub fn run_action(
+        &self,
+        frames: &[super::keymaps::Frame<'_>],
+        action: &str,
+        resolve: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
+    ) -> KeymapResult {
+        super::keymaps::run_action(&self.lua, &self.shared, frames, action, resolve).unwrap_or_else(
+            |error| {
+                self.record_error(format!("action `{action}`: {error}"));
+                KeymapResult::Consumed
+            },
+        )
     }
 
     /// Whether `chord` has a binding in `frames`. Does not run it, so
@@ -3489,7 +3505,10 @@ fn transcript_block_render_fields(
         } => TranscriptRenderFields::User {
             text: text.clone(),
             user_lines: user_styled_lines(text, image_labels, *command),
-            image_labels: image_labels.clone(),
+            image_labels: image_labels
+                .iter()
+                .map(|label| smelt_buffer::text::slice(text, label.range.clone()).to_owned())
+                .collect(),
             sent_at_ms: *sent_at_ms,
         },
         Block::Mode {
@@ -3622,120 +3641,107 @@ fn args_to_lua_table(
     Ok(t)
 }
 
-fn user_styled_lines(text: &str, image_labels: &[String], command: bool) -> protocol::StyledLines {
-    let lines = user_display_lines(text);
-    let command_token_chars = if command {
-        lines
-            .first()
-            .and_then(|line| crate::commands::command_token(line))
-            .map(|token| token.chars().count())
-            .unwrap_or(0)
-    } else {
-        0
-    };
+fn user_styled_lines(
+    text: &str,
+    image_labels: &[ImageLabel],
+    command: bool,
+) -> protocol::StyledLines {
+    let mut end = 0;
+    let lines: Vec<_> = text
+        .split_inclusive('\n')
+        .map(|line| {
+            let start = end;
+            end += line.len();
+            let shown = line.lines().next().unwrap_or_default();
+            start..start + shown.len()
+        })
+        .collect();
+    let first = lines.iter().position(|line| !line.is_empty()).unwrap_or(0);
+    let last = lines
+        .iter()
+        .rposition(|line| !line.is_empty())
+        .map_or(0, |index| index + 1);
     protocol::StyledLines(
-        lines
+        lines[first..last]
             .iter()
             .enumerate()
-            .map(|(line_idx, line)| {
-                let command_prefix_chars = if line_idx == 0 {
-                    command_token_chars
-                } else {
-                    0
-                };
-                user_line_spans(line, image_labels, command_prefix_chars)
+            .map(|(index, line)| {
+                user_line_spans(text, line.clone(), image_labels, command && index == 0)
             })
             .collect(),
     )
 }
 
-fn user_display_lines(text: &str) -> Vec<String> {
-    let all_lines: Vec<String> = text
-        .lines()
-        .map(|line| display_safe_text(&line.replace('\t', "    ")))
-        .collect();
-    let start = all_lines
-        .iter()
-        .position(|line| !line.is_empty())
-        .unwrap_or(0);
-    let end = all_lines
-        .iter()
-        .rposition(|line| !line.is_empty())
-        .map_or(0, |idx| idx + 1);
-    all_lines[start..end]
-        .iter()
-        .map(|line| smelt_buffer::text::trim_end_whitespace(line).to_owned())
-        .collect()
-}
-
+/// The spans of the line of `text` at `line`, with accents on image labels,
+/// file references and, when it starts a `command`, the slash token.
 fn user_line_spans(
     text: &str,
-    image_labels: &[String],
-    command_prefix_chars: usize,
+    line: std::ops::Range<usize>,
+    image_labels: &[ImageLabel],
+    command: bool,
 ) -> Vec<protocol::StyledSpan> {
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
+    use smelt_buffer::text::{slice, trim_end_whitespace};
+
+    let shown = |range| display_safe_text(&slice(text, range).replace('\t', "    "));
     let mut out = Vec::new();
-    let mut plain = String::new();
-    let mut i = 0usize;
-
-    let flush_plain = |out: &mut Vec<protocol::StyledSpan>, plain: &mut String| {
-        if !plain.is_empty() {
-            out.push(protocol::StyledSpan {
-                text: std::mem::take(plain),
-                style: protocol::SpanStyle {
-                    bold: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-        }
-    };
-    let push_accent = |out: &mut Vec<protocol::StyledSpan>, text: String| {
-        if !text.is_empty() {
-            out.push(protocol::StyledSpan {
-                text,
-                style: protocol::SpanStyle {
-                    fg: Some("SmeltAccent".into()),
-                    bold: true,
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-        }
-    };
-
-    let take = command_prefix_chars.min(len);
-    if take > 0 {
-        push_accent(&mut out, chars[..take].iter().collect());
-        i = take;
+    let mut at = line.start;
+    for (index, label) in image_labels
+        .iter()
+        .enumerate()
+        .filter(|(_, label)| line.start <= label.range.start && label.range.end <= line.end)
+    {
+        let before = shown(at..label.range.start);
+        push_user_text(&mut out, &before, command && at == line.start);
+        out.push(protocol::StyledSpan {
+            image: Some(index),
+            ..user_span(shown(label.range.clone()), true)
+        });
+        at = label.range.end;
     }
+    let rest = shown(at..line.end);
+    let rest = trim_end_whitespace(&rest);
+    push_user_text(&mut out, rest, command && at == line.start);
+    out
+}
 
-    while i < len {
-        if chars[i] == '[' {
-            let remaining: String = chars[i..].iter().collect();
-            if let Some(label) = image_labels
-                .iter()
-                .find(|label| remaining.starts_with(label.as_str()))
-            {
-                flush_plain(&mut out, &mut plain);
-                push_accent(&mut out, label.clone());
-                i += label.chars().count();
-                continue;
-            }
-        }
+fn user_span(text: String, accent: bool) -> protocol::StyledSpan {
+    protocol::StyledSpan {
+        text,
+        style: protocol::SpanStyle {
+            fg: accent.then(|| "SmeltAccent".into()),
+            bold: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
 
+fn push_user_text(out: &mut Vec<protocol::StyledSpan>, text: &str, command: bool) {
+    let token = command
+        .then(|| crate::commands::command_token(text))
+        .flatten()
+        .unwrap_or_default();
+    if !token.is_empty() {
+        out.push(user_span(token.to_owned(), true));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut plain = String::new();
+    let mut i = token.chars().count();
+    while i < chars.len() {
         if let Some((token, end)) = smelt_transcript::content::selection::try_at_ref(&chars, i) {
-            flush_plain(&mut out, &mut plain);
-            push_accent(&mut out, token);
+            if !plain.is_empty() {
+                out.push(user_span(std::mem::take(&mut plain), false));
+            }
+            out.push(user_span(token, true));
             i = end;
         } else {
             plain.push(chars[i]);
             i += 1;
         }
     }
-    flush_plain(&mut out, &mut plain);
-    out
+    if !plain.is_empty() {
+        out.push(user_span(plain, false));
+    }
 }
 
 fn exec_command_spans(command: &str) -> Vec<protocol::StyledSpan> {
@@ -4440,7 +4446,10 @@ mod tests {
 
     #[test]
     fn snapshot_fallback_trimming_keeps_graphemes_atomic() {
-        assert_eq!(user_display_lines("x\u{600} "), vec!["x\u{600} "]);
+        assert_eq!(
+            user_styled_lines("x\u{600} ", &[], false).0[0][0].text,
+            "x\u{600} "
+        );
         assert_eq!(
             thinking_summary("** \u{301}title\u{600} **"),
             (" \u{301}title\u{600} ".to_string(), 1)

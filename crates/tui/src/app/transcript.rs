@@ -7775,7 +7775,7 @@ mod document_tests {
                             "user request with Unicode 語界 and wrapped context "
                                 .repeat(3 + idx % 9)
                         ),
-                        image_labels: vec![format!("image-{idx}")],
+                        image_labels: Vec::new(),
                         command: false,
                         sent_at_ms: None,
                     });
@@ -9627,32 +9627,39 @@ impl TuiApp {
             .transcript_node_metadata_at_row(&self.lua, width, row)
     }
 
-    pub(crate) fn transcript_display_field_at_row(
+    /// The block at display row `row`, or under the transcript cursor
+    /// without a row.
+    fn transcript_block_at_row(
         &mut self,
-        name: &str,
         row: Option<crate::smelt_edit::RowIndex>,
-    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
+    ) -> Option<smelt_transcript::transcript_model::BlockId> {
         let row = row.or_else(|| self.transcript_cursor_row())?;
-        let smelt_view::transcript_scene::RenderNodeId::Block(id) =
-            self.transcript_node_at_row(row)?.id
-        else {
-            return None;
-        };
-        self.conversation.transcript_display_field(id, name)
+        match self.transcript_node_at_row(row)?.id {
+            smelt_view::transcript_scene::RenderNodeId::Block(id) => Some(id),
+            _ => None,
+        }
     }
 
-    /// The complete output of the block at display row `row`, or of the block
-    /// under the transcript cursor without a row.
+    /// The image under the transcript cursor: the one behind a label of a
+    /// user message, or the one a tool block shows.
+    pub(crate) fn transcript_image_at_cursor(&mut self) -> Option<smelt_view::picture::Image> {
+        let win = self.transcript_win();
+        let pos = win.viewer_doc_cursor(self.ui.buf(win.buf)?)?;
+        let id = self.transcript_block_at_row(Some(pos.row))?;
+        match self.document_span_action_at(crate::app::TRANSCRIPT_WIN, pos) {
+            Some(smelt_core::buffer::SpanAction::ViewImage(label)) => {
+                self.conversation.transcript_message_image(id, label)
+            }
+            _ => self.conversation.transcript_tool_image(id),
+        }
+    }
+
+    /// The complete output of the block at `row` or under the cursor.
     pub(crate) fn transcript_output_at_row(
         &mut self,
         row: Option<crate::smelt_edit::RowIndex>,
     ) -> Option<TranscriptOutput> {
-        let row = row.or_else(|| self.transcript_cursor_row())?;
-        let smelt_view::transcript_scene::RenderNodeId::Block(id) =
-            self.transcript_node_at_row(row)?.id
-        else {
-            return None;
-        };
+        let id = self.transcript_block_at_row(row)?;
         let output = self.conversation.transcript_block_output(id)?;
         Some(TranscriptOutput {
             title: output.title,

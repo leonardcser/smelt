@@ -1,12 +1,12 @@
 //! UiHost-tier Lua API bindings (require a terminal UI context).
 //! Host-tier bindings are registered first via `smelt_core::lua::api::register_host_api`.
 
-mod attachment;
 mod buf;
 pub(crate) mod confirm;
 mod dialog;
 mod engine;
 mod history;
+pub(crate) mod image;
 mod input;
 mod keymap;
 mod layout;
@@ -218,6 +218,7 @@ impl LuaRuntime {
             ApiVisibility::Public,
         );
         work::register(lua, &smelt)?;
+        image::register();
         prompt::register(lua, &smelt)?;
         confirm::register(lua, &smelt)?;
         layout::register(lua, &smelt, shared)?;

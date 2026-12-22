@@ -72,7 +72,8 @@ impl SpanStyle {
 /// per-character fg; `style` flags stack on top. `selectable = false` marks
 /// chrome text that renders but is omitted from selection/copy.
 /// `title_suffix = true` marks summary metadata that renders after the live
-/// tool timer rather than as part of the primary title.
+/// tool timer rather than as part of the primary title. `image` marks the
+/// label of an image in a user message, by its index in the message's labels.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StyledSpan {
     pub text: String,
@@ -80,6 +81,7 @@ pub struct StyledSpan {
     pub style: SpanStyle,
     pub selectable: bool,
     pub title_suffix: bool,
+    pub image: Option<usize>,
 }
 
 impl StyledSpan {
@@ -103,6 +105,7 @@ impl Default for StyledSpan {
             style: SpanStyle::default(),
             selectable: true,
             title_suffix: false,
+            image: None,
         }
     }
 }
@@ -136,6 +139,8 @@ struct StyledSpanRef<'a> {
     selectable: bool,
     #[serde(skip_serializing_if = "is_false")]
     title_suffix: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -165,6 +170,8 @@ struct StyledSpanOwned {
     selectable: bool,
     #[serde(default)]
     title_suffix: bool,
+    #[serde(default)]
+    image: Option<usize>,
 }
 
 impl Serialize for StyledSpan {
@@ -184,6 +191,7 @@ impl Serialize for StyledSpan {
             reverse: style.reverse,
             selectable: self.selectable,
             title_suffix: self.title_suffix,
+            image: self.image,
         }
         .serialize(s)
     }
@@ -208,6 +216,7 @@ impl<'de> Deserialize<'de> for StyledSpan {
             },
             selectable: span.selectable,
             title_suffix: span.title_suffix,
+            image: span.image,
         })
     }
 }

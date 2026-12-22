@@ -1501,7 +1501,7 @@ fn heterogeneous_resume_records(count: usize) -> Vec<TranscriptBlockRecord> {
                     "{marker} user prompt with image labels and wrapped text {}",
                     "u ".repeat(12)
                 ),
-                image_labels: vec![format!("image-{idx}")],
+                image_labels: Vec::new(),
                 command: false,
                 sent_at_ms: None,
             }),

@@ -10,6 +10,13 @@ users keep their saved sessions and totals. Remove the schema 3 upgrade and
 its test one minor release after schema 4 ships, when the previous minor
 already writes schema 4.
 
+## `image-label-text`
+
+A saved user message lists where its text shows each image. `0.11` saved only
+the label texts, so their places are found again on load. Its prompt source did
+not name each image either, so a repeated image takes the label of the first.
+Remove both one minor release after the new form ships.
+
 ## `plugins-dir`
 
 `init.lua` is the only Lua entry point of a config directory and of `.smelt/`.

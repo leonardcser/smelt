@@ -121,6 +121,10 @@ pub(super) fn handle_waiting_g(key: KeyEvent, ctx: &mut VimContext<'_>) -> Actio
         enter_insert_mode(ctx);
         return Action::Consumed;
     }
+    if key.code == KeyCode::Char('f') && *ctx.mode == VimMode::Normal {
+        ctx.vim_state.reset_pending();
+        return Action::Open;
+    }
     if key.code == KeyCode::Char('J') && *ctx.mode != VimMode::Normal {
         return visual_command(VisualAction::Join { spaces: false }, false, ctx);
     }

@@ -11,9 +11,12 @@ use image::{
     imageops::{self, FilterType},
     ImageEncoder, RgbaImage,
 };
+use smelt_buffer::attachment::Attachment;
 use smelt_buffer::buffer::{AtomicObject, AtomicSpan, Buffer, SpanMeta};
 use smelt_core::style::{Color, Style};
 use smelt_term::kitty;
+use smelt_transcript::content::display_safe_text;
+use smelt_transcript::transcript_content::TranscriptContent;
 
 const CACHE_CAPACITY: usize = 32;
 const RETAINED_PNG_BYTES: usize = 16 * 1024 * 1024;
@@ -151,27 +154,72 @@ pub fn fitted(
     })
 }
 
-/// A decoded display snapshot, shared across placements of the same content.
-pub struct Source {
-    id: u64,
-    pixels: RgbaImage,
+/// An image to place at any size, wherever it comes from. Clones share it.
+#[derive(Clone)]
+pub struct Image(Arc<ImageData>);
+
+struct ImageData {
+    label: String,
+    source: ImageSource,
+    /// Decoded by the first [`Image::viewport`] and kept while the image is
+    /// open, since zooming and panning crop it over and over.
+    pixels: OnceLock<Option<RgbaImage>>,
 }
 
-impl Source {
-    pub fn decode(
-        content: &smelt_transcript::transcript_content::TranscriptContent,
-    ) -> Option<Self> {
-        let read = content.read();
-        let pixels = match read.chunks() {
-            [chunk] => smelt_transcript::image::decode_base64_image(chunk.as_str()),
-            _ => smelt_transcript::image::decode_base64_image(&read.to_string()),
-        }?;
-        Some(Self {
-            id: content.id().get(),
-            pixels,
-        })
+enum ImageSource {
+    Attachment(Attachment),
+    /// A base64 display snapshot, retained across transcript eviction.
+    Snapshot(TranscriptContent),
+}
+
+impl Image {
+    pub fn attachment(attachment: Attachment) -> Self {
+        Self::new(
+            attachment.label().to_owned(),
+            ImageSource::Attachment(attachment),
+        )
     }
 
+    pub fn snapshot(label: String, content: TranscriptContent) -> Self {
+        Self::new(label, ImageSource::Snapshot(content))
+    }
+
+    fn new(label: String, source: ImageSource) -> Self {
+        Self(Arc::new(ImageData {
+            label: display_safe_text(&label),
+            source,
+            pixels: OnceLock::new(),
+        }))
+    }
+
+    pub fn label(&self) -> &str {
+        &self.0.label
+    }
+
+    /// A key for caches of derived data, equal for equal content.
+    pub fn key(&self) -> u64 {
+        match &self.0.source {
+            ImageSource::Attachment(attachment) => attachment.content_key(),
+            ImageSource::Snapshot(content) => content.content_hash(),
+        }
+    }
+
+    fn decode(&self) -> Option<RgbaImage> {
+        match &self.0.source {
+            ImageSource::Attachment(attachment) => {
+                smelt_transcript::image::decode_data_url(attachment.data_url())
+            }
+            ImageSource::Snapshot(content) => decode_snapshot(content),
+        }
+    }
+
+    /// The image [`fitted`] to a cell box.
+    pub fn fit(&self, max_cols: u16, max_rows: u16, align: Align) -> Option<Arc<Picture>> {
+        fitted(self.key(), max_cols, max_rows, align, || self.decode())
+    }
+
+    /// The part of the image a viewport shows, with the size in cells of the
+    /// whole image at 100% zoom.
     pub fn viewport(
         &self,
         cols: u16,
@@ -180,11 +228,21 @@ impl Source {
         x: f64,
         y: f64,
     ) -> Option<(Arc<Picture>, f64, f64)> {
-        viewport(self.id, &self.pixels, cols, rows, zoom, x, y)
+        let pixels = self.0.pixels.get_or_init(|| self.decode()).as_ref()?;
+        viewport(self.key(), pixels, cols, rows, zoom, x, y)
     }
 }
 
-/// Fit a snapshot to a viewport, enlarging small images. Crop before scaling so
+/// Decode the base64 image in `content`.
+pub(crate) fn decode_snapshot(content: &TranscriptContent) -> Option<RgbaImage> {
+    let read = content.read();
+    match read.chunks() {
+        [chunk] => smelt_transcript::image::decode_base64_image(chunk.as_str()),
+        _ => smelt_transcript::image::decode_base64_image(&read.to_string()),
+    }
+}
+
+/// Fit an image to a viewport, enlarging small images. Crop before scaling so
 /// the raster allocation stays bounded by the viewport even at maximum zoom.
 fn viewport(
     source: u64,

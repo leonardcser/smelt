@@ -297,12 +297,13 @@ impl TuiApp {
     ) -> Option<TurnState> {
         self.prepare_user_visible_turn();
         let history_len = self.session_history_len();
-        let block_id = self.conversation.append_accepted_block(Block::User {
-            text: display.to_string(),
-            image_labels: content.image_labels(),
-            command: false,
-            sent_at_ms: Some(sent_at_ms),
-        });
+        let block_id = self.conversation.append_accepted_block(Block::user_message(
+            &content,
+            Some(display),
+            placement.as_ref(),
+            false,
+            Some(sent_at_ms),
+        ));
         let expand_files =
             !smelt_core::file_ref::parse_at_file_refs(&content.text_content()).is_empty();
         let input = if expand_files || content.image_count() > 0 {
@@ -2455,7 +2456,7 @@ mod tests {
     fn session_load_adoption_does_not_wait_for_writer_release() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
-        app.tui.show_user_message("retained source", Vec::new());
+        app.tui.show_user_message("retained source");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let release = app.pause_persistence();
@@ -2533,7 +2534,7 @@ mod tests {
         for change in ["unchanged", "head", "width", "height"] {
             let mut app = crate::app::test_harness::TestApp::builder().build();
             app.ensure_writer_ready();
-            app.tui.show_user_message("source display", Vec::new());
+            app.tui.show_user_message("source display");
             app.save_session_and_flush();
             let mut target = app.new_session();
             save_record_backed_session(&app, &target, "destination display");
@@ -2642,7 +2643,7 @@ mod tests {
             .with_vim(false)
             .build();
         app.ensure_writer_ready();
-        app.tui.show_user_message("retained source", Vec::new());
+        app.tui.show_user_message("retained source");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let target = app.new_session();
@@ -2677,7 +2678,7 @@ mod tests {
     fn latest_session_load_during_release_adopts_only_latest_destination() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
-        app.tui.show_user_message("retained source", Vec::new());
+        app.tui.show_user_message("retained source");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let first = app.new_session();
@@ -2702,7 +2703,7 @@ mod tests {
     fn session_load_close_timeout_preserves_source_and_can_retry() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
-        app.tui.show_user_message("retained source", Vec::new());
+        app.tui.show_user_message("retained source");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let target = app.new_session();
@@ -2732,7 +2733,7 @@ mod tests {
     fn source_mutation_during_release_cancels_adoption_without_losing_work() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
-        app.tui.show_user_message("retained source", Vec::new());
+        app.tui.show_user_message("retained source");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let target = app.new_session();
@@ -2758,12 +2759,12 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
         app.session_append_history(protocol::HistoryItem::user(Content::text("stored user")));
-        app.tui.show_user_message("stored user", Vec::new());
+        app.tui.show_user_message("stored user");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let resume = app.pause_persistence();
         app.session_append_history(protocol::HistoryItem::user(Content::text("unsaved user")));
-        app.tui.show_user_message("unsaved user", Vec::new());
+        app.tui.show_user_message("unsaved user");
         app.tui.request_session_load(&source_id);
         wait_for_session_load_result(&mut app);
         resume.send(()).unwrap();

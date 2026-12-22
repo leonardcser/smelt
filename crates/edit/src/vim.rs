@@ -98,6 +98,8 @@ pub enum Action {
     /// A motion only the host's layout can place. The host resolves it to a
     /// byte position and passes that to [`finish_screen_motion`].
     Screen(ScreenMotion),
+    /// Open what is under the cursor (gf).
+    Open,
     /// Center the input viewport on the cursor (zz).
     CenterScroll,
     /// Pan the viewport horizontally by `delta` cells (vim `zh`/`zl`).

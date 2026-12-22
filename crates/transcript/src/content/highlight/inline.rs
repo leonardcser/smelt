@@ -746,6 +746,7 @@ impl InlineSpan {
         let action_bytes = self.meta.action.as_ref().map_or(0, |action| match action {
             SpanAction::OpenUrl(url) => url.capacity(),
             SpanAction::OpenFile { path, .. } => path.capacity(),
+            SpanAction::ViewImage(_) => 0,
         });
         self.text
             .capacity()

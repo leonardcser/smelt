@@ -1903,8 +1903,7 @@ impl TuiApp {
     fn prompt_attachment_position(&self) -> Option<smelt_core::signals::AttachmentPosition> {
         let win = self.prompt_win();
         let buf = self.prompt_buf();
-        // During a mouse press the painted caret moves before `cpos` does.
-        let attachment = buf.attachment_at(win.effective_endpoint())?;
+        let attachment = self.prompt_attachment_at_cursor()?;
         let rect = self.ui.split_rect(PROMPT_WIN)?;
         let (row, col) = win.caret_position(buf, rect.width, rect.height)?;
         Some(smelt_core::signals::AttachmentPosition {
@@ -1913,6 +1912,15 @@ impl TuiApp {
             col: rect.x + col,
             screen: self.ui.terminal_size(),
         })
+    }
+
+    /// The attachment whose label is under the painted prompt caret, which a
+    /// mouse press moves before `cpos`.
+    pub(crate) fn prompt_attachment_at_cursor(
+        &self,
+    ) -> Option<&smelt_buffer::attachment::Attachment> {
+        self.prompt_buf()
+            .attachment_at(self.prompt_win().effective_endpoint())
     }
 
     /// The user is dragging the prompt's top edge.

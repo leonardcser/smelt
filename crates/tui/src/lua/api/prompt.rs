@@ -4,6 +4,7 @@
 //! keys / events via the chainable handle API. `text()` snapshots
 //! the current buffer; `set_text(s)` replaces it.
 
+use super::image::LuaImage;
 use crate::app::prompt_runtime::PromptRuntime;
 use crate::lua::parse::LuaStyle;
 use lua_doc_derive::LuaOpts;
@@ -77,7 +78,30 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "The main editable input surface: win handle, text get/set, and cursor control. UiHost-only.",
         Tier::UiHost,
     )?;
-    super::attachment::register(&m)?;
+    m.fn_(
+        "attachments",
+        "Return the attached images in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.",
+        &[],
+        |_, ()| -> LuaResult<Vec<LuaImage>> {
+            Ok(crate::lua::try_with_ui_host(|host| host.prompt_images())
+                .unwrap_or_default()
+                .into_iter()
+                .map(LuaImage)
+                .collect())
+        },
+    )?;
+    m.fn_(
+        "attachment_at_cursor",
+        "Return the attached image whose label is under the prompt cursor, or nil.",
+        &[],
+        |_, ()| -> LuaResult<Option<LuaImage>> {
+            Ok(
+                crate::lua::try_with_ui_host(|host| host.prompt_image_at_cursor())
+                    .flatten()
+                    .map(LuaImage),
+            )
+        },
+    )?;
     m.value(
         "win",
         "The prompt input window. Attach behaviour with `win:key(...)` and `win:on(...)`, and restyle it with `win:configure(...)`.",

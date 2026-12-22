@@ -26,12 +26,23 @@ pub const COMPACTION_SUMMARY_PREFIX: &str = include_str!("compact_summary_prefix
 /// COMPAT(summary-prefix-v1): the prefix of summaries saved before the current one.
 const LEGACY_COMPACTION_SUMMARY_PREFIX: &str = "Another language model started to solve this problem and produced a summary of its thinking process. You also have access to the state of the tools that were used by that language model. Use this to build on the work that has already been done and avoid duplicating work. Here is the summary produced by the other language model, use the information in this summary to assist with your own analysis:";
 
-/// Editable prompt source and the index of each marker into the content's image parts.
-/// Image bytes remain stored only in `Content`.
+/// Editable prompt source, with the label of each marker and its index into the
+/// content's image parts. Markers with the same image share its part, whatever
+/// their labels. Image bytes remain stored only in `Content`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ImagePlacement {
     pub source: String,
     pub image_indices: Vec<usize>,
+    /// COMPAT(image-label-text): empty when saved without labels.
+    #[serde(default)]
+    pub labels: Vec<String>,
+}
+
+impl ImagePlacement {
+    /// The label of marker `marker`, whose image part is labelled `image_label`.
+    pub fn label<'a>(&'a self, marker: usize, image_label: &'a str) -> &'a str {
+        self.labels.get(marker).map_or(image_label, String::as_str)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1584,6 +1595,7 @@ mod tests {
                 smelt_text::ATTACHMENT_MARKER
             ),
             image_indices: vec![0, 0],
+            labels: vec!["pic.png".into(), "copy.png".into()],
         };
         if let HistoryItem::User {
             image_placement, ..

@@ -13,7 +13,7 @@ use super::temp_rows::{
     apply_temp_decoration, emit_buffer_row_clipped, emit_buffer_row_clipped_with_scratch,
 };
 use crate::source_view::{render_source_view, SourceView, SourceViewTarget};
-use smelt_buffer::buffer::{BufCreateOpts, BufId, Buffer, Span, SpanMeta};
+use smelt_buffer::buffer::{BufCreateOpts, BufId, Buffer, Span, SpanAction, SpanMeta};
 use smelt_buffer::theme::{intern, Theme};
 use smelt_transcript::content::ansi::{emit_ansi_row, wrap_ansi};
 use smelt_transcript::content::block_layout::{
@@ -2922,7 +2922,16 @@ fn print_styled_text_range(
             let _perf = smelt_perf::perf::begin("render:layout:inline_syntax");
             print_inline_syntax(out, lang, text, range);
         }
-        _ if span.selectable => out.print(piece),
+        _ if span.selectable => {
+            let action = span.image.map(SpanAction::ViewImage);
+            out.print_with_meta(
+                piece,
+                SpanMeta {
+                    action,
+                    ..Default::default()
+                },
+            );
+        }
         _ => out.print_with_meta(piece, SpanMeta::unselectable()),
     }
     out.pop_style();

@@ -21,13 +21,17 @@ prompt.accept_suggestion = nil
 ---@type fun(): smelt.Reg
 prompt.acquire = nil
 
+--- Return the attached image whose label is under the prompt cursor, or nil.
+---@type fun(): smelt.image.Image?
+prompt.attachment_at_cursor = nil
+
 --- Remove the bundled preview with `smelt.prompt.attachment_preview:remove()`.
 --- Observe `prompt_attachment` to display pictures in your own layout.
 ---@type smelt.Reg
 prompt.attachment_preview = nil
 
---- Return image handles in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
----@type fun(): smelt.prompt.Attachment[]
+--- Return the attached images in prompt order. The `prompt_attachment` signal is nil except when the painted prompt caret is on a label. It then holds the image `key`, zero-based screen `row` and `col`, and terminal `width` and `height`.
+---@type fun(): smelt.image.Image[]
 prompt.attachments = nil
 
 --- The strip between the transcript and the prompt block. It keeps one row

@@ -16,7 +16,13 @@ fn user_blocks(app: &mut TestApp) -> Vec<(String, Vec<String>)> {
             .filter_map(|block| match block {
                 smelt_transcript::transcript_model::Block::User {
                     text, image_labels, ..
-                } => Some((text.clone(), image_labels.clone())),
+                } => Some((
+                    text.clone(),
+                    image_labels
+                        .iter()
+                        .map(|label| text[label.range.clone()].to_owned())
+                        .collect(),
+                )),
                 _ => None,
             })
             .collect()

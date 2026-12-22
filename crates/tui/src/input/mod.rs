@@ -95,6 +95,8 @@ pub(crate) enum Action {
         stage: QueueStage,
     },
     SubmitEmpty,
+    /// View the image under the cursor.
+    ViewImage,
     CenterScroll,
     PanColumns(isize),
     NotifyError(String),
@@ -123,6 +125,11 @@ impl PromptReplay {
         protocol::history::ImagePlacement {
             source: self.source.clone(),
             image_indices: self.image_indices.clone(),
+            labels: self
+                .attachments
+                .iter()
+                .map(|attachment| attachment.label().to_owned())
+                .collect(),
         }
     }
 }
@@ -419,7 +426,7 @@ impl PromptState {
         let exact = placement.and_then(|placement| {
             (placement.source.matches(ATTACHMENT_MARKER).count() == placement.image_indices.len())
                 .then(|| {
-                    // A repeated image is one attachment in several places.
+                    // An image repeated under its label is one attachment.
                     let pool: Vec<_> = images
                         .iter()
                         .map(|(label, data_url)| Attachment::image(label.clone(), data_url.clone()))
@@ -427,7 +434,16 @@ impl PromptState {
                     placement
                         .image_indices
                         .iter()
-                        .map(|&index| pool.get(index).cloned())
+                        .enumerate()
+                        .map(|(marker, &index)| {
+                            let image = pool.get(index)?;
+                            let label = placement.label(marker, image.label());
+                            Some(if label == image.label() {
+                                image.clone()
+                            } else {
+                                Attachment::image(label.to_owned(), image.data_url().to_owned())
+                            })
+                        })
                         .collect::<Option<Vec<_>>>()
                         .map(|attachments| (placement.source, attachments))
                 })
@@ -715,6 +731,7 @@ impl PromptState {
                     Action::Noop
                 }
             }
+            Outcome::Open => Action::ViewImage,
             Outcome::CenterScroll => Action::CenterScroll,
             Outcome::PanColumns(d) => Action::PanColumns(d),
         }

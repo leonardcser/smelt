@@ -458,12 +458,8 @@ impl ConversationLuaHost<'_> {
             )
     }
 
-    pub(crate) fn transcript_display_field_at_row(
-        &mut self,
-        name: &str,
-        row: Option<crate::smelt_edit::RowIndex>,
-    ) -> Option<smelt_transcript::transcript_content::TranscriptContent> {
-        self.app.transcript_display_field_at_row(name, row)
+    pub(crate) fn transcript_image_at_cursor(&mut self) -> Option<smelt_view::picture::Image> {
+        self.app.transcript_image_at_cursor()
     }
 
     pub(crate) fn transcript_output_at_row(
@@ -790,6 +786,23 @@ pub(crate) struct UiLuaHost<'a> {
 }
 
 impl UiLuaHost<'_> {
+    pub(crate) fn prompt_images(&self) -> Vec<smelt_view::picture::Image> {
+        self.app
+            .prompt_buf()
+            .attachments
+            .iter()
+            .cloned()
+            .map(smelt_view::picture::Image::attachment)
+            .collect()
+    }
+
+    pub(crate) fn prompt_image_at_cursor(&self) -> Option<smelt_view::picture::Image> {
+        self.app
+            .prompt_attachment_at_cursor()
+            .cloned()
+            .map(smelt_view::picture::Image::attachment)
+    }
+
     pub(crate) fn with_ui<R>(
         &mut self,
         callback: impl FnOnce(&mut crate::smelt_edit::Ui) -> R,

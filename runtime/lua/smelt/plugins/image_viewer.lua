@@ -1,4 +1,4 @@
--- Enter on a show_image block: inspect its saved snapshot full screen.
+-- Inspect a transcript image or prompt attachment full screen.
 local surface = require("smelt.surface")
 local glyphs = require("smelt.chrome.glyphs")
 
@@ -21,23 +21,24 @@ smelt.keymap.scope("image_viewer", {
   },
 })
 
-function M.open(row)
+--- Show `image` full screen. Returns false without an image, so key handlers
+--- can pass the key on.
+---@param image smelt.image.Image?
+---@return boolean
+function M.open(image)
+  if not image then return false end
   if viewer then return true end
-  local data = smelt.transcript.display_field_at_row("image", row)
-  if not data then return false end
   local zoom, x, y = 100, 50, 50
   local win = smelt.win.new(smelt.buf.new(), { surface = "readonly_text", hide_cursor = true })
   local fit, width, height
   local paint = smelt.paint.new(function(slice)
     width, height = slice:width(), slice:height()
-    fit = slice:image(data, zoom, x, y)
+    fit = slice:image(image, zoom, x, y)
     if not fit then slice:put_str(0, 0, "image unavailable") end
   end)
-  local output = smelt.transcript.output_at_row(row) or {}
-  local name = (output.title or ""):match("[^/%s]+$") or "image"
   local view = surface.new(IMAGE, false, {
     title = "image",
-    context = function() return ("%s %s %d%%"):format(name, glyphs.sep, zoom) end,
+    context = function() return ("%s %s %d%%"):format(image:label(), glyphs.sep, zoom) end,
     hints = { { "+ -", "zoom" }, { action = "fit" }, { "drag", "pan" }, { "f1", "keys" } },
   })
   -- Position is a percentage of overflow. Preserve the image point beneath
@@ -106,8 +107,14 @@ function M.open(row)
   return true
 end
 
-smelt.keymap.set("", "<CR>", function()
-  return M.open()
-end, { scope = "transcript", desc = "inspect transcript image" })
+local function view_transcript_image()
+  return M.open(smelt.transcript.image_at_cursor())
+end
+
+smelt.keymap.set("", "<CR>", view_transcript_image, { scope = "transcript", desc = "view the image under the cursor" })
+smelt.keymap.on_action("transcript", "view_image", view_transcript_image)
+smelt.keymap.on_action("prompt", "view_image", function()
+  return M.open(smelt.prompt.attachment_at_cursor())
+end)
 
 return M

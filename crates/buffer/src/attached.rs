@@ -14,13 +14,38 @@
 //! wrapper - only safe mutation methods. [`AttachedText`] is the owned form
 //! the kill ring and registers carry.
 
-use crate::attachment::Attachment;
-use crate::attachment::ATTACHMENT_MARKER;
+use crate::attachment::{display_label, Attachment, ATTACHMENT_MARKER};
 use crate::source_marks::SourceMarks;
 use crate::text;
 use crate::undo::{Change, UndoGroup, UndoHistory};
 use core::ops::{Deref, Range};
 use std::borrow::Cow;
+
+/// Where `text` shows each of `labels`, which come without brackets. Each
+/// takes the first `[label]` no earlier one took, with any grapheme the label
+/// shares, or `None` when there is none left.
+pub fn claim_labels<'a>(
+    text: &str,
+    labels: impl IntoIterator<Item = &'a str>,
+) -> Vec<Option<Range<usize>>> {
+    let mut claimed: Vec<Option<Range<usize>>> = Vec::new();
+    for label in labels {
+        let free = [display_label(label), format!("[{label}]")]
+            .iter()
+            .find_map(|label| {
+                text.match_indices(label.as_str()).find_map(|(at, _)| {
+                    let range = text::covering_grapheme_range(text, at..at + label.len());
+                    let overlaps = claimed
+                        .iter()
+                        .flatten()
+                        .any(|taken| range.start < taken.end && taken.start < range.end);
+                    (!overlaps).then_some(range)
+                })
+            });
+        claimed.push(free);
+    }
+    claimed
+}
 
 /// Owned text with its attachments, as cut, copied and pasted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -117,23 +142,11 @@ impl AttachedText {
     /// `labelled` are dropped.
     pub fn from_labelled(labelled: &str, attachments: &[Attachment]) -> (Self, Vec<Attachment>) {
         let labelled = strip_markers(labelled.to_string());
-        let mut claimed: Vec<(Range<usize>, &Attachment)> = Vec::new();
+        let mut claimed = Vec::new();
         let mut unbound = Vec::new();
-        for attachment in attachments {
-            let display = attachment.display_label();
-            let raw = format!("[{}]", attachment.label());
-            let free = [display.as_str(), raw.as_str()]
-                .into_iter()
-                .find_map(|label| {
-                    labelled.match_indices(label).find_map(|(at, _)| {
-                        let range = text::covering_grapheme_range(&labelled, at..at + label.len());
-                        let overlaps = claimed
-                            .iter()
-                            .any(|(taken, _)| range.start < taken.end && taken.start < range.end);
-                        (!overlaps).then_some(range)
-                    })
-                });
-            match free {
+        let ranges = claim_labels(&labelled, attachments.iter().map(Attachment::label));
+        for (attachment, range) in attachments.iter().zip(ranges) {
+            match range {
                 Some(range) => claimed.push((range, attachment)),
                 None => unbound.push(attachment.clone()),
             }

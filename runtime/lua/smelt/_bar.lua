@@ -75,6 +75,7 @@ local RULE_MIN_CELLS = 4
 ---@field id? string Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`.
 ---@field syntax? string Buffer lines, transcript layout and tool summaries only: highlight the text as this language.
 ---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
+---@field image? integer User messages only: marks the label of an image by its index in the message's labels, from 0, so opening the label shows the image.
 
 -- ── rows ────────────────────────────────────────────────────────────
 

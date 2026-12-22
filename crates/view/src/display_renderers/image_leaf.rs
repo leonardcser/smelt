@@ -57,7 +57,7 @@ fn image_block(spec: &RetainedImageSpec, width: u16) -> Option<ImageBlock> {
         width,
         rows,
         picture::Align::Top,
-        || smelt_transcript::image::decode_base64_image(&spec.content.snapshot()),
+        || picture::decode_snapshot(&spec.content),
     );
     Some(match picture {
         Some(picture) => ImageBlock::Picture(picture),

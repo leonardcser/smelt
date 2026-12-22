@@ -34,6 +34,7 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `F5`                            | Reload Lua config                                         |
 | `F12`                           | Toggle the inspector: session details and frame timing    |
 | `Cmd+V`                         | Paste text or image from clipboard                        |
+| `Ctrl+click` (vim: `gf`)        | View the image under the pointer full screen              |
 
 How queueing and steering work while the agent responds is in
 [Steer while it works](../guide/sessions.md#steer-while-it-works).
@@ -201,6 +202,7 @@ In normal mode, several emacs-style keys take on their vim meanings:
       last inserted text, and `""`, `"+` and `"*` are the unnamed register, which the
       system clipboard mirrors. A named register leaves the clipboard as it was.
     - **Surround:** `ys`, `ds` and `cs`.
+    - **Images:** `gf` on an image label views the image full screen.
 
 Not supported yet: macros (`q`, `@`), marks in the prompt, `=`, replace mode (`R`
 in normal mode), and blockwise visual (`Ctrl+V`).
@@ -221,9 +223,9 @@ keys do nothing there.
 | Key                               | Action                                                                                        |
 | --------------------------------- | --------------------------------------------------------------------------------------------- |
 | `Ctrl+C`                          | Go back to the prompt                                                                         |
-| `Enter`                           | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`)                                      |
+| `Enter`                           | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`), or view the image under the cursor  |
 | `O`                               | Open the block's full output: a tool's result, an agent's report or a background job's output |
-| `Ctrl+click` (vim: `gf`)          | Open the link, email address or file path under the pointer                                   |
+| `Ctrl+click` (vim: `gf`)          | Open the link, email address, file path or image under the pointer                            |
 | `[` / `]` plus a kind             | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call    |
 | `Alt+Up` / `Alt+Down`             | Previous / next block                                                                         |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next user message                                                                  |
@@ -727,6 +729,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `ctrl+q` | insert | `steer` | Send the prompt to the current turn |
     | `ctrl+q` | visual | `steer` | Send the prompt to the current turn |
     | `enter` | insert | `submit` | Send the prompt, or queue it while a turn runs |
+    | - | - | `view_image` | View the image under the cursor full screen |
 
 ??? note "`ps` - Processes"
 
@@ -817,7 +820,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
-    | `enter` | all | `` | inspect transcript image |
+    | `enter` | all | `` | view the image under the cursor |
     | `esc` | all | `` | Dismiss notice |
     | - | - | `fold_all` | Fold every block |
     | - | - | `fold_close` | Fold the block under the cursor |
@@ -825,6 +828,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | - | - | `fold_toggle` | Fold or unfold the block under the cursor |
     | `ctrl+c` | all | `leave` | Go back to the prompt |
     | - | - | `unfold_all` | Unfold every block |
+    | - | - | `view_image` | View the image under the cursor full screen |
 
 ??? note "`usage` - Usage"
 

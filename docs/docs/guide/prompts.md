@@ -30,9 +30,10 @@ For rules the agent should always follow in a project, put them in
 
 Paste an image, or the path of an image file, and it lands in the prompt as a
 `[name.png]` label. Use it for screenshots of UI bugs or design mock-ups. Put
-the cursor on the label to see the picture above it. The label edits like a
-single character: `Delete` (or `x` in vim) removes it, and cut and paste moves
-it with its image.
+the cursor on the label to see the picture above it, or `Ctrl+click` the label
+(`gf` in vim) to [view it full screen](../reference/tools.md#full-screen-image-viewer).
+The label edits like a single character: `Delete` (or `x` in vim) removes it, and
+cut and paste moves it with its image.
 
 ## Choose how much the agent may do
 

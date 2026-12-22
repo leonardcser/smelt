@@ -519,11 +519,10 @@ impl mlua::UserData for PaintSliceUd {
     fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
         methods.add_method(
             "image",
-            |lua, this, (field, zoom, x, y): (mlua::AnyUserData, Option<u16>, Option<f64>, Option<f64>)| {
-                let field = field.borrow::<crate::lua::api::transcript::DisplayField>()?;
+            |lua, this, (image, zoom, x, y): (mlua::AnyUserData, Option<u16>, Option<f64>, Option<f64>)| {
+                let image = image.borrow::<crate::lua::api::image::LuaImage>()?;
                 with_canvas(this, |c| {
-                    let Some(source) = field.image() else { return Ok(None) };
-                    let Some((pic, fit_width, fit_height)) = source.viewport(
+                    let Some((pic, fit_width, fit_height)) = image.0.viewport(
                         c.width(),
                         c.height(),
                         zoom.unwrap_or(100),
@@ -805,7 +804,7 @@ pub fn register_paint_slice_docs() {
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Slice"),
         doc: "The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.",
         fields: smelt_core::class_methods! {
-            "image" => fn(field: crate::lua::api::transcript::DisplayField, zoom: Option<u16>, x: Option<f64>, y: Option<f64>) -> Option<mlua::Table>, "Paint a centered snapshot from `smelt.transcript.display_field_at_row`. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.",
+            "image" => fn(image: crate::lua::api::image::LuaImage, zoom: Option<u16>, x: Option<f64>, y: Option<f64>) -> Option<mlua::Table>, "Paint `image` centered, enlarging it to fit. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.",
             "width" => fn() -> u16, "Return the slice width in cells.",
             "height" => fn() -> u16, "Return the slice height in cells.",
             "get" => fn(x: i32, y: i32) -> Option<PaintCell>, "Return the cell at `(x, y)`, or `nil` outside the slice.",

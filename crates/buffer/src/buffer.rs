@@ -178,6 +178,8 @@ pub enum SpanAction {
         line: Option<u32>,
         col: Option<u32>,
     },
+    /// View the image behind a label of a user message, by the label's index.
+    ViewImage(usize),
 }
 
 /// One selectable object occurrence. Repeated uses of the same raster have

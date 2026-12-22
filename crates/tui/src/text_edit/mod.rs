@@ -46,6 +46,8 @@ pub(crate) enum Outcome {
     HistoryPrev,
     /// Vim moved down past the last line.
     HistoryNext,
+    /// Vim's `gf`.
+    Open,
     /// Vim's `zz`.
     CenterScroll,
     /// Vim's `zh` and `zl`.
@@ -457,6 +459,7 @@ pub(crate) fn dispatch_vim(
         Action::Submit => Outcome::Submit,
         Action::HistoryPrev => Outcome::HistoryPrev,
         Action::HistoryNext => Outcome::HistoryNext,
+        Action::Open => Outcome::Open,
         Action::CenterScroll => Outcome::CenterScroll,
         Action::PanColumns(d) => Outcome::PanColumns(d),
         Action::Passthrough => return None,

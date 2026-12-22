@@ -477,8 +477,9 @@ pub(crate) fn build_agent_transcript(
 ) -> Transcript {
     let mut transcript = Transcript::new();
     if !task.is_empty() {
-        transcript.push(plain_user_history_block(
+        transcript.push(Block::user_message(
             &Content::text(task),
+            None,
             None,
             false,
             None,
@@ -508,21 +509,7 @@ fn append_session_history(
             kept_history_items(kept_history_slice(&session.history, range), lua)
         });
         match item {
-            HistoryItem::User {
-                content,
-                display,
-                command,
-                sent_at_ms,
-                ..
-            } => push_user_block(
-                transcript,
-                lua,
-                idx,
-                content,
-                display.as_deref(),
-                *command,
-                *sent_at_ms,
-            ),
+            HistoryItem::User { .. } => push_user_block(transcript, lua, idx, item),
             HistoryItem::Summary { summary, .. } => push_summary_block(transcript, idx, summary),
             HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, idx, turn),
             HistoryItem::Note(note) => push_note_block(transcript, lua, idx, note),
@@ -822,18 +809,10 @@ fn rewind_text<'a>(content: &'a Content, display: Option<&'a str>) -> std::borro
 
 pub(super) fn rewind_input(item: &HistoryItem) -> Option<RewindInput> {
     let (content, display) = rewindable_user(item)?;
-    let images = match content {
-        Content::Parts(parts) => parts
-            .iter()
-            .filter_map(|part| match part {
-                protocol::ContentPart::ImageUrl { url, label } => {
-                    Some((label.clone().unwrap_or_else(|| "image".into()), url.clone()))
-                }
-                protocol::ContentPart::Text { .. } => None,
-            })
-            .collect(),
-        Content::Text(_) => Vec::new(),
-    };
+    let images = content
+        .images()
+        .map(|(label, url)| (label.to_owned(), url.to_owned()))
+        .collect();
     let placement = match item {
         HistoryItem::User {
             image_placement, ..
@@ -851,23 +830,26 @@ fn push_user_block(
     transcript: &mut Transcript,
     lua: &smelt_core::lua::LuaRuntime,
     history_index: usize,
-    content: &Content,
-    display: Option<&str>,
-    command: bool,
-    sent_at_ms: Option<u64>,
+    item: &HistoryItem,
 ) {
-    let block = user_history_to_block(lua, content, display, command, sent_at_ms);
-    transcript.push_with_origin(block, smelt_core::BlockOrigin::History(history_index));
+    if let Some(block) = user_history_block(lua, item) {
+        transcript.push_with_origin(block, smelt_core::BlockOrigin::History(history_index));
+    }
 }
 
-fn user_history_to_block(
-    lua: &smelt_core::lua::LuaRuntime,
-    content: &Content,
-    display: Option<&str>,
-    command: bool,
-    sent_at_ms: Option<u64>,
-) -> Block {
-    match protocol::classify_user_history_content(content) {
+/// The block of a user history item, `None` for other items.
+fn user_history_block(lua: &smelt_core::lua::LuaRuntime, item: &HistoryItem) -> Option<Block> {
+    let HistoryItem::User {
+        content,
+        display,
+        command,
+        sent_at_ms,
+        image_placement,
+    } = item
+    else {
+        return None;
+    };
+    Some(match protocol::classify_user_history_content(content) {
         protocol::UserHistoryContent::CompactionSummary { summary } => Block::Compacted {
             summary,
             kept: Vec::new(),
@@ -880,35 +862,14 @@ fn user_history_to_block(
             event: protocol::DeliveryEvent::Notice,
             body: None,
         },
-        protocol::UserHistoryContent::Plain => {
-            plain_user_history_block(content, display, command, sent_at_ms)
-        }
-    }
-}
-
-fn plain_user_history_block(
-    content: &Content,
-    display: Option<&str>,
-    command: bool,
-    sent_at_ms: Option<u64>,
-) -> Block {
-    let text = content.text_content();
-    let image_labels = content.image_labels();
-    let display_text = if let Some(display) = display {
-        display.to_string()
-    } else if image_labels.is_empty() {
-        text.into_owned()
-    } else if text.is_empty() {
-        image_labels.join(" ")
-    } else {
-        format!("{text} {}", image_labels.join(" "))
-    };
-    Block::User {
-        text: display_text,
-        image_labels,
-        command,
-        sent_at_ms,
-    }
+        protocol::UserHistoryContent::Plain => Block::user_message(
+            content,
+            display.as_deref(),
+            image_placement.as_ref(),
+            *command,
+            *sent_at_ms,
+        ),
+    })
 }
 
 fn invocation_status(inv: &protocol::ToolInvocation) -> ToolStatus {
@@ -1586,21 +1547,7 @@ impl TuiApp {
                 }
             }
             for item in items.iter().skip(common_len).cloned() {
-                if let HistoryItem::User {
-                    content,
-                    display,
-                    command,
-                    sent_at_ms,
-                    ..
-                } = &item
-                {
-                    let block = user_history_to_block(
-                        &self.lua,
-                        content,
-                        display.as_deref(),
-                        *command,
-                        *sent_at_ms,
-                    );
+                if let Some(block) = user_history_block(&self.lua, &item) {
                     // Keep the canonical item and its rewind boundary in the same mutation.
                     self.commit_request_history_item_to_document(item, Some(block));
                 } else if let Some(block) = self.engine_note_block(&item) {
@@ -2023,21 +1970,9 @@ impl TuiApp {
                 break;
             };
             crate::lua::scope_app(self, || match &item {
-                HistoryItem::User {
-                    content,
-                    display,
-                    command,
-                    sent_at_ms,
-                    ..
-                } => push_user_block(
-                    &mut transcript,
-                    &lua,
-                    history_index,
-                    content,
-                    display.as_deref(),
-                    *command,
-                    *sent_at_ms,
-                ),
+                HistoryItem::User { .. } => {
+                    push_user_block(&mut transcript, &lua, history_index, &item)
+                }
                 HistoryItem::Assistant(turn) => {
                     push_assistant_blocks(&mut transcript, &lua, history_index, turn)
                 }
@@ -3008,13 +2943,14 @@ impl TuiApp {
     }
 
     #[cfg(test)]
-    pub(crate) fn show_user_message(&mut self, input: &str, image_labels: Vec<String>) {
-        self.push_block(Block::User {
-            text: input.to_string(),
-            image_labels,
-            command: false,
-            sent_at_ms: None,
-        });
+    pub(crate) fn show_user_message(&mut self, input: &str) {
+        self.push_block(Block::user_message(
+            &Content::text(input),
+            None,
+            None,
+            false,
+            None,
+        ));
     }
 }
 
@@ -3222,7 +3158,7 @@ mod checkpoint_tests {
     #[test]
     fn full_session_load_installs_document_transcript() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui.show_user_message("stale visible block", Vec::new());
+        app.tui.show_user_message("stale visible block");
         // Keep fixture persistence outside the interactive close deadline.
         app.save_session_and_flush();
 
@@ -3260,7 +3196,7 @@ mod checkpoint_tests {
         let source_id = app.session_id();
         let clock_before = protocol::clock::unix_time_ms(app.tui.core.clock.as_ref());
         let release = app.pause_persistence();
-        app.tui.show_user_message("stale visible block", Vec::new());
+        app.tui.show_user_message("stale visible block");
         let mut session = app.new_session();
         session.history = vec![user("loaded user"), assistant("loaded assistant")];
         let target_id = session.id.clone();
@@ -3303,12 +3239,11 @@ mod checkpoint_tests {
     fn full_session_load_saves_the_source_before_adopting_the_target() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.ensure_writer_ready();
-        app.tui
-            .show_user_message("first source message", Vec::new());
+        app.tui.show_user_message("first source message");
         app.save_session_and_flush();
         let source_id = app.session_snapshot().id.clone();
         let release = app.pause_persistence();
-        app.tui.show_user_message("last source message", Vec::new());
+        app.tui.show_user_message("last source message");
         let mut target = app.new_session();
         target.history = vec![user("replacement user")];
         let target_id = target.id.clone();

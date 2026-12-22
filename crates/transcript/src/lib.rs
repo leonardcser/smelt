@@ -8,6 +8,7 @@ pub mod diff;
 pub mod file_preview;
 pub mod hash;
 pub mod image;
+pub mod image_label;
 pub mod paused_timer;
 pub mod tool_presentation;
 pub mod transcript_content;

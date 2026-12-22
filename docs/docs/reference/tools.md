@@ -46,8 +46,10 @@ Kitty graphics or colored half-blocks. The model does not see it; it uses
 
 #### Full-screen image viewer
 
-Move the transcript cursor to a `show_image` block and press **Enter** to inspect
-its saved snapshot.
+In the transcript, press **Enter** on a `show_image` block, or on the label of an
+image in one of your messages. `Ctrl+click`, or `gf` in vim normal mode, opens
+the same images and also those in the prompt, where **Enter** sends. To use
+another key, bind the `view_image` action of the `prompt` or `transcript` scope.
 
 | Control                     | Action                                                         |
 | --------------------------- | -------------------------------------------------------------- |
@@ -56,7 +58,7 @@ its saved snapshot.
 | Double-click                | Zoom to 2x at the pointer or return to fit                     |
 | Scroll, drag, or arrow keys | Pan                                                            |
 | `f`                         | Fit the image to the screen                                    |
-| `Esc` or `q`                | Return to the transcript                                       |
+| `Esc` or `q`                | Close the image                                                |
 
 ### `write_file`
 

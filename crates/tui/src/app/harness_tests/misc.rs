@@ -8463,7 +8463,7 @@ fn heterogeneous_resume_records(count: usize) -> Vec<smelt_core::TranscriptBlock
                     "{marker} user prompt with image labels and wrapped text {}",
                     "u ".repeat(12)
                 ),
-                image_labels: vec![format!("image-{idx}")],
+                image_labels: Vec::new(),
                 command: false,
                 sent_at_ms: None,
             }),
@@ -10254,6 +10254,238 @@ fn image_viewer_expands_saved_snapshot_and_restores_transcript() {
     app.press(KeyCode::Enter);
     let reopened = app.render_to_frame().text();
     assert!(reopened.contains("· 100% ─"), "{reopened}");
+}
+
+#[test]
+fn tool_image_opens_full_screen_named_after_its_file() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("my shot.png");
+    std::fs::rename(save_swatch(dir.path()), &path).unwrap();
+    let (mut app, _) = run_display_tool(
+        TestApp::builder().with_vim(true).build(),
+        "show_image",
+        &[("file_path", serde_json::json!(path.to_string_lossy()))],
+    );
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    for open in ["enter", "gf", "ctrl+click"] {
+        let frame = app.render_to_frame().text();
+        let row = frame.lines().position(|line| line.contains('▀')).unwrap();
+        match open {
+            "ctrl+click" => {
+                for kind in [
+                    MouseEventKind::Down(MouseButton::Left),
+                    MouseEventKind::Up(MouseButton::Left),
+                ] {
+                    app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+                        kind,
+                        column: 4,
+                        row: row as u16,
+                        modifiers: KeyModifiers::CONTROL,
+                    })));
+                }
+            }
+            keys => {
+                move_transcript_cursor_to_row(&mut app, row as _);
+                match keys {
+                    "enter" => app.press(KeyCode::Enter),
+                    keys => app.type_text(keys),
+                };
+            }
+        }
+        let frame = app.render_to_frame().text();
+        assert!(frame.contains(" my shot.png · 100% ─"), "{open}: {frame}");
+        app.press(KeyCode::Esc);
+    }
+}
+
+/// A prompt with `look`, an attached image and `here`, the caret on the image.
+fn app_with_prompt_image(vim: bool) -> TestApp {
+    let mut app = TestApp::builder().with_vim(vim).build();
+    if vim {
+        app.press(KeyCode::Char('i'));
+    }
+    app.type_text("look ");
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(64, 128, image::Rgba([200, 30, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    app.insert_image_attachment(
+        "swatch.png".into(),
+        protocol::image::data_url_from_bytes(&png, "image/png"),
+    );
+    app.type_text(" here");
+    for _ in 0.." here".len() + 1 {
+        app.press(KeyCode::Left);
+    }
+    app.render_silent();
+    app
+}
+
+const VIEWER_TITLE: &str = "swatch.png · 100% ─";
+
+#[test]
+fn prompt_image_opens_full_screen_with_gf_and_keeps_the_draft() {
+    let mut app = app_with_prompt_image(true);
+    app.press(KeyCode::Esc);
+    // Leaving Insert mode moves the caret back onto the space.
+    app.type_text("gf");
+    assert!(!app.render_to_frame().text().contains(VIEWER_TITLE));
+    app.type_text("l");
+    let (source, cursor) = (app.prompt_source(), app.prompt_cpos());
+    app.type_text("gf");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains(VIEWER_TITLE), "{frame}");
+    app.press(KeyCode::Esc);
+    assert!(!app.render_to_frame().text().contains(VIEWER_TITLE));
+    assert_eq!((app.prompt_source(), app.prompt_cpos()), (source, cursor));
+    app.type_text("x");
+    assert_eq!(app.prompt_attachment_count(), 0, "the prompt has focus");
+}
+
+#[test]
+fn ctrl_click_opens_prompt_image_anywhere_on_its_label() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let label = "[swatch.png]";
+    for (offset, modifiers, opens) in [
+        (0, KeyModifiers::CONTROL, true),
+        (label.len() - 1, KeyModifiers::CONTROL, true),
+        (label.len() + 1, KeyModifiers::CONTROL, false),
+        (0, KeyModifiers::NONE, false),
+    ] {
+        let mut app = app_with_prompt_image(false);
+        let frame = app.render_to_frame().text();
+        let (row, column) = frame
+            .lines()
+            .enumerate()
+            .find_map(|(row, line)| {
+                let byte = line.find(label)?;
+                Some((row, line[..byte].chars().count() + offset))
+            })
+            .unwrap();
+        let source = app.prompt_source();
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+                kind,
+                column: column as u16,
+                row: row as u16,
+                modifiers,
+            })));
+        }
+        let frame = app.render_to_frame().text();
+        assert_eq!(frame.contains(VIEWER_TITLE), opens, "{offset}: {frame}");
+        assert_eq!(app.prompt_source(), source);
+    }
+}
+
+#[test]
+fn sent_image_opens_from_its_label_in_the_transcript() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.press(KeyCode::Char('i'));
+    app.type_text("literal [clipboard.png] then ");
+    for (name, rgb) in [
+        ("clipboard.png", [200, 30, 30]),
+        ("clipboard.png", [30, 30, 200]),
+        ("copy.png", [200, 30, 30]),
+    ] {
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(64, 64, image::Rgb(rgb))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        app.insert_image_attachment(
+            name.into(),
+            protocol::image::data_url_from_bytes(&png, "image/png"),
+        );
+        app.type_text(" ");
+    }
+    app.press(KeyCode::Enter);
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    let text = app.render_to_frame().text();
+    let (row, line) = text
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("literal"))
+        .unwrap();
+    let columns: Vec<_> = line
+        .match_indices("[c")
+        .map(|(at, _)| line[..at].chars().count() as u16 + 3)
+        .collect();
+    let click = |app: &mut TestApp, column, modifiers| {
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+        ] {
+            app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
+                kind,
+                column,
+                row: row as u16,
+                modifiers,
+            })));
+        }
+    };
+    let red = crate::smelt_edit::Color::Rgb {
+        r: 200,
+        g: 30,
+        b: 30,
+    };
+    let blue = crate::smelt_edit::Color::Rgb {
+        r: 30,
+        g: 30,
+        b: 200,
+    };
+    for (column, expected) in [
+        (columns[0], None),
+        (columns[1], Some(("clipboard.png", red))),
+        (columns[2], Some(("clipboard.png", blue))),
+        (columns[3], Some(("copy.png", red))),
+    ] {
+        for open in ["enter", "gf", "ctrl+click"] {
+            match open {
+                "ctrl+click" => click(&mut app, column, KeyModifiers::CONTROL),
+                keys => {
+                    click(&mut app, column, KeyModifiers::NONE);
+                    app.render_silent();
+                    if keys == "enter" {
+                        app.press(KeyCode::Enter);
+                    } else {
+                        app.type_text(keys);
+                    }
+                }
+            }
+            let frame = app.render_to_frame();
+            let shown = ["clipboard.png", "copy.png"]
+                .into_iter()
+                .find(|name| frame.text().contains(&format!(" {name} · 100% ─")))
+                .map(|name| (name, frame.style_at(40, 15).unwrap().fg.unwrap()));
+            assert_eq!(shown, expected, "{open}: {}", frame.text());
+            if shown.is_some() {
+                app.press(KeyCode::Esc);
+                app.render_silent();
+            }
+        }
+    }
+}
+
+#[test]
+fn enter_on_prompt_image_submits() {
+    for vim in [false, true] {
+        let mut app = app_with_prompt_image(vim);
+        if vim {
+            app.press(KeyCode::Esc);
+            app.type_text("l");
+        }
+        app.press(KeyCode::Enter);
+        assert_eq!(app.prompt_source(), "", "vim {vim}");
+        assert!(!app.render_to_frame().text().contains(VIEWER_TITLE));
+    }
 }
 
 #[test]

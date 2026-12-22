@@ -12,11 +12,6 @@ local transcript = {}
 ---@type fun(key: string, roles: smelt.transcript.Role[]): nil
 transcript.block_kind = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Retain a tool's `display_content` field by name at absolute display row `row`, or under the transcript cursor when omitted. Returns nil if absent. Pass image fields to `slice:image` without copying their bytes into Lua.
----@type fun(name: string, row: integer?): smelt.transcript.DisplayField?
-transcript.display_field_at_row = nil
-
 --- Add or replace named middleware around a renderer part (default `root`).
 --- Later extensions run first and delegate with `next(block, ctx)`. Names are
 --- scoped to the part. The returned `Reg` removes only this registration instance.
@@ -50,6 +45,11 @@ transcript.get_tool_presentation = nil
 --- Named sources around the tool summary, also used in folded group previews.
 ---@type smelt.transcript.Header
 transcript.header = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool block shows as its `display_content` field named `image`. Nil if absent.
+---@type fun(): smelt.image.Image?
+transcript.image_at_cursor = nil
 
 --- Bump the renderer generation after changing closed-over state that affects
 --- renderer output without calling `set_renderer`, `extend_renderer`, or a
