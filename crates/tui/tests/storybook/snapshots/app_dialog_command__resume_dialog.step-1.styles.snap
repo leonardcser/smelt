@@ -21,11 +21,11 @@ dim: 120 18
  12  65   1 fg=AnsiValue(237)
  13   0   1 bg=AnsiValue(237)
  13   1  12 fg=AnsiValue(75) bg=AnsiValue(237)
- 13  13   6 fg=AnsiValue(0) bg=AnsiValue(208)
+ 13  13   6 fg=AnsiValue(208) bg=AnsiValue(237) attrs=bold
  13  19  11 fg=AnsiValue(75) bg=AnsiValue(237)
  13  30  16 bg=AnsiValue(237)
  13  46   2 fg=AnsiValue(75) bg=AnsiValue(237)
- 13  48   6 fg=AnsiValue(0) bg=AnsiValue(208)
+ 13  48   6 fg=AnsiValue(208) bg=AnsiValue(237) attrs=bold
  13  54   4 fg=AnsiValue(75) bg=AnsiValue(237)
  13  58   4 bg=AnsiValue(237)
  13  62   2 fg=AnsiValue(244) bg=AnsiValue(237)

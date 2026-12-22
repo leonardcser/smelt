@@ -4,6 +4,7 @@ if not (smelt.prompt and smelt.prompt.register_completer and smelt.fs and smelt.
 
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
+local search = require("smelt.widgets.search")
 
 local function looks_like_path(token)
   return token:find("/", 1, true) and not token:find("://", 1, true)
@@ -25,7 +26,7 @@ local function complete_path(token, limit)
     insert_prefix = dir,
   })
   if not result then return { items = {}, status = "empty", message = err or "no matches" } end
-  result._render = file_row.completion(prefix)
+  result._highlight = { label = search.path(prefix) }
   return result
 end
 
@@ -43,6 +44,7 @@ smelt.prompt.register_completer({
   matches = function(anchor, text, cpos, limit)
     return complete_path(text:sub(anchor + 1, cpos), limit)
   end,
+  render = file_row.row,
   query = function(text, anchor, cpos)
     return text:sub(anchor + 1, cpos)
   end,

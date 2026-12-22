@@ -15,7 +15,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "rank",
-        "Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`; set `_hay` to a precomputed concatenated haystack to skip per-call concatenation. `opts.casing` is `\"smart\"` (default: case-insensitive until `query` contains an uppercase letter), `\"ignore\"` or `\"respect\"`.",
+        "Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text. `opts.casing` is `\"smart\"` (default: case-insensitive until `query` contains an uppercase letter), `\"ignore\"` or `\"respect\"`.",
         &["items", "query", "opts"],
         |_, (items, query, opts): (mlua::Table, String, Option<mlua::Table>)| -> LuaResult<Vec<usize>> {
             let casing = casing(opts.as_ref())?;
@@ -30,22 +30,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 let hay = match val {
                     mlua::Value::String(s) => s.to_str()?.to_owned(),
                     mlua::Value::Table(t) => {
-                        if let Ok(h) = t.get::<String>("_hay") {
-                            h
-                        } else {
-                            let label: String = t.get("label").unwrap_or_default();
-                            let desc: String = t.get("description").unwrap_or_default();
-                            let terms: String = t.get("search_terms").unwrap_or_default();
-                            let mut s = String::with_capacity(
-                                label.len() + desc.len() + terms.len() + 2,
-                            );
-                            s.push_str(&label);
-                            s.push(' ');
-                            s.push_str(&desc);
-                            s.push(' ');
-                            s.push_str(&terms);
-                            s
-                        }
+                        let label: String = t.get("label").unwrap_or_default();
+                        let desc: String = t.get("description").unwrap_or_default();
+                        let terms: String = t.get("search_terms").unwrap_or_default();
+                        [label, desc, terms].join(" ")
                     }
                     _ => continue,
                 };
@@ -82,7 +70,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 move |_, text: LuaString| Ok(query.literal_rank(&text.to_str()?).is_some())
             })?,
         )?;
-        for (field, name) in [("label", false), ("name", true)] {
+        for (field, name) in [("text", false), ("name", true)] {
             let query = query.clone();
             labels.set(
                 field,

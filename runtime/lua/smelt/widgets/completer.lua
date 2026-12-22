@@ -132,7 +132,8 @@ local function candidate_rows(match, text, show_message)
   end
   local filter = provider.filter(spec.items(anchor, text, cpos) or {})
   local query = spec.query(text, anchor, cpos)
-  return filter(query), filter, nil, tostring(query)
+  local page = filter(query)
+  return page.items, filter, page, tostring(query)
 end
 
 -- Bundled detectors may request only the token. A match always carries
@@ -262,7 +263,8 @@ local function refilter_body()
     rows, _, result, key = candidate_rows(match, text, true)
   else
     local query = cur.spec.query(text, cur.anchor, cpos)
-    rows, key = cur.filter(query), tostring(query)
+    result, key = cur.filter(query), tostring(query)
+    rows = result.items
   end
   cur.view:update(rows, result, key)
 end

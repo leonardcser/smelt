@@ -1,7 +1,7 @@
-local search = require("smelt.widgets.search")
 local M = {}
 
--- Keep display fields separate from provider data used for ranking and acceptance.
+-- Keep display fields separate from provider data used for ranking and
+-- acceptance. Paths are cut from the left so the name stays in view.
 function M.picker(item)
   local prefix, style = item.prefix, item.prefix_style
   if prefix == nil and item.path and smelt.settings.file_icons then
@@ -27,18 +27,13 @@ function M.picker(item)
     prefix = prefix,
     prefix_style = style,
     label_style = item.label_style,
+    cut = "left",
   }
 end
 
--- Compile once for the page; format only rows that the picker displays.
-function M.completion(query)
-  local find = search.path(query)
-  return function(item)
-    local row = M.picker(item)
-    row.highlight, row.cut = find, "left"
-    return row
-  end
-end
+-- The picker renderer for path completers. Look up `M.picker` on each call,
+-- so overriding it restyles every file picker.
+function M.row(item) return M.picker(item) end
 
 function M.render(item)
   local row = M.picker(item)

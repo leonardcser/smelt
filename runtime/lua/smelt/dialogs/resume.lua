@@ -176,7 +176,7 @@ smelt.cmd.register("resume", function()
         return session_tree(visible, { order = "asc" })
       end
       local slug = query:lower()
-      return search.ranked(entries, function(e)
+      local rows = search.ranked(entries, function(e)
         if not in_scope(e) then return end
         if match then
           if e.slug and e.slug:lower() == slug then return match.exact end
@@ -188,6 +188,7 @@ smelt.cmd.register("resume", function()
         local hit = content_matches[e.id]
         if hit then return hit.user_match and 0 or -1 end
       end, "bottom")
+      return rows
     end
 
     -- The color of a row's title and place: its group's, the worktree within
@@ -229,7 +230,7 @@ smelt.cmd.register("resume", function()
         cells[#cells + 1] = { text = entry.tree_prefix, style = MUTED, nogap = true }
       end
       cells[#cells + 1] = { text = entry.display_title, flex = true, nogap = true,
-        style = group_color(entry), highlight = match and match.label }
+        style = group_color(entry), highlight = match and match.text }
       if width >= PLACE_MIN then
         local room = math.floor(width * PLACE_SHARE)
         for i, part in ipairs(place_parts(entry)) do
@@ -318,7 +319,7 @@ smelt.cmd.register("resume", function()
     local function filter(q)
       if content_search then content_search:remove() end
       content_search = nil
-      query, content_matches, match = q, {}, search.labels(q)
+      query, content_matches, match = q, {}, search.names(q)
       if utf8.len(q) < 3 then return refilter() end
 
       -- Show metadata and content matches together. Only preserve navigation

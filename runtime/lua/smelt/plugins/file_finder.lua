@@ -103,7 +103,7 @@ local function file_row(item, width, highlight)
   local in_dir = false
   for i = #cells, 1, -1 do
     local part = cells[i]
-    if part.style == "Search" then
+    if part.style == "SmeltMatch" then
       in_dir = in_dir or part.text:find("/", 1, true)
     elseif not part.style then
       local dir, name = part.text:match("^(.*/)(.*)$")

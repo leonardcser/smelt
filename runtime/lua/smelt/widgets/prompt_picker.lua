@@ -18,11 +18,13 @@
 --
 -- spec.items     = { entry, ... } | function() -> { entry, ... }
 --   entry = { label, description?, current?, prefix_style?, search_terms? }
+--   Typing ranks entries by label, then by text in their description or
+--   search terms, and highlights what matched.
 -- spec.on_select = function(item)   -- fires on navigation
 -- spec.on_enter  = function(item, index)  -- persistent mode; see above
 -- spec.rank      = function(items, query) -> { index, ... }
---   Returns 1-based indices into `items` in display order; missing/invalid
---   indices are ignored.
+--   Replaces the default ranking, without highlights. Returns 1-based
+--   indices into `items` in display order; missing/invalid indices are ignored.
 -- spec.provider  = function(query, limit) -> { items, searching?, scanning?, message?, status? }
 --   Provider results use the same contract as completers. While loading, the
 --   picker keeps stale rows and polls until fresh rows arrive. Until the
@@ -63,11 +65,12 @@ function __smelt_internal.picker.open_prompt(picker, spec)
     })
   end
 
-  local function show(original, initial_provider_state)
-    local rows, indices, filter = original
+  local function show(rows, page)
+    local filter
     if not provider_fn then
-      filter = provider_rows.filter(original, rank)
-      rows, indices = filter(query)
+      filter = provider_rows.filter(rows, rank)
+      page = filter(query)
+      rows = page.items
     end
     local selected = math.max(1, math.min(#rows, math.floor(tonumber(spec.selected) or 1)))
     local view
@@ -75,17 +78,18 @@ function __smelt_internal.picker.open_prompt(picker, spec)
       local text = smelt.prompt.text() or ""
       if not refresh and text == query then return end
       query = text
-      local next_rows, result
+      local next_rows
       if provider_fn then
-        next_rows, result = read_provider(refresh)
+        next_rows, page = read_provider(refresh)
       else
         if refresh then filter = provider_rows.filter(resolve_items(spec.items) or {}, rank) end
-        next_rows, indices = filter(query)
+        page = filter(query)
+        next_rows = page.items
       end
-      view:update(next_rows, result, query, true)
+      view:update(next_rows, page, query, true)
     end
     local function refresh() update(true) end
-    view = provider_rows.open(picker, spec, rows, initial_provider_state, refresh, selected)
+    view = provider_rows.open(picker, spec, rows, page, refresh, selected)
 
     local restore = smelt.prompt.save_draft()
     picker:_add(smelt.reg.new(function()
@@ -94,7 +98,7 @@ function __smelt_internal.picker.open_prompt(picker, spec)
 
     view:bind(query, function(action, item, index)
       if not item then return end
-      if indices then index = indices[index] end
+      if page and page.indices then index = page.indices[index] end
       if persistent and action == "enter" then
         if not picker:_call("on_enter", on_enter, item, index) then return picker:_finish(nil) end
         if not picker._finished then refresh() end

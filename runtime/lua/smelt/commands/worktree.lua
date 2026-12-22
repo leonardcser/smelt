@@ -124,13 +124,14 @@ local function picker_rows(worktrees, list_error)
     query = trim(query)
     local page = search.named(rows, query)
     if names[query] then return page end
-    page.items[#page.items + 1] = {
+    local items = table.move(page.items, 1, #page.items, 1, {})
+    items[#items + 1] = {
       label = query == "" and "new worktree" or ("create " .. query),
       description = query == "" and "type a name" or "new worktree from main",
       prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
       action = query == "" and "new" or "create", name = query,
     }
-    return page
+    return { items = items, _highlight = page._highlight }
   end
 end
 

@@ -5,34 +5,23 @@
 
 local M = {}
 
--- Build search keys only on the first query. Keep them with this candidate
--- set, not on the caller's items, which may be reused across refreshes.
-local function search_keys(items)
-  local keys = {}
-  for i, item in ipairs(items) do
-    keys[i] = type(item) == "string" and item
-      or item._hay or ((item.label or "") .. " " .. (item.description or "") .. " " .. (item.search_terms or ""))
-  end
-  return keys
-end
+local search = require("smelt.widgets.search")
 
+-- A filter over a fixed candidate set returns a page per query (see
+-- `smelt.widgets.search`): by name unless the caller supplies `rank`.
 function M.filter(items, rank)
-  local keys
   return function(query)
-    if query == "" and not rank then return items, nil end
-    local order = smelt.perf.time("picker:rank", function()
-      if rank then return rank(items, query) or {} end
-      keys = keys or search_keys(items)
-      return smelt.fuzzy.rank(keys, query)
-    end)
-    local rows, indices = {}, {}
-    for _, idx in ipairs(order) do
-      if type(idx) == "number" and items[idx] then
-        rows[#rows + 1] = items[idx]
-        indices[#indices + 1] = idx
+    return smelt.perf.time("picker:rank", function()
+      if not rank then return search.named(items, query) end
+      local rows, indices = {}, {}
+      for _, idx in ipairs(rank(items, query) or {}) do
+        if type(idx) == "number" and items[idx] then
+          rows[#rows + 1] = items[idx]
+          indices[#indices + 1] = idx
+        end
       end
-    end
-    return rows, indices
+      return { items = rows, indices = indices }
+    end)
   end
 end
 
@@ -109,9 +98,9 @@ end
 -- Both prompt-docked pickers use the same navigation, selection and polling.
 -- The caller owns the query and decides what accepting a row does.
 function M.open(picker, spec, rows, result, refresh, selected)
-  -- Keep the page renderer with its results, including while a new query
+  -- Keep the page highlight with its results, including while a new query
   -- is pending. Callbacks and acceptance always receive the original items.
-  local options = setmetatable({ render = result and result._render }, { __index = spec })
+  local options = setmetatable({ highlight = result and result._highlight }, { __index = spec })
   local list = picker:_open(rows, "prompt_docked", options)
   -- Release the prompt last, after polling stops and any draft is restored.
   picker:_add(smelt.prompt.acquire())
@@ -155,7 +144,7 @@ function M.open(picker, spec, rows, result, refresh, selected)
       index = position(next_rows, rows[cursor], spec.item_key or M.item_key) or (keep_position and cursor) or 1
     end
     rows, self.query = next_rows, query
-    options.render = state and state._render
+    options.highlight = state and state._highlight
     picker:_set_items(rows, index)
   end
   return view

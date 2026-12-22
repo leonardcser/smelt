@@ -43,7 +43,7 @@ fn clipped_paths_keep_the_original_hits_and_whole_graphemes() {
         local find = require('smelt.widgets.search').path('lua resume')
         local row = spans.matched('lua/long/directory/resume.rs', nil, find, 13, 'left')
         assert(spans.text(row) == 'lua…resume.rs', spans.text(row))
-        assert(row[1].style == 'Search' and row[3].style == 'Search')
+        assert(row[1].style == 'SmeltMatch' and row[3].style == 'SmeltMatch')
         assert(spans.tail('dir/🇨🇦.rs', 4) == '.rs')
         assert(spans.tail('dir/🇨🇦.rs', 5) == '🇨🇦.rs')
     "#,

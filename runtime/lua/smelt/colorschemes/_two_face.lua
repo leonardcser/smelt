@@ -94,6 +94,7 @@ local function build(p)
     SmeltSuccess        = fg(color(p.success)),
     SmeltHeading        = fg(color(p.heading), { bold = true }),
     SmeltLink           = fg(color(p.link), { underline = true }),
+    SmeltMatch          = fg(color(accent), { bold = true }),
     SmeltProcess        = fg(color(p.heading)),
     SmeltAgent          = fg(agent),
     SmeltGoalBanner     = { fg = color(bg0), bg = color(p.heading) },

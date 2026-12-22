@@ -48,6 +48,7 @@ local groups = {
   SmeltSuccess        = fg(77),   -- check-mark green
   SmeltHeading        = fg(117),  -- sky blue headings
   SmeltLink           = fg(75),   -- markdown link destinations
+  SmeltMatch          = fg(accent, { bold = true }), -- filter hits in pickers
   SmeltProcess        = fg(117),  -- background-process notices and counters
   SmeltAgent          = fg(dl(213, 162)), -- agent-message notices and agent counters
   SmeltGoalBanner     = { fg = dl(0, 0), bg = dl(39, 153) }, -- active-goal top banner row

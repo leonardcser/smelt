@@ -4,6 +4,7 @@
 -- row.
 
 local file_row = require("smelt.widgets.file_row")
+local search = require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
 
 local function row(path)
@@ -40,7 +41,7 @@ end
 
 -- Directories matching `query` below every root, best first, whether more may
 -- come, and why a root could not be read.
-local function search(source, query, limit)
+local function find(source, query, limit)
   local found, seen, loading, problem = {}, {}, false, nil
   for _, root in ipairs(smelt.settings.directory_roots) do
     local cwd = smelt.path.resolve(smelt.path.expand(root))
@@ -79,14 +80,14 @@ return function(spec)
     if dir then
       rows, problem = browse(dir, name, limit)
     else
-      rows, loading, problem = search(spec.source, query, limit)
+      rows, loading, problem = find(spec.source, query, limit)
     end
     local items = {}
     for _, item in ipairs(rows or {}) do
       if not spec.exclude[item.path] then items[#items + 1] = item end
     end
     return {
-      items = items, _render = file_row.completion(name or query), searching = loading or false,
+      items = items, _highlight = { label = search.path(name or query) }, searching = loading or false,
       message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
     }
   end
@@ -95,6 +96,7 @@ return function(spec)
   while true do
     local result = smelt.picker.new({
       name = spec.name, placement = "prompt_docked", provider = provider,
+      render = file_row.row,
     }):wait()
     if result and result.action == "enter" then return result.item.path end
     if not result then

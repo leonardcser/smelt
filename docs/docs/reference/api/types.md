@@ -1145,7 +1145,7 @@ Row accepted by pickers. A bare string is treated as `{ label = string }`.
 | `prefix` | `string` |  | Small prefix rendered before the label. |
 | `prefix_style` | `string\|smelt.Style` |  | Shared style for the prefix: a theme group or style table. |
 | `label_style` | `string\|smelt.Style` |  | Shared style for the label: a theme group or style table. |
-| `search_terms` | `string` |  | Extra text considered by fuzzy pickers. |
+| `search_terms` | `string` |  | Extra words that find this row when typed. Never shown. |
 
 ### `smelt.picker.Picker`
 
@@ -1191,7 +1191,7 @@ providers, and persistent `on_enter` handling.
 | `on_select` | `fun(item: string\|smelt.picker.Item): nil` |  | Fires on every cursor move. |
 | `render` | `fun(item: any): string\|smelt.picker.Item` |  | Format a display row without changing the original item passed to callbacks. Not called for loading/error rows. |
 | `on_enter` | `fun(item: string\|smelt.picker.Item, index: integer): nil` |  | Persistent-mode accept handler: Enter calls it and the picker stays open. |
-| `rank` | `fun(items: (string\|smelt.picker.Item)[], query: string): integer[]` |  | Rank the original items. Return 1-based indices in display order; invalid indices are ignored. |
+| `rank` | `fun(items: (string\|smelt.picker.Item)[], query: string): integer[]` |  | Replace the default ranking, which also highlights matches. Return 1-based indices in display order; invalid indices are ignored. |
 | `on_dismiss` | `fun(): nil` |  | Fires on Esc/Ctrl-C. |
 
 ### `smelt.process.ListOpts`

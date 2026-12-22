@@ -19,7 +19,7 @@ local function complete(input)
   if #items == 0 then return end
   if #items == 1 then input:set_text(items[1].label); return end
   local list, overlay = open_rows(items, {
-    inert = true, max_rows = 8, rows = { render = page._render },
+    inert = true, max_rows = 8, rows = { highlight = page._highlight },
     overlay = { name = "smelt.command_matches", anchor = "dock_bottom", above_rows = 1, z = 51 },
   })
   local win = list:win()

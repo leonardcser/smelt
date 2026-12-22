@@ -21,6 +21,6 @@ Types: [`smelt.picker.Spec`](types.md#smeltpickerspec), [`smelt.picker.Picker`](
 
 Open a picker and return it at once; `picker:wait()` yields for the
 choice. Static pickers use any placement. Prompt-docked pickers filter on
-the prompt text and additionally support fuzzy ranking, async providers,
+the prompt text and additionally support custom ranking, async providers,
 lazy items, and persistent `on_enter`.
 

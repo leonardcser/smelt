@@ -19,6 +19,7 @@ return {
   { name = "SmeltSuccess", role = "foreground", owner = "global", description = "Successful operation text." },
   { name = "SmeltHeading", role = "foreground", owner = "transcript", description = "Transcript and panel headings." },
   { name = "SmeltLink", role = "style", owner = "transcript", description = "Link destination text." },
+  { name = "SmeltMatch", role = "style", owner = "chrome", description = "Text a typed filter matched in pickers and finders." },
   { name = "SmeltProcess", role = "foreground", owner = "processes", description = "Background process notices and counters." },
   { name = "SmeltAgent", role = "foreground", owner = "agents", description = "Agent message notices and agent counters." },
 

@@ -5,7 +5,6 @@ local picker = smelt.ui.declare("workspace.picker", { host = "picker" })
 local glyphs = require("smelt.chrome.glyphs")
 local pick_directory = require("smelt.widgets.directory_picker")
 local spans = require("smelt.widgets.spans")
-local search = require("smelt.widgets.search")
 
 local function basename(path) return smelt.path.basename(path) or path end
 
@@ -18,8 +17,7 @@ end
 local function choose(items)
   if #items == 0 then return smelt.notify.info("nothing to remove") end
   local result = smelt.picker.new({
-    name = picker, placement = "prompt_docked",
-    provider = function(query) return search.named(items, query) end,
+    name = picker, placement = "prompt_docked", items = items,
   }):wait()
   if result and result.action == "enter" then return result.item end
 end

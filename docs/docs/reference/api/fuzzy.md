@@ -17,5 +17,5 @@ Fuzzy-match ranking: Smith-Waterman alignment that favors path and word boundari
 fun(items: table, query: string, opts: table?): integer[]
 ```
 
-Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`; set `_hay` to a precomputed concatenated haystack to skip per-call concatenation. `opts.casing` is `"smart"` (default: case-insensitive until `query` contains an uppercase letter), `"ignore"` or `"respect"`.
+Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text. `opts.casing` is `"smart"` (default: case-insensitive until `query` contains an uppercase letter), `"ignore"` or `"respect"`.
 

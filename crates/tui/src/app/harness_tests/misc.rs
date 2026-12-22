@@ -2154,9 +2154,8 @@ fn resume_places_the_best_match_next_to_the_input() {
         .0
         .chars()
         .count();
-    let bg = frame.styles[row][col].bg;
-    assert!(frame.styles[row][col..col + 6].iter().all(|s| s.bg == bg));
-    assert_ne!(bg, frame.styles[row][col + 7].bg);
+    assert!(frame.styles[row][col..col + 6].iter().all(|s| s.bold));
+    assert!(!frame.styles[row][col + 7].bold);
 }
 
 fn wait_for_resume_text(app: &mut TestApp, needle: &str) -> crate::smelt_edit::SnapshotFrame {
@@ -2275,8 +2274,8 @@ fn resume_previews_latest_conversation_match_and_returns_to_tail() {
         let (prefix, _) = frame.rows[row].split_once(text).unwrap();
         let col = prefix.chars().count() + offset;
         assert_ne!(
-            frame.styles[row][col].bg,
-            frame.styles[row][col + 6].bg,
+            frame.styles[row][col],
+            frame.styles[row][col + 6],
             "{text}: {}",
             frame.text()
         );

@@ -39,7 +39,7 @@ fn slash_completion_prefers_a_name_to_a_description() {
     assert!(desc < name, "{}", frame.text());
     for row in [desc, name] {
         let col = frame.rows[row].find("quartz").unwrap();
-        assert_ne!(frame.styles[row][col].bg, frame.styles[row][col - 1].bg);
+        assert_ne!(frame.styles[row][col].bold, frame.styles[row][col - 1].bold);
     }
     app.set_terminal_size(21, 18);
     let narrow = app.render_to_frame();
@@ -3266,8 +3266,8 @@ fn ctrl_r_recalls_multiline_prompt_beyond_initial_results() {
         .enumerate()
         .find_map(|(row, text)| text.find("rare needle").map(|col| (row, col)))
         .unwrap_or_else(|| panic!("{}", frame.text()));
-    assert_ne!(frame.styles[row][col].bg, frame.styles[row][col + 4].bg);
-    assert_eq!(frame.styles[row][col].bg, frame.styles[row][col + 5].bg);
+    assert_ne!(frame.styles[row][col].bold, frame.styles[row][col + 4].bold);
+    assert_eq!(frame.styles[row][col].bold, frame.styles[row][col + 5].bold);
     app.press(KeyCode::Enter);
     app.settle_lua();
     assert_eq!(app.state().prompt_text, original);
@@ -3296,8 +3296,8 @@ fn ctrl_r_keeps_a_late_abbreviation_visible_and_restores_the_full_prompt() {
         .0
         .chars()
         .count();
-    assert_ne!(frame.styles[row][col - 1].bg, frame.styles[row][col].bg);
-    assert_eq!(frame.styles[row][col].bg, frame.styles[row][col + 5].bg);
+    assert_ne!(frame.styles[row][col - 1].bold, frame.styles[row][col].bold);
+    assert_eq!(frame.styles[row][col].bold, frame.styles[row][col + 5].bold);
     app.press(KeyCode::Tab);
     assert_eq!(app.state().prompt_text, prompt);
 }

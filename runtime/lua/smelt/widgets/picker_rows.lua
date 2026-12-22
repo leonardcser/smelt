@@ -1,21 +1,32 @@
 local width = smelt.text.width
 local matched = require("smelt.widgets.spans").matched
 
-local function display(item, opts)
-  if opts.render and not (type(item) == "table" and item._synthetic) then
-    item = opts.render(item)
+-- Paint what explains the match: hits in the label, or else in the
+-- description. `highlight` holds the page's `label` and `description` finders.
+local function explain(row, highlight)
+  local label, description = highlight.label, highlight.description
+  if label and #label(row.label) > 0 then
+    row.highlight = label
+  elseif description and row.description and #description(row.description) > 0 then
+    row.highlight_description = description
   end
+end
+
+local function display(item, opts)
+  local synthetic = type(item) == "table" and item._synthetic
+  if opts.render and not synthetic then item = opts.render(item) end
   if type(item) == "string" then item = { label = item } end
   assert(type(item) == "table" and type(item.label) == "string", "expected picker row or string")
   local prefix = item.prefix or opts.prefix or ""
-  return {
+  local row = {
     prefix = prefix, label = item.label, description = item.description,
     prefix_style = item.prefix_style or opts.prefix_style,
-    label_style = item.label_style or opts.label_style, highlight = item.highlight,
-    highlight_description = item.highlight_description, cut = item.cut,
+    label_style = item.label_style or opts.label_style, cut = item.cut,
     current = item.current == true,
     cells = width(prefix .. item.label) + (item.current == true and 1 or 0),
   }
+  if opts.highlight and not synthetic then explain(row, opts.highlight) end
+  return row
 end
 
 -- Size from the first page. Scrolling never calls a provider's renderer for

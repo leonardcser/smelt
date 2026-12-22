@@ -689,7 +689,11 @@ matches from transcript history.
 to mark a value with a check without moving the cursor. `picker:wait()` returns
 `{ index, item, action }` or `nil` on dismissal.
 
-With `placement = "prompt_docked"`, typing filters items with `smelt.fuzzy.rank`.
+With `placement = "prompt_docked"`, typing filters items. Labels match by words,
+prefixes and initials, so `rp` finds `resume-picker`. A row whose label does not
+match is still listed, below the label matches, when its description or
+`search_terms` contain the typed text. The matched text is highlighted with the
+`SmeltMatch` group. Pass `rank` to order rows yourself.
 The first result sits closest to the input, even with the prompt at the top.
 Arrow keys move in screen order. `picker:move(1)` always selects the next result.
 Dismissing the picker restores the draft, attachments, cursor and undo history.

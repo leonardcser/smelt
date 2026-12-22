@@ -6,6 +6,7 @@ if not (smelt.prompt and smelt.prompt.register_completer and smelt.files) then r
 
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
+local search = require("smelt.widgets.search")
 
 local function query_at(anchor, text, cpos)
   if cpos > anchor + 1 then return text:sub(anchor + 2, cpos) end
@@ -26,9 +27,10 @@ smelt.prompt.register_completer({
   matches = function(anchor, text, cpos, limit)
     local query = query_at(anchor, text, cpos)
     local page = smelt.files.search(query, { limit = limit, include_dirs = true })
-    page._render = file_row.completion(query)
+    page._highlight = { label = search.path(query) }
     return page
   end,
+  render = file_row.row,
   query = function(text, anchor, cpos)
     return query_at(anchor, text, cpos)
   end,

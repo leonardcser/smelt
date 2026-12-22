@@ -23,46 +23,38 @@ local function entry_label(entry, find)
   return best
 end
 
--- The picker indexes only the ranked rows. Cache their labels for this search.
-local function history_items(count)
-  return setmetatable({}, {
-    __len = function() return count end,
-    __index = function(items, i)
-      local entry = smelt.history.entry(i)
-      if not entry then return nil end
-      local item = { label = entry_label(entry), _entry = entry }
-      items[i] = item
-      return item
-    end,
-  })
-end
-
 local is_open = false
 
 local function open()
   if is_open then return end
-  local count = __smelt_internal.history.count()
-  if count == 0 then return end
+  if __smelt_internal.history.count() == 0 then return end
   is_open = true
   smelt.spawn(function()
     local ok, r = pcall(function()
       local find
       return smelt.picker.new({
         name = TARGET,
-        items = history_items(count),
         placement = "prompt_docked",
-        rank = function(_, query)
+        limit = RESULT_LIMIT,
+        provider = function(query, limit)
           find = search.history(query)
-          return smelt.history.search(query, RESULT_LIMIT)
+          local hits = smelt.history.search(query, limit)
+          -- Load only the entries the picker reads.
+          local items = setmetatable({}, {
+            __len = function() return #hits end,
+            __index = function(rows, i)
+              if not hits[i] then return end
+              rows[i] = { id = hits[i], label = smelt.history.entry(hits[i]) }
+              return rows[i]
+            end,
+          })
+          return { items = items, _highlight = { label = find } }
         end,
-        render = function(item)
-          local label = item.label
-          if find and item._entry:find("[\r\n]") then label = entry_label(item._entry, find) end
-          return { label = label, highlight = find }
-        end,
+        -- Label rows as displayed: a multiline prompt shows its best line.
+        render = function(item) return { label = entry_label(item.label, find) } end,
       }):wait()
     end)
-    if ok and r then smelt.prompt.set_text(r.item._entry or "") end
+    if ok and r then smelt.prompt.set_text(r.item.label) end
     is_open = false
   end)
 end

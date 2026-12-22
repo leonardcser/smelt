@@ -76,7 +76,7 @@ local function marked(text, style, hits, pos, runs)
   for _, hit in ipairs(hits) do
     if pos < hit[1] then runs[#runs + 1] = { text = text:sub(pos + 1, hit[1]), style = style } end
     if pos < hit[2] then
-      runs[#runs + 1] = { text = text:sub(math.max(pos, hit[1]) + 1, hit[2]), style = "Search" }
+      runs[#runs + 1] = { text = text:sub(math.max(pos, hit[1]) + 1, hit[2]), style = "SmeltMatch" }
       pos = hit[2]
     end
   end
@@ -98,15 +98,15 @@ function M.matched(text, style, find, room, cut)
     if first and first[1] < #text - #tail then
       local hit = text:sub(first[1] + 1, first[2])
       budget = budget - width(hit)
-      if budget <= 0 then return M.cut({ { text = hit, style = "Search" } }, room) end
-      prefix[1] = { text = hit, style = "Search" }
+      if budget <= 0 then return M.cut({ { text = hit, style = "SmeltMatch" } }, room) end
+      prefix[1] = { text = hit, style = "SmeltMatch" }
       tail = M.tail(text, budget)
     end
     prefix[#prefix + 1] = { text = glyphs.ell, style = style }
     return marked(text, style, hits, #text - #tail, prefix)
   end
   local runs = marked(text, style, hits)
-  if runs[2] and runs[2].style == "Search" then
+  if runs[2] and runs[2].style == "SmeltMatch" then
     local prefix = math.max(0, room - width_of(runs[2].text) - width_of(glyphs.ell))
     runs[1].text = smelt.text.fit(runs[1].text, prefix, { pad = false, suffix = glyphs.ell })
   end

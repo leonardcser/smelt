@@ -204,7 +204,7 @@ fn file_finder_search_preview_accept_and_dismiss() {
             .unwrap();
         let col = source_column(&frame.rows[row], marker);
         assert_eq!(
-            frame.styles[row][col].bg != frame.styles[row][col + 4].bg,
+            frame.styles[row][col].bold != frame.styles[row][col + 4].bold,
             highlighted,
             "{}",
             frame.text()
@@ -250,9 +250,9 @@ fn file_finder_matches_directory_and_filename_in_either_order() {
         .chars()
         .count();
     let styles = &frame.styles[row];
-    assert_ne!(styles[col].bg, styles[col + 3].bg);
-    assert_eq!(styles[col].bg, styles[col + 4].bg);
-    assert_ne!(styles[col + 4].bg, styles[col + 9].bg);
+    assert_ne!(styles[col].bold, styles[col + 3].bold);
+    assert_eq!(styles[col].bold, styles[col + 4].bold);
+    assert_ne!(styles[col + 4].bold, styles[col + 9].bold);
 }
 
 #[test]

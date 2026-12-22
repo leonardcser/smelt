@@ -32,7 +32,7 @@ smelt.keymap.scope("picker.prompt", {
 ---@field prefix? string Small prefix rendered before the label.
 ---@field prefix_style? string|smelt.Style Shared style for the prefix: a theme group or style table.
 ---@field label_style? string|smelt.Style Shared style for the label: a theme group or style table.
----@field search_terms? string Extra text considered by fuzzy pickers.
+---@field search_terms? string Extra words that find this row when typed. Never shown.
 
 --- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
 ---@class smelt.picker.Result
@@ -260,12 +260,12 @@ end
 ---@field on_select? fun(item: string|smelt.picker.Item): nil Fires on every cursor move.
 ---@field render? fun(item: any): string|smelt.picker.Item Format a display row without changing the original item passed to callbacks. Not called for loading/error rows.
 ---@field on_enter? fun(item: string|smelt.picker.Item, index: integer): nil Persistent-mode accept handler: Enter calls it and the picker stays open.
----@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Rank the original items. Return 1-based indices in display order; invalid indices are ignored.
+---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Replace the default ranking, which also highlights matches. Return 1-based indices in display order; invalid indices are ignored.
 ---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
 
 --- Open a picker and return it at once; `picker:wait()` yields for the
 --- choice. Static pickers use any placement. Prompt-docked pickers filter on
---- the prompt text and additionally support fuzzy ranking, async providers,
+--- the prompt text and additionally support custom ranking, async providers,
 --- lazy items, and persistent `on_enter`.
 ---@type fun(spec: smelt.picker.Spec): smelt.picker.Picker
 function smelt.picker.new(spec)
