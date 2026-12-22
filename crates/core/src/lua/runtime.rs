@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use include_dir::{include_dir, Dir, DirEntry};
+use include_dir::{include_dir, Dir};
 use mlua::prelude::*;
 
 use crate::lua::{
@@ -36,10 +36,11 @@ const MAX_TOOL_TIMEOUT_MS: u64 = 600_000;
 
 pub use super::permission::{PermissionCheck, PermissionTarget};
 
-/// Embedded `runtime/lua/smelt/` tree; every `.lua` file is `require`-able as `smelt.<path>`.
-static EMBEDDED_LUA: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../../runtime/lua/smelt");
-
+include!(concat!(env!("OUT_DIR"), "/builtins.rs"));
 include!(concat!(env!("OUT_DIR"), "/embedded_bytecode.rs"));
+
+/// Embedded `runtime/lua/smelt/` tree; every `.lua` file is `require`-able as `smelt.<path>`.
+static EMBEDDED_LUA: &Dir<'_> = &BUILTINS[0].1;
 
 /// Precompiled bytecode for an [`EMBEDDED_LUA`] file, by its `/`-separated
 /// path relative to `runtime/lua/smelt/`.
@@ -49,27 +50,6 @@ fn embedded_bytecode(rel: &str) -> Option<&'static [u8]> {
         .ok()
         .map(|index| EMBEDDED_BYTECODE[index].1)
 }
-
-/// Read-only sources and reference material shipped with this build.
-static BUILTINS: &[(&str, &Dir<'_>)] = &[
-    ("lua/smelt", &EMBEDDED_LUA),
-    (
-        "skills",
-        &include_dir!("$CARGO_MANIFEST_DIR/../../runtime/skills"),
-    ),
-    (
-        "docs/customize",
-        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/customize"),
-    ),
-    (
-        "docs/extend",
-        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/extend"),
-    ),
-    (
-        "docs/reference",
-        &include_dir!("$CARGO_MANIFEST_DIR/../../docs/docs/reference"),
-    ),
-];
 
 /// One bundled bootstrap chunk. Full bootstrap loads every chunk; Host
 /// bootstrap filters this manifest through `loads_in_host`.
@@ -3982,43 +3962,7 @@ pub fn ensure_builtins_extracted(data_dir: &std::path::Path) -> std::io::Result<
 }
 
 fn embedded_builtins_cache_key() -> String {
-    use sha2::{Digest, Sha256};
-
-    let mut hasher = Sha256::new();
-    for (name, dir) in BUILTINS {
-        hasher.update(name.as_bytes());
-        hasher.update([0]);
-        hash_embedded_dir(&mut hasher, dir);
-    }
-    format!(
-        "{}:{}",
-        env!("CARGO_PKG_VERSION"),
-        smelt_text::hex_lower(&hasher.finalize())
-    )
-}
-
-fn hash_embedded_dir(hasher: &mut sha2::Sha256, dir: &Dir<'_>) {
-    use sha2::Digest;
-
-    let mut entries: Vec<_> = dir.entries().iter().collect();
-    entries.sort_by_key(|entry| entry.path());
-    for entry in entries {
-        match entry {
-            DirEntry::File(file) => {
-                hasher.update(b"file\0");
-                hasher.update(file.path().to_string_lossy().as_bytes());
-                hasher.update([0]);
-                hasher.update((file.contents().len() as u64).to_le_bytes());
-                hasher.update(file.contents());
-            }
-            DirEntry::Dir(dir) => {
-                hasher.update(b"dir\0");
-                hasher.update(dir.path().to_string_lossy().as_bytes());
-                hasher.update([0]);
-                hash_embedded_dir(hasher, dir);
-            }
-        }
-    }
+    format!("{}:{BUILTINS_KEY}", env!("CARGO_PKG_VERSION"))
 }
 
 /// A bootstrap chunk ready to load: source text from a disk overlay, or
@@ -4067,6 +4011,8 @@ fn read_bootstrap_chunk_from_roots(
 
 #[cfg(test)]
 fn embedded_lua_modules() -> impl Iterator<Item = (String, &'static str)> {
+    use include_dir::DirEntry;
+
     fn walk(dir: &'static Dir<'static>, out: &mut Vec<(String, &'static str)>) {
         for entry in dir.entries() {
             match entry {
@@ -4086,7 +4032,7 @@ fn embedded_lua_modules() -> impl Iterator<Item = (String, &'static str)> {
         }
     }
     let mut out = Vec::new();
-    walk(&EMBEDDED_LUA, &mut out);
+    walk(EMBEDDED_LUA, &mut out);
     out.into_iter()
 }
 
@@ -4295,6 +4241,7 @@ fn build_tool_ctx(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use include_dir::DirEntry;
 
     #[test]
     fn resume_sinks_taken_before_the_wakeup_sender_wake_the_main_loop() {
@@ -4362,7 +4309,7 @@ mod tests {
         }
 
         let mut loaded = 0;
-        walk(&EMBEDDED_LUA, &Lua::new(), &mut loaded);
+        walk(EMBEDDED_LUA, &Lua::new(), &mut loaded);
         assert_eq!(loaded, EMBEDDED_BYTECODE.len());
     }
 
@@ -4378,22 +4325,6 @@ mod tests {
             Some("[string \"smelt/ui/charts.lua\"]")
         );
         assert!(loader.info().line_defined.is_some());
-    }
-
-    #[test]
-    fn embedded_dir_hash_changes_with_file_contents() {
-        use include_dir::File;
-        use sha2::{Digest, Sha256};
-
-        let first_entries = [DirEntry::File(File::new("example.lua", b"first"))];
-        let second_entries = [DirEntry::File(File::new("example.lua", b"second"))];
-        let first = Dir::new("", &first_entries);
-        let second = Dir::new("", &second_entries);
-        let mut first_hash = Sha256::new();
-        let mut second_hash = Sha256::new();
-        hash_embedded_dir(&mut first_hash, &first);
-        hash_embedded_dir(&mut second_hash, &second);
-        assert_ne!(first_hash.finalize(), second_hash.finalize());
     }
 
     #[test]

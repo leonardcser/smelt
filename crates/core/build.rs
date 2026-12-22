@@ -1,20 +1,31 @@
 //! Precompiles the embedded `runtime/lua/smelt/` tree to Lua bytecode so
 //! startup loads chunks instead of lexing and parsing them. The bytecode is
 //! produced by the same vendored Lua the runtime links, with debug info kept
-//! so tracebacks still carry file names and line numbers.
+//! so tracebacks still carry file names and line numbers. Also embeds the
+//! bundled trees with a key of their content, so startup need not hash them.
 
+use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+
+/// Read-only sources and reference material shipped with this build: where
+/// each tree is extracted, and where it lives in the repository.
+const BUILTINS: &[(&str, &str)] = &[
+    ("lua/smelt", "runtime/lua/smelt"),
+    ("skills", "runtime/skills"),
+    ("docs/customize", "docs/docs/customize"),
+    ("docs/extend", "docs/docs/extend"),
+    ("docs/reference", "docs/docs/reference"),
+];
 
 fn main() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let root = manifest_dir.join("../../runtime/lua/smelt");
-    println!("cargo:rerun-if-changed=../../runtime");
-    println!("cargo:rerun-if-changed=../../docs/docs/customize");
-    println!("cargo:rerun-if-changed=../../docs/docs/extend");
-    println!("cargo:rerun-if-changed=../../docs/docs/reference");
     println!("cargo:rerun-if-changed=build.rs");
+    for (_, path) in BUILTINS {
+        println!("cargo:rerun-if-changed=../../{path}");
+    }
 
     let mut files = Vec::new();
     collect_lua_files(&root, &root, &mut files);
@@ -42,6 +53,53 @@ fn main() {
     }
     index.push_str("];\n");
     std::fs::write(out_dir.join("embedded_bytecode.rs"), index).unwrap();
+    std::fs::write(
+        out_dir.join("builtins.rs"),
+        embed_builtins(&manifest_dir.join("../..")),
+    )
+    .unwrap();
+}
+
+/// The table of bundled trees, and a key that changes with their content.
+fn embed_builtins(repository: &Path) -> String {
+    let mut hasher = Sha256::new();
+    let mut table = String::from("static BUILTINS: &[(&str, Dir<'_>)] = &[\n");
+    for (name, path) in BUILTINS {
+        hash_tree(&mut hasher, name, &repository.join(path));
+        writeln!(
+            table,
+            "    ({name:?}, include_dir!(\"$CARGO_MANIFEST_DIR/../../{path}\")),"
+        )
+        .unwrap();
+    }
+    table.push_str("];\n");
+    let key: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    writeln!(table, "const BUILTINS_KEY: &str = {key:?};").unwrap();
+    table
+}
+
+fn hash_tree(hasher: &mut Sha256, name: &str, path: &Path) {
+    hasher.update(name);
+    hasher.update([0]);
+    if path.is_file() {
+        let content = std::fs::read(path).unwrap();
+        hasher.update((content.len() as u64).to_le_bytes());
+        hasher.update(content);
+        return;
+    }
+    let mut entries: Vec<_> = std::fs::read_dir(path)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    hasher.update((entries.len() as u64).to_le_bytes());
+    for entry in entries {
+        hash_tree(hasher, entry.file_name().to_str().unwrap(), &entry.path());
+    }
 }
 
 /// Collects `.lua` files under `dir` as `/`-separated paths relative to `root`.
