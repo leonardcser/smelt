@@ -141,10 +141,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 } else {
                     RecursiveMode::NonRecursive
                 };
+                let name = opts
+                    .as_ref()
+                    .and_then(|t| t.get::<Option<String>>("name").ok().flatten())
+                    .map(Into::into);
                 let id = s.next_watcher_id.fetch_add(1, Ordering::Relaxed);
                 let entry = match WatcherEntry::new(
                     s.resolve_project_path(path),
                     mode,
+                    name,
                     s.resume_sink(),
                     s.is_live(),
                 ) {

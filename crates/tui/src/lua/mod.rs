@@ -3911,6 +3911,7 @@ mod tests {
                     end
                     smelt.fs.watch = function(path, fn, opts)
                       assert(path == "/opt/smelt/bin" and opts.recursive == false, path)
+                      assert(opts.name == ".smelt-upgrade.status.json", opts.name)
                       _G.upgrade_watch = fn
                     end
                     _G.upgrade_lock = true
@@ -4293,15 +4294,9 @@ mod tests {
         load_upgrade_plugin(&rt, r#"smelt.settings.autoupgrade = "off""#);
         assert!(!lua_eval::<bool>(&rt, "return _G.check_armed"));
 
-        rt.lua
-            .load(r#"_G.upgrade_watch({ kind = "modify", paths = { "/opt/smelt/bin/smelt" } })"#)
-            .exec()
-            .unwrap();
-        assert!(cli_calls(&rt).is_empty());
-
         rt.lua.load(r#"
             _G.cli.status = status_report('{"operation_id":"shell","running":true,"stage":"downloading","channel":"stable","target":"v0.6.3"}')
-            _G.upgrade_watch({ kind = "create", paths = { "/opt/smelt/bin/.smelt-upgrade.status.json" } })
+            _G.upgrade_watch()
         "#).exec().unwrap();
         assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
         assert!(lua_eval::<bool>(&rt, "return _G.progress_armed"));
@@ -4397,10 +4392,7 @@ mod tests {
             function _G.after_load() smelt.spawn = function(fn) table.insert(_G.pending, fn) end end
         "#,
         );
-        rt.lua
-            .load(r#"_G.upgrade_watch({ kind = "modify", paths = { "/opt/smelt/bin/.smelt-upgrade.status.json" } })"#)
-            .exec()
-            .unwrap();
+        rt.lua.load(r#"_G.upgrade_watch()"#).exec().unwrap();
         assert!(rt.run_command("upgrade", None));
         assert!(drain_notifications(&rt).is_empty());
         rt.lua

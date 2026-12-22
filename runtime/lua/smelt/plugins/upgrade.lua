@@ -387,15 +387,9 @@ end)
 -- Installations started elsewhere (another session, `smelt upgrade` in a
 -- shell) announce themselves by writing the shared status file.
 if session.exe then
-  local ok, err = pcall(smelt.fs.watch, session.exe:match("^(.*)[/\\]") or ".", function(event)
-    if progress then return end
-    for _, path in ipairs(event.paths) do
-      if path:match("[/\\]%.smelt%-upgrade%.status%.json$") then
-        request("status", false)
-        return
-      end
-    end
-  end, { recursive = false })
+  local ok, err = pcall(smelt.fs.watch, session.exe:match("^(.*)[/\\]") or ".", function()
+    if not progress then request("status", false) end
+  end, { recursive = false, name = ".smelt-upgrade.status.json" })
   if not ok then smelt.log.warn("upgrade.watch_failed", { exe = session.exe, error = tostring(err) }) end
 end
 

@@ -4,6 +4,7 @@
 
 use crate::lua::event_stream::EventStream;
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 /// Lives in `LuaShared::watchers`. Candidate entries retain only desired
@@ -13,6 +14,8 @@ pub struct WatcherEntry {
     pub events: EventStream<serde_json::Value>,
     path: PathBuf,
     mode: RecursiveMode,
+    /// Report only events for entries with this name.
+    name: Option<OsString>,
     watcher: Option<RecommendedWatcher>,
 }
 
@@ -20,6 +23,7 @@ impl WatcherEntry {
     pub fn new(
         path: PathBuf,
         mode: RecursiveMode,
+        name: Option<OsString>,
         sink: crate::lua::LuaResumeSink,
         active: bool,
     ) -> Result<Self, String> {
@@ -27,6 +31,7 @@ impl WatcherEntry {
             events: EventStream::new(sink),
             path,
             mode,
+            name,
             watcher: None,
         };
         if active {
@@ -40,10 +45,17 @@ impl WatcherEntry {
             return Ok(());
         }
         let events = self.events.clone();
+        let name = self.name.clone();
         let mut watcher = RecommendedWatcher::new(
             move |result: notify::Result<notify::Event>| {
                 let Ok(event) = result else { return };
-                if !is_read_only_access(&event.kind) {
+                let named = name.as_deref().is_none_or(|name| {
+                    event
+                        .paths
+                        .iter()
+                        .any(|path| path.file_name() == Some(name))
+                });
+                if named && !is_read_only_access(&event.kind) {
                     events.push(event_to_json(&event));
                 }
             },

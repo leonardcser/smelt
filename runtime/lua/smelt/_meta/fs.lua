@@ -59,9 +59,10 @@ fs.stat = nil
 --- `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 --- `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).
 --- `opts.recursive` defaults to true; set false to watch only the immediate
---- entries of a directory. Returns a `Reg` whose `:remove()` stops the
+--- entries of a directory. `opts.name` reports only entries with that file
+--- name, also ones that do not exist yet. Returns a `Reg` whose `:remove()` stops the
 --- watcher and cancels event delivery.
----@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts: table?): smelt.Reg
+---@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts: { recursive: boolean?, name: string? }?): smelt.Reg
 fs.watch = nil
 
 --- Write `contents` to the file at `path`, creating or replacing it. Returns

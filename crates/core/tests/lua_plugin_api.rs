@@ -2791,6 +2791,34 @@ async fn fs_watch_delivers_events_until_removed() {
     assert_eq!(events_after, events_before, "no events after remove");
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn fs_watch_with_a_name_reports_only_that_entry() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let rt = fresh();
+    let globals = rt.lua.globals();
+    globals.set("WATCH_DIR", dir.path()).unwrap();
+    rt.lua
+        .load(
+            r#"
+            NAMES = {}
+            smelt.fs.watch(WATCH_DIR, function(event)
+                for _, path in ipairs(event.paths) do NAMES[path:match("[^/\\\\]+$")] = true end
+            end, { recursive = false, name = "wanted" })
+            "#,
+        )
+        .exec()
+        .expect("watch setup");
+
+    std::fs::write(dir.path().join("other"), "one").unwrap();
+    std::fs::write(dir.path().join("wanted"), "two").unwrap();
+    let seen = |rt: &LuaRuntime, name: &str| {
+        let names: mlua::Table = get_global(rt, "NAMES");
+        names.contains_key(name).unwrap()
+    };
+    assert!(pump_until_async(&rt, 2000, |rt| seen(rt, "wanted")).await);
+    assert!(!seen(&rt, "other"));
+}
+
 // -- smelt.state --------------------------------------------------------
 
 #[test]
