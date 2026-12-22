@@ -528,6 +528,31 @@ fn escape_dismisses_a_notice_before_jumping_to_latest() {
 }
 
 #[test]
+fn vim_double_escape_dismisses_a_notice_before_anything_else() {
+    for (visual, mode) in [(false, VimMode::Insert), (true, VimMode::Normal)] {
+        let mut app = scrolled_up(true);
+        app.start_turn(1);
+        app.type_text("draft");
+        if visual {
+            app.press(KeyCode::Esc);
+            end_chord_window(&mut app);
+            app.press(KeyCode::Char('v'));
+        }
+        app.push_queued_message("queued".into());
+        app.notify_application_error_sticky("boom".into());
+
+        double_escape(&mut app);
+        assert!(app.toast().is_none());
+        assert!(app.agent_running());
+        assert!(!app.transcript_window().following_tail);
+        let state = app.state();
+        assert_eq!(state.queued_inputs, vec!["queued".to_string()]);
+        assert_eq!(state.prompt_text, "draft");
+        assert_eq!(state.vim_mode, mode);
+    }
+}
+
+#[test]
 fn escape_restores_queued_messages_without_jumping_or_cancelling() {
     let mut app = scrolled_up(false);
     app.start_turn(1);

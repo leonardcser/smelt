@@ -74,8 +74,8 @@ bottom_pill:add_builtin("escape", function()
   return hinted and { text = " esc esc ", style = hint_style() } or nil
 end)
 
--- Show the hint only while Esc Esc jumps. A notice or queued message takes
--- the first Esc instead.
+-- Show the hint only while Esc Esc jumps. A notice or queued message goes
+-- first.
 local function sync_hint()
   local jumps = scrolled_up()
     and not smelt.signal.get("notification_visible")

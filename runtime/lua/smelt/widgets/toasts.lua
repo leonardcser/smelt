@@ -114,12 +114,20 @@ local function escape()
   return dismiss()
 end
 
+-- Vim keeps the first Esc in Insert and Visual mode, so the notice takes the
+-- completed chord there. Without a description, help lists only plain Esc.
+local function escape_chord(ctx)
+  if not escape() then return false end
+  if ctx.vim_mode_at_chord_start == "insert" then smelt.vim.set_mode("insert") end
+end
+
 --- Remove the bundled toast controller with `smelt.notify.toasts:remove()`.
 --- Subscribe to `notice` and `notice_invalidated` to supply a different UI.
 ---@tier ui_host
 ---@type smelt.Reg
 smelt.notify.toasts = smelt.reg.compose(
   smelt.keymap.set("", "<Esc>", escape, { scope = "prompt", desc = "Dismiss notice" }),
+  smelt.keymap.set("", "<Esc><Esc>", escape_chord, { scope = "prompt" }),
   smelt.keymap.set("", "<Esc>", escape, { scope = "transcript", desc = "Dismiss notice" }),
   smelt.events.on("notice", receive),
   smelt.events.on("notice_invalidated", invalidate),

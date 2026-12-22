@@ -905,10 +905,12 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 ## Esc chords
 
 Bindings that start with `Esc` are treated as a chord: press `Esc`, then the
-next key within the chord window to complete it. The built-in `Esc Esc` cancels
-active work or rewinds the last turn when idle. Define your own chords (any
+next key within the chord window to complete it. Define your own chords (any
 length) with `smelt.keymap.set`; see the
 [Themes and keymaps](../customize/appearance.md#keymaps).
+
+The built-in `Esc Esc` does the first that applies: dismiss the notification,
+unqueue messages, jump to the latest output, cancel active work, or rewind.
 
 ## Custom keybindings
 

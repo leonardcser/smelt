@@ -376,6 +376,8 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
             .effective(name)
             .into_iter()
             .filter(|row| !inherited.contains(&(row.mode, row.chord, row.action)))
+            // Like help, leave out bindings without a description.
+            .filter(|row| row.description.is_some())
             .map(|row| {
                 let key = format!("`{}`", crate::lua::label_chord_sequence(row.chord));
                 let mode = mode_name(row.mode);
