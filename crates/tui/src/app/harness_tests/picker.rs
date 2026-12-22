@@ -305,6 +305,7 @@ fn floating_picker_formats_a_bounded_slice_and_accepts_the_original_distant_item
 fn picker_open_renders_items_into_buffer() {
     let mut app = TestApp::builder().build();
     let leaf = open_test_picker(&mut app, "items = {'alpha','beta','gamma'}");
+    app.render_silent();
     let lines = picker_buffer_lines(&app, leaf);
     assert_eq!(lines.len(), 3);
     assert!(lines[0].contains("alpha"));

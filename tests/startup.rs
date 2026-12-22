@@ -2542,7 +2542,7 @@ fn interactive_config_error_is_evaluated_once() {
     }
     std::fs::write(
         config_dir.join("init.lua"),
-        format!("error(\"{TOKEN}\" .. math.random(1, 1 << 40), 0)\n"),
+        format!("error(\"{TOKEN}\" .. math.random(1, 1 << 40) .. '!', 0)\n"),
     )
     .expect("write init.lua");
 
@@ -2581,14 +2581,13 @@ fn interactive_config_error_is_evaluated_once() {
         }
         if messages_requested && screen.contains("─ messages ") && screen.contains(TOKEN) {
             let text: String = screen.split_whitespace().collect();
-            // A row cut to its width ends the token with an ellipsis.
+            // Only count complete tokens, without the adjacent numeric age.
             let tokens: std::collections::BTreeSet<String> = text
-                .match_indices(TOKEN)
-                .filter_map(|(start, _)| {
-                    let rest = &text[start + TOKEN.len()..];
-                    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
-                    (!rest[digits.len()..].starts_with('…')).then_some(digits)
-                })
+                .split(TOKEN)
+                .skip(1)
+                .filter_map(|part| part.split_once('!'))
+                .filter(|(id, _)| id.bytes().all(|b| b.is_ascii_digit()))
+                .map(|(id, _)| id.to_owned())
                 .collect();
             break tokens;
         }

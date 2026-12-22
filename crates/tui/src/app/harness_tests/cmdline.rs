@@ -109,6 +109,7 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
     app.type_text("zz");
     app.press(KeyCode::Tab);
 
+    app.render_silent();
     let leaf = completion_leaf(&app).expect("cmdline completion picker opens");
     let lines = picker_buffer_lines(&app, leaf);
     assert!(lines.iter().any(|line| line.starts_with(' ')));
@@ -118,7 +119,6 @@ fn cmdline_completion_renders_prompt_style_list_above_cmdline() {
     );
     assert!(lines.iter().all(|line| !line.starts_with('>')), "{lines:?}");
 
-    app.render_silent();
     let picker_rect = app
         .ui_probe()
         .paint_rect(crate::smelt_edit::PaintId::from(leaf))
