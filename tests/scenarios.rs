@@ -45,6 +45,41 @@ async fn headless_skips_syntax_warmup() {
     assert!(!trace.contains("warmup:syntect"), "{trace}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn headless_names_a_deleted_working_directory() {
+    let h = Harness::new().await;
+    h.write_config("anthropic", "claude-test");
+    let parent = std::fs::canonicalize(h.config_dir.path()).unwrap();
+    let gone = parent.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+
+    let out = std::process::Command::new("sh")
+        .args(["-c", r#"rmdir "$PWD" && exec "$0" "$@""#])
+        .arg(env!("CARGO_BIN_EXE_smelt"))
+        .args(["--headless", "-m", "test/claude-test", "hi"])
+        .env("XDG_CONFIG_HOME", &parent)
+        .env("XDG_DATA_HOME", &parent)
+        .env("XDG_STATE_HOME", &parent)
+        .env("XDG_CACHE_HOME", &parent)
+        .env("SMELT_TEST_API_KEY", "stub-key")
+        .current_dir(&gone)
+        .output()
+        .expect("launch headless smelt");
+
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "working directory unavailable: {}; run smelt in {}",
+            gone.display(),
+            parent.display()
+        )),
+        "{stderr}"
+    );
+    assert!(h.mock.received_requests().await.unwrap().is_empty());
+}
+
 /// Plain turn: user types a prompt; provider returns a single text
 /// content block; engine emits the streaming + completion events.
 #[tokio::test]

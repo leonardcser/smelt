@@ -548,7 +548,7 @@ impl TuiApp {
         placement: Option<protocol::history::ImagePlacement>,
     ) -> Option<TurnState> {
         let _perf = smelt_perf::perf::begin("agent:begin_turn");
-        if self.block_read_only_mutation("submit a turn to this read-only session") {
+        if self.block_turn_start() {
             return None;
         }
         let model_target = self.resolve_model_target()?;
@@ -823,7 +823,7 @@ impl TuiApp {
         &mut self,
         history_note: protocol::HistoryNote,
     ) -> Option<TurnState> {
-        if self.block_read_only_mutation("submit a turn to this read-only session") {
+        if self.block_turn_start() {
             return None;
         }
         let model_target = self.resolve_model_target()?;
@@ -877,7 +877,7 @@ impl TuiApp {
         from_queue: bool,
     ) {
         let recovery = command.prompt_recovery(from_queue);
-        if self.block_read_only_mutation("submit a turn to this read-only session") {
+        if self.block_turn_start() {
             command.preparation.cancel();
             self.restore_rejected_input(recovery);
             return;
@@ -1058,7 +1058,7 @@ impl TuiApp {
         sent_at_ms: u64,
     ) -> Result<PreparedTurn, CommandStartError> {
         let CommandScope { name, overrides } = scope;
-        if self.block_read_only_mutation("submit a turn to this read-only session") {
+        if self.block_turn_start() {
             return Err(CommandStartError::Rejected);
         }
         let (mut model_target, model_catalog) = self.resolve_command_model_target(&overrides)?;

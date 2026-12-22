@@ -1126,10 +1126,18 @@ fn loading_session_restores_persisted_cwd() {
         Some(fallback_path.as_os_str())
     );
     assert!(app.toast().is_some_and(|notification| {
-        notification.summary.contains("session cwd unavailable")
-            && notification.kind == smelt_core::messages::MessageKind::Warning
+        notification
+            .summary
+            .contains("working directory unavailable")
+            && notification.summary.contains(&missing_cwd)
+            && notification.kind == smelt_core::messages::MessageKind::Error
             && notification.operation.as_deref() == Some("cwd_change")
     }));
+
+    app.type_text("stay out of the fallback");
+    app.press(KeyCode::Enter);
+    assert!(!app.agent_running());
+    assert_eq!(app.state().prompt_text, "stay out of the fallback");
 
     app.set_lua_string_global("__fallback_cwd", fallback)
         .unwrap();
@@ -1137,6 +1145,9 @@ fn loading_session_restores_persisted_cwd() {
     assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.toast().is_none());
+    app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
 }
 
 #[test]
@@ -1155,4 +1166,63 @@ fn a_replaced_cwd_change_reports_no_error() {
     app.wait_for_workspace();
     assert_eq!(app.core_probe().env.cwd(), target);
     assert!(app.toast().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn deleted_cwd_holds_turns_until_a_switch_succeeds() {
+    use std::os::unix::fs::MetadataExt;
+
+    let environment_guard = test_environment_guard();
+    let repo = worktree_repo();
+    let base = std::fs::canonicalize(repo.path()).unwrap();
+    let worktree = base.join(".worktrees/gone");
+    git(
+        &base,
+        &["worktree", "add", worktree.to_str().unwrap(), "-b", "gone"],
+    );
+    let broken = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(broken.path().join(".smelt")).unwrap();
+    std::fs::write(broken.path().join(".smelt/init.lua"), "invalid Lua @@@").unwrap();
+
+    let mut app = TestApp::builder().build_with_test_environment_guard(&environment_guard);
+    app.mark_project_trusted(broken.path()).unwrap();
+    let switch_to = |app: &mut TestApp, path: &std::path::Path| {
+        app.set_lua_string_global("__target", path.to_string_lossy().into_owned())
+            .unwrap();
+        assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__target))"));
+        assert!(app.drain_idle_work());
+        app.wait_for_workspace();
+    };
+    switch_to(&mut app, &worktree);
+    assert_eq!(std::env::current_dir().unwrap(), worktree);
+    let deleted = std::fs::metadata(".").unwrap().ino();
+    std::fs::remove_dir_all(&worktree).unwrap();
+
+    app.type_text("keep this");
+    app.press(KeyCode::Enter);
+    assert!(!app.agent_running());
+    assert_eq!(app.state().prompt_text, "keep this");
+    let error = app
+        .toast()
+        .expect("unavailable cwd is reported")
+        .summary
+        .clone();
+    assert!(error.contains(worktree.to_str().unwrap()), "{error}");
+    assert!(
+        error.ends_with(&format!("switch with /cwd {}", base.display())),
+        "{error}"
+    );
+
+    switch_to(&mut app, broken.path());
+    assert_eq!(app.core_probe().env.cwd(), worktree);
+    assert_eq!(std::fs::metadata(".").unwrap().ino(), deleted);
+
+    switch_to(&mut app, &base);
+    assert_eq!(app.core_probe().env.cwd(), base);
+    assert_eq!(std::env::current_dir().unwrap(), base);
+    assert!(app.toast().is_none());
+    app.press(KeyCode::Enter);
+    app.wait_for_turn_dispatch();
+    assert!(app.agent_running());
 }

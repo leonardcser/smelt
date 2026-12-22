@@ -869,6 +869,15 @@ impl Session {
         controls: &mut Vec<TurnControl>,
     ) -> Result<bool, TurnEnd> {
         let cwd = self.core.env.cwd();
+        if !cwd.is_dir() {
+            let directory = self.core.projects.unavailable_directory(cwd);
+            let hint = directory
+                .replacement
+                .as_ref()
+                .map(|path| format!("; run smelt in {}", path.display()))
+                .unwrap_or_default();
+            return Err(self.not_started(format!("{directory}{hint}")));
+        }
         let cwd_note = protocol::HistoryAppend::set_context(
             protocol::HistoryItem::note(protocol::HistoryNote::context(
                 crate::context_notes::cwd_note(

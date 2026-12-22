@@ -1,16 +1,12 @@
 use crate::app::lua_lifecycle::{CwdCause, CwdChange, CwdOwner, LuaTransition};
-use crate::app::TuiApp;
+use crate::app::{NotificationOperation, TuiApp};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SessionCwdRestore {
     Current,
     Missing,
     Restored,
-    Fallback {
-        requested: String,
-        fallback: String,
-        error: String,
-    },
+    Unavailable,
 }
 
 pub(super) struct PreparedLuaInputs {
@@ -95,8 +91,41 @@ fn spawn_workspace_preparation<T: Send + 'static>(
     Ok(rx)
 }
 
+/// The directory the process occupies, to return to later. The open handle
+/// reaches it even after it was renamed or deleted; the path is the fallback.
+struct ProcessDirectory {
+    #[cfg(unix)]
+    handle: Option<std::fs::File>,
+    path: Option<std::path::PathBuf>,
+}
+
+impl ProcessDirectory {
+    fn current() -> Self {
+        Self {
+            #[cfg(unix)]
+            handle: std::fs::File::open(".").ok(),
+            path: std::env::current_dir().ok(),
+        }
+    }
+
+    fn enter(&self) {
+        #[cfg(unix)]
+        if let Some(handle) = &self.handle {
+            use std::os::fd::AsRawFd;
+
+            // SAFETY: `handle` keeps the descriptor open for the call.
+            if unsafe { libc::fchdir(handle.as_raw_fd()) } == 0 {
+                return;
+            }
+        }
+        if let Some(path) = &self.path {
+            let _ = std::env::set_current_dir(path);
+        }
+    }
+}
+
 pub(crate) struct StagedCwdTransition {
-    previous_cwd: std::path::PathBuf,
+    previous_directory: ProcessDirectory,
     previous_pwd: Option<std::ffi::OsString>,
     cwd: std::path::PathBuf,
     cause: CwdCause,
@@ -105,14 +134,14 @@ pub(crate) struct StagedCwdTransition {
 
 impl StagedCwdTransition {
     pub(crate) fn stage(path: std::path::PathBuf, cause: CwdCause) -> Result<Self, String> {
-        let previous_cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let previous_directory = ProcessDirectory::current();
         let previous_pwd = std::env::var_os("PWD");
         std::env::set_current_dir(&path)
             .map_err(|error| format!("set cwd {}: {error}", path.display()))?;
         let cwd = std::env::current_dir().unwrap_or(path);
         std::env::set_var("PWD", &cwd);
         Ok(Self {
-            previous_cwd,
+            previous_directory,
             previous_pwd,
             cwd,
             cause,
@@ -132,7 +161,7 @@ impl Drop for StagedCwdTransition {
         if self.committed {
             return;
         }
-        let _ = std::env::set_current_dir(&self.previous_cwd);
+        self.previous_directory.enter();
         match &self.previous_pwd {
             Some(pwd) => std::env::set_var("PWD", pwd),
             None => std::env::remove_var("PWD"),
@@ -145,6 +174,9 @@ pub(crate) struct WorkspaceState {
     #[cfg(unix)]
     cwd_directory: Option<std::fs::File>,
     pub(super) prepared: Option<PreparedProjectContext>,
+    /// The loaded session's own directory when it could not be entered. Turns
+    /// wait for a switch, so they never run where smelt happened to start.
+    pub(super) unavailable_session_cwd: Option<std::path::PathBuf>,
 }
 
 impl WorkspaceState {
@@ -154,6 +186,7 @@ impl WorkspaceState {
             cwd_directory: std::fs::File::open(&cwd).ok(),
             cwd,
             prepared: None,
+            unavailable_session_cwd: None,
         }
     }
 
@@ -167,6 +200,7 @@ impl WorkspaceState {
 
     pub(crate) fn install_cwd(&mut self, cwd: std::path::PathBuf) {
         self.prepared = None;
+        self.unavailable_session_cwd = None;
         #[cfg(unix)]
         {
             self.cwd_directory = std::fs::File::open(&cwd).ok();
@@ -312,6 +346,34 @@ impl TuiApp {
             .unwrap_or_else(|| self.core.env.cwd())
     }
 
+    /// Why no work can run in the session's directory, with the command that
+    /// moves the session, or `None` when work can run.
+    pub(super) fn unavailable_cwd_error(&self) -> Option<String> {
+        let path = match &self.workspace.unavailable_session_cwd {
+            Some(path) => path.clone(),
+            None => Some(self.current_project_cwd()).filter(|cwd| !cwd.is_dir())?,
+        };
+        let directory = self.core.projects.unavailable_directory(path);
+        let command = directory
+            .replacement
+            .as_ref()
+            .and_then(|path| {
+                smelt_tools::process::shell_join(&["/cwd", path.to_string_lossy().as_ref()])
+            })
+            .unwrap_or_else(|| "/cwd <path>".into());
+        Some(format!("{directory}; switch with {command}"))
+    }
+
+    /// Report an unavailable session directory until a switch succeeds.
+    /// Returns whether it is unavailable.
+    pub(super) fn notify_unavailable_cwd(&mut self) -> bool {
+        let Some(error) = self.unavailable_cwd_error() else {
+            return false;
+        };
+        self.notify_operation_error_sticky(NotificationOperation::CwdChange, error);
+        true
+    }
+
     pub(super) fn prepare_project_context(
         &self,
         cwd: std::path::PathBuf,
@@ -404,6 +466,7 @@ impl TuiApp {
     /// note or marking the restored session dirty.
     pub(crate) fn restore_session_cwd(&mut self, cwd: Option<&str>) -> SessionCwdRestore {
         self.withdraw_cwd_change("a session loaded");
+        self.workspace.unavailable_session_cwd = None;
         let Some(cwd) = cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) else {
             return SessionCwdRestore::Missing;
         };
@@ -420,13 +483,9 @@ impl TuiApp {
                 }));
                 SessionCwdRestore::Restored
             }
-            Err(error) => {
-                let fallback = self.workspace.cwd().to_owned();
-                SessionCwdRestore::Fallback {
-                    requested: cwd.to_string(),
-                    fallback,
-                    error,
-                }
+            Err(_) => {
+                self.workspace.unavailable_session_cwd = Some(cwd.into());
+                SessionCwdRestore::Unavailable
             }
         }
     }

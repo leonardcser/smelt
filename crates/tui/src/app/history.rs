@@ -1,5 +1,5 @@
 use crate::app::session_document::ForkPoint;
-use crate::app::{NotificationOperation, TuiApp};
+use crate::app::TuiApp;
 use smelt_core::{Block, KeptHistoryItem, ToolOutput, ToolState, ToolStatus};
 use smelt_transcript::content::transcript::Transcript;
 use smelt_transcript::transcript_model::BlockHistory;
@@ -1626,6 +1626,12 @@ impl TuiApp {
         }
     }
 
+    /// Refuse a new turn, and say why, when the session cannot run one.
+    pub(super) fn block_turn_start(&mut self) -> bool {
+        self.block_read_only_mutation("submit a turn to this read-only session")
+            || self.notify_unavailable_cwd()
+    }
+
     pub(crate) fn apply_history_append_to_history(
         &mut self,
         append: &protocol::HistoryAppend,
@@ -1903,6 +1909,7 @@ impl TuiApp {
         let old_id = self
             .conversation
             .reset(self.core.env.pid(), self.core.env.cwd());
+        self.workspace.unavailable_session_cwd = None;
         self.bump_epoch("session_epoch");
         self.core
             .signals
@@ -1919,17 +1926,10 @@ impl TuiApp {
     fn install_loaded_session(&mut self, loaded: smelt_session::Session) {
         let session_cwd = self.conversation.install_loaded_session(loaded);
         self.sync_task_label_from_session();
-        if let crate::app::cwd::SessionCwdRestore::Fallback {
-            requested,
-            fallback,
-            error,
-        } = self.restore_session_cwd(session_cwd.as_deref())
+        if self.restore_session_cwd(session_cwd.as_deref())
+            == crate::app::cwd::SessionCwdRestore::Unavailable
         {
-            // The session still resumes, in the fallback directory.
-            self.notify_operation_warning(
-                NotificationOperation::CwdChange,
-                format!("session cwd unavailable: {requested}: {error}; using {fallback}"),
-            );
+            self.notify_unavailable_cwd();
         }
     }
 

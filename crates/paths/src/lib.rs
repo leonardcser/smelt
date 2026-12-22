@@ -46,6 +46,33 @@ fn xdg_app_dir(variable: &str) -> Option<PathBuf> {
         .map(|root| root.join(APP_NAME))
 }
 
+/// The process's working directory. A deleted directory still answers with the
+/// path it had, so callers can name it instead of working in `.`.
+pub fn process_cwd() -> PathBuf {
+    std::env::current_dir()
+        .ok()
+        .or_else(deleted_process_cwd)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(target_os = "linux")]
+fn deleted_process_cwd() -> Option<PathBuf> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+
+    let link = std::fs::read_link("/proc/self/cwd").ok()?;
+    let path = link.as_os_str().as_bytes().strip_suffix(b" (deleted)")?;
+    Some(std::ffi::OsString::from_vec(path.to_vec()).into())
+}
+
+/// `PWD` is only a hint: a parent may have left it at another directory. One
+/// that still exists is not the deleted directory.
+#[cfg(not(target_os = "linux"))]
+fn deleted_process_cwd() -> Option<PathBuf> {
+    std::env::var_os("PWD")
+        .map(PathBuf::from)
+        .filter(|pwd| pwd.is_absolute() && !pwd.exists())
+}
+
 pub fn config_dir() -> PathBuf {
     xdg_app_dir("XDG_CONFIG_HOME").unwrap_or_else(default_config_dir)
 }
@@ -473,6 +500,21 @@ mod tests {
             assert!(!is_broad_root(&project));
             assert_eq!(workspace_boundary(project.clone()), Some(project));
         });
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[serial]
+    fn process_cwd_names_a_deleted_directory() {
+        let original = std::env::current_dir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let gone = std::fs::canonicalize(root.path()).unwrap().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        std::env::set_current_dir(&gone).unwrap();
+        std::fs::remove_dir(&gone).unwrap();
+        let cwd = process_cwd();
+        std::env::set_current_dir(original).unwrap();
+        assert_eq!(cwd, gone);
     }
 
     // ---- git_root / git_branch (best-effort, depends on the test workspace being a git repo) ----

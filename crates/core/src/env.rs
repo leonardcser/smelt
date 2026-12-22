@@ -39,7 +39,7 @@ impl RuntimeEnv {
             .map(PathBuf::from)
             .filter(|path| !path.as_os_str().is_empty())
             .unwrap_or_else(std::env::temp_dir);
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let cwd = smelt_paths::process_cwd();
         let available_parallelism =
             std::thread::available_parallelism().unwrap_or(NonZeroUsize::new(1).unwrap());
         Self {

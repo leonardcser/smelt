@@ -309,10 +309,7 @@ async fn async_main(
         frontend,
         config,
         lua: cli_lua,
-    } = startup::prepare_launch(
-        std::env::args_os(),
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-    );
+    } = startup::prepare_launch(std::env::args_os(), smelt_paths::process_cwd());
     let environment_startup = smelt_perf::perf::begin("startup:environment");
     let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot().with_user_config(config));
     drop(environment_startup);

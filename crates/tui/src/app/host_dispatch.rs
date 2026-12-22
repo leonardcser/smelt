@@ -211,6 +211,12 @@ impl TuiApp {
             self.finish_project_request(request, cancel_generation, Ok(prepared));
             return;
         }
+        if let Some(error) = self.unavailable_cwd_error() {
+            let _ = request
+                .reply
+                .send(smelt_kernel::RequestDecision::Abort(error).into());
+            return;
+        }
         match self.prepare_project_context(target_cwd.clone()) {
             Ok(preparation) => {
                 self.host_work.project_request = Some(ProjectRequest {
@@ -485,7 +491,7 @@ mod tests {
         });
         assert!(
             matches!(response.try_recv().unwrap().decision, smelt_kernel::RequestDecision::Abort(error)
-            if error.contains("resolve cwd"))
+            if error.contains("working directory unavailable"))
         );
         assert_eq!(app.core_probe().env.cwd(), cwd);
     }

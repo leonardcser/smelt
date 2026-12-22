@@ -2524,20 +2524,6 @@ impl TuiApp {
         self.notify_error_sticky(NotificationScope::Operation(operation), message);
     }
 
-    pub(crate) fn notify_operation_warning(
-        &mut self,
-        operation: NotificationOperation,
-        message: String,
-    ) {
-        self.record_scoped_notice(
-            smelt_core::messages::MessageKind::Warning,
-            "smelt".into(),
-            message,
-            false,
-            NotificationScope::Operation(operation),
-        );
-    }
-
     pub(crate) fn notify_session_save_failure(&mut self, session_id: &str, message: &str) {
         protocol::log::entry(
             protocol::log::Level::Error,
@@ -2975,6 +2961,7 @@ impl TuiApp {
                 );
             }
             self.warn_if_api_base_normalized();
+            self.notify_unavailable_cwd();
 
             self.core.signals.emit_dyn(
                 "session_started",

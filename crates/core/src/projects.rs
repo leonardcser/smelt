@@ -13,6 +13,21 @@ pub struct Projects {
     members: Vec<Arc<ProjectContext>>,
 }
 
+/// A working directory where no work can run, because it was deleted or never
+/// opened. Callers suggest the replacement but never move there on their own:
+/// work meant for a deleted worktree must not land in another checkout.
+#[derive(Debug, PartialEq, Eq)]
+pub struct UnavailableDirectory {
+    pub path: PathBuf,
+    pub replacement: Option<PathBuf>,
+}
+
+impl std::fmt::Display for UnavailableDirectory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "working directory unavailable: {}", self.path.display())
+    }
+}
+
 impl Projects {
     pub fn new(active: ProjectContext) -> Self {
         Self {
@@ -24,6 +39,26 @@ impl Projects {
 
     pub fn active(&self) -> &ProjectContext {
         &self.active
+    }
+
+    /// Describe the unavailable `path`, with the directory to use instead: its
+    /// base checkout, or else the repository or directory that contained it.
+    pub fn unavailable_directory(&self, path: PathBuf) -> UnavailableDirectory {
+        let base = self
+            .active
+            .base_path
+            .as_ref()
+            .filter(|base| path.starts_with(&self.active.active_root) && base.is_dir());
+        let replacement = if path.is_dir() {
+            Some(path.clone())
+        } else if let Some(base) = base {
+            Some(base.clone())
+        } else {
+            path.ancestors().find(|dir| dir.is_dir()).map(|dir| {
+                smelt_worktree::repository_root(dir).unwrap_or_else(|| dir.to_path_buf())
+            })
+        };
+        UnavailableDirectory { path, replacement }
     }
 
     pub(crate) fn origin(&self) -> Option<&Path> {
