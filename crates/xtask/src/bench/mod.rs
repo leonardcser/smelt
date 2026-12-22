@@ -38,6 +38,7 @@ const SUITES: &[(&str, &str, &[Workload])] = &[
         &[
             Workload::new("smelt-tui", "file_finder_benchmark", TUI),
             Workload::new("smelt-tui", "code_search_benchmark", TUI),
+            Workload::new("smelt-tui", "file_editor_benchmark", TUI),
         ],
     ),
     (

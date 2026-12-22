@@ -35,6 +35,16 @@ fun(name: string): string?
 
 Return the value of the environment variable `name`, or `nil` if it is not set.
 
+## `smelt.os.open_path`
+
+```lua
+fun(path: string): table
+```
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Open the file or directory at `path` in the application the system picks for it, when the host environment can auto-open one. Relative paths start at the session's working directory. Returns the same result as `smelt.os.open_url`.
+
 ## `smelt.os.open_url`
 
 ```lua

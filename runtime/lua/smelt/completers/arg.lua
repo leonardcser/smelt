@@ -1,8 +1,41 @@
--- `/cmd <arg>` dim placeholder - shows a hint like `[arg1|arg2|…]` when the
--- prompt reads `/<cmd> ` with the cursor past the space and no argument typed
--- yet. Replaces the old picker-based arg completer.
-
+-- `/cmd <arg>`: show a usage hint and offer paths for typed operands.
 if not smelt.prompt then return end
+
+local paths = require("smelt.completers.paths")
+local file_row = require("smelt.widgets.file_row")
+
+-- Both keys fill the operand with the selected row; Enter then runs the
+-- command. With the picker closed, Enter runs the text as typed.
+smelt.prompt.register_completer({
+  _input = __smelt_internal.prompt.__command_text,
+  loading_poll_ms = 16, poll_ms = 16,
+  detect = function(text, cpos)
+    local cmd, start = text:match("^/(%S+)%s+()")
+    if not cmd or cpos < start - 1 or text:find("\n", 1, true) then return end
+    local arg = __smelt_internal.cmd.__operand(cmd, text:sub(start, cpos))
+    if arg then return start - 1 + arg.start, arg end
+  end,
+  matches = function(_, _, _, limit, arg)
+    local page
+    if type(arg.provider) == "function" then
+      page = arg.provider(arg.query, limit, arg.args)
+    else
+      page = paths.matches(arg.query, limit, arg.provider)
+    end
+    -- An unmatched path is valid input, not an error row.
+    return { items = page.items, searching = page.searching, scanning = page.scanning, _highlight = page._highlight }
+  end,
+  render = file_row.row,
+  accept = function(item, anchor, action, arg)
+    local path = paths.item_path(item)
+    if path:find("[\r\n]") then return end
+    if path:sub(1, 1) == "-" then path = "./" .. path end
+    if not arg.raw then path = paths.quote_path_token(path) end
+    if item.root then smelt.files.accept(item) end
+    smelt.prompt.replace_range(anchor, smelt.prompt.cursor(), path)
+    if action == "enter" then smelt.prompt.submit() end
+  end,
+})
 
 local ns = smelt.ns("cmd_arg_placeholder")
 

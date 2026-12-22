@@ -5,6 +5,23 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, Ke
 use protocol::{AgentMode, EngineEvent};
 use std::time::Duration;
 
+fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        app.feed_one(SourceEvent::LuaWakeup);
+        app.advance_animation(100);
+        let frame = app.render_to_frame().text();
+        if frame.contains(text) {
+            return frame;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "missing {text}:\n{frame}"
+        );
+        std::thread::yield_now();
+    }
+}
+
 mod agents;
 mod cmdline;
 mod compaction;

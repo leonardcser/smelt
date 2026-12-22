@@ -542,6 +542,31 @@ function Viewer:wire_view(v)
   end)
 end
 
+function Viewer:source()
+  local v = self:current()
+  local diff, index, line
+  if v.focus == "preview" and v.shown_diff then
+    diff = v.shown_diff
+    local row = v.preview:cursor() or 1
+    index, line = diff:file_at(row), diff:source_line(row)
+  else
+    local files = v:files()
+    local node = files and files.tree:node(v.sidebar:cursor() or 1)
+    if node then diff, index = files.diff, node.index end
+  end
+  local file = diff and index and diff:file(index)
+  if not file then return self:flash("select a file first", "warning") end
+  local root = self.views.status.tracking and self.views.status.tracking.root or self.cwd
+  require("smelt.editor").open(smelt.path.join(root, file.key), {
+    line = line,
+    owner = {
+      close = function() self:close() end,
+      closed = function() if not self.closed then self:refresh() end end,
+      standalone = self.standalone,
+    },
+  })
+end
+
 function Viewer:wire()
   for _, v in pairs(self.views) do self:wire_view(v) end
   self.input:key("enter", function() self:submit_query() end)
@@ -565,6 +590,7 @@ function Viewer:wire()
     -- Questions, inputs and Vim's visual or pending state take Esc first.
     close = function() self:close() end,
     refresh = action(function() self:refresh() end),
+    source = action(function() self:source() end),
     stage = action(function() self:change("stage") end),
     unstage = action(function() self:change("unstage") end),
     toggle_stage = action(function() self:change("toggle") end),

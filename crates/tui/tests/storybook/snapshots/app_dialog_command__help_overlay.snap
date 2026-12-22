@@ -15,7 +15,7 @@ expression: frame.text()
  enter                send the prompt, or queue it while a
                       turn runs
  ctrl+q / ctrl+enter  send the prompt to the current turn
- ctrl+x ctrl+e        edit the prompt in $EDITOR
+ ctrl+x ctrl+e        edit the prompt full screen
  cmd+v                paste an image from the clipboard
  esc                  dismiss notice
  ctrl+right           accept the next part of the

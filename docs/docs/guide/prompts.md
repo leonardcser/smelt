@@ -141,8 +141,49 @@ preview. Add `--git` (`-g`) to either for Git-tracked files only, and
 `--regex` (`-e`) to read a `/search` query as a regular expression. See
 [File search](../customize/settings.md#file-search) to choose what they list.
 
-`Enter` opens the selection in `$VISUAL`, then `$EDITOR`, then `vi`, at the
-matching line. Quit the editor to return to smelt.
+`Enter` opens a file inside smelt, at the match for `/search`. `q` takes you
+back to the results. Ctrl-click a path in the transcript (`gf` in Vim), press
+`o` on a file in `/diff`, or run `/open src/main.rs:42:5` to jump straight to
+source. Lines and columns start at 1. `/open` without a path lists recent
+files, which reopen at their last position.
+
+Type `/edit` or `/open` followed by a space to fuzzy-find files. For example,
+type `/edit mnrs` and press `Enter` to edit `src/main.rs`, or `Tab` to fill it
+in without running the command. A path typed in full always comes first. To
+create a file whose name resembles an existing one, press `Esc` to hide the
+suggestions, then `Enter`. Start with `./`, `../`,
+`~/` or `/` to browse a directory instead. `/cwd`, `/workspace` and `/access`
+suggest directories where they take a path. `/diff` suggests both files and
+directories after `--`.
+
+- `i` edits the file. `/edit PATH` opens directly for editing and can create a
+  new file. Press `Ctrl-S` to write, `Alt-Q` to close or `Alt-Shift-D` to
+  discard changes and close. In Vim, use `:w`,
+  `:q`, `:wq`, `:q!` (discard) and `:e!` (reload from disk).
+- `a` inserts the current line or selected lines into your draft without
+  sending it. In an editor use `Alt-A`.
+- `p` pins the file beside the conversation. Press it again in the sidebar
+  to expand. In an editor use `Alt-P`.
+- `o` in the viewer hands off to `$VISUAL`, then `$EDITOR`, then `vi`. Set
+  `smelt.settings.editor.default = "external"` in `init.lua` to use your
+  editor for links, picker results and full-screen prompt editing. `/open`
+  and `/edit` stay internal.
+
+`Ctrl-X Ctrl-E` edits the prompt full screen. `Ctrl-S` returns the draft to the
+prompt without submitting it. Choose **edit** in a plan review to revise the
+plan before deciding whether to approve it.
+
+Images, PDFs and other binary files open in your system's default application.
+Previews show up to 16 MiB. Editing requires complete UTF-8 text up to 2 MiB
+with consistent line endings. smelt refreshes clean files on disk changes.
+If the agent changes a file with unsaved edits, saving fails instead of
+overwriting the agent's work. Copy your edits before reloading.
+
+Local saves write a temporary file in the destination directory, then replace
+the original, so other programs never read a half-written file. Symlinks keep
+pointing at the edited target. smelt writes the original in place when
+replacing it would break hard links or change its owner, or when the directory
+is not writable.
 
 ## Images, math and diagrams
 

@@ -12,6 +12,7 @@ smelt.keymap.scope("diff", {
     switch_pane  = "Switch between the file list and the diff",
     close        = "Close the viewer",
     refresh      = "Reload the view",
+    source       = "Open source in the working tree",
     stage        = "Stage the selected files, or the selected hunks of the patch",
     unstage      = "Unstage the selected files, or the selected hunks of the patch",
     toggle_stage = "Stage or unstage the selected files or hunks",
@@ -44,6 +45,7 @@ smelt.keymap.scope("diff", {
     { "",  "<Esc>",   "close"        },
     { "n", "q",       "close"        },
     { "n", "r",       "refresh"      },
+    { "n", "o",       "source"       },
     { "n", "s",       "stage"        },
     { "n", "u",       "unstage"      },
     { "n", "-",       "toggle_stage" },
@@ -140,7 +142,7 @@ smelt.cmd.register("diff", function(_, args, flags, rest)
     if project.git then o.repositories[#o.repositories + 1] = project end
   end
   viewer.open(o)
-end, { desc = "review status, branch commits, history, or one revision", spec = SPEC, busy = "run" })
+end, { desc = "review status, branch commits, history, or one revision", spec = SPEC, complete = { rest = "path" }, busy = "run" })
 
 smelt.cli.on_command("diff", function(args, flags, rest)
   local o, err = options(args, flags, rest)

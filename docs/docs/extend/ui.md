@@ -16,6 +16,31 @@ Build UI from three primitives:
 These APIs require the terminal UI. Call `:wait()` on a dialog or picker
 from a [coroutine](async.md#where-you-can-wait).
 
+## Opening files
+
+Use the bundled file surface to open a path from a plugin action, rather than
+building a second preview or launching a process:
+
+```lua
+local editor = require("smelt.editor")
+editor.open("src/main.rs", { line = 42, column = 5 })
+```
+
+Positions start at 1. Omit `mode` to honor `smelt.settings.editor.default`.
+Set `mode = "view"` or `mode = "edit"` to stay in smelt. Editing can create
+a new file. Add `placement = "right"` to pin it beside the conversation, with
+`focus = false` to keep typing in the prompt. `autosave = true` saves edits
+after a pause and on close. `editor.pinned()` returns the pinned file, which
+answers `:focused()`, `:dirty()` and `:close()`.
+See [file controls](../guide/prompts.md#find-and-open-files).
+
+`file.edit` inherits the editor actions. `Enter` copies leading whitespace
+and `Tab` inserts a literal tab. To start new lines without indentation:
+
+```lua
+smelt.keymap.set("i", "<CR>", "newline", { scope = "file.edit" })
+```
+
 ## Shared styles and spans
 
 Buffer marks, styled text, window backgrounds, titles, bars and paint use the

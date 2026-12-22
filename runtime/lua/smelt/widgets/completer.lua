@@ -3,11 +3,11 @@
 -- One singleton orchestrator owns the prompt's `text_changed` subscription.
 -- Inline providers return a suggestion from `inline(text, cpos)`. Picker
 -- providers declare:
---   detect(text, cpos)             -> anchor_byte | nil
+--   detect(text, cpos)             -> anchor_byte, context? | nil
 --   items(anchor, text, cpos)?      -> { { label, description?, prefix_style?, prefix?, search_terms? }, ... }
---   matches(anchor, text, cpos, limit)? -> already-filtered/ranked rows or `{ items, status?, message?, searching?, scanning? }`
+--   matches(anchor, text, cpos, limit, context)? -> ranked rows or `{ items, status?, message?, searching?, scanning? }`
 --   query(text, anchor, cpos)?     -> string (required with items; optional with matches)
---   accept(item, anchor, action)   -- action ∈ "enter" | "tab"
+--   accept(item, anchor, action, context) -- action ∈ "enter" | "tab"
 --   on_select?(item)               -- fires on every navigation (live preview)
 --   manual?                        -- true: Tab can open this completer when closed
 --   auto?                          -- false: do not auto-open on text_changed
@@ -31,6 +31,7 @@ local inline_groups = {}       -- each registration reserves one position
 local inline = {}              -- immutable provider order for in-flight searches
 local extensions = {}          -- named matches providers, in registration order
 local current = nil            -- active picker and its completion query
+local accepted                -- don't reopen the same provider on its own edit
 local pending_open = nil       -- delayed initial open while an async provider is searching
 local lock_count = 0
 local manual_tab_reg = nil     -- Tab binding while a manual completer is available and closed
@@ -121,7 +122,7 @@ end
 local function candidate_rows(match, text, show_message)
   local spec, anchor, cpos = match.spec, match.anchor, match.cpos
   if spec.matches then
-    local result = spec.matches(anchor, text, cpos, spec.limit or 200) or {}
+    local result = spec.matches(anchor, text, cpos, spec.limit or 200, match.context) or {}
     local key = filter_key(spec, anchor, text, cpos)
     if extensions[spec.name] then
       local query = spec.query and key or text:sub(anchor + 1, cpos)
@@ -142,7 +143,7 @@ local function detect(spec, cpos)
   local input, start = (spec._input or smelt.prompt.text)()
   if not input then return end
   start = start or 0
-  local anchor, extras
+  local anchor, extras, context
   if spec.manual and extensions[spec.name] then
     local before = input:sub(1, cpos - start)
     for _, ext in ipairs(extensions[spec.name]) do
@@ -159,11 +160,11 @@ local function detect(spec, cpos)
     end
   end
   if not anchor then
-    local at = spec.detect(input, cpos - start)
-    if not at then return end
-    anchor = start + at
+    anchor, context = spec.detect(input, cpos - start)
+    if not anchor then return end
+    anchor = start + anchor
   end
-  return { spec = spec, anchor = anchor, cpos = cpos, extras = extras }
+  return { spec = spec, anchor = anchor, cpos = cpos, extras = extras, context = context }
 end
 
 local function detect_any(cpos, mode)
@@ -188,26 +189,29 @@ local function close_current()
   current = nil
 end
 
-local function accept_item(spec, item, anchor, action)
+local function accept_item(match, item, action)
   if not item or item._synthetic then return end
   close_current()
-  local ok, err = pcall(spec.accept, item, anchor, action)
-  if not ok then smelt.notify.error("completer accept: " .. tostring(err)) end
+  local spec = match.spec
+  local ok, err = pcall(spec.accept, item, match.anchor, action, match.context)
+  if not ok then return smelt.notify.error("completer accept: " .. tostring(err)) end
+  if spec.auto ~= false then accepted = { spec = spec, text = smelt.prompt.text() } end
 end
 
-local function activate_current(spec, anchor, rows, filter, result, query_key)
+local function activate_current(match, rows, filter, result, query_key)
+  local spec = match.spec
   cancel_pending_open()
   local controller = __smelt_internal.picker.controller({ on_dismiss = close_current, on_select = spec.on_select })
   local view = provider.open(controller, spec, rows, result, refilter)
   local self = {
     spec = spec, controller = controller, view = view,
-    text = smelt.prompt.text(), anchor = anchor, filter = filter,
+    text = smelt.prompt.text(), match = match, filter = filter,
   }
   current = self
   controller._sync = function()
     if self.text ~= smelt.prompt.text() then refilter() end
   end
-  view:bind(query_key, function(action, item) accept_item(spec, item, anchor, action) end)
+  view:bind(query_key, function(action, item) accept_item(self.match, item, action) end)
 end
 
 local function schedule_pending_open(spec, anchor)
@@ -224,7 +228,7 @@ local function schedule_pending_open(spec, anchor)
     if not match or match.anchor ~= anchor then return cancel_pending_open() end
     local rows, filter, result, query_key = candidate_rows(match, smelt.prompt.text(), show_message)
     if #rows > 0 then
-      activate_current(spec, anchor, rows, filter, result, query_key)
+      activate_current(match, rows, filter, result, query_key)
     elseif not provider.is_loading(result) then
       cancel_pending_open()
     end
@@ -237,9 +241,9 @@ local function open_for(match, manual)
   local spec, anchor = match.spec, match.anchor
   local view, filter, result, query_key = candidate_rows(match, smelt.prompt.text(), false)
   if manual and #view == 1 and spec.accept_single ~= false and not view[1]._synthetic then
-    accept_item(spec, view[1], anchor, "tab")
+    accept_item(match, view[1], "tab")
   elseif #view > 0 then
-    activate_current(spec, anchor, view, filter, result, query_key)
+    activate_current(match, view, filter, result, query_key)
   elseif provider.is_loading(result) then
     schedule_pending_open(spec, anchor)
   end
@@ -250,21 +254,27 @@ local function refilter_body()
   if not cur then return end
   local cpos = smelt.prompt.cursor()
   local match = detect(cur.spec, cpos)
-  if not match or match.anchor ~= cur.anchor then
+  if not match or match.anchor ~= cur.match.anchor then
     close_current()
     M._recompute()
     return
   end
   local text = smelt.prompt.text()
-  cur.text = text
+  cur.text, cur.match = text, match
   local rows, result, key
   if cur.spec.matches then
     local _
     rows, _, result, key = candidate_rows(match, text, true)
   else
-    local query = cur.spec.query(text, cur.anchor, cpos)
+    local query = cur.spec.query(text, match.anchor, cpos)
     result, key = cur.filter(query), tostring(query)
     rows = result.items
+  end
+  if #rows == 0 and not provider.is_loading(result) then
+    local submit = cur.view:waiting(key) == "enter"
+    close_current()
+    if submit then smelt.prompt.submit() end
+    return
   end
   cur.view:update(rows, result, key)
 end
@@ -288,8 +298,9 @@ local function recompute_body()
     return
   end
   local cpos = smelt.prompt.cursor()
+  if accepted and accepted.text ~= smelt.prompt.text() then accepted = nil end
   local match = detect_any(cpos, "auto")
-  if match then
+  if match and not (accepted and accepted.spec == match.spec) then
     clear_manual_tab_binding()
     open_for(match, false)
     return
@@ -308,7 +319,7 @@ end
 
 local function manual_tab_body()
   if current then
-    accept_item(current.spec, current.controller:selected(), current.anchor, "tab")
+    accept_item(current.match, current.controller:selected(), "tab")
     return
   end
   if lock_count > 0 then return end
@@ -351,10 +362,10 @@ end
 ---@class smelt.prompt.MatchesCompleterSpec
 ---@field name? string Allow extensions to target this provider by name.
 ---@field item_key? fun(item: table): string Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity.
----@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
----@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
+---@field detect fun(text: string, cpos: integer): integer?, any? Return the 0-based anchor byte offset and optional context for matches and accept.
+---@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
 ---@field query? fun(text: string, anchor: integer, cpos: integer): string Query identity used to distinguish user edits from provider refreshes.
----@field accept fun(item: table, anchor: integer, action: string): nil Splice the accepted candidate into the prompt.
+---@field accept fun(item: table, anchor: integer, action: string, context?: any): nil Splice the accepted candidate into the prompt.
 ---@field manual? boolean Whether Tab can open this completer when no picker is active.
 ---@field auto? boolean Set false to prevent text_changed from auto-opening this completer.
 ---@field accept_single? boolean Set false to keep a manual Tab picker open when there is exactly one match.

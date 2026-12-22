@@ -872,6 +872,7 @@ pub(crate) struct PendingTool {
     pub(crate) call_id: String,
     pub(crate) name: String,
     pub(crate) started_at: Instant,
+    pub(crate) args: smelt_core::signals::ToolArgs,
 }
 
 impl TuiApp {

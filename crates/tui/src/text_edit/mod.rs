@@ -189,6 +189,8 @@ pub(crate) fn begin_action(ctx: &mut EditCtx<'_>, action: TextAction, clipboard:
             | A::KillToEndOfLine
             | A::KillToStartOfLine
             | A::InsertNewline
+            | A::IndentedNewline
+            | A::InsertTab
             | A::Yank
             | A::CutSelection
             | A::CopySelection
@@ -262,8 +264,17 @@ pub(crate) fn apply_action(
     let has_selection = selection_range(ctx.as_ref()).is_some();
     match action {
         A::Submit | A::SubmitToRequestQueue | A::HistoryPrev | A::HistoryNext => Outcome::Ignored,
-        A::InsertNewline => {
-            ops::insert_newline(ctx);
+        A::InsertNewline | A::InsertTab => {
+            ops::insert_whitespace(ctx, if action == A::InsertTab { "\t" } else { "\n" });
+            Outcome::Changed
+        }
+        A::IndentedNewline => {
+            let start = selection_range(ctx.as_ref()).map_or(cpos, |(first, _)| first);
+            let before = smelt_buffer::text::slice(ctx.buf.source(), 0..start);
+            let mut newline = String::from("\n");
+            let line = before.rsplit('\n').next().unwrap_or_default();
+            newline.extend(line.chars().take_while(|c| matches!(c, ' ' | '\t')));
+            ops::insert_whitespace(ctx, &newline);
             Outcome::Changed
         }
         A::MoveUp | A::SelectUp => changed(ops::move_vertical(ctx, -1)),

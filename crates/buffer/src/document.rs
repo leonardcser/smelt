@@ -22,9 +22,29 @@ pub struct DocumentRow {
     pub decoration: LineDecoration,
 }
 
+/// Foreground spans for editable text, in logical row order. The buffer
+/// remains the only source of display text, cursor positions and undo history.
+pub trait BufferSyntax: Send + Sync {
+    fn spans(
+        &self,
+        buf: &Buffer,
+        rows: Range<usize>,
+        theme: &crate::theme::Theme,
+        deadline: Instant,
+    ) -> Vec<Vec<Span>>;
+    fn is_pending(&self) -> bool;
+}
+
 /// Identity of one live viewport subscription, independent of document identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ViewId(u64);
+
+impl ViewId {
+    pub fn allocate() -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT_ID.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// Window-owned presentation inputs. Text access does not change these inputs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +69,8 @@ pub trait RowSource: Send + Sync {
     /// Register this view's current demand. Called before materializing its rows,
     /// including when the cursor moves without changing the visible row range.
     fn prepare(&self, _view: ViewId, _viewport: &DocumentViewport) {}
+    /// Request only these rows after visible work. No frame waits for them.
+    fn warm(&self, _view: ViewId, _rows: Range<u64>) {}
     /// Format rows for this window using its width and owning UI's theme. Like
     /// `rows`, copy/search may call this without changing enrichment demand.
     fn viewport_rows(
@@ -91,10 +113,9 @@ pub struct RowView {
 
 impl RowView {
     pub fn new(source: Arc<dyn RowSource>) -> Self {
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
             source,
-            id: ViewId(NEXT_ID.fetch_add(1, Ordering::Relaxed)),
+            id: ViewId::allocate(),
         }
     }
 
@@ -104,6 +125,10 @@ impl RowView {
 
     pub fn prepare(&self, viewport: &DocumentViewport) {
         self.source.prepare(self.id, viewport);
+    }
+
+    pub fn warm(&self, rows: Range<u64>) {
+        self.source.warm(self.id, rows);
     }
 
     pub fn wait_ready(&self, deadline: Instant) {

@@ -107,6 +107,11 @@ const busyTurn = (plugins: Record<string, string> = {}): Scene => ({
   ],
 });
 
+/** Opens files in Neovim instead of smelt's own editor. */
+const neovim = `smelt.settings.editor.default = "external"
+smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")
+`;
+
 export const scenes: Record<string, Scene> = {
   /** A turn with many tool calls in the default transcript, to compare with `transcript-condensed`. */
   "transcript-default": busyTurn(),
@@ -121,15 +126,15 @@ export const scenes: Record<string, Scene> = {
     cols: 130,
     rows: 28,
     plugins: {
-      editor: `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
+      editor: neovim,
     },
     steps: [
       { type: "/files" },
       { key: "Enter" },
-      { wait: /find files…\s+6 \/ 6/ },
+      { wait: /find files\s+6 files/ },
       { pause: 1200 },
       { type: "pricing" },
-      { wait: /pricing\s+1 \/ 6/ },
+      { wait: /pricing\s+1 of 6/ },
       { pause: 1800 },
       { key: "Enter" },
       { wait: /src\/pricing\.rs\s+1,1\s+All/ },
@@ -148,7 +153,7 @@ export const scenes: Record<string, Scene> = {
     cols: 130,
     rows: 28,
     plugins: {
-      editor: `smelt.os.setenv("VISUAL", "nvim --clean -n -i NONE -c 'set number background=dark'")\n`,
+      editor: neovim,
     },
     steps: [
       { type: "/search" },

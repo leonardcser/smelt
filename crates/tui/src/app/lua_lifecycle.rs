@@ -584,11 +584,16 @@ impl TuiApp {
         plan: &BringUp,
         prepared: Result<PreparedLuaInputs, String>,
     ) {
-        let result = match prepared {
-            Ok(prepared) => self
-                .bring_up_lua(plan, prepared)
-                .and_then(|unresolved| unresolved.map_or(Ok(()), Err)),
-            Err(error) => Err(bring_up_error("prepare", None, error)),
+        let lua = self.lua.execution();
+        let result = if let Some(reason) = crate::lua::scope_app(self, || lua.unsaved_reason()) {
+            Err(bring_up_error("reload", None, reason))
+        } else {
+            match prepared {
+                Ok(prepared) => self
+                    .bring_up_lua(plan, prepared)
+                    .and_then(|unresolved| unresolved.map_or(Ok(()), Err)),
+                Err(error) => Err(bring_up_error("prepare", None, error)),
+            }
         };
         self.record_lua_outcome(plan, result.as_ref().err());
         if let Some(change) = transition.cwd.take() {

@@ -207,6 +207,39 @@ local function save_plan(args, status)
   return save_new_plan(args, status)
 end
 
+-- Let the user edit plan `text` full screen, and return it once they leave
+-- the editor. Saves go to the plan file at `path` when there is one. Yields.
+local function revise_plan(label, text, path)
+  local saved, waiting, task = text, true, nil
+  local function commit(old, new)
+    if path then
+      if read_text(path) ~= old then return "the plan changed on disk" end
+      local ok, err = write_text(path, new)
+      if not ok then return err end
+    elseif not waiting then
+      return "the plan is no longer under review"
+    end
+    saved = new
+  end
+  local file = require("smelt.editor").draft(label, text, commit, function() smelt.task.resume(task, true) end)
+  if not file then return text end
+  local ok, err = pcall(smelt.task.external, function(id) task = id end, { interactive = true })
+  waiting = false
+  if not ok then
+    file:abandon()
+    error(err, 0)
+  end
+  return saved
+end
+
+-- The mode each approval switches to, and what the model does after a decision.
+local DECIDED_MODE = { approve = "read", apply = "write" }
+local NEXT_STEP = {
+  draft = "\nstay in plan mode and continue refining the plan before implementation; use read_file and edit_file with the full plan path above when revising this draft",
+  approve = "plan approved\n\nproceed with the implementation in read mode and this saved plan as the reference",
+  apply = "plan approved\n\nproceed with the implementation in write mode, using this saved plan as the reference",
+}
+
 local function register_present_plan()
   smelt.tools.register({
     name = "present_plan",
@@ -244,12 +277,13 @@ local function register_present_plan()
     execute = function(args)
       args = args or {}
       local plan = args.plan or ""
+      local plan_path
       if type(args.plan_path) == "string" and args.plan_path ~= "" then
         local plans_dir, dir_err = session_plans_dir()
         if not plans_dir then return { content = dir_err, is_error = true } end
         local _, path, _, path_err = validate_plan_path(args.plan_path, plans_dir)
         if not path then return { content = path_err, is_error = true } end
-        plan = read_text(path) or ""
+        plan_path, plan = path, read_text(path) or ""
       elseif plan == "" then
         return { content = "present_plan requires either plan_path or title, slug, and plan", is_error = true }
       elseif smelt.text.trim(args.title or "") == "" then
@@ -260,61 +294,44 @@ local function register_present_plan()
 
       local name = smelt.text.trim(args.title or "")
       if name == "" then name = (args.plan_path or ""):match("([^/]+)/plan%.md$") or "" end
-      local action = kit.choose({
-        name = TARGET, title = "plan", context = name,
-        subject = { markdown = plan },
-        items = {
-          { label = "save draft",        desc = "keep planning",           action = "draft" },
-          { label = "approve",           desc = "implement in read mode",  action = "approve" },
-          { label = "approve and apply", desc = "implement in write mode", action = "apply" },
-        },
-      })
+      local presented = plan
+      local action
+      repeat
+        action = kit.choose({
+          name = TARGET, title = "plan", context = name,
+          subject = { markdown = plan },
+          items = {
+            { label = "save draft",        desc = "keep planning",           action = "draft" },
+            { label = "approve",           desc = "implement in read mode",  action = "approve" },
+            { label = "approve and apply", desc = "implement in write mode", action = "apply" },
+            { label = "edit",              desc = "revise before deciding",  action = "edit" },
+          },
+        })
+        if action == "edit" then
+          plan = revise_plan(name, plan, plan_path)
+          args.plan = plan
+        end
+      until action ~= "edit"
 
+      -- The model only knows the plan it presented.
+      local revision = plan ~= presented and "\n\nthe user edited the plan; it now reads:\n\n" .. plan or ""
       if action == nil then
-        return { content = "plan dismissed; continue discussing or call present_plan again when ready", is_error = true }
+        return {
+          content = "plan dismissed; continue discussing or call present_plan again when ready" .. revision,
+          is_error = true,
+        }
       end
 
-      local status = action == "draft" and "draft" or "approved"
-      local artifact_dir, path, err = save_plan(args, status)
+      local artifact_dir, path, err = save_plan(args, action == "draft" and "draft" or "approved")
       if not path then
         return { content = "failed to save plan: " .. (err or "unknown"), is_error = true }
       end
 
-      if action == "approve" then
-        smelt.mode.set("read")
-        return plan_result(
-          "wrote plan to " .. path
-            .. "\nplan artifact directory: " .. artifact_dir
-            .. "\nplan approved\n\nproceed with the implementation in read mode and this saved plan as the reference",
-          path,
-          artifact_dir,
-          action,
-          plan
-        )
-      end
-
-      if action == "apply" then
-        smelt.mode.set("write")
-        return plan_result(
-          "wrote plan to " .. path
-            .. "\nplan artifact directory: " .. artifact_dir
-            .. "\nplan approved\n\nproceed with the implementation in write mode, using this saved plan as the reference",
-          path,
-          artifact_dir,
-          action,
-          plan
-        )
-      end
-
-      return plan_result(
-        "wrote plan to " .. path
-          .. "\nplan artifact directory: " .. artifact_dir
-          .. "\n\nstay in plan mode and continue refining the plan before implementation; use read_file and edit_file with the full plan path above when revising this draft",
-        path,
-        artifact_dir,
-        action,
-        plan
-      )
+      local mode = DECIDED_MODE[action]
+      if mode then smelt.mode.set(mode) end
+      local content = "wrote plan to " .. path .. "\nplan artifact directory: " .. artifact_dir
+        .. "\n" .. NEXT_STEP[action] .. revision
+      return plan_result(content, path, artifact_dir, action, plan)
     end,
   })
 end

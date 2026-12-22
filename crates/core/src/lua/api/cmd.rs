@@ -24,6 +24,10 @@ pub struct LuaCmdRegisterOpts {
     /// parsed `args`, `flags` and `rest`, and a parse error is shown instead of
     /// running it.
     pub spec: Option<super::cli::LuaCommandSpec>,
+    /// Path completion by 1-based position, or `rest` after `--`. Each entry is
+    /// `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning
+    /// `{ items, searching?, scanning? }`. Requires `spec`.
+    pub complete: Option<mlua::Table>,
     /// Return live argument labels for this command's hint. Overrides `args`;
     /// errors or invalid results fall back to `args`.
     pub args_fn: Option<LuaCallback<(), Vec<String>>>,
@@ -39,6 +43,41 @@ pub struct LuaCmdRegisterOpts {
     /// If true, replace an existing command with the same name. Defaults to `false`.
     #[lua(rename = "override", default)]
     pub override_existing: bool,
+}
+
+fn completion_providers(
+    lua: &Lua,
+    providers: mlua::Table,
+    spec: Option<&crate::lua::command_line::CommandSpec>,
+) -> LuaResult<LuaHandle> {
+    let Some(spec) = spec else {
+        return Err(LuaError::RuntimeError(
+            "cmd.register: complete requires spec".into(),
+        ));
+    };
+    let entries = lua.create_table()?;
+    for pair in providers.pairs::<LuaValue, LuaValue>() {
+        let (key, provider) = pair?;
+        let valid = match &key {
+            LuaValue::Integer(i) => *i > 0 && spec.args.is_some() && (!spec.raw || *i == 1),
+            LuaValue::String(s) => s == "rest" && spec.rest.is_some(),
+            _ => false,
+        };
+        if !valid {
+            return Err(LuaError::RuntimeError(
+                "cmd.register: complete needs an argument position or declared rest".into(),
+            ));
+        }
+        if !provider.is_function()
+            && !matches!(&provider, LuaValue::String(s) if s == "file" || s == "dir" || s == "path")
+        {
+            return Err(LuaError::RuntimeError(
+                "cmd.register: expected file, dir, path or a completion function".into(),
+            ));
+        }
+        entries.raw_set(key, provider)?;
+    }
+    LuaHandle::new(lua, entries)
 }
 
 /// What a slash command handler gets: the text after the command name,
@@ -65,7 +104,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register a slash command `name` whose `handler` is invoked when the user runs it, with the text after the name. With `opts.spec`, a `smelt.cli.CommandSpec`, the handler is called as `handler(text, args, flags, rest)` with the arguments parsed as `smelt <name>` parses them; a parse error is shown as `/name: error` instead. `opts` accepts `spec`, `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.",
+            "Register a slash command `name` whose `handler` is invoked when the user runs it, with the text after the name. With `opts.spec`, a `smelt.cli.CommandSpec`, the handler is called as `handler(text, args, flags, rest)` with the arguments parsed as `smelt <name>` parses them; a parse error is shown as `/name: error` instead. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.",
             &["name", "handler", "opts"],
             move |lua,
                   (name, handler, opts): (
@@ -93,6 +132,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             handle,
                             token: 0,
                             description: opts.desc,
+                            complete: opts.complete.map(|providers| completion_providers(lua, providers, spec.as_ref())).transpose()?,
                             args,
                             args_fn: opts.args_fn
                                 .map(|callback| LuaHandle::from_func(lua, callback.into_inner()))
@@ -112,6 +152,41 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 Ok(LuaReg::new(move || {
                     s_for_reg.unregister_command_token(&name, token)
                 }))
+            },
+        )?;
+    }
+    {
+        let s = shared.clone();
+        m.private_fn(
+            "__operand",
+            &["name", "text"],
+            move |lua, (name, text): (String, String)| {
+                let commands = crate::lua::shared::lock(&s.commands);
+                let Some((spec, handle)) = commands
+                    .get(&name)
+                    .and_then(|cmd| cmd.spec.as_ref().zip(cmd.complete.as_ref()))
+                else {
+                    return Ok(None);
+                };
+                let Some(operand) = spec.completion(&text) else {
+                    return Ok(None);
+                };
+                let providers: mlua::Table = lua.registry_value(&handle.key)?;
+                let provider: LuaValue = if operand.rest {
+                    providers.raw_get("rest")?
+                } else {
+                    providers.raw_get(operand.args.len() + 1)?
+                };
+                if provider.is_nil() {
+                    return Ok(None);
+                }
+                let row = lua.create_table()?;
+                row.set("provider", provider)?;
+                row.set("start", operand.start)?;
+                row.set("query", operand.query)?;
+                row.set("args", operand.args)?;
+                row.set("raw", spec.raw)?;
+                Ok(Some(row))
             },
         )?;
     }

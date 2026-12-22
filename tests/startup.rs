@@ -143,6 +143,7 @@ sys.exit({})
     std::fs::set_permissions(&editor, std::fs::Permissions::from_mode(0o755)).unwrap();
     let config = root.path().join("init.lua");
     std::fs::write(&config, format!(r#"
+smelt.settings.editor.default = "external"
 smelt.settings.autoupgrade = "off"
 smelt.settings.auto_continue = "off"
 smelt.settings.show_prediction = false

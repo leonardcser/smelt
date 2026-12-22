@@ -96,6 +96,7 @@ const PLUGINS: Plugin[] = [
     { pause: 700 }, { key: "Enter" }, { pause: 3100 }, { key: "Escape" }, { pause: 900 },
   ] } },
   { slug: "dashboard", category: "Everyday", title: "Usage dashboard", cmd: "usage", poster: /By provider/g },
+  { slug: "follow", category: "Everyday", title: "Follow edits", live: true, cmd: "follow", poster: 1 },
   { slug: "autoformat", category: "Everyday", title: "Auto-format" },
   { slug: "lualine", category: "Everyday", file: "docs/shots/plugins/lualine.lua", summary: "A lualine-style statusline with the mode, working directory, branch and changed-file counts." },
   { slug: "xray", category: "Everyday", title: "X-ray", poster: 0.95, then: { steps: [{ pause: 500 }, { hover: 4000 }, { glide: { to: /price_cents/, hold: 3500 } }] } },

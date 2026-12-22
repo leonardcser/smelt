@@ -50,6 +50,7 @@ use a neutral filename.
 | `smelt config default`  | Print a default `init.lua` template with built-in setting values and commented examples |
 | `smelt config check`    | Load your config without starting a session; exit 1 with the error if it fails          |
 | `smelt diff [VIEW]`     | Review, stage, commit and push Git changes without an agent session                     |
+| `smelt edit PATH`       | Edit a file without an agent session, optionally at `PATH:LINE:COLUMN`                  |
 | `smelt export history`  | Export semantic history rows for a saved session as JSONL                               |
 | `smelt export requests` | Export request audit entries for a saved session as JSONL                               |
 | `smelt files [QUERY]`   | Find files by name and open them in your editor                                         |
@@ -61,8 +62,8 @@ use a neutral filename.
 | `smelt upgrade check`   | Check for updates without installing                                                    |
 | `smelt upgrade status`  | Show installation progress or the last result                                           |
 
-`smelt diff`, `smelt files` and `smelt search` open the same tools as
-[`/diff`, `/files` and `/search`](commands.md), filling the terminal. They start
+`smelt diff`, `smelt edit`, `smelt files` and `smelt search` open the same tools as
+[`/diff`, `/edit`, `/files` and `/search`](commands.md), filling the terminal. They start
 no agent session, and smelt quits when you close the tool. Each one also takes
 `-C <PATH>`.
 

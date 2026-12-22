@@ -8,61 +8,18 @@
 
 use crate::buffer::Buffer;
 use crate::cell_width;
-use crate::wrap::wrap_line_ranges;
-
-fn chunks_for_line(
-    line: &str,
-    width: u16,
-    wrap: bool,
-    reserve_full_width_cursor_row: bool,
-) -> Vec<(usize, usize)> {
-    let mut chunks = if wrap && !line.is_empty() {
-        wrap_line_ranges(line, width as usize)
-    } else {
-        vec![(0, line.len())]
-    };
-    if reserve_full_width_cursor_row
-        && wrap
-        && width > 0
-        && chunks
-            .last()
-            .map(|&(s, e)| cell_width::text_width(&line[s..e]) >= width as usize)
-            .unwrap_or(false)
-    {
-        chunks.push((line.len(), line.len()));
-    }
-    chunks
-}
-
-fn layout_line(
-    line: &str,
-    width: u16,
-    wrap: bool,
-    reserve_full_width_cursor_row: bool,
-) -> (Vec<(usize, usize)>, u16) {
-    let chunks = chunks_for_line(line, width, wrap, reserve_full_width_cursor_row);
-    let max_width = chunks
-        .iter()
-        .map(|&(s, e)| cell_width::text_width_u16(&line[s..e]))
-        .max()
-        .unwrap_or(0);
-    (chunks, max_width)
-}
+use crate::wrap::visit_line_ranges;
 
 /// Mapping from logical lines to visual rows at a specific width.
 #[derive(Clone, Debug, Default)]
 pub struct WrappedLayout {
-    /// Byte ranges within each logical line. `chunks_per_row[crow]` is the list
-    /// of `(start, end)` byte offsets in `lines[crow]` that each become one
-    /// visual row.
-    chunks_per_row: Vec<Vec<(usize, usize)>>,
+    /// One byte range per visual row, relative to its logical line.
+    chunks: Vec<(usize, usize)>,
     /// `row_starts[crow]` is the absolute visual-row index of the first chunk
     /// of logical row `crow`.
     row_starts: Vec<usize>,
     /// Widest chunk for each logical row, in terminal cells.
     row_max_widths: Vec<u16>,
-    /// Total visual row count.
-    visual_count: usize,
     /// Widest visual row, in terminal cells. Drives horizontal scroll math:
     /// callers clamp `scroll_left` to `max_row_width - viewport_cols` so the
     /// content never pans past its rightmost cell. Pre-formatted (non-wrapped)
@@ -107,67 +64,12 @@ impl WrappedLayout {
         reserve_full_width_cursor_row: bool,
     ) -> Self {
         let _perf = smelt_perf::perf::begin("wrap_layout:from_buffer");
-        let line_count = buf.line_count();
-        let mut chunks_per_row: Vec<Vec<(usize, usize)>> = Vec::with_capacity(line_count);
-        let mut row_starts: Vec<usize> = Vec::with_capacity(line_count);
-        let mut row_max_widths: Vec<u16> = Vec::with_capacity(line_count);
-        let mut visual_count = 0usize;
-        let mut max_row_width: usize = 0;
-
-        // Fast path: when wrap is disabled, every row is a single identity chunk.
-        // We only need line lengths, not the actual text.
-        if !wrap {
-            for idx in 0..line_count {
-                row_starts.push(visual_count);
-                let line = buf.get_line(idx).unwrap_or_default();
-                let line_len = line.len();
-                chunks_per_row.push(vec![(0, line_len)]);
-                let w = cell_width::text_width(line);
-                row_max_widths.push(w.min(u16::MAX as usize) as u16);
-                if w > max_row_width {
-                    max_row_width = w;
-                }
-                visual_count += 1;
-            }
-            if line_count == 0 {
-                chunks_per_row.push(vec![(0, 0)]);
-                row_starts.push(0);
-                row_max_widths.push(0);
-                visual_count = 1;
-            }
-            return Self {
-                chunks_per_row,
-                row_starts,
-                row_max_widths,
-                visual_count,
-                max_row_width: max_row_width.min(u16::MAX as usize) as u16,
-            };
-        }
-
-        for idx in 0..line_count {
-            row_starts.push(visual_count);
-            let line = buf.get_line(idx).unwrap_or_default();
-            let row_wraps = !buf.decoration_at(idx).pre_formatted;
-            let (chunks, row_max) =
-                layout_line(line, width, row_wraps, reserve_full_width_cursor_row);
-            max_row_width = max_row_width.max(row_max as usize);
-            visual_count += chunks.len();
-            chunks_per_row.push(chunks);
-            row_max_widths.push(row_max);
-        }
-        if line_count == 0 {
-            chunks_per_row.push(vec![(0, 0)]);
-            row_starts.push(0);
-            row_max_widths.push(0);
-            visual_count = 1;
-        }
-        Self {
-            chunks_per_row,
-            row_starts,
-            row_max_widths,
-            visual_count,
-            max_row_width: max_row_width.min(u16::MAX as usize) as u16,
-        }
+        Self::from_lines_with(
+            buf.lines(),
+            width,
+            |row| wrap && !buf.decoration_at(row).pre_formatted,
+            reserve_full_width_cursor_row,
+        )
     }
 
     fn from_lines_with<F: Fn(usize) -> bool>(
@@ -176,33 +78,55 @@ impl WrappedLayout {
         row_wraps: F,
         reserve_full_width_cursor_row: bool,
     ) -> Self {
-        let mut chunks_per_row: Vec<Vec<(usize, usize)>> = Vec::with_capacity(lines.len());
-        let mut row_starts: Vec<usize> = Vec::with_capacity(lines.len());
-        let mut row_max_widths: Vec<u16> = Vec::with_capacity(lines.len());
-        let mut visual_count = 0usize;
-        let mut max_row_width: usize = 0;
-        for (idx, line) in lines.iter().enumerate() {
-            row_starts.push(visual_count);
-            let row_wraps = row_wraps(idx);
-            let (chunks, row_max) =
-                layout_line(line, width, row_wraps, reserve_full_width_cursor_row);
-            max_row_width = max_row_width.max(row_max as usize);
-            visual_count += chunks.len();
-            chunks_per_row.push(chunks);
+        let mut layout = Self::layout_rows(lines, width, row_wraps, reserve_full_width_cursor_row);
+        layout.ensure_nonempty();
+        layout
+    }
+
+    fn ensure_nonempty(&mut self) {
+        if self.chunks.is_empty() {
+            self.chunks.push((0, 0));
+            self.row_starts.push(0);
+            self.row_max_widths.push(0);
+        }
+    }
+
+    fn layout_rows(
+        lines: &[String],
+        width: u16,
+        wraps: impl Fn(usize) -> bool,
+        cursor_padding: bool,
+    ) -> Self {
+        let mut chunks = Vec::with_capacity(lines.len());
+        let mut row_starts = Vec::with_capacity(lines.len());
+        let mut row_max_widths = Vec::with_capacity(lines.len());
+        let mut max_row_width = 0;
+        for (row, line) in lines.iter().enumerate() {
+            row_starts.push(chunks.len());
+            let row_max = if wraps(row) {
+                let mut widest = 0;
+                let mut last = 0;
+                visit_line_ranges(line, width as usize, |start, end| {
+                    chunks.push((start, end));
+                    last = cell_width::text_width_u16(crate::text::slice(line, start..end));
+                    widest = widest.max(last);
+                });
+                if cursor_padding && width > 0 && last >= width {
+                    chunks.push((line.len(), line.len()));
+                }
+                widest
+            } else {
+                chunks.push((0, line.len()));
+                cell_width::text_width_u16(line)
+            };
+            max_row_width = max_row_width.max(row_max);
             row_max_widths.push(row_max);
         }
-        if lines.is_empty() {
-            chunks_per_row.push(vec![(0, 0)]);
-            row_starts.push(0);
-            row_max_widths.push(0);
-            visual_count = 1;
-        }
         Self {
-            chunks_per_row,
+            chunks,
             row_starts,
             row_max_widths,
-            visual_count,
-            max_row_width: max_row_width.min(u16::MAX as usize) as u16,
+            max_row_width,
         }
     }
 
@@ -218,56 +142,46 @@ impl WrappedLayout {
         wrap: bool,
         cursor_padding: bool,
     ) {
-        let rows = self.chunks_per_row.len();
+        let rows = self.logical_count();
         let start = old.start.min(rows);
         let old_end = old.end.clamp(start, rows);
         let new_end = new_end.clamp(start, buf.line_count());
-        let first_visual = self
-            .row_starts
-            .get(start)
-            .copied()
-            .unwrap_or(self.visual_count);
-        let mut visual = first_visual;
-        let mut chunks = Vec::with_capacity(new_end - start);
-        let mut starts = Vec::with_capacity(new_end - start);
-        let mut widths = Vec::with_capacity(new_end - start);
-        for idx in start..new_end {
-            let line = buf.get_line(idx).unwrap_or_default();
-            let row_wraps = wrap && !buf.decoration_at(idx).pre_formatted;
-            let (row_chunks, row_max) = layout_line(line, width, row_wraps, cursor_padding);
-            starts.push(visual);
-            visual += row_chunks.len();
-            chunks.push(row_chunks);
-            widths.push(row_max);
+        let changed = Self::layout_rows(
+            buf.get_lines(start, new_end),
+            width,
+            |row| wrap && !buf.decoration_at(start + row).pre_formatted,
+            cursor_padding,
+        );
+        let first = self.row_start(start).unwrap_or(self.visual_count());
+        let end = self.row_start(old_end).unwrap_or(self.visual_count());
+        let shift = changed.visual_count() as isize - (end - first) as isize;
+        let removed_max = self.row_max_widths[start..old_end].contains(&self.max_row_width);
+        self.chunks.splice(first..end, changed.chunks);
+        self.row_max_widths
+            .splice(start..old_end, changed.row_max_widths);
+        self.row_starts.splice(
+            start..old_end,
+            changed.row_starts.into_iter().map(|row| first + row),
+        );
+        if shift != 0 {
+            for row_start in &mut self.row_starts[new_end..] {
+                *row_start = row_start.saturating_add_signed(shift);
+            }
         }
-        let old_visual = self
-            .row_starts
-            .get(old_end)
-            .copied()
-            .unwrap_or(self.visual_count);
-        let shift = visual as isize - old_visual as isize;
-        self.chunks_per_row.splice(start..old_end, chunks);
-        self.row_max_widths.splice(start..old_end, widths);
-        self.row_starts.splice(start..old_end, starts);
-        for row_start in &mut self.row_starts[new_end..] {
-            *row_start = row_start.saturating_add_signed(shift);
-        }
-        self.visual_count = self.visual_count.saturating_add_signed(shift);
-        if self.chunks_per_row.is_empty() {
-            self.chunks_per_row.push(vec![(0, 0)]);
-            self.row_starts.push(0);
-            self.row_max_widths.push(0);
-            self.visual_count = 1;
-        }
-        self.max_row_width = self.row_max_widths.iter().copied().max().unwrap_or(0);
+        self.ensure_nonempty();
+        self.max_row_width = if removed_max && changed.max_row_width < self.max_row_width {
+            self.row_max_widths.iter().copied().max().unwrap_or(0)
+        } else {
+            self.max_row_width.max(changed.max_row_width)
+        };
     }
 
     pub fn visual_count(&self) -> usize {
-        self.visual_count
+        self.chunks.len()
     }
 
     pub fn logical_count(&self) -> usize {
-        self.chunks_per_row.len()
+        self.row_starts.len()
     }
 
     /// Widest visual row in terminal cells. Used to clamp `scroll_left` so
@@ -278,28 +192,27 @@ impl WrappedLayout {
 
     /// Visual-row slices of `lines`. One iteration step per visual row, in order.
     pub fn visual_lines<'a>(&'a self, lines: &'a [String]) -> impl Iterator<Item = &'a str> + 'a {
-        self.chunks_per_row
-            .iter()
-            .enumerate()
-            .flat_map(move |(crow, chunks)| {
-                let line = lines.get(crow).map(String::as_str).unwrap_or("");
-                chunks.iter().map(move |&(s, e)| &line[s..e])
-            })
+        (0..self.logical_count()).flat_map(move |row| {
+            let line = lines.get(row).map(String::as_str).unwrap_or("");
+            self.chunks_of(row)
+                .iter()
+                .map(move |&(s, e)| crate::text::slice(line, s..e))
+        })
     }
 
     /// Random-access visual-row lookup. `None` when `vrow >= visual_count`.
     pub fn visual_line<'a>(&self, lines: &'a [String], vrow: usize) -> Option<&'a str> {
-        let (crow, chunk_idx) = self.logical_at_visual(vrow)?;
-        let (s, e) = *self.chunks_per_row.get(crow)?.get(chunk_idx)?;
-        lines.get(crow).map(|l| &l.as_str()[s..e])
+        let (crow, _) = self.logical_at_visual(vrow)?;
+        let (s, e) = self.chunks[vrow];
+        lines.get(crow).map(|l| crate::text::slice(l, s..e))
     }
 
     /// Byte ranges for the chunks of logical row `crow`.
     pub fn chunks_of(&self, crow: usize) -> &[(usize, usize)] {
-        self.chunks_per_row
-            .get(crow)
-            .map(|v| v.as_slice())
-            .unwrap_or(&[])
+        let Some(start) = self.row_start(crow) else {
+            return &[];
+        };
+        &self.chunks[start..self.row_start(crow + 1).unwrap_or(self.visual_count())]
     }
 
     /// First visual-row index of logical row `crow`.
@@ -309,8 +222,11 @@ impl WrappedLayout {
 
     /// Reverse-map a visual row to `(logical_row, chunk_idx)`.
     pub fn logical_at_visual(&self, vrow: usize) -> Option<(usize, usize)> {
-        if vrow >= self.visual_count {
+        if vrow >= self.visual_count() {
             return None;
+        }
+        if self.logical_count() == self.visual_count() {
+            return Some((vrow, 0));
         }
         let crow = self
             .row_starts
@@ -324,10 +240,10 @@ impl WrappedLayout {
     /// returned column is the byte offset inside the visual row's content (still
     /// pre-`byte_to_cell`). Out-of-range inputs clamp to the last chunk.
     pub fn visual_for_logical(&self, crow: usize, byte_col: usize) -> (usize, usize) {
-        let chunks = match self.chunks_per_row.get(crow) {
-            Some(c) if !c.is_empty() => c,
-            _ => return (self.row_starts.get(crow).copied().unwrap_or(0), 0),
-        };
+        let chunks = self.chunks_of(crow);
+        if chunks.is_empty() {
+            return (0, 0);
+        }
         for (i, &(s, e)) in chunks.iter().enumerate() {
             if byte_col < e || (s == e && byte_col == s) {
                 let new_col = byte_col.saturating_sub(s);
@@ -343,12 +259,10 @@ impl WrappedLayout {
     /// `(row, byte_col)`. Out-of-range visual row falls back to the buffer's
     /// last logical row.
     pub fn logical_for_visual(&self, vrow: usize, byte_col: usize) -> (usize, usize) {
-        let Some((crow, chunk_idx)) = self.logical_at_visual(vrow) else {
-            let last = self.chunks_per_row.len().saturating_sub(1);
-            return (last, 0);
+        let Some((crow, _)) = self.logical_at_visual(vrow) else {
+            return (self.logical_count().saturating_sub(1), 0);
         };
-        let chunks = &self.chunks_per_row[crow];
-        let (s, _e) = chunks[chunk_idx];
+        let (s, _) = self.chunks[vrow];
         (crow, s + byte_col)
     }
 }
@@ -460,6 +374,20 @@ mod tests {
             layout.chunks_of(1).len() > 1,
             "neighbouring non-pre_formatted row should still wrap"
         );
+    }
+
+    #[test]
+    fn unwrapped_width_tracks_growth_and_removal_of_the_widest_line() {
+        use crate::buffer::{BufId, Buffer};
+        let mut buf = Buffer::new(BufId(0), Default::default());
+        buf.set_all_lines(lines(&["hello", "x", "猫猫猫"]));
+        let mut layout = WrappedLayout::from_buffer(&buf, 4, false);
+        for (row, replacement, width) in [(1, "much wider", 10), (1, "x", 6), (2, "", 5)] {
+            buf.set_lines(row, row + 1, lines(&[replacement]));
+            layout.replace_rows_from_buffer(&buf, row..row + 1, row + 1, 4, false, false);
+            assert_eq!(layout.max_row_width(), width);
+            assert!(layout.visual_lines(buf.lines()).eq(buf.lines().iter()));
+        }
     }
 
     #[test]

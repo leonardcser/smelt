@@ -11,7 +11,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::sides::{DiffSides, RowSide};
-use super::source::{self, LineSource, SourceHighlighter, Syntax};
+use super::source::{self, LineSource, SourceHighlighter, Syntax, MAX_HIGHLIGHT_LINE_BYTES};
 use super::syntax::line_regions;
 use super::{GutterStyle, InlineSyntaxSpan};
 use crate::content::builder::LineBuilder;
@@ -47,7 +47,6 @@ struct DiffViewData {
 }
 
 const MAX_ROW_LAYOUTS: usize = 2;
-const MAX_HIGHLIGHT_LINE_BYTES: usize = 16 * 1024;
 const MAX_HIGHLIGHT_FILE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

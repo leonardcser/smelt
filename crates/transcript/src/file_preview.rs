@@ -1,28 +1,25 @@
 //! Random-access file previews. A file is read once, up to a size bound, and
 //! indexed by line; rows are produced only for the lines a window shows. A
-//! worker parses syntax for just those lines, so a preview costs the same at
-//! the top of a small file and deep inside a large one.
+//! worker colors visible rows first, then likely navigation destinations.
 
-use std::collections::BTreeMap;
+mod syntax;
+use crate::syntax_cache::CHUNK_ROWS;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
+pub use syntax::editable_syntax;
+use syntax::{Chunk, FileSyntax, Interest};
 
 use smelt_buffer::buffer::{LineDecoration, SourceLine, Span, SpanMeta};
 use smelt_buffer::document::{DocumentRow, DocumentSnapshot, DocumentViewport, RowSource, ViewId};
-use smelt_buffer::theme::{intern, intern_anonymous_style, HlGroup, Theme};
-use syntect::parsing::Scope;
+use smelt_buffer::theme::{intern, HlGroup, Theme};
 
 use crate::code_search::Pattern;
-use crate::content::highlight::source::{stack_colors, LineSource, SourceHighlighter, Syntax};
+use crate::content::highlight::source::{LineSource, Syntax, MAX_HIGHLIGHT_LINE_BYTES};
 use smelt_buffer::text::{display_text, DisplayOffsets};
 
-const CHUNK_LINES: usize = 128;
-const CACHE_CHUNKS: usize = 64;
-/// Longer lines show as plain text, bounding parse cost on minified files.
-const MAX_HIGHLIGHT_LINE: usize = 16 * 1024;
 /// Bytes probed for a NUL to tell binary files apart.
 const BINARY_PROBE: usize = 8 * 1024;
 
@@ -61,135 +58,57 @@ impl LineSource for Source {
 
     fn line(&self, index: usize) -> Option<std::borrow::Cow<'_, str>> {
         let range = self.lines.get(index)?;
-        (range.len() <= MAX_HIGHLIGHT_LINE).then(|| self.line_text(index).into())
+        (range.len() <= MAX_HIGHLIGHT_LINE_BYTES).then(|| self.line_text(index).into())
     }
-}
-
-/// Theme-independent syntax of `CHUNK_LINES` lines.
-struct Chunk {
-    /// Per line, `(end byte, stack id)` runs.
-    lines: Vec<Vec<(usize, usize)>>,
-    stacks: Vec<Vec<Scope>>,
-    colors: Mutex<(u64, Arc<[HlGroup]>)>,
-}
-
-impl Chunk {
-    fn colors(&self, theme: &Theme) -> Arc<[HlGroup]> {
-        let mut cached = self.colors.lock().unwrap();
-        if cached.1.is_empty() || cached.0 != theme.revision() {
-            let colors: Vec<_> = stack_colors(&self.stacks, theme)
-                .into_iter()
-                .map(|fg| {
-                    intern_anonymous_style(crate::style::Style {
-                        fg: Some(fg),
-                        ..Default::default()
-                    })
-                })
-                .collect();
-            *cached = (theme.revision(), colors.into());
-        }
-        Arc::clone(&cached.1)
-    }
-}
-
-#[derive(Default)]
-struct State {
-    /// Visible line range of each window.
-    views: BTreeMap<ViewId, Range<usize>>,
-    /// Parsed chunks by first line, with a last-used stamp.
-    chunks: BTreeMap<usize, (u64, Arc<Chunk>)>,
-    clock: u64,
-    worker: bool,
-    wake: Option<crate::Wake>,
-}
-
-impl State {
-    fn visible(&self) -> impl Iterator<Item = usize> + '_ {
-        self.views
-            .values()
-            .flat_map(|lines| chunk_starts(lines.clone()))
-    }
-
-    /// Chunks worth parsing ahead: one before and after each view.
-    fn prefetch(&self, count: usize) -> impl Iterator<Item = usize> + '_ {
-        self.views.values().flat_map(move |lines| {
-            let first = lines.start / CHUNK_LINES * CHUNK_LINES;
-            let after = lines.end.div_ceil(CHUNK_LINES) * CHUNK_LINES;
-            [
-                first.checked_sub(CHUNK_LINES),
-                (after < count).then_some(after),
-            ]
-            .into_iter()
-            .flatten()
-        })
-    }
-
-    fn next(&self, count: usize) -> Option<usize> {
-        self.visible()
-            .chain(self.prefetch(count))
-            .find(|start| !self.chunks.contains_key(start))
-    }
-
-    fn wants(&self, start: usize, count: usize) -> bool {
-        self.visible()
-            .chain(self.prefetch(count))
-            .any(|s| s == start)
-    }
-
-    fn ready(&self) -> bool {
-        self.visible().all(|start| self.chunks.contains_key(&start))
-    }
-
-    fn view_ready(&self, view: ViewId) -> bool {
-        self.views.get(&view).is_none_or(|lines| {
-            chunk_starts(lines.clone()).all(|start| self.chunks.contains_key(&start))
-        })
-    }
-
-    fn publish(&mut self, start: usize, chunk: Chunk, count: usize) {
-        self.clock += 1;
-        self.chunks.insert(start, (self.clock, Arc::new(chunk)));
-        while self.chunks.len() > CACHE_CHUNKS {
-            let victim = self
-                .chunks
-                .iter()
-                .filter(|(start, _)| !self.wants(**start, count))
-                .min_by_key(|(_, (stamp, _))| *stamp)
-                .map(|(start, _)| *start);
-            let Some(victim) = victim else { break };
-            self.chunks.remove(&victim);
-        }
-    }
-}
-
-fn chunk_starts(lines: Range<usize>) -> impl Iterator<Item = usize> {
-    let first = lines.start / CHUNK_LINES * CHUNK_LINES;
-    (first..lines.end).step_by(CHUNK_LINES)
-}
-
-#[derive(Default)]
-struct Shared {
-    state: Mutex<State>,
-    /// Wakes the worker when demand changes or the preview drops.
-    changed: Condvar,
-    /// Wakes a waiting frame when a chunk lands.
-    published: Condvar,
-    stopped: AtomicBool,
-    generation: AtomicU64,
 }
 
 pub struct FilePreview {
     source: Arc<Source>,
-    syntax: Syntax,
+    syntax: Arc<FileSyntax>,
     truncated: bool,
     marks: Mutex<Marks>,
-    shared: Arc<Shared>,
+    generation: AtomicU64,
+    active: bool,
 }
 
-impl Drop for FilePreview {
-    fn drop(&mut self) {
-        self.shared.stopped.store(true, Ordering::Release);
-        self.shared.changed.notify_all();
+/// A picker's recent immutable snapshots, most recent last. Never hold the
+/// lock during I/O or indexing. Ordinary opens can reuse but don't populate it.
+#[derive(Default)]
+pub struct RecentFiles(Mutex<Vec<(std::path::PathBuf, Arc<FilePreview>)>>);
+
+impl RecentFiles {
+    pub fn open(
+        &self,
+        path: &Path,
+        max_bytes: usize,
+        picker: bool,
+    ) -> Result<FilePreview, OpenError> {
+        let previous = self
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(key, _)| key == path)
+            .map(|(_, file)| file.clone());
+        let mut file = FilePreview::read(path, max_bytes, previous.as_deref())?;
+        if picker {
+            file.active = false;
+            let mut recent = self.0.lock().unwrap();
+            recent.retain(|(key, _)| key != path);
+            let size = |file: &FilePreview| {
+                file.source.text.capacity()
+                    + file.source.lines.capacity() * size_of::<Range<usize>>()
+            };
+            if size(&file) <= 8 << 20 {
+                recent.push((path.to_owned(), Arc::new(file.view(false))));
+                while recent.len() > 8
+                    || recent.iter().map(|(_, p)| size(p)).sum::<usize>() > 8 << 20
+                {
+                    recent.remove(0);
+                }
+            }
+        }
+        Ok(file)
     }
 }
 
@@ -197,6 +116,10 @@ impl FilePreview {
     /// Read up to `max_bytes` of `path`. Text past the bound is dropped at a
     /// line boundary and a final row says so.
     pub fn open(path: &Path, max_bytes: usize) -> Result<Self, OpenError> {
+        Self::read(path, max_bytes, None)
+    }
+
+    fn read(path: &Path, max_bytes: usize, previous: Option<&Self>) -> Result<Self, OpenError> {
         let _perf = smelt_perf::perf::begin("file_preview:open");
         let metadata = std::fs::metadata(path).map_err(|err| OpenError::Io(err.to_string()))?;
         if !metadata.is_file() {
@@ -222,6 +145,13 @@ impl FilePreview {
             Ok(text) => text,
             Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
         };
+        // Compare actual preview bytes rather than timestamps. An atomic save
+        // or same-size rewrite must never resurrect stale source or marks.
+        if let Some(previous) =
+            previous.filter(|p| p.truncated == truncated && p.source.text == text)
+        {
+            return Ok(previous.view(true));
+        }
         let mut lines = Vec::new();
         let mut start = 0;
         for end in memchr::memchr_iter(b'\n', text.as_bytes()) {
@@ -236,42 +166,54 @@ impl FilePreview {
         if start < text.len() || lines.is_empty() {
             lines.push(start..text.len());
         }
+        let source = Arc::new(Source { text, lines });
         Ok(Self {
-            source: Arc::new(Source { text, lines }),
-            syntax: Syntax::for_path(&path.to_string_lossy()),
+            syntax: Arc::new(FileSyntax::new(
+                Syntax::for_path(&path.to_string_lossy()),
+                Some(source.clone()),
+            )),
+            source,
             truncated,
             marks: Mutex::default(),
-            shared: Arc::default(),
+            generation: AtomicU64::default(),
+            active: true,
         })
     }
 
     pub fn set_wake(&self, wake: crate::Wake) {
-        self.shared.state.lock().unwrap().wake = Some(wake);
+        self.syntax.set_wake(wake);
     }
 
     /// Show `marks` instead of the current ones. Parsed syntax is kept.
     pub fn set_marks(&self, marks: Marks) {
         *self.marks.lock().unwrap() = marks;
-        self.shared.generation.fetch_add(1, Ordering::Release);
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     pub fn line_count(&self) -> usize {
         self.source.lines.len()
     }
 
-    fn spawn_worker(&self, state: &mut State) {
-        if state.worker || self.syntax.is_plain() {
-            return;
+    fn line_range(&self, rows: Range<u64>) -> Range<usize> {
+        let count = self.line_count() as u64;
+        rows.start.min(count) as usize..rows.end.min(count) as usize
+    }
+
+    /// Source rows before tab expansion, excluding any truncation notice.
+    pub fn lines(&self, rows: Range<usize>) -> impl Iterator<Item = &str> {
+        (rows.start..rows.end.min(self.line_count())).map(|row| self.source.line_text(row))
+    }
+
+    /// Independent marks over the same immutable source and parsed chunks.
+    fn view(&self, active: bool) -> Self {
+        Self {
+            source: self.source.clone(),
+            syntax: self.syntax.clone(),
+            truncated: self.truncated,
+            marks: Mutex::default(),
+            generation: AtomicU64::default(),
+            active,
         }
-        state.worker = true;
-        let (source, syntax, shared) = (
-            Arc::clone(&self.source),
-            self.syntax,
-            Arc::clone(&self.shared),
-        );
-        let _ = std::thread::Builder::new()
-            .name("smelt-preview-syntax".into())
-            .spawn(move || run(&source, syntax, &shared));
     }
 
     fn row(
@@ -290,20 +232,14 @@ impl FilePreview {
                 cells.cell(map.display(source, byte)).min(u16::MAX as usize) as u16
             };
         if let Some(chunk) = chunk {
-            let colors = chunk.colors(theme);
             let mut map = DisplayOffsets::default();
-            let mut start = 0;
-            for &(end, id) in &chunk.lines[index % CHUNK_LINES] {
-                let end = end.min(source.len());
-                let (col_start, col_end) = (
-                    column(&mut cells, &mut map, start),
-                    column(&mut cells, &mut map, end),
-                );
-                if col_start < col_end {
-                    spans.push(plain_span(col_start, col_end, colors[id]));
-                }
-                start = end;
-            }
+            chunk.paint(
+                index,
+                source.len(),
+                theme,
+                |byte| column(&mut cells, &mut map, byte),
+                &mut spans,
+            );
         }
         if let Some(pattern) = &marks.pattern {
             let mut map = DisplayOffsets::default();
@@ -341,92 +277,42 @@ fn plain_span(col_start: u16, col_end: u16, hl: HlGroup) -> Span {
     }
 }
 
-fn run(source: &Source, syntax: Syntax, shared: &Shared) {
-    let highlighter = SourceHighlighter::new(syntax);
-    let count = source.lines.len();
-    loop {
-        let start = {
-            let mut state = shared.state.lock().unwrap();
-            loop {
-                if shared.stopped.load(Ordering::Acquire) {
-                    return;
-                }
-                if let Some(start) = state.next(count) {
-                    break start;
-                }
-                state = shared.changed.wait(state).unwrap();
-            }
-        };
-        let mut cancel = || {
-            shared.stopped.load(Ordering::Acquire)
-                || !shared.state.lock().unwrap().wants(start, count)
-        };
-        let end = (start + CHUNK_LINES).min(count);
-        let Some(scoped) = highlighter.scopes(source, start..end, &mut cancel) else {
-            continue;
-        };
-        let chunk = Chunk {
-            lines: scoped.lines,
-            stacks: scoped.stacks,
-            colors: Mutex::new((0, Arc::from([]))),
-        };
-        let mut state = shared.state.lock().unwrap();
-        state.publish(start, chunk, count);
-        shared.generation.fetch_add(1, Ordering::Release);
-        shared.published.notify_all();
-        if let Some(wake) = &state.wake {
-            wake.wake();
-        }
-    }
-}
-
 impl RowSource for FilePreview {
     fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
-            generation: self.shared.generation.load(Ordering::Acquire),
+            generation: self
+                .generation
+                .load(Ordering::Acquire)
+                .wrapping_add(self.syntax.generation()),
             total_rows: (self.source.lines.len() + usize::from(self.truncated)) as u64,
         }
     }
 
     fn prepare(&self, view: ViewId, viewport: &DocumentViewport) {
-        let count = self.source.lines.len();
-        let lines = viewport.rows.start.min(count as u64) as usize
-            ..viewport.rows.end.min(count as u64) as usize;
-        let mut state = self.shared.state.lock().unwrap();
-        if state.views.get(&view) == Some(&lines) {
-            return;
-        }
-        state.views.insert(view, lines);
-        self.spawn_worker(&mut state);
-        if !state.worker {
-            return;
-        }
-        self.shared.changed.notify_all();
+        let interest = if self.active {
+            Interest::Open
+        } else {
+            Interest::Preview
+        };
+        self.syntax
+            .prepare(view, self.line_range(viewport.rows.clone()), interest, None);
+    }
+
+    fn warm(&self, view: ViewId, rows: Range<u64>) {
+        self.syntax
+            .prepare(view, self.line_range(rows), Interest::Warm, None);
     }
 
     fn wait_ready(&self, view: ViewId, deadline: Instant) {
-        let state = self.shared.state.lock().unwrap();
-        let _ = self.shared.published.wait_timeout_while(
-            state,
-            deadline.saturating_duration_since(Instant::now()),
-            |state| {
-                state.worker
-                    && !self.shared.stopped.load(Ordering::Acquire)
-                    && !state.view_ready(view)
-            },
-        );
+        self.syntax.wait(view, deadline);
     }
 
     fn release(&self, view: ViewId) {
-        let mut state = self.shared.state.lock().unwrap();
-        if state.views.remove(&view).is_some() {
-            self.shared.changed.notify_all();
-        }
+        self.syntax.release(view);
     }
 
     fn is_pending(&self) -> bool {
-        let state = self.shared.state.lock().unwrap();
-        state.worker && !self.shared.stopped.load(Ordering::Acquire) && !state.ready()
+        self.syntax.pending()
     }
 
     fn line_number_bounds(&self) -> Option<SourceLine> {
@@ -440,22 +326,11 @@ impl RowSource for FilePreview {
         let total = count + usize::from(self.truncated);
         let range = range.start.min(total as u64) as usize..range.end.min(total as u64) as usize;
         let lines = range.start.min(count)..range.end.min(count);
-        let chunks: BTreeMap<usize, Arc<Chunk>> = {
-            let mut state = self.shared.state.lock().unwrap();
-            state.clock += 1;
-            let stamp = state.clock;
-            chunk_starts(lines.clone())
-                .filter_map(|start| {
-                    let (used, chunk) = state.chunks.get_mut(&start)?;
-                    *used = stamp;
-                    Some((start, Arc::clone(chunk)))
-                })
-                .collect()
-        };
+        let chunks = self.syntax.cached(lines.clone());
         let marks = self.marks.lock().unwrap().clone();
         let mut rows: Vec<DocumentRow> = lines
             .map(|index| {
-                let chunk = chunks.get(&(index / CHUNK_LINES * CHUNK_LINES));
+                let chunk = chunks.get(&(index / CHUNK_ROWS * CHUNK_ROWS));
                 self.row(index, chunk.map(Arc::as_ref), &marks, theme)
             })
             .collect();
@@ -525,8 +400,26 @@ mod tests {
             rows[0].decoration.source_line,
             Some(SourceLine::Linear { lineno: 15_001 })
         );
-        let chunks = preview.shared.state.lock().unwrap().chunks.len();
-        assert!(chunks <= 3, "{chunks}");
+        let chunks = preview.syntax.cached(0..20_000).len();
+        assert!(chunks <= 6, "{chunks}");
+    }
+
+    #[test]
+    fn reopening_a_picker_hit_reuses_syntax_not_marks_or_stale_text() {
+        let (_dir, path) = write(b"fn one() {}\n", "test.rs");
+        let recent = RecentFiles::default();
+        let picker = recent.open(&path, 1024, true).unwrap();
+        picker.set_marks(Marks {
+            focus: Some(1),
+            pattern: None,
+        });
+        let view = recent.open(&path, 1024, false).unwrap();
+        assert!(Arc::ptr_eq(&picker.syntax, &view.syntax));
+        assert!(view.marks.lock().unwrap().focus.is_none());
+        std::fs::write(&path, "fn two() {}\n").unwrap();
+        let current = recent.open(&path, 1024, false).unwrap();
+        assert_eq!(current.lines(0..1).next(), Some("fn two() {}"));
+        assert!(!Arc::ptr_eq(&picker.syntax, &current.syntax));
     }
 
     #[test]

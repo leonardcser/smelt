@@ -201,6 +201,16 @@ impl ConversationLuaHost<'_> {
             .find(|&c| c != attachment::ATTACHMENT_MARKER)
     }
 
+    pub(crate) fn save_prompt_draft(&mut self, original: &str, text: &str) -> bool {
+        let prompt = &mut self.app.prompt;
+        if prompt.labelled_text(crate::input::prompt_ctx_ref(&self.app.ui)) != original {
+            return false;
+        }
+        prompt.replace_labelled_text(&mut crate::input::prompt_ctx_mut(&mut self.app.ui), text);
+        let _ = self.app.queue_prompt_text_changed_if_dirty();
+        true
+    }
+
     pub(crate) fn prompt_cursor(&self) -> i64 {
         let buf = self.app.prompt_buf();
         let cursor = self.app.prompt_win().cpos();

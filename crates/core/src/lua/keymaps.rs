@@ -162,10 +162,13 @@ pub fn run_action(
     shared: &super::LuaShared,
     frames: &[Frame<'_>],
     action: &str,
+    chord_ctx: &[(&str, String)],
     resolve: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
 ) -> mlua::Result<KeymapResult> {
     for (index, frame) in frames.iter().enumerate() {
-        let result = dispatch_action(lua, shared, *frame, action, &[], || resolve(index, action))?;
+        let result = dispatch_action(lua, shared, *frame, action, chord_ctx, || {
+            resolve(index, action)
+        })?;
         if result != KeymapResult::NoBinding {
             return Ok(result);
         }
@@ -371,7 +374,7 @@ impl Keymaps {
     }
 
     /// `scope`, then the scopes it extends, nearest first.
-    fn ancestry<'a>(&'a self, scope: &'a str) -> impl Iterator<Item = &'a str> {
+    pub fn ancestry<'a>(&'a self, scope: &'a str) -> impl Iterator<Item = &'a str> {
         std::iter::successors(Some(scope), |scope| {
             self.scopes.get(*scope)?.extends.as_deref()
         })

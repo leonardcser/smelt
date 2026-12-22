@@ -94,17 +94,50 @@ impl Command {
         I: IntoIterator,
         I::Item: Into<OsString>,
     {
-        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        Parser {
-            levels: vec![Level::new(self)],
-            escaped: false,
-            trailing: false,
+        let mut parser = Parser::new(self);
+        let mut args = argv(args);
+        while let Some(arg) = args.next() {
+            parser.read(arg, &mut args)?;
         }
-        .run(args.into_iter().peekable())
+        for depth in 0..parser.levels.len() {
+            parser.validate(depth)?;
+        }
+        Ok(parser.matches())
+    }
+
+    /// For completion, identify the operand at the last (unfinished) word
+    /// and return the matches before it. A flag can consume that word as its
+    /// value. Don't validate required arguments the user hasn't typed yet.
+    pub fn operand_at_cursor<I>(&self, args: I) -> Option<(&str, Matches)>
+    where
+        I: IntoIterator,
+        I::Item: Into<OsString>,
+    {
+        let mut parser = Parser::new(self);
+        let mut args = argv(args);
+        while let Some(arg) = args.next() {
+            if args.len() == 0 {
+                if !parser.escaped && !parser.trailing && arg.as_encoded_bytes().starts_with(b"-") {
+                    return None;
+                }
+                let operand = parser.top().next_operand(parser.escaped)?;
+                return Some((&operand.id, parser.matches()));
+            }
+            parser.read(arg, &mut args).ok()?;
+        }
+        None
     }
 }
 
 type Args = Peekable<std::vec::IntoIter<OsString>>;
+
+fn argv(args: impl IntoIterator<Item = impl Into<OsString>>) -> Args {
+    args.into_iter()
+        .map(Into::into)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .peekable()
+}
 
 /// One command of the command line: the root or a subcommand it named.
 struct Level<'a> {
@@ -173,25 +206,28 @@ struct Parser<'a> {
 }
 
 impl<'a> Parser<'a> {
-    fn run(mut self, mut args: Args) -> Result<Matches, Error> {
-        while let Some(arg) = args.next() {
-            let bytes = arg.as_encoded_bytes();
-            if self.escaped || self.trailing {
-                self.operand(arg)?;
-            } else if bytes == b"--" {
-                self.escaped = true;
-            } else if bytes.starts_with(b"--") {
-                self.long(arg, &mut args)?;
-            } else if is_flag_os(&arg) {
-                self.short(arg, &mut args)?;
-            } else {
-                self.word(arg, &mut args)?;
-            }
+    fn new(command: &'a Command) -> Self {
+        Self {
+            levels: vec![Level::new(command)],
+            escaped: false,
+            trailing: false,
         }
-        for depth in 0..self.levels.len() {
-            self.validate(depth)?;
+    }
+
+    fn read(&mut self, arg: OsString, args: &mut Args) -> Result<(), Error> {
+        let bytes = arg.as_encoded_bytes();
+        if self.escaped || self.trailing {
+            self.operand(arg)
+        } else if bytes == b"--" {
+            self.escaped = true;
+            Ok(())
+        } else if bytes.starts_with(b"--") {
+            self.long(arg, args)
+        } else if is_flag_os(&arg) {
+            self.short(arg, args)
+        } else {
+            self.word(arg, args)
         }
-        Ok(self.matches())
     }
 
     /// `--name` or `--name=value`.

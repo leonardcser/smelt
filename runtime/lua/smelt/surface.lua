@@ -75,6 +75,13 @@ function M:set_layout(body)
   return true
 end
 
+-- Unmount caller-owned windows without closing them. Their owner can
+-- mount the same windows elsewhere, retaining selection and viewport.
+function M:detach()
+  self.host:set_layout(smelt.ui.vbox({}))
+  self.host:close()
+end
+
 -- Repaint the chrome after its title, context or hints change.
 function M:invalidate()
   for _, paint in ipairs(self.paints) do paint:invalidate() end

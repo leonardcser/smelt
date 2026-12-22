@@ -3,40 +3,14 @@
 -- lists that directory instead, so any path stays reachable. Tab steps into a
 -- row.
 
+local M = {}
 local file_row = require("smelt.widgets.file_row")
+local paths = require("smelt.completers.paths")
 local search = require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
 
 local function row(path)
   return { path = path, label = (spans.path(path):gsub("/*$", "/")), kind = "dir" }
-end
-
--- The directory a path query names and the part typed after it, or nil for
--- a fuzzy query.
-local function split(query)
-  if not (query:match("^[/~]") or query:match("^%.%.?/") or query == "..") then return nil end
-  if query == "~" or query == ".." or query:match("/%.%.$") then query = query .. "/" end
-  return query:match("^(.*/)([^/]*)$")
-end
-
-local function browse(dir, name, limit)
-  local root = smelt.path.resolve(dir)
-  local result, err = __smelt_internal.fs.__complete_path(root, name:sub(1, 1) == "." and "." or "", { limit = limit })
-  if not result then return nil, err end
-  local rows, names = {}, {}
-  for _, item in ipairs(result.items) do
-    if item.kind == "dir" then
-      rows[#rows + 1] = row(item.path)
-      names[#names + 1] = item.label
-    end
-  end
-  if name == "" then
-    table.insert(rows, 1, row(root))
-    return rows
-  end
-  local ranked = {}
-  for i, index in ipairs(smelt.fuzzy.rank(names, name)) do ranked[i] = rows[index] end
-  return ranked
 end
 
 -- Directories matching `query` below every root, best first, whether more may
@@ -64,34 +38,31 @@ local function find(source, query, limit)
     if a.score ~= b.score then return a.score > b.score end
     return a.path < b.path
   end)
-  local rows = {}
-  for i = 1, math.min(#found, limit) do rows[i] = row(found[i].path) end
-  return rows, loading, problem
+  return found, loading, problem
+end
+
+function M.matches(source, exclude, query, limit)
+  local dir, name = paths.split(query)
+  local rows, loading, problem
+  if dir then
+    rows, problem = paths.browse(dir, name, limit, "dir")
+  else
+    rows, loading, problem = find(source, query, limit)
+  end
+  local items = {}
+  for _, item in ipairs(rows or {}) do
+    if not exclude[item.path] then items[#items + 1] = row(item.path) end
+    if #items == limit then break end
+  end
+  return {
+    items = items, _highlight = { label = search.path(name or query) }, searching = loading or false,
+    message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
+  }
 end
 
 -- Yield for a directory and return its absolute path, or nil when dismissed.
--- `spec.source` is the `smelt.files.search` source to find directories in,
--- `spec.exclude` a set of paths to leave out, and `spec.name` the picker's
--- `smelt.ui` target.
-return function(spec)
-  local function provider(query, limit)
-    local dir, name = split(query)
-    local rows, loading, problem
-    if dir then
-      rows, problem = browse(dir, name, limit)
-    else
-      rows, loading, problem = find(spec.source, query, limit)
-    end
-    local items = {}
-    for _, item in ipairs(rows or {}) do
-      if not spec.exclude[item.path] then items[#items + 1] = item end
-    end
-    return {
-      items = items, _highlight = { label = search.path(name or query) }, searching = loading or false,
-      message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
-    }
-  end
-
+function M.pick(spec)
+  local function provider(query, limit) return M.matches(spec.source, spec.exclude, query, limit) end
   local stepped = false
   while true do
     local result = smelt.picker.new({
@@ -108,3 +79,5 @@ return function(spec)
     smelt.prompt.set_cursor(#smelt.prompt.text())
   end
 end
+
+return M

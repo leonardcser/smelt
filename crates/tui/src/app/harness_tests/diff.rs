@@ -4764,6 +4764,28 @@ async fn diff_opens_with_the_file_list_focused() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diff_preview_opens_the_working_tree_at_the_selected_line() {
+    let (dir, _git) = two_hunk_repo();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 40);
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    wait_for_diff_section(&mut app, "unstaged 1").await;
+    let win = preview(&app);
+    focus_pane(&mut app, win);
+    preview_cursor_to(&mut app, "second change");
+    app.type_char('o');
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("line 15"), "{frame}");
+    app.type_char('a');
+    let source = app.tui.prompt_buf().source();
+    assert!(
+        source.contains("file.rs:28") && source.contains("second change"),
+        "{source}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn diff_preview_stages_unstages_and_discards_the_hunks_under_cursor_or_selection() {
     let (dir, git) = two_hunk_repo();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();

@@ -178,6 +178,7 @@ impl TuiApp {
                 called_at_ms,
             );
         }
+        let args = smelt_core::signals::ToolArgs::new(args);
         self.core.signals.emit_dyn(
             "tool_start",
             std::rc::Rc::new(smelt_core::signals::ToolStart {
@@ -191,6 +192,7 @@ impl TuiApp {
             call_id,
             name: tool_name,
             started_at: self.core.clock.instant_now(),
+            args,
         });
     }
 
@@ -213,15 +215,13 @@ impl TuiApp {
         elapsed_ms: Option<u64>,
         status: ToolStatus,
     ) {
-        let mut finished_tool_name: Option<String> = None;
-        let mut finished_is_error = false;
+        let mut finished = None;
+        let finished_is_error = result.is_error;
         if let Some(idx) = pending
             .iter()
             .position(|pending| pending.invocation_id == invocation_id)
         {
-            let removed = pending.remove(idx);
-            finished_tool_name = Some(removed.name.clone());
-            finished_is_error = result.is_error;
+            finished = Some(pending.remove(idx));
             let content = self
                 .conversation
                 .active_tool_output_content(invocation_id)
@@ -236,11 +236,12 @@ impl TuiApp {
             let elapsed = elapsed_ms.map(Duration::from_millis);
             self.finish_tool(invocation_id, status, output, elapsed);
         }
-        if let Some(tool_name) = finished_tool_name {
+        if let Some(tool) = finished {
             self.core.signals.emit_dyn(
                 "tool_end",
                 std::rc::Rc::new(smelt_core::signals::ToolEnd {
-                    tool: tool_name,
+                    tool: tool.name,
+                    args: tool.args,
                     is_error: finished_is_error,
                     elapsed_ms,
                 }),

@@ -10,7 +10,7 @@ use crate::permissions::{Access, PathRules};
 use mlua::prelude::*;
 use notify::RecursiveMode;
 use smelt_tools::file_rules::RootedRules;
-use smelt_tools::workspace::{EntryKind, GlobLimits, Workspace, WriteCondition};
+use smelt_tools::workspace::{DirEntry, EntryKind, GlobLimits, Workspace, WriteCondition};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -79,27 +79,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "__complete_path",
         &["dir", "prefix", "opts"],
         move |lua,
-              (dir, prefix, opts): (String, String, Option<mlua::Table>)|
+              (dir, prefix, opts): (String, String, mlua::Table)|
               -> LuaResult<(Option<mlua::Table>, Option<String>)> {
-            let limit = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<u64>>("limit").ok().flatten())
-                .map(|n| n as usize)
-                .unwrap_or(200);
-            let insert_prefix = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("insert_prefix").ok().flatten())
-                .unwrap_or_else(|| default_insert_prefix(&dir));
             let scan_dir = completion_context.resolve_project_path(&dir);
-            let workspace = completion_context.workspace();
-            match complete_path_rows(
-                workspace.as_ref(),
-                &scan_dir,
-                &prefix,
-                &insert_prefix,
-                limit,
-            ) {
-                Ok(rows) => complete_path_to_lua(lua, rows).map(|table| (Some(table), None)),
+            match completion_context.workspace().read_dir(&scan_dir) {
+                Ok(entries) => complete_path_to_lua(lua, entries, dir, &prefix, opts)
+                    .map(|table| (Some(table), None)),
                 Err(err) => Ok((None, Some(err.to_string()))),
             }
         },
@@ -452,96 +437,83 @@ impl FsOp {
     }
 }
 
-#[derive(Debug)]
-struct PathCompletionRow {
-    label: String,
-    path: String,
-    insert_text: String,
-    kind: &'static str,
-}
-
-fn complete_path_rows(
-    workspace: &dyn Workspace,
-    dir: &std::path::Path,
+// Manual Tab matches a literal prefix. A command requests fuzzy matching
+// for a particular kind. Rank before limiting, materialize only visible rows.
+fn complete_path_to_lua(
+    lua: &Lua,
+    entries: Vec<DirEntry>,
+    dir: String,
     prefix: &str,
-    insert_prefix: &str,
-    limit: usize,
-) -> std::io::Result<Vec<PathCompletionRow>> {
-    if limit == 0 {
-        return Ok(Vec::new());
-    }
-
-    let include_hidden = prefix.starts_with('.');
+    opts: mlua::Table,
+) -> LuaResult<mlua::Table> {
+    let limit = opts.get::<Option<usize>>("limit")?.unwrap_or(200);
+    let insert_prefix = opts
+        .get::<Option<String>>("insert_prefix")?
+        .unwrap_or_else(|| {
+            if dir.is_empty() || dir.ends_with(std::path::MAIN_SEPARATOR) {
+                dir
+            } else {
+                format!("{dir}{}", std::path::MAIN_SEPARATOR)
+            }
+        });
+    let kind: Option<String> = opts.get("kind")?;
+    let mut matcher = (kind.is_some() && !prefix.is_empty())
+        .then(|| crate::fuzzy::Matcher::new(prefix, crate::fuzzy::CaseMatching::Smart));
     let mut rows = Vec::new();
-    for entry in workspace.read_dir(dir)? {
-        let Some(name) = entry
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-        else {
-            continue;
-        };
-        if name.is_empty()
-            || (!include_hidden && name.starts_with('.'))
-            || !name.starts_with(prefix)
-        {
+    for entry in &entries {
+        let is_dir = entry.kind == EntryKind::Dir;
+        if matches!(
+            (kind.as_deref(), is_dir),
+            (Some("file"), true) | (Some("dir"), false)
+        ) {
             continue;
         }
-        let is_dir = entry.kind == EntryKind::Dir;
-        let label = if is_dir {
-            format!("{name}/")
-        } else {
-            name.clone()
+        let Some(name) = entry.path.file_name().map(|name| name.to_string_lossy()) else {
+            continue;
         };
-        rows.push(PathCompletionRow {
-            insert_text: format!("{insert_prefix}{label}"),
-            label,
-            path: entry.path.to_string_lossy().into_owned(),
-            kind: if is_dir { "dir" } else { "file" },
-        });
+        if name.starts_with('.') && !prefix.starts_with('.') {
+            continue;
+        }
+        let score = if let Some(matcher) = &mut matcher {
+            let Some(score) = matcher.score(&name) else {
+                continue;
+            };
+            score
+        } else if name.starts_with(prefix) {
+            0
+        } else {
+            continue;
+        };
+        rows.push((
+            // A name typed in full comes first.
+            (name != prefix, std::cmp::Reverse(score)),
+            !is_dir,
+            name.to_lowercase(),
+            name,
+            &entry.path,
+        ));
     }
-    rows.sort_by_cached_key(|row| {
-        (
-            kind_rank(row.kind),
-            row.label.to_lowercase(),
-            row.label.clone(),
-        )
-    });
     if rows.len() > limit {
+        rows.select_nth_unstable(limit);
         rows.truncate(limit);
     }
-    Ok(rows)
-}
-
-fn kind_rank(kind: &str) -> u8 {
-    match kind {
-        "dir" => 0,
-        _ => 1,
-    }
-}
-
-fn default_insert_prefix(dir: &str) -> String {
-    if dir.is_empty() {
-        String::new()
-    } else if dir.ends_with(std::path::MAIN_SEPARATOR) {
-        dir.to_owned()
-    } else {
-        format!("{dir}{}", std::path::MAIN_SEPARATOR)
-    }
-}
-
-fn complete_path_to_lua(lua: &Lua, rows: Vec<PathCompletionRow>) -> LuaResult<mlua::Table> {
+    rows.sort_unstable();
     let table = lua.create_table()?;
     table.set("status", if rows.is_empty() { "empty" } else { "ready" })?;
     table.set("ready", true)?;
     let items = lua.create_table_with_capacity(rows.len(), 0)?;
-    for (idx, row) in rows.into_iter().enumerate() {
-        let item = lua.create_table_with_capacity(0, 6)?;
-        item.set("label", row.label)?;
-        item.set("path", row.path)?;
-        item.set("insert_text", row.insert_text)?;
-        item.set("kind", row.kind)?;
-        if row.kind == "dir" {
+    for (idx, (_, file, _, name, path)) in rows.into_iter().enumerate() {
+        let item = lua.create_table_with_capacity(0, 5)?;
+        let label = if file {
+            name.into_owned()
+        } else {
+            format!("{name}/")
+        };
+        item.set("insert_text", format!("{insert_prefix}{label}"))?;
+        item.set("label", label)?;
+        item.set("path", path.to_string_lossy().as_ref())?;
+        item.set("kind", if file { "file" } else { "dir" })?;
+        if !file {
             item.set("description", "directory")?;
         }
         items.raw_set(idx + 1, item)?;

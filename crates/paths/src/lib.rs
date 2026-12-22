@@ -221,24 +221,35 @@ pub fn write_atomic_with(
         _ => Path::new("."),
     };
     std::fs::create_dir_all(dir)?;
-    let name = path.file_name().unwrap_or(path.as_os_str());
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(name).suffix(".tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o666));
-    }
-    let mut temporary = builder.tempfile_in(dir)?;
-    if let Ok(meta) = std::fs::metadata(path) {
-        temporary.as_file().set_permissions(meta.permissions())?;
-    }
-    write(temporary.as_file_mut())?;
-    temporary.as_file().sync_all()?;
+    let permissions = std::fs::metadata(path).ok().map(|meta| meta.permissions());
+    let temporary = stage_write(dir, permissions, write)?;
     temporary.persist(path).map_err(|error| error.error)?;
     #[cfg(unix)]
     std::fs::File::open(dir)?.sync_all()?;
     Ok(())
+}
+
+/// Finish writing beside the destination before publishing it. Callers
+/// with revision or no-clobber conditions check them at commit time.
+pub fn stage_write(
+    dir: &Path,
+    permissions: Option<std::fs::Permissions>,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".smelt-").suffix(".tmp");
+    #[cfg(unix)]
+    if permissions.is_none() {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let mut temporary = builder.tempfile_in(dir)?;
+    if let Some(permissions) = permissions {
+        temporary.as_file().set_permissions(permissions)?;
+    }
+    write(temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
 }
 
 #[cfg(test)]
@@ -297,6 +308,21 @@ mod tests {
         let expanded = expand_tilde(original);
         let collapsed = collapse_tilde(&expanded);
         assert_eq!(collapsed, original);
+    }
+
+    #[test]
+    fn atomic_write_keeps_original_on_partial_failure() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.md");
+        std::fs::write(&path, b"original").unwrap();
+        let result = write_atomic_with(&path, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("out of space"))
+        });
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

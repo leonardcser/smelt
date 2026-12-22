@@ -20,6 +20,6 @@ end
 
 smelt.cmd.register("cwd", command, {
   desc = "show or switch the working directory",
-  spec = { args = "PATH" },
+  spec = { args = "PATH" }, complete = { "dir" },
   busy = "reject",
 })

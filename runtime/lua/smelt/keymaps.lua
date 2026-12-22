@@ -98,6 +98,8 @@ smelt.keymap.scope("editor", {
   desc = "Editable text: plugin editor windows, and the prompt",
   actions = with(VIEW_ACTIONS, {
     newline              = "Insert a newline",
+    indented_newline     = "Insert a newline with the current indent",
+    insert_tab           = "Insert a tab",
     backspace            = "Delete the character before the cursor",
     delete_char          = "Delete the character under the cursor",
     delete_word_backward = "Delete the word before the cursor",
@@ -181,7 +183,7 @@ smelt.keymap.scope("prompt", {
     stash          = "Stash the prompt, or restore the stash",
     submit         = "Send the prompt, or queue it while a turn runs",
     steer          = "Send the prompt to the current turn",
-    edit_in_editor = "Edit the prompt in $EDITOR",
+    edit_in_editor = "Edit the prompt full screen",
     history_prev   = "Recall the previous prompt",
     history_next   = "Recall the next prompt",
     paste_image    = "Paste an image from the clipboard",

@@ -3,7 +3,8 @@
 
 local picker = smelt.ui.declare("workspace.picker", { host = "picker" })
 local glyphs = require("smelt.chrome.glyphs")
-local pick_directory = require("smelt.widgets.directory_picker")
+local directories = require("smelt.widgets.directory_picker")
+local search = require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
 
 local function basename(path) return smelt.path.basename(path) or path end
@@ -29,20 +30,30 @@ local function register(name, spec)
   local adders = {}
   for _, adder in ipairs(spec.add) do adders[adder.action] = adder end
 
-  local function add(adder, rows)
+  local function attached(rows)
     local exclude = {}
     for _, row in ipairs(rows) do exclude[row.path] = true end
-    local path = pick_directory({ name = picker, source = adder.source, exclude = exclude })
+    return exclude
+  end
+
+  local function add(adder, rows)
+    local path = directories.pick({ name = picker, source = adder.source, exclude = attached(rows) })
     if path then update(adder.run, path) end
   end
 
-  local function remove(rows)
+  local function removable_rows(rows)
     local removable = {}
     for _, row in ipairs(rows) do
       if row.removable then removable[#removable + 1] = row end
     end
-    local row = choose(removable)
-    if row then update(spec.remove, row.path) end
+    return removable
+  end
+
+  local function complete(query, limit, args)
+    local adder = adders[args[1]]
+    if adder then return directories.matches(adder.source, attached(spec.rows()), query, limit) end
+    if args[1] == "remove" then return search.named(removable_rows(spec.rows()), query) end
+    return { items = {} }
   end
 
   smelt.cmd.register(name, function(_, args)
@@ -55,7 +66,11 @@ local function register(name, spec)
 
     local rows = spec.rows()
     if adder then return add(adder, rows) end
-    if action then return remove(rows) end
+    local function remove()
+      local row = choose(removable_rows(rows))
+      if row then update(spec.remove, row.path) end
+    end
+    if action then return remove() end
 
     local items, removable = {}, false
     for i, row in ipairs(rows) do
@@ -69,11 +84,11 @@ local function register(name, spec)
       }
     end
     if removable then
-      items[#items + 1] = { prefix = "- ", label = spec.remove_label, select = function() remove(rows) end }
+      items[#items + 1] = { prefix = "- ", label = spec.remove_label, select = remove }
     end
     local item = choose(items)
     if item and item.select then item.select() end
-  end, { desc = spec.desc, spec = { args = "ACTION PATH" }, busy = "reject" })
+  end, { desc = spec.desc, spec = { args = "ACTION PATH" }, complete = { [2] = complete }, busy = "reject" })
 end
 
 local function switch(path)

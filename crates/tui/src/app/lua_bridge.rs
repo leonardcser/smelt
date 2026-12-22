@@ -85,23 +85,46 @@ impl KeymapChain {
         &self,
         frame: usize,
         name: &str,
+        shared: &smelt_core::lua::LuaShared,
         native: impl FnOnce(NativeCall),
     ) -> Option<smelt_core::lua::runtime::ScopeActionImpl> {
         use smelt_core::lua::runtime::ScopeActionImpl;
         let link = self.links.get(frame)?;
-        match link.owner {
+        let (win, scope) = match link.owner {
             LinkOwner::Lua(owner) => {
-                crate::lua::try_with_ui_host(|host| host.with_ui(|ui| ui.scope_action(owner, name)))
-                    .flatten()
-                    .map(|handle| ScopeActionImpl::Lua(handle.0))
+                if let Some(handle) = crate::lua::try_with_ui_host(|host| {
+                    host.with_ui(|ui| ui.scope_action(owner, name))
+                })
+                .flatten()
+                {
+                    return Some(ScopeActionImpl::Lua(handle.0));
+                }
+                // A child binding can name an inherited action on a different
+                // chord. Resolve the action, not the chord, on its own window.
+                let ScopeOwner::Win(win) = owner else {
+                    return None;
+                };
+                let base = self
+                    .links
+                    .iter()
+                    .find(|l| matches!(l.owner, LinkOwner::Native(id) if id == win))?;
+                if !shared
+                    .keymaps
+                    .lock()
+                    .ok()?
+                    .ancestry(&link.scope)
+                    .any(|s| s == base.scope)
+                {
+                    return None;
+                }
+                (win, &base.scope)
             }
-            LinkOwner::Native(win) => {
-                let action = native_action(&link.scope, name)?;
-                native(NativeCall { win, action });
-                Some(ScopeActionImpl::Native)
-            }
-            LinkOwner::Global => None,
-        }
+            LinkOwner::Native(win) => (win, &link.scope),
+            LinkOwner::Global => return None,
+        };
+        let action = native_action(scope, name)?;
+        native(NativeCall { win, action });
+        Some(ScopeActionImpl::Native)
     }
 }
 

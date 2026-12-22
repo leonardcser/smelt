@@ -7,17 +7,10 @@ local FORMATTERS = {
   ts = { "prettier", { "--write" } },
   lua = { "stylua", {} },
 }
-local pending = {}
-
-smelt.events.on("tool_start", function(e)
-  if e.tool == "edit_file" or e.tool == "write_file" then
-    pending[#pending + 1] = e.args and (e.args.file_path or e.args.path)
-  end
-end)
 
 smelt.events.on("tool_end", function(e)
   if e.tool ~= "edit_file" and e.tool ~= "write_file" then return end
-  local path = table.remove(pending, 1)
+  local path = e.args.file_path
   local fmt = path and FORMATTERS[path:match("%.(%w+)$") or ""]
   if not fmt or e.is_error then return end
   smelt.spawn(function()

@@ -460,7 +460,7 @@ impl TuiApp {
         let mut native = None;
         let result = crate::lua::scope_app(self, || {
             run(&lua, &chain.frames(), &mut |frame, name| {
-                chain.action(frame, name, |call| native = Some(call))
+                chain.action(frame, name, &lua.shared().core, |call| native = Some(call))
             })
         });
         self.flush_lua_callbacks();
@@ -960,6 +960,10 @@ impl TuiApp {
         let text = self
             .prompt
             .labelled_text(crate::input::prompt_ctx_ref(&self.ui));
+        let lua = self.lua.execution();
+        if crate::lua::scope_app(self, || lua.call_editor("edit_prompt", text.as_str())) {
+            return;
+        }
         let req = match crate::input::editor::prepare(&text, self.core.env.runtime_dir()) {
             Ok(req) => req,
             Err(e) => {
@@ -1536,10 +1540,8 @@ impl TuiApp {
     }
 
     /// Returns `false` when `action` has nothing to open.
-    fn dispatch_span_action(&mut self, action: smelt_core::buffer::SpanAction) -> bool {
+    pub(super) fn dispatch_span_action(&mut self, action: smelt_core::buffer::SpanAction) -> bool {
         use smelt_core::buffer::SpanAction;
-        use smelt_core::messages::MessageKind;
-
         let (result, fallback_text) = match action {
             SpanAction::ViewImage(_) => return self.view_image(),
             SpanAction::OpenUrl(url) => {
@@ -1548,18 +1550,21 @@ impl TuiApp {
                 (result, url)
             }
             SpanAction::OpenFile { path, line, col } => {
-                let target = smelt_core::opener::FileOpenTarget::new(path, line, col);
-                let fallback_text = target.display_location();
-                let result =
-                    smelt_core::opener::open_file_if_available_in(&target, &self.core.env.cwd());
-                if result.opened() {
-                    self.record_notice(
-                        MessageKind::Info,
-                        "actions".into(),
-                        format!("opened {fallback_text}"),
-                    );
+                let lua = self.lua.execution();
+                if path.to_str().is_some_and(|p| {
+                    crate::lua::scope_app(self, || lua.call_editor("open_link", (p, line, col)))
+                }) {
+                    return true;
                 }
-                (result, fallback_text)
+                let location = match (line, col) {
+                    (Some(row), Some(column)) => format!("{}:{row}:{column}", path.display()),
+                    (Some(row), _) => format!("{}:{row}", path.display()),
+                    _ => path.display().to_string(),
+                };
+                (
+                    smelt_core::opener::OpenResult::Unavailable("cannot open file"),
+                    location,
+                )
             }
         };
 

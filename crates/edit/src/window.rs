@@ -897,6 +897,7 @@ pub struct Window {
     /// Exactly one backing: an editable buffer, a host document, or a native
     /// document with window-owned projection storage and a viewport subscription.
     document: DocumentBinding,
+    pub syntax: Option<Arc<dyn smelt_buffer::document::BufferSyntax>>,
 
     search_ranges: Vec<SelectionRange>,
 
@@ -965,6 +966,7 @@ impl Window {
             layout_key: None,
             text: WindowTextState::default(),
             document: DocumentBinding::Buffer,
+            syntax: None,
             search_ranges: Vec::new(),
             viewport: None,
             height_override: None,
@@ -2589,17 +2591,27 @@ impl Window {
     /// this leaf takes the cursor (e.g. when focus lands here, or when a drag
     /// ends here).
     pub fn jump_to_row(&mut self, buf: &Buffer, row: RowIndex, viewport_rows: u16) {
+        self.jump_to_position(buf, DocPosition { row, byte_col: 0 }, viewport_rows);
+    }
+
+    /// Place the cursor even when the requested document row has yet to paint.
+    pub fn jump_to_position(&mut self, buf: &Buffer, position: DocPosition, viewport_rows: u16) {
+        let DocPosition { row, byte_col } = position;
         if self.row_source().is_some() || self.has_current_materialized_rows(buf) {
             let mut state = self.document_view_state();
             state.cursor = DocPosition {
                 row: row.min(self.scroll_row_total(buf).saturating_sub(1)),
-                byte_col: 0,
+                byte_col,
             };
-            state.preferred_cell_col = Some(0);
+            state.preferred_cell_col = (byte_col == 0).then_some(0);
             self.project_row_cursor_to_local(state, buf);
             self.set_document_view_state(state);
         } else {
-            self.jump_to_line_col(buf, row_to_usize(row), 0, viewport_rows);
+            let row = row_to_usize(row);
+            let col = buf
+                .get_line(row)
+                .map_or(0, |line| smelt_buffer::text::byte_to_cell(line, byte_col));
+            self.jump_to_line_col(buf, row, col, viewport_rows);
         }
     }
 
@@ -3097,7 +3109,6 @@ impl Window {
     fn sync_from_cpos(&mut self, buf: &Buffer, viewport_rows: u16) {
         let cpos = self.cpos();
         let (row, col) = self.cursor_visual(buf, cpos);
-        let byte_col = buf.display_byte_pos(cpos).1;
         {
             let text = self.text_state_mut();
             text.cursor_row = row;
@@ -3105,7 +3116,7 @@ impl Window {
             if text.document_view.active {
                 text.document_view.cursor = DocPosition {
                     row: text.document_view.materialized.absolute_row(row),
-                    byte_col,
+                    byte_col: buf.display_byte_pos(cpos).1,
                 };
                 text.document_view.preferred_cell_col = Some(col as usize);
             }
@@ -3809,6 +3820,20 @@ impl Window {
         let caret_cell = matches!(ctx.cursor_shape, CursorShape::Block { .. })
             .then(|| buf.display_cursor_pos(self.effective_endpoint()));
         let mut caret_covered = false;
+        let syntax = self.syntax.as_ref().and_then(|syntax| {
+            let (first, _) = layout.logical_at_visual(scroll)?;
+            let bottom = (scroll + viewport_height as usize)
+                .min(line_count)
+                .checked_sub(1)?;
+            let (last, _) = layout.logical_at_visual(bottom)?;
+            let rows = syntax.spans(
+                buf,
+                first..last + 1,
+                &ctx.theme,
+                std::time::Instant::now() + REVEAL_BUDGET,
+            );
+            Some((first, rows))
+        });
         for row in 0..height {
             if row >= viewport_height {
                 for col in 0..width {
@@ -3977,6 +4002,11 @@ impl Window {
             let first_col = chunk_cell_offset.saturating_add(scroll_left);
             spans_buf.clear();
             if logical.is_some() {
+                if let Some((first, rows)) = &syntax {
+                    if let Some(spans) = rows.get(logical_row - first) {
+                        spans_buf.extend_from_slice(spans);
+                    }
+                }
                 buf.visible_highlights_into(
                     logical_row,
                     first_col..first_col.saturating_add(content_width),

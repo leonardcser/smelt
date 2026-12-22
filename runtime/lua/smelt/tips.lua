@@ -356,9 +356,9 @@ for _, tip in ipairs({
     text = "bring queued messages back into the prompt to edit them",
   },
   {
-    id = "editor.external",
+    id = "editor.prompt",
     action = "edit_in_editor",
-    text = "write the prompt in $EDITOR",
+    text = "edit your draft full screen",
   },
   {
     id = "stash.input",

@@ -2690,6 +2690,7 @@ fn path_completion_filters_sorts_and_limits_entries() {
             PREFIXED, PREFIXED_ERR = COMPLETE(DIR, "aa", { limit = 10 })
             EMPTY_LIMIT, EMPTY_LIMIT_ERR = COMPLETE(DIR, "", { limit = 0 })
             DEFAULT_PREFIX, DEFAULT_PREFIX_ERR = COMPLETE(DIR, "aa", { limit = 10 })
+            FUZZY = COMPLETE(DIR, "btt", { kind = "file", limit = 1 })
             "#,
         )
         .exec()
@@ -2717,6 +2718,7 @@ fn path_completion_filters_sorts_and_limits_entries() {
         mlua::Value::Nil
     ));
     assert_eq!(lua_item_labels(get_global(&rt, "HIDDEN")), vec![".hidden"]);
+    assert_eq!(lua_item_labels(get_global(&rt, "FUZZY")), vec!["beta.txt"]);
     assert_eq!(
         lua_item_labels(get_global(&rt, "PREFIXED")),
         vec!["aardvark.txt"]

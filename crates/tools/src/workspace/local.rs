@@ -250,24 +250,21 @@ impl Workspace for LocalWorkspace {
         contents: &[u8],
         condition: WriteCondition,
     ) -> Result<u64, WriteError> {
-        // Check, truncate and read back the revision on the same locked file.
-        // Opening with truncate would destroy the contents before the check.
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(condition == WriteCondition::Always)
-            .create_new(condition == WriteCondition::Create)
-            .open(path)
-            .map_err(|error| match (condition, error.kind()) {
-                (WriteCondition::Create, io::ErrorKind::AlreadyExists) => WriteError::Exists,
-                (WriteCondition::Unchanged(_), io::ErrorKind::NotFound) => WriteError::Missing,
-                _ => WriteError::Io(error),
-            })?;
-        check_write(&file, condition)?;
-        if condition != WriteCondition::Create {
-            file.set_len(0)?;
+        if condition == WriteCondition::Create {
+            return create(path, contents);
         }
-        file.write_all(contents)?;
-        revision(&file.metadata()?).map_err(WriteError::Io)
+        // Replace what a symlink points at, never the link.
+        match path.canonicalize() {
+            Ok(target) => replace(&target, contents, condition),
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            Err(_) if condition != WriteCondition::Always => Err(WriteError::Missing),
+            // A dangling symlink: the file it names is the one to create.
+            Err(_) if path.is_symlink() => {
+                std::fs::write(path, contents)?;
+                Ok(revision(&std::fs::metadata(path)?)?)
+            }
+            Err(_) => create(path, contents),
+        }
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
@@ -388,15 +385,124 @@ fn unix_ms(time: std::time::SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-fn check_write(file: &std::fs::File, condition: WriteCondition) -> Result<(), WriteError> {
+/// Publish a new file at `path`, which must be free.
+fn create(path: &Path, contents: &[u8]) -> Result<u64, WriteError> {
+    let dir = parent_dir(path);
+    let staged = smelt_paths::stage_write(dir, None, |file| file.write_all(contents))?;
+    let file = staged
+        .persist_noclobber(path)
+        .map_err(|e| match e.error.kind() {
+            io::ErrorKind::AlreadyExists => WriteError::Exists,
+            _ => WriteError::Io(e.error),
+        })?;
+    published(&file, dir)
+}
+
+/// Replace the file at the canonical `path` atomically, so readers see the
+/// old or the new content whole. A file that a replacement would detach from
+/// its other names, owner or mount is rewritten in place instead.
+fn replace(path: &Path, contents: &[u8], condition: WriteCondition) -> Result<u64, WriteError> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(io::Error::other("not a regular file").into());
+    }
+    let mut original = std::fs::OpenOptions::new().write(true).open(path)?;
+    let meta = check_write(&original, condition)?;
+    let dir = parent_dir(path);
+    let staged = if has_other_names(&meta) {
+        None
+    } else {
+        match smelt_paths::stage_write(dir, Some(meta.permissions()), |file| {
+            file.write_all(contents)
+        }) {
+            Ok(staged) => Some(staged).filter(|staged| same_owner(staged.as_file(), &meta)),
+            // The directory takes no new files, though this one is writable.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                ) =>
+            {
+                None
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    if revision(&std::fs::metadata(path)?)? != revision(&meta)? {
+        return Err(WriteError::Changed);
+    }
+    if let Some(staged) = staged {
+        // Keep both inodes locked across publication. A waiter may have opened
+        // the old inode before a prior save replaced the directory entry.
+        #[cfg(unix)]
+        lock(staged.as_file())?;
+        match staged.persist(path) {
+            Ok(file) => return published(&file, dir),
+            // A mount point, such as a file bound into a container.
+            Err(e)
+                if matches!(
+                    e.error.kind(),
+                    io::ErrorKind::ResourceBusy | io::ErrorKind::CrossesDevices
+                ) => {}
+            Err(e) => return Err(e.error.into()),
+        }
+    }
+    original.set_len(0)?;
+    original.write_all(contents)?;
+    original.sync_all()?;
+    Ok(revision(&original.metadata()?)?)
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// The revision of `file` once its directory entry is durable.
+fn published(file: &std::fs::File, dir: &Path) -> Result<u64, WriteError> {
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(revision(&file.metadata()?)?)
+}
+
+#[cfg(unix)]
+fn has_other_names(meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+#[cfg(not(unix))]
+fn has_other_names(_: &std::fs::Metadata) -> bool {
+    false
+}
+
+#[cfg(unix)]
+fn same_owner(staged: &std::fs::File, original: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    staged
+        .metadata()
+        .is_ok_and(|meta| (meta.uid(), meta.gid()) == (original.uid(), original.gid()))
+}
+
+#[cfg(not(unix))]
+fn same_owner(_: &std::fs::File, _: &std::fs::Metadata) -> bool {
+    true
+}
+
+fn check_write(
+    file: &std::fs::File,
+    condition: WriteCondition,
+) -> Result<std::fs::Metadata, WriteError> {
     #[cfg(unix)]
     lock(file)?;
+    let meta = file.metadata()?;
     if let WriteCondition::Unchanged(expected) = condition {
-        if revision(&file.metadata()?)? != expected {
+        if revision(&meta)? != expected {
             return Err(WriteError::Changed);
         }
     }
-    Ok(())
+    Ok(meta)
 }
 
 /// Advisory locks are released with the file handle.
@@ -1014,6 +1120,71 @@ mod tests {
             workspace.write(&path, b"lost", WriteCondition::Unchanged(observed.revision)),
             Err(WriteError::Changed)
         ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_preserves_symlink_and_permissions_and_leaves_old_readers_intact() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("file");
+        let link = tmp.path().join("link");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o750)).unwrap();
+        symlink("file", &link).unwrap();
+        let mut reader = std::fs::File::open(&path).unwrap();
+        let ws = LocalWorkspace::new();
+        let before = ws.metadata(&link).unwrap().revision;
+        let after = ws
+            .write(&link, b"new", WriteCondition::Unchanged(before))
+            .unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(ws.metadata(&path).unwrap().revision, after);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o750);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let mut old = String::new();
+        reader.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "old");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_reach_every_hard_link_and_through_a_dangling_symlink() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("file");
+        let alias = tmp.path().join("alias");
+        let ws = LocalWorkspace::new();
+        std::fs::write(&path, b"old text").unwrap();
+        std::fs::hard_link(&path, &alias).unwrap();
+        let before = ws.metadata(&path).unwrap().revision;
+        let after = ws
+            .write(&path, b"new", WriteCondition::Unchanged(before))
+            .unwrap();
+        assert_eq!(std::fs::read(&alias).unwrap(), b"new");
+        assert_eq!(ws.metadata(&path).unwrap().revision, after);
+
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        ws.write(&link, b"made", WriteCondition::Always).unwrap();
+        assert!(link.is_symlink());
+        assert_eq!(std::fs::read(tmp.path().join("target")).unwrap(), b"made");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_writable_file_saves_in_a_read_only_directory() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("dir");
+        let path = dir.join("file");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&path, b"old text").unwrap();
+        let mode = |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode));
+        mode(0o555).unwrap();
+        let written = LocalWorkspace::new().write(&path, b"new", WriteCondition::Always);
+        mode(0o755).unwrap();
+        written.unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
     }
 

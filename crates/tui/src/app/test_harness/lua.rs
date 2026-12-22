@@ -140,23 +140,26 @@ impl TestApp {
         }
     }
 
-    /// Wait for background enrichment of a named native document's current viewport.
-    /// Tests call this only when asserting final styles, never to time usable content.
+    /// Wait for a named window to show its native document with background
+    /// enrichment of the viewport done. Tests call this only when asserting
+    /// final content or styles, never to time usable content.
     pub fn wait_for_document(&mut self, name: &str, timeout: Duration) {
-        self.render_silent();
-        let win = self
-            .ui_probe()
-            .named_win(name)
-            .expect("native document window");
-        let source = self
-            .ui_probe()
-            .win(win)
-            .unwrap()
-            .row_source()
-            .expect("native source")
-            .clone();
         let deadline = std::time::Instant::now() + timeout;
-        while source.is_pending() {
+        self.render_silent();
+        loop {
+            let win = self
+                .ui_probe()
+                .named_win(name)
+                .expect("native document window");
+            let ready = self
+                .ui_probe()
+                .win(win)
+                .unwrap()
+                .row_source()
+                .is_some_and(|source| !source.is_pending());
+            if ready {
+                break;
+            }
             super::assert_before(deadline, format_args!("{name}: background document work"));
             std::thread::sleep(super::POLL_INTERVAL);
             self.feed_one(SourceEvent::LuaWakeup);

@@ -88,6 +88,8 @@ pub struct RegisteredCommand {
     pub description: Option<String>,
     pub args: Vec<String>,
     pub args_fn: Option<LuaHandle>,
+    /// Completion providers keyed by positional index or `rest`.
+    pub complete: Option<LuaHandle>,
     pub busy: CommandBusyBehavior,
     pub busy_fn: Option<LuaHandle>,
     pub startup_ok: bool,

@@ -10,6 +10,7 @@ pub mod hash;
 pub mod image;
 pub mod image_label;
 pub mod paused_timer;
+mod syntax_cache;
 pub mod tool_presentation;
 pub mod transcript_content;
 pub mod transcript_model;

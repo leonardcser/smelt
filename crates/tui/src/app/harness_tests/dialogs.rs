@@ -3344,6 +3344,11 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
     }));
     assert!(app.state().active_modal.is_some());
 
+    assert!(app.run_lua(r#"smelt.dialog.current():resolve("edit")"#));
+    app.render_silent();
+    app.type_text("Revised: ");
+    app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    app.render_silent();
     assert!(app.run_lua(r#"smelt.dialog.current():resolve("draft")"#));
     app.wait_for_tool_result("plan-draft");
 
@@ -3354,9 +3359,13 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
         .find_map(|line| line.strip_prefix("wrote plan to "))
         .expect("result includes plan path");
     assert!(plan_path.ends_with("/plan.md"));
+    assert!(
+        content.contains("the user edited the plan; it now reads:\n\nRevised: # Goal"),
+        "{content}"
+    );
     assert_eq!(
         std::fs::read_to_string(plan_path).unwrap(),
-        "# Goal\nShip the parser change.\n"
+        "Revised: # Goal\nShip the parser change.\n"
     );
 
     let artifact_dir = std::path::Path::new(plan_path)
@@ -3400,11 +3409,8 @@ fn present_plan_save_draft_writes_artifact_and_manifest() {
     assert_eq!(manifest["slug"], "parser-plan");
 }
 
-#[test]
-fn present_plan_existing_path_approves_without_overwriting_plan_body() {
-    let mut app = TestApp::builder().with_vim(false).build();
-    app.start_turn(1);
-
+/// Write a saved draft into the session of `app`, and return its `plan.md`.
+fn saved_plan(app: &TestApp, body: &str) -> std::path::PathBuf {
     let session_dir = app
         .core_probe()
         .sessions
@@ -3412,7 +3418,7 @@ fn present_plan_existing_path_approves_without_overwriting_plan_body() {
     let artifact_dir = session_dir.join("plans/20260101-000000-parser-plan");
     std::fs::create_dir_all(&artifact_dir).unwrap();
     let plan_path = artifact_dir.join("plan.md");
-    std::fs::write(&plan_path, "# Revised\nUse the existing draft.\n").unwrap();
+    std::fs::write(&plan_path, body).unwrap();
     std::fs::write(
         artifact_dir.join("manifest.json"),
         serde_json::json!({
@@ -3428,6 +3434,53 @@ fn present_plan_existing_path_approves_without_overwriting_plan_body() {
         .to_string(),
     )
     .unwrap();
+    plan_path
+}
+
+#[test]
+fn editing_a_pinned_plan_saves_to_its_file_and_tells_the_model() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(140, 32);
+    app.start_turn(1);
+    let plan_path = saved_plan(&app, "original step");
+    app.run_lua_result(&format!(
+        "require('smelt.editor').open({:?}, {{ placement = 'right', mode = 'view' }})",
+        plan_path.to_str().unwrap()
+    ))
+    .unwrap();
+    app.feed_one(SourceEvent::engine(EngineEvent::ToolDispatch {
+        invocation_id: protocol::InvocationId::new(95),
+        request_id: 95,
+        call_id: "plan-edit".into(),
+        tool_name: "present_plan".into(),
+        args: std::collections::HashMap::from([("plan_path".into(), serde_json::json!(plan_path))]),
+    }));
+    app.drive_lua_tasks();
+    app.run_lua_result(r#"smelt.dialog.current():resolve("edit")"#)
+        .unwrap();
+    app.drive_lua_tasks();
+    app.render_silent();
+    app.type_text("my ");
+    app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    app.drive_lua_tasks();
+    assert_eq!(
+        std::fs::read_to_string(&plan_path).unwrap(),
+        "my original step"
+    );
+    app.run_lua_result(r#"smelt.dialog.current():resolve("approve")"#)
+        .unwrap();
+    app.wait_for_tool_result("plan-edit");
+    let (content, is_error) = tool_result(&app, "plan-edit").unwrap();
+    assert!(!is_error, "{content}");
+    assert!(content.ends_with("my original step"), "{content}");
+}
+
+#[test]
+fn present_plan_existing_path_approves_without_overwriting_plan_body() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.start_turn(1);
+    let plan_path = saved_plan(&app, "# Revised\nUse the existing draft.\n");
+    let artifact_dir = plan_path.parent().unwrap().to_path_buf();
 
     let mut args = std::collections::HashMap::new();
     args.insert(

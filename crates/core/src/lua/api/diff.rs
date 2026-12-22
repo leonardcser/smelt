@@ -236,6 +236,9 @@ impl mlua::UserData for LuaDiff {
                 .and_then(|index| this.0.file_row(index))
                 .map(lua_row))
         });
+        methods.add_method("source_line", |_, this, row: u64| {
+            Ok(row_index(row).and_then(|row| this.0.source_line(row)))
+        });
         methods.add_method("file_at", |_, this, row: u64| {
             Ok(row_index(row)
                 .and_then(|row| this.0.file_at(row))
@@ -528,6 +531,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "section_range", ty: "fun(self: smelt.diff.Diff, section: 'unstaged'|'staged'|'changes'): integer, integer".into(), optional: false, doc: "Inclusive first and last file indices for a section. First exceeds last when the section is empty." },
             LuaClassField { name: "file_row", ty: "fun(self: smelt.diff.Diff, index: integer): integer?".into(), optional: false, doc: "Current display row of a file header. Accounts for expanded folds." },
             LuaClassField { name: "file_at", ty: "fun(self: smelt.diff.Diff, row: integer): integer?".into(), optional: false, doc: "File containing a display row. Logarithmic lookup." },
+            LuaClassField { name: "source_line", ty: "fun(self: smelt.diff.Diff, row: integer): integer?".into(), optional: false, doc: "One-based line on the new side of the patch for an added or context row, otherwise nil." },
             LuaClassField { name: "hunk", ty: "fun(self: smelt.diff.Diff, row: integer, forward: boolean): integer?".into(), optional: false, doc: "Next/previous change group, strictly after/before row. Full-context Git patches retain navigation between edits separated by unchanged lines." },
             LuaClassField { name: "toggle_fold", ty: "fun(self: smelt.diff.Diff, row: integer): integer?".into(), optional: false, doc: "Toggle the context fold containing row. Returns the fold marker's row, or nil. Does not reparse the patch." },
         ],

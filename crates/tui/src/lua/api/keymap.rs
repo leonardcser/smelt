@@ -77,6 +77,30 @@ fn focus_chain() -> Option<crate::app::lua_bridge::KeymapChain> {
     crate::lua::try_with_ui_host(|host| host.keymap_chain())
 }
 
+pub(in crate::lua) fn run_action(
+    lua: &Lua,
+    shared: &LuaShared,
+    action: &str,
+    context: &[(&str, String)],
+) -> LuaResult<bool> {
+    let Some(chain) = focus_chain() else {
+        return Ok(false);
+    };
+    let mut native = None;
+    let result = smelt_core::lua::keymaps::run_action(
+        lua,
+        shared,
+        &chain.frames(),
+        action,
+        context,
+        &mut |frame, name| chain.action(frame, name, shared, |call| native = Some(call)),
+    )?;
+    if let Some(call) = native {
+        crate::lua::with_ui_host(|host| host.run_native_action(call))?;
+    }
+    Ok(result == smelt_core::lua::runtime::KeymapResult::Consumed)
+}
+
 fn row_table(lua: &Lua, scope: &str, row: &Effective<'_>) -> LuaResult<mlua::Table> {
     let t = lua.create_table()?;
     t.set("scope", scope)?;
@@ -527,23 +551,7 @@ pub(super) fn register(
             "run",
             "Run `action` of the innermost scope around focus that implements it, as if its key was pressed. Returns `false` when no scope around focus has the action or the action passed.",
             &["action"],
-            move |lua, action: String| -> LuaResult<bool> {
-                let Some(chain) = focus_chain() else {
-                    return Ok(false);
-                };
-                let mut native = None;
-                let result = smelt_core::lua::keymaps::run_action(
-                    lua,
-                    &s,
-                    &chain.frames(),
-                    &action,
-                    &mut |frame, name| chain.action(frame, name, |call| native = Some(call)),
-                )?;
-                if let Some(call) = native {
-                    crate::lua::with_ui_host(|host| host.run_native_action(call))?;
-                }
-                Ok(result == smelt_core::lua::runtime::KeymapResult::Consumed)
-            },
+            move |lua, action: String| run_action(lua, &s, &action, &[]),
         )?;
     }
     {

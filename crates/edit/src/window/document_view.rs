@@ -380,9 +380,7 @@ impl Window {
             self.refresh_row_cursor_columns(buf);
         }
         let projected = self.resync_row_display_coords(buf);
-        self.clamp_anchors(buf.text_len(), |pos| {
-            crate::text::snap_grapheme_in_lines(buf.lines(), pos)
-        });
+        self.clamp_anchors(buf.text_len(), |pos| buf.snap_text_anchor(pos));
         projected || before != *self.document_view_state_ref()
     }
 

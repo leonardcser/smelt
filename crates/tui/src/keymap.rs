@@ -12,6 +12,8 @@ pub(crate) enum TextAction {
     Submit,
     SubmitToRequestQueue,
     InsertNewline,
+    IndentedNewline,
+    InsertTab,
 
     // Navigation
     MoveLeft,
@@ -96,10 +98,11 @@ const VIEWER_ACTIONS: &[(&str, TextAction)] = &[
     ("copy", TextAction::CopySelection),
 ];
 
-/// Prompt actions beyond the viewer ones.
 /// Editing, shared by plugin editor windows and the prompt.
 const EDIT_ACTIONS: &[(&str, TextAction)] = &[
     ("newline", TextAction::InsertNewline),
+    ("indented_newline", TextAction::IndentedNewline),
+    ("insert_tab", TextAction::InsertTab),
     ("backspace", TextAction::Backspace),
     ("delete_char", TextAction::DeleteCharForward),
     ("delete_word_backward", TextAction::DeleteWordBackward),

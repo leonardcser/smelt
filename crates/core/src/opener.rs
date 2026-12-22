@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7,12 +7,6 @@ pub enum OpenResult {
     Opened,
     Unavailable(&'static str),
     Failed(String),
-}
-
-impl OpenResult {
-    pub fn opened(&self) -> bool {
-        matches!(self, Self::Opened)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,52 +58,6 @@ struct OpenCommand {
     args: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileOpenTarget {
-    path: PathBuf,
-    line: Option<u32>,
-    col: Option<u32>,
-}
-
-impl FileOpenTarget {
-    pub fn new(path: PathBuf, line: Option<u32>, col: Option<u32>) -> Self {
-        Self { path, line, col }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    pub fn display_location(&self) -> String {
-        match (self.line, self.col) {
-            (Some(line), Some(col)) => format!("{}:{line}:{col}", self.path.display()),
-            (Some(line), None) => format!("{}:{line}", self.path.display()),
-            _ => self.path.display().to_string(),
-        }
-    }
-
-    fn editor_location_arg(&self) -> Option<String> {
-        let line = self.line?;
-        let path = self.path.to_string_lossy();
-        Some(match self.col {
-            Some(col) => format!("{path}:{line}:{col}"),
-            None => format!("{path}:{line}"),
-        })
-    }
-}
-
-impl From<PathBuf> for FileOpenTarget {
-    fn from(path: PathBuf) -> Self {
-        Self::new(path, None, None)
-    }
-}
-
-impl From<&Path> for FileOpenTarget {
-    fn from(path: &Path) -> Self {
-        Self::new(path.to_path_buf(), None, None)
-    }
-}
-
 pub fn open_status() -> OpenStatus {
     open_status_for(OpenPlatform::current(), |name| std::env::var_os(name))
 }
@@ -146,20 +94,20 @@ where
     }
 }
 
-fn url_commands_for(platform: OpenPlatform, url: &str) -> Vec<OpenCommand> {
+fn open_commands_for(platform: OpenPlatform, target: &str) -> Vec<OpenCommand> {
     match platform {
         OpenPlatform::Macos => vec![OpenCommand {
             program: "open",
-            args: vec![url.to_string()],
+            args: vec![target.to_string()],
         }],
         OpenPlatform::Linux => vec![
             OpenCommand {
                 program: "xdg-open",
-                args: vec![url.to_string()],
+                args: vec![target.to_string()],
             },
             OpenCommand {
                 program: "open",
-                args: vec![url.to_string()],
+                args: vec![target.to_string()],
             },
         ],
         OpenPlatform::Windows => vec![OpenCommand {
@@ -168,44 +116,11 @@ fn url_commands_for(platform: OpenPlatform, url: &str) -> Vec<OpenCommand> {
                 "/C".to_string(),
                 "start".to_string(),
                 "".to_string(),
-                url.to_string(),
+                target.to_string(),
             ],
         }],
         OpenPlatform::Other => Vec::new(),
     }
-}
-
-fn file_commands_for(platform: OpenPlatform, target: &FileOpenTarget) -> Vec<OpenCommand> {
-    let path = target.path.to_string_lossy().to_string();
-    let mut commands = Vec::new();
-    if let Some(location) = target.editor_location_arg() {
-        commands.push(OpenCommand {
-            program: "code",
-            args: vec!["-g".to_string(), location],
-        });
-    }
-    commands.extend(match platform {
-        OpenPlatform::Macos => vec![OpenCommand {
-            program: "open",
-            args: vec![path],
-        }],
-        OpenPlatform::Linux => vec![
-            OpenCommand {
-                program: "xdg-open",
-                args: vec![path.clone()],
-            },
-            OpenCommand {
-                program: "open",
-                args: vec![path],
-            },
-        ],
-        OpenPlatform::Windows => vec![OpenCommand {
-            program: "cmd",
-            args: vec!["/C".to_string(), "start".to_string(), "".to_string(), path],
-        }],
-        OpenPlatform::Other => Vec::new(),
-    });
-    commands
 }
 
 fn spawn_first(commands: Vec<OpenCommand>, label: &str, cwd: &Path) -> Result<(), String> {
@@ -255,27 +170,8 @@ pub fn open_url(url: &str) -> Result<(), String> {
 pub fn open_url_in(url: &str, cwd: &Path) -> Result<(), String> {
     validate_url(url)?;
     spawn_first(
-        url_commands_for(OpenPlatform::current(), url),
+        open_commands_for(OpenPlatform::current(), url),
         "browser",
-        cwd,
-    )
-}
-
-pub fn open_file(target: &FileOpenTarget) -> Result<(), String> {
-    let cwd = std::env::current_dir().map_err(|error| format!("resolve launcher cwd: {error}"))?;
-    open_file_in(target, &cwd)
-}
-
-pub fn open_file_in(target: &FileOpenTarget, cwd: &Path) -> Result<(), String> {
-    if !target.path().is_file() {
-        return Err(format!(
-            "open_file: file does not exist: {}",
-            target.path().display()
-        ));
-    }
-    spawn_first(
-        file_commands_for(OpenPlatform::current(), target),
-        "file opener",
         cwd,
     )
 }
@@ -288,43 +184,27 @@ pub fn open_url_if_available(url: &str) -> OpenResult {
 }
 
 pub fn open_url_if_available_in(url: &str, cwd: &Path) -> OpenResult {
-    let status = open_status();
-    open_url_with_status(url, status, |url| open_url_in(url, cwd))
+    open_with_status(open_status(), || open_url_in(url, cwd))
 }
 
-pub fn open_file_if_available(target: &FileOpenTarget) -> OpenResult {
-    let Ok(cwd) = std::env::current_dir() else {
-        return OpenResult::Failed("could not resolve launcher cwd".into());
-    };
-    open_file_if_available_in(target, &cwd)
+/// Open the file at `path` in the application the system picks for it.
+pub fn open_path_if_available_in(path: &Path, cwd: &Path) -> OpenResult {
+    open_with_status(open_status(), || {
+        // An absolute path is never mistaken for a launcher option.
+        let path = std::path::absolute(cwd.join(path)).map_err(|err| err.to_string())?;
+        spawn_first(
+            open_commands_for(OpenPlatform::current(), &path.to_string_lossy()),
+            "application",
+            cwd,
+        )
+    })
 }
 
-pub fn open_file_if_available_in(target: &FileOpenTarget, cwd: &Path) -> OpenResult {
-    let status = open_status();
-    open_file_with_status(target, status, |target| open_file_in(target, cwd))
-}
-
-fn open_url_with_status<F>(url: &str, status: OpenStatus, opener: F) -> OpenResult
-where
-    F: FnOnce(&str) -> Result<(), String>,
-{
+fn open_with_status(status: OpenStatus, opener: impl FnOnce() -> Result<(), String>) -> OpenResult {
     if !status.can_open() {
-        return OpenResult::Unavailable(status.reason().unwrap_or("browser auto-open unavailable"));
+        return OpenResult::Unavailable(status.reason().unwrap_or("auto-open unavailable"));
     }
-    match opener(url) {
-        Ok(()) => OpenResult::Opened,
-        Err(err) => OpenResult::Failed(err),
-    }
-}
-
-fn open_file_with_status<F>(target: &FileOpenTarget, status: OpenStatus, opener: F) -> OpenResult
-where
-    F: FnOnce(&FileOpenTarget) -> Result<(), String>,
-{
-    if !status.can_open() {
-        return OpenResult::Unavailable(status.reason().unwrap_or("file open unavailable"));
-    }
-    match opener(target) {
+    match opener() {
         Ok(()) => OpenResult::Opened,
         Err(err) => OpenResult::Failed(err),
     }
@@ -381,33 +261,26 @@ mod tests {
     }
 
     #[test]
-    fn open_url_with_status_reports_unavailable_without_opening() {
-        let result = open_url_with_status(
-            "https://example.test",
-            OpenStatus::new(false, Some("headless")),
-            |_| panic!("opener should not be called"),
-        );
+    fn open_with_status_reports_unavailable_without_opening() {
+        let result = open_with_status(OpenStatus::new(false, Some("headless")), || {
+            panic!("opener should not be called")
+        });
 
         assert_eq!(result, OpenResult::Unavailable("headless"));
     }
 
     #[test]
-    fn open_url_with_status_reports_opened() {
-        let result =
-            open_url_with_status("https://example.test", OpenStatus::new(true, None), |url| {
-                assert_eq!(url, "https://example.test");
-                Ok(())
-            });
+    fn open_with_status_reports_opened() {
+        let result = open_with_status(OpenStatus::new(true, None), || Ok(()));
 
         assert_eq!(result, OpenResult::Opened);
     }
 
     #[test]
-    fn open_url_with_status_reports_open_failure() {
-        let result =
-            open_url_with_status("https://example.test", OpenStatus::new(true, None), |_| {
-                Err("missing opener".to_string())
-            });
+    fn open_with_status_reports_open_failure() {
+        let result = open_with_status(OpenStatus::new(true, None), || {
+            Err("missing opener".to_string())
+        });
 
         assert_eq!(result, OpenResult::Failed("missing opener".to_string()));
     }
@@ -423,16 +296,16 @@ mod tests {
     }
 
     #[test]
-    fn url_commands_match_platform() {
+    fn open_commands_match_platform() {
         assert_eq!(
-            url_commands_for(OpenPlatform::Macos, "https://example.test"),
+            open_commands_for(OpenPlatform::Macos, "https://example.test"),
             vec![OpenCommand {
                 program: "open",
                 args: vec!["https://example.test".to_string()]
             }]
         );
         assert_eq!(
-            url_commands_for(OpenPlatform::Linux, "https://example.test"),
+            open_commands_for(OpenPlatform::Linux, "https://example.test"),
             vec![
                 OpenCommand {
                     program: "xdg-open",
@@ -445,7 +318,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            url_commands_for(OpenPlatform::Windows, "https://example.test"),
+            open_commands_for(OpenPlatform::Windows, "https://example.test"),
             vec![OpenCommand {
                 program: "cmd",
                 args: vec![
@@ -457,31 +330,8 @@ mod tests {
             }]
         );
         assert_eq!(
-            url_commands_for(OpenPlatform::Other, "https://example.test"),
+            open_commands_for(OpenPlatform::Other, "https://example.test"),
             Vec::<OpenCommand>::new()
-        );
-    }
-
-    #[test]
-    fn file_commands_include_editor_location_when_present() {
-        let target = FileOpenTarget::new(PathBuf::from("src/lib.rs"), Some(12), Some(3));
-
-        assert_eq!(
-            file_commands_for(OpenPlatform::Linux, &target),
-            vec![
-                OpenCommand {
-                    program: "code",
-                    args: vec!["-g".to_string(), "src/lib.rs:12:3".to_string()]
-                },
-                OpenCommand {
-                    program: "xdg-open",
-                    args: vec!["src/lib.rs".to_string()]
-                },
-                OpenCommand {
-                    program: "open",
-                    args: vec!["src/lib.rs".to_string()]
-                }
-            ]
         );
     }
 }

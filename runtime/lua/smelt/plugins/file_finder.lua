@@ -43,10 +43,16 @@ local function previewer(preview, preview_buf)
     return math.max(1, line - math.floor(height / 3))
   end
   local files = nearby.new({
-    load = function(target) return (smelt.document.file(target.path)) end,
+    load = function(target)
+      return smelt.task.external(function(id) __smelt_internal.document.__start_preview(id, target.key) end)
+    end,
     warm = function(file, target)
-      local height = (preview:rect() or {}).height or smelt.terminal.size().height
-      return file:document():warm({ top = top(target.line), height = height })
+      if type(file) == "string" then return end
+      local views = {}
+      for _, row in ipairs(target.tops) do
+        views[#views + 1] = file:document():warm({ top = row, height = target.height })
+      end
+      return { release = function() for _, view in ipairs(views) do view:release() end end }
     end,
   })
   local key, shown
@@ -65,26 +71,36 @@ local function previewer(preview, preview_buf)
       files:clear()
       return notice("")
     end
-    local file, err = files:get(target.path)
-    if not file then file, err = smelt.document.file(target.path) end
-    -- The selection's file, when it opened, and its neighbors' files.
-    local kept = {}
-    for i, t in ipairs(targets) do
-      if i > 1 or file then
-        kept[#kept + 1] = { key = t.path, path = t.path, line = t.line, value = i == 1 and file or nil }
+    local function display(file)
+      if type(file) == "string" then
+        return notice(file == "binary" and "binary file" or file == "not a file" and "not a file"
+          or ("file unavailable: " .. file))
       end
+      file:mark({ query = target.query, regex = target.regex, line = target.line })
+      if file ~= shown then
+        shown = file
+        preview:document(file:document())
+      end
+      preview:set_scroll(top(target.line))
     end
-    files:keep(kept)
-    if not file then
-      return notice(err == "binary" and "binary file" or err == "not a file" and "not a file"
-        or ("file unavailable: " .. (err or "cannot read file")))
+    -- One load per file, independent warm positions for distant search hits.
+    local kept, by_path = {}, {}
+    local height = (preview:rect() or {}).height or smelt.terminal.size().height
+    for _, t in ipairs(targets) do
+      local entry = by_path[t.path]
+      if not entry then
+        entry = { key = t.path, tops = {}, height = height }
+        by_path[t.path], kept[#kept + 1] = entry, entry
+      end
+      local row = top(t.line)
+      entry.tops[#entry.tops + 1] = row
+      entry.warm_key = table.concat(entry.tops, ":") .. ":" .. height
     end
-    file:mark({ query = target.query, regex = target.regex, line = target.line })
-    if file ~= shown then
-      shown = file
-      preview:document(file:document())
-    end
-    preview:set_scroll(top(target.line))
+    local cached = files:get(target.path)
+    if cached then display(cached) else notice("") end
+    files:keep(kept, function(entry, file)
+      if entry.key == target.path then display(file) end
+    end)
   end
   return show, function()
     key, shown = nil, nil
@@ -120,13 +136,19 @@ end
 
 -- `first`, the target of result `index`, then the targets `target_at`
 -- gives for the results up to `NEAR` away, nearest first.
-local function around(first, index, target_at)
-  local targets = { first }
-  for distance = 1, NEAR do
-    targets[#targets + 1] = target_at(index + distance)
-    if index > distance then targets[#targets + 1] = target_at(index - distance) end
+local function neighbors(target_at)
+  local previous, direction = nil, 1
+  return function(first, index)
+    if previous and previous ~= index then direction = index > previous and 1 or -1 end
+    previous = index
+    local targets = { first }
+    for distance = 1, NEAR do
+      local ahead, behind = index + direction * distance, index - direction * distance
+      if ahead > 0 then targets[#targets + 1] = target_at(ahead) end
+      if behind > 0 then targets[#targets + 1] = target_at(behind) end
+    end
+    return targets
   end
-  return targets
 end
 
 -- The overlay both pickers share: results above a query input, and a
@@ -175,16 +197,16 @@ local function shell(spec)
     if preview:rect() then show(targets) end
   end
 
-  -- Open `path` in the editor. A standalone picker stays open for the next
-  -- file and shows what the editor saved; an overlay hands back to the
-  -- session.
-  function ui.edit(path, line)
-    if not surface.standalone then ui.close() end
-    local ok, err = smelt.terminal.open_editor(path, { line = line })
-    if not ok then smelt.notify.error(err or "could not open editor") end
-    if ui.closed then return end
-    forget()
-    ui.preview(shown)
+  -- Keep the search alive beneath the file, including its query and cursor.
+  function ui.edit(path, line, column)
+    require("smelt.editor").open(path, {
+      line = line, column = column,
+      owner = { close = ui.close, standalone = surface.standalone, closed = function()
+        if ui.closed then return end
+        forget()
+        ui.preview(shown)
+      end },
+    })
   end
 
   local overlay
@@ -242,10 +264,11 @@ local function open_files(opts)
     return item and { path = smelt.path.join(item.root, item.path) }
   end
 
+  local around = neighbors(target_at)
   local function show_selected()
     local index = list:cursor()
     local target = index and target_at(index)
-    ui.preview(target and around(target, index, target_at) or {})
+    ui.preview(target and around(target, index) or {})
   end
 
   local function submit()
@@ -360,10 +383,11 @@ local function open_search(opts)
     return item and target(item)
   end
 
+  local around = neighbors(target_at)
   local function show_selected()
     local item = selected_item()
     if item then selected = item.index end
-    ui.preview(item and around(target(item), item.index, target_at) or {})
+    ui.preview(item and around(target(item), item.index) or {})
   end
 
   -- The message the list shows instead of matches, if any.
@@ -456,7 +480,7 @@ local function open_search(opts)
   local function submit()
     local item = selected_item()
     if not item then return end
-    ui.edit(smelt.path.join(item.root, item.path), item.line)
+    ui.edit(smelt.path.join(item.root, item.path), item.line, item.column)
   end
 
   ui = shell({

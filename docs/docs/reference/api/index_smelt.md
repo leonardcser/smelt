@@ -76,6 +76,22 @@ fun(opts: table?): nil
 
 Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
 
+## `smelt.quit_check`
+
+```lua
+fun(name: string, check: (fun(): string?)?): smelt.Reg?
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return a short reason from `check()` to require a second quit within three
+seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
+Reuse a name to override a check, including `processes` or `stash`.
+Remove the registration to restore the previous check, or pass `nil` to disable it.
+For work that would be lost, use `smelt.unsaved_check`.
+
 ## `smelt.reload`
 
 ```lua
@@ -98,7 +114,7 @@ fun(): nil
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
+Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 
 ## `smelt.sleep`
 
@@ -138,4 +154,21 @@ Bottom bar. Sources in display order: `slug` (worktree or session),
 `vim_mode`, `mode`, `tps`, `procs`, `agents`, `permission`, `keymap`,
 `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.
 Set `row = 2` or higher to add rows.
+
+## `smelt.unsaved_check`
+
+```lua
+fun(name: string, check: (fun(): string?)?): smelt.Reg?
+```
+
+Types: [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Return a short reason from `check()` while there is work that ending the
+current Lua state would lose, such as `"unsaved notes"`, or `nil`.
+Quitting then takes a second request, as with `smelt.quit_check`. Lua
+reloads, workspace changes and `smelt.restart()` fail with the reason, and
+upgrades wait to restart. Remove the registration or pass `nil` to disable
+the check.
 

@@ -19,6 +19,12 @@ os.exe_path = nil
 ---@type fun(name: string): string?
 os.getenv = nil
 
+--- Open the file or directory at `path` in the application the system picks for it, when the host environment can auto-open one. Relative paths start at the session's working directory. Returns the same result as `smelt.os.open_url`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@see smelt.os.open_url
+---@type fun(path: string): table
+os.open_path = nil
+
 --- Open `url` in the system's default browser when the host environment can auto-open one. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `{ opened = bool, error = string?, reason = string? }`: `reason` says why auto-open is unavailable (for example over SSH or without a display), and `error` reports a rejected scheme or a launcher failure.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(url: string): table

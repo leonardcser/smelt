@@ -42,12 +42,20 @@ smelt.ns = nil
 ---@type fun(opts: table?): nil
 smelt.quit = nil
 
+--- Return a short reason from `check()` to require a second quit within three
+--- seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
+--- Reuse a name to override a check, including `processes` or `stash`.
+--- Remove the registration to restore the previous check, or pass `nil` to disable it.
+--- For work that would be lost, use `smelt.unsaved_check`.
+---@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
+smelt.quit_check = nil
+
 --- Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 smelt.reload = nil
 
---- Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
+--- Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 smelt.restart = nil
@@ -71,5 +79,14 @@ smelt.spawn = nil
 --- Set `row = 2` or higher to add rows.
 ---@type smelt.bar.Bar
 smelt.statusline = nil
+
+--- Return a short reason from `check()` while there is work that ending the
+--- current Lua state would lose, such as `"unsaved notes"`, or `nil`.
+--- Quitting then takes a second request, as with `smelt.quit_check`. Lua
+--- reloads, workspace changes and `smelt.restart()` fail with the reason, and
+--- upgrades wait to restart. Remove the registration or pass `nil` to disable
+--- the check.
+---@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
+smelt.unsaved_check = nil
 
 return smelt

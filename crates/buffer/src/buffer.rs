@@ -12,7 +12,7 @@ use smelt_style::style::{Color, Style};
 use smelt_style::theme::{intern_anonymous_style, HlGroup, Theme};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Buffer handle. IDs below `LUA_BUF_ID_BASE` are Rust-minted; IDs at
 /// or above are plugin-minted. Collisions surface as a loud notify.
@@ -901,6 +901,9 @@ pub struct Buffer {
     /// Arc-wrapped so clones and sync-to-view are cheap refcount bumps;
     /// `Arc::make_mut` deep-copies only when the Arc is shared.
     lines: Arc<Vec<String>>,
+    /// Joined byte offset every BLOCK rows. Most display-only buffers never
+    /// need this index. Same-row edits shift only subsequent checkpoints.
+    line_starts: OnceLock<Vec<usize>>,
     rendered_rows: Arc<RenderedRowMetadata>,
     extmarks: ExtmarkStore,
     /// Bumped on every mutation that affects rendered output.
@@ -953,6 +956,7 @@ impl Buffer {
     pub fn retained_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + vec_bytes(&self.lines)
+            + self.line_starts.get().map_or(0, vec_bytes)
             + self.lines.iter().map(String::capacity).sum::<usize>()
             + self.rendered_rows.retained_bytes()
             + self.extmarks.retained_bytes()
@@ -969,6 +973,7 @@ impl Buffer {
         Self {
             id,
             lines: Arc::new(vec![String::new()]),
+            line_starts: OnceLock::new(),
             rendered_rows: Arc::new(RenderedRowMetadata::default()),
             extmarks,
             changedtick: 0,
@@ -1341,6 +1346,18 @@ impl Buffer {
         let old_line_count = self.lines.len();
         let replacement_len = replacement.len();
         let before_tick = self.changedtick;
+        if end == start + 1 && replacement_len == 1 {
+            if let Some(starts) = self.line_starts.get_mut() {
+                let delta = replacement[0].len() as isize - self.lines[start].len() as isize;
+                if delta != 0 {
+                    for offset in &mut starts[start / Self::BLOCK + 1..] {
+                        *offset = offset.saturating_add_signed(delta);
+                    }
+                }
+            }
+        } else {
+            self.line_starts.take();
+        }
         let lines = Arc::make_mut(&mut self.lines);
         lines.splice(start..end, replacement);
         let inserted_len = if lines.is_empty() {
@@ -1381,6 +1398,7 @@ impl Buffer {
     /// retain their capacities so a retained projection can overwrite rows
     /// without allocating them again.
     pub fn take_all_lines_for_rebuild(&mut self) -> Vec<String> {
+        self.line_starts.take();
         let lines = std::mem::replace(&mut self.lines, Arc::new(Vec::new()));
         Arc::try_unwrap(lines).unwrap_or_else(|shared| shared.iter().cloned().collect())
     }
@@ -1434,6 +1452,7 @@ impl Buffer {
         } else {
             lines
         };
+        self.line_starts.take();
         self.lines = Arc::new(new_lines);
         self.changedtick += 1;
         self.lines_tick += 1;
@@ -1444,9 +1463,63 @@ impl Buffer {
         self.lines.join("\n")
     }
 
+    const BLOCK: usize = 64;
+
+    fn checkpoints(&self) -> &[usize] {
+        if self.lines.len() <= Self::BLOCK {
+            return &[0];
+        }
+        self.line_starts.get_or_init(|| {
+            let mut offset = 0;
+            self.lines
+                .chunks(Self::BLOCK)
+                .map(|block| {
+                    let start = offset;
+                    offset += block.iter().map(|line| line.len() + 1).sum::<usize>();
+                    start
+                })
+                .collect()
+        })
+    }
+
+    fn row_start(&self, row: usize) -> usize {
+        let block = row / Self::BLOCK;
+        self.checkpoints()[block]
+            + self.lines[block * Self::BLOCK..row]
+                .iter()
+                .map(|line| line.len() + 1)
+                .sum::<usize>()
+    }
+
+    /// Row containing a joined byte offset, and the offset of its start.
+    fn row_at(&self, byte: usize) -> (usize, usize) {
+        let starts = self.checkpoints();
+        let block = starts.partition_point(|&start| start <= byte) - 1;
+        let mut row = block * Self::BLOCK;
+        let mut start = starts[block];
+        while row + 1 < self.lines.len() && start + self.lines[row].len() < byte {
+            start += self.lines[row].len() + 1;
+            row += 1;
+        }
+        (row, start)
+    }
+
+    /// Snap a display-text anchor as if the rows were joined by newlines.
+    pub fn snap_text_anchor(&self, byte: usize) -> usize {
+        let (row, start) = self.row_at(byte);
+        start
+            + crate::text::snap_grapheme_in_line(
+                self.get_line(row).unwrap_or_default(),
+                byte - start,
+                row + 1 < self.line_count(),
+            )
+    }
+
     /// Byte length of [`Self::text`], without joining the lines.
     pub fn text_len(&self) -> usize {
-        (self.lines.iter().map(String::len).sum::<usize>() + self.lines.len()).saturating_sub(1)
+        self.lines
+            .last()
+            .map_or(0, |line| self.row_start(self.lines.len() - 1) + line.len())
     }
 
     pub fn lines(&self) -> &[String] {
@@ -1478,29 +1551,12 @@ impl Buffer {
             edit.old_end + (self.source.len() - edit.new_end),
             "lines show the source the edit applies to"
         );
-        // The rows holding the edit, and the byte where the first one starts.
-        let mut first = None;
-        let mut last = None;
-        let mut row_start = 0;
-        for (row, line) in self.lines.iter().enumerate() {
-            let row_end = row_start + line.len();
-            if first.is_none() && edit.start <= row_end {
-                first = Some((row, row_start));
-            }
-            if edit.old_end <= row_end {
-                last = Some(row);
-                break;
-            }
-            row_start = row_end + 1;
-        }
-        let (Some((first, from)), Some(last)) = (first, last) else {
-            self.install_source_lines();
-            return;
-        };
-        let to = self.source[edit.new_end..]
+        let (first, from) = self.row_at(edit.start);
+        let (last, _) = self.row_at(edit.old_end);
+        let to = crate::text::slice(&self.source, edit.new_end..self.source.len())
             .find('\n')
             .map_or(self.source.len(), |i| edit.new_end + i);
-        let lines = self.source[from..to]
+        let lines = crate::text::slice(&self.source, from..to)
             .split('\n')
             .map(String::from)
             .collect();
@@ -1527,18 +1583,11 @@ impl Buffer {
         if self.lines.is_empty() {
             return (0, 0);
         }
-        let offsets = crate::text::line_start_offsets(&self.lines);
-        let tail = offsets[self.lines.len() - 1] + self.lines[self.lines.len() - 1].len();
-        let cpos = cpos.min(tail);
-        let line_idx = match offsets.binary_search(&cpos) {
-            Ok(i) => i,
-            Err(i) => i.saturating_sub(1),
-        };
-        let byte_col = crate::text::snap_grapheme(
-            &self.lines[line_idx],
-            cpos.saturating_sub(offsets[line_idx]),
-        );
-        (line_idx, byte_col)
+        let (row, start) = self.row_at(cpos);
+        (
+            row,
+            crate::text::snap_grapheme(&self.lines[row], cpos - start),
+        )
     }
 
     /// Map an editable-space byte offset to a display `(row, col)`.
@@ -1548,24 +1597,11 @@ impl Buffer {
     /// `col` is always in terminal cells, even though `ProjectionMaps` stores
     /// display-character indexes internally.
     pub fn display_cursor_pos(&self, cpos: usize) -> (usize, usize) {
-        if self.projection_maps.is_some() {
-            let (row, byte_col) = self.display_byte_pos(cpos);
-            let line = self.lines.get(row).map(String::as_str).unwrap_or("");
-            return (row, crate::text::byte_to_cell(line, byte_col));
-        }
-        if self.lines.is_empty() {
-            return (0, 0);
-        }
-        let offsets = crate::text::line_start_offsets(&self.lines);
-        let tail = offsets[self.lines.len() - 1] + self.lines[self.lines.len() - 1].len();
-        let cpos = cpos.min(tail);
-        let line_idx = match offsets.binary_search(&cpos) {
-            Ok(i) => i,
-            Err(i) => i.saturating_sub(1),
-        };
-        let byte_col = cpos.saturating_sub(offsets[line_idx]);
-        let col = crate::text::byte_to_cell(&self.lines[line_idx], byte_col);
-        (line_idx, col)
+        let (row, byte_col) = self.display_byte_pos(cpos);
+        (
+            row,
+            crate::text::byte_to_cell(self.get_line(row).unwrap_or_default(), byte_col),
+        )
     }
 
     /// Map a display `(row, col)` back to an editable-space byte offset.
@@ -1580,18 +1616,7 @@ impl Buffer {
         }
         let row = row.min(self.lines.len() - 1);
         let line = &self.lines[row];
-        if let Some(maps) = &self.projection_maps {
-            // Clamp `col` to the row's display-cell width, then translate that
-            // cell into the display-character index used by ProjectionMaps.
-            // Without per-row clamping, `byte_at(0, 5)` on a 3-cell row would
-            // index past row 0 into row 1's chars and resolve to the wrong byte.
-            let byte_col = crate::text::cell_to_byte(line, col);
-            let char_col = crate::text::char_pos(line, byte_col).min(line.chars().count());
-            return maps.byte_at(&self.source, row, char_col);
-        }
-        // Identity path: `cell_to_byte` clamps `cell > line_width` to `line.len()`.
-        let offsets = crate::text::line_start_offsets(&self.lines);
-        offsets[row] + crate::text::cell_to_byte(line, col)
+        self.byte_at_display_byte_pos(row, crate::text::cell_to_byte(line, col))
     }
 
     /// Map a display `(row, byte_col)` back to an editable-space byte offset.
@@ -1610,8 +1635,7 @@ impl Buffer {
             let char_col = crate::text::char_pos(line, byte_col).min(line.chars().count());
             return maps.byte_at(&self.source, row, char_col);
         }
-        let offsets = crate::text::line_start_offsets(&self.lines);
-        offsets[row] + byte_col
+        self.row_start(row) + byte_col
     }
 
     /// Set source↔display coord maps. Parsers call this from `parse()` when
@@ -1881,6 +1905,15 @@ impl Buffer {
         self.decoration_at(row).source_line
     }
 
+    /// Whether rows may carry explicit numbering instead of positional numbers.
+    pub fn has_line_decorations(&self) -> bool {
+        !self.rendered_rows.decorations.is_empty()
+            || self
+                .extmarks
+                .ns(self.ns_decorations)
+                .is_some_and(|ns| !ns.extmarks.is_empty())
+    }
+
     /// Document-wide line-number bounds for a viewport-sized projection.
     pub fn source_line_bounds(&self) -> Option<SourceLine> {
         self.rendered_rows.source_line_bounds
@@ -2100,6 +2133,40 @@ mod tests {
             .filter(|&row| !buf.highlights_at(row).is_empty())
             .collect();
         assert_eq!(rows, [0, 1]);
+    }
+
+    #[test]
+    fn indexed_anchors_match_the_joined_text() {
+        let mut buf = make_buf();
+        let text = "a\r\ne\u{301}\n\n🇨🇦\r\n日x\n".repeat(30) + "\r";
+        buf.set_text(text.clone());
+        for byte in 0..=text.len() + 2 {
+            assert_eq!(
+                buf.snap_text_anchor(byte),
+                crate::text::snap_grapheme(&text, byte),
+                "at {byte}"
+            );
+        }
+    }
+
+    #[test]
+    fn byte_positions_follow_edits_across_row_blocks() {
+        let mut buf = make_buf();
+        buf.set_text("a中\n".repeat(160));
+        for (row, replacement) in [(63, "longer"), (64, ""), (127, "x\ny"), (0, "z")] {
+            let start = buf.byte_at_display_byte_pos(row, 0);
+            buf.text_mut().replace_range(start..start + 1, replacement);
+            buf.sync_after_edit(80);
+            assert_eq!(buf.text(), buf.source());
+            for (i, offset) in crate::text::line_start_offsets(buf.lines())
+                .into_iter()
+                .enumerate()
+            {
+                assert_eq!(buf.display_byte_pos(offset), (i, 0));
+                assert_eq!(buf.byte_at_display_pos(i, 0), offset);
+            }
+            assert_eq!(buf.text_len(), buf.source().len());
+        }
     }
 
     #[test]

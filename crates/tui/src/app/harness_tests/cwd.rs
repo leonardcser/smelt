@@ -168,6 +168,33 @@ fn project_and_access_commands_find_directories_by_name_or_path() {
 }
 
 #[test]
+fn workspace_path_completion_is_scoped_to_the_action() {
+    let guard = test_environment_guard();
+    let mut app = TestApp::builder().build_with_test_environment_guard(&guard);
+    let home = app.runtime_home().canonicalize().unwrap();
+    let target = home.join("code/back end");
+    std::fs::create_dir_all(target.join(".git")).unwrap();
+    std::fs::create_dir_all(home.join("code/backends")).unwrap();
+    app.type_text("/workspace add bcknd");
+    let frame = wait_for_frame(&mut app, "back end/");
+    assert!(!frame.contains("backends/"), "{frame}");
+    app.press(KeyCode::Tab);
+    assert_eq!(
+        app.prompt_source(),
+        format!("/workspace add \"{}\"", target.display())
+    );
+    app.press(KeyCode::Enter);
+    drive_lua_tasks(&mut app);
+    app.type_text("/workspace remove back");
+    wait_for_frame(&mut app, "back end");
+    app.press(KeyCode::Tab);
+    assert_eq!(
+        app.prompt_source(),
+        format!("/workspace remove \"{}\"", target.display())
+    );
+}
+
+#[test]
 fn directory_roots_set_where_projects_are_found() {
     let guard = test_environment_guard();
     let mut app = TestApp::builder().build_with_test_environment_guard(&guard);

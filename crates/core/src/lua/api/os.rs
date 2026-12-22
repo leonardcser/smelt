@@ -93,24 +93,34 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Open `url` in the system's default browser when the host environment can auto-open one. Only `http(s)://`, `mailto:`, and `file://` URLs are accepted. Returns `{ opened = bool, error = string?, reason = string? }`: `reason` says why auto-open is unavailable (for example over SSH or without a display), and `error` reports a rejected scheme or a launcher failure.",
         &["url"],
         move |lua, url: String| -> LuaResult<mlua::Table> {
-            let result = lua.create_table()?;
             let cwd = open_url_context.evaluation_cwd();
-            match crate::opener::open_url_if_available_in(&url, &cwd) {
-                crate::opener::OpenResult::Opened => {
-                    result.set("opened", true)?;
-                }
-                crate::opener::OpenResult::Unavailable(reason) => {
-                    result.set("opened", false)?;
-                    result.set("reason", reason)?;
-                }
-                crate::opener::OpenResult::Failed(err) => {
-                    result.set("opened", false)?;
-                    result.set("error", err)?;
-                }
-            }
-            Ok(result)
+            open_result(lua, crate::opener::open_url_if_available_in(&url, &cwd))
+        },
+    )?;
+
+    let open_path_context = Arc::clone(shared);
+    m.live_only_fn(
+        "open_path",
+        "Open the file or directory at `path` in the application the system picks for it, when the host environment can auto-open one. Relative paths start at the session's working directory. Returns the same result as `smelt.os.open_url`.",
+        &["path"],
+        move |lua, path: String| -> LuaResult<mlua::Table> {
+            let cwd = open_path_context.evaluation_cwd();
+            let path = open_path_context.resolve_project_path(path);
+            open_result(lua, crate::opener::open_path_if_available_in(&path, &cwd))
         },
     )?;
 
     Ok(())
+}
+
+fn open_result(lua: &Lua, opened: crate::opener::OpenResult) -> LuaResult<mlua::Table> {
+    use crate::opener::OpenResult;
+    let result = lua.create_table()?;
+    result.set("opened", opened == OpenResult::Opened)?;
+    match opened {
+        OpenResult::Opened => (),
+        OpenResult::Unavailable(reason) => result.set("reason", reason)?,
+        OpenResult::Failed(error) => result.set("error", error)?,
+    }
+    Ok(result)
 }

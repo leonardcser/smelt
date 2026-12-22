@@ -17,7 +17,7 @@ use smelt_text::{
     covering_grapheme_range, display_text, grapheme_prefix, grapheme_suffix, insert, insert_str,
     joining_grapheme_prefix_len, line_start_offsets, next_char_boundary, next_grapheme_boundary,
     prev_char_boundary, prev_grapheme_boundary, replace_range, slice, slice_cells,
-    slice_snapped_graphemes, snap, snap_grapheme, snap_grapheme_in_lines, snapped_grapheme_range,
+    slice_snapped_graphemes, snap, snap_grapheme, snap_grapheme_in_line, snapped_grapheme_range,
     trim_end_whitespace, trim_start_whitespace, trim_whitespace, CellCursor, DisplayOffsets,
 };
 
@@ -89,7 +89,7 @@ enum TextOp {
     },
     Trim,
     /// Snapping over the text split into lines.
-    SnapInLines {
+    SnapInLine {
         pos: u32,
     },
 }
@@ -270,13 +270,19 @@ fn apply(s: &mut String, op: TextOp) {
                 "trim_whitespace"
             );
         }
-        TextOp::SnapInLines { pos } => {
-            let pos = at(s, pos);
-            let lines: Vec<String> = s.split('\n').map(str::to_owned).collect();
+        TextOp::SnapInLine { pos } => {
+            let pos = at(s, pos).min(s.len());
+            let (before, after) = s.as_bytes().split_at(pos);
+            let start = before
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            let end = after.iter().position(|&b| b == b'\n').map(|i| pos + i);
+            let line = &s[start..end.unwrap_or(s.len())];
             assert_eq!(
-                snap_grapheme_in_lines(&lines, pos),
+                start + snap_grapheme_in_line(line, pos - start, end.is_some()),
                 model::floor_grapheme(s, pos),
-                "snap_grapheme_in_lines({pos}) of {lines:?}"
+                "snap_grapheme_in_line({pos}) of {s:?}"
             );
         }
     }

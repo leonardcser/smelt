@@ -105,6 +105,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("transcript/defaults.lua"),
     BootstrapChunk::host("transcript.lua"),
     BootstrapChunk::host("ui/catalog.lua"),
+    BootstrapChunk::ui("bootstrap/lifecycle.lua"),
     BootstrapChunk::ui("keymaps.lua"),
     BootstrapChunk::ui("pane_navigation.lua"),
     BootstrapChunk::ui("ui/sources.lua"),
@@ -1481,12 +1482,11 @@ impl LuaRuntime {
         action: &str,
         resolve: &mut dyn FnMut(usize, &str) -> Option<ScopeActionImpl>,
     ) -> KeymapResult {
-        super::keymaps::run_action(&self.lua, &self.shared, frames, action, resolve).unwrap_or_else(
-            |error| {
+        super::keymaps::run_action(&self.lua, &self.shared, frames, action, &[], resolve)
+            .unwrap_or_else(|error| {
                 self.record_error(format!("action `{action}`: {error}"));
                 KeymapResult::Consumed
-            },
-        )
+            })
     }
 
     /// Whether `chord` has a binding in `frames`. Does not run it, so

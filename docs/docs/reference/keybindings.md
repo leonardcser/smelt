@@ -90,7 +90,7 @@ How queueing and steering work while the agent responds is in
 | `Alt+C`                                       | Capitalize word                |
 | `Ctrl+_` / `Cmd+Z`                            | Undo                           |
 | `Alt+_` / `Cmd+Shift+Z`                       | Redo                           |
-| `Ctrl+X Ctrl+E`                               | Edit in `$VISUAL` or `$EDITOR` |
+| `Ctrl+X Ctrl+E`                               | Edit the prompt full screen    |
 
 When `smelt.settings.system_clipboard` is enabled (the default), `Ctrl+Y` and
 the vim `p` / `P` commands share the system clipboard with the internal kill
@@ -440,6 +440,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `p` | normal | `push` | Push the branch |
     | `r` | normal | `refresh` | Reload the view |
     | `alt+r` | normal | `revision` | Show a commit or revision |
+    | `o` | normal | `source` | Open source in the working tree |
     | `s` | normal | `stage` | Stage the selected files, or the selected hunks of the patch |
     | `s` | visual | `stage` | Stage the selected files, or the selected hunks of the patch |
     | `alt+1` | all | `status` | Show the working tree status |
@@ -495,6 +496,8 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `ctrl+d` | visual | `half_page_down` | Move down half a page |
     | `ctrl+u` | normal | `half_page_up` | Move up half a page |
     | `ctrl+u` | visual | `half_page_up` | Move up half a page |
+    | - | - | `indented_newline` | Insert a newline with the current indent |
+    | - | - | `insert_tab` | Insert a tab |
     | `ctrl+k` | insert | `kill_line_end` | Cut to the end of the line |
     | `ctrl+u` | insert | `kill_line_start` | Cut to the start of the line |
     | `cmd+right` | insert | `line_end` | Move to the end of the line |
@@ -558,6 +561,35 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `alt+right` | insert | `word_forward` | Move to the next word |
     | `ctrl+y` | insert | `yank` | Paste the last cut text |
     | `alt+y` | insert | `yank_pop` | Replace the pasted text with an older cut |
+
+??? note "`file.edit` - File editor"
+
+    Extends `editor`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `alt+a` | all | `ask` | Insert lines in prompt |
+    | `alt+q` | all | `close` | Close file |
+    | `alt+D` | all | `discard` | Discard edits and close |
+    | - | - | `ex` | Run file command |
+    | `enter` | insert | `indented_newline` | Insert a newline with the current indent |
+    | `tab` | insert | `insert_tab` | Insert a tab |
+    | `alt+p` | all | `pin` | Toggle sidebar |
+    | `ctrl+s` | all | `save` | Save file |
+
+??? note "`file.view` - File viewer"
+
+    Extends `viewer`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `a` | normal | `ask` | Insert selected lines in prompt |
+    | `a` | visual | `ask` | Insert selected lines in prompt |
+    | `q` | normal | `close` | Close file |
+    | `i` | normal | `edit` | Edit file |
+    | - | - | `ex` | Run file command |
+    | `o` | normal | `external` | Open externally |
+    | `p` | normal | `pin` | Toggle sidebar |
 
 ??? note "`file_finder` - /files and /search pickers"
 
@@ -725,7 +757,7 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | `esc` | all | `` | Dismiss notice |
     | `esc` | insert | `` | Dismiss the suggestion |
     | `tab` | insert | `` | Accept the suggestion |
-    | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt in $EDITOR |
+    | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt full screen |
     | `ctrl+j` | normal | `history_next` | Recall the next prompt |
     | `ctrl+j` | visual | `history_next` | Recall the next prompt |
     | `ctrl+k` | normal | `history_prev` | Recall the previous prompt |

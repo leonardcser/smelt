@@ -17,9 +17,9 @@ use super::{inline, Diff, Kind};
 use crate::content::highlight::sides::{DiffSides, RowSide};
 use crate::content::highlight::source::{stack_colors, Syntax};
 
-const CHUNK_ROWS: usize = 128;
-const CACHE_CHUNKS: usize = 64;
-const CACHE_BYTES: usize = 8 * 1024 * 1024;
+#[cfg(test)]
+use crate::syntax_cache::CACHE_BYTES;
+use crate::syntax_cache::{Chunks, CACHE_CHUNKS, CHUNK_ROWS};
 // Files whose parses stay warm, so switching back to one does not seek again.
 const PARSED_FILES: usize = 4;
 
@@ -156,9 +156,7 @@ struct State {
     wanted: Vec<Request>,
     prefetch: Vec<Request>,
     attempted: HashSet<usize>,
-    chunks: BTreeMap<usize, (u64, Arc<Chunk>)>,
-    clock: u64,
-    bytes: usize,
+    chunks: Chunks<Chunk>,
     wake: Option<crate::Wake>,
     /// The worker is waiting with no visible or speculative work left.
     idle: bool,
@@ -189,6 +187,7 @@ impl State {
                 }
             }
         }
+        self.chunks.touch(self.prefetch.iter().map(|r| r.start));
         self.attempted
             .retain(|start| self.prefetch.iter().any(|r| r.start == *start));
         self.evict();
@@ -212,7 +211,7 @@ impl State {
                             && self
                                 .chunks
                                 .get(&r.start)
-                                .is_none_or(|(_, chunk)| !chunk.syntax_ready)
+                                .is_none_or(|chunk| !chunk.syntax_ready)
                     })
                     .copied(),
             )
@@ -225,7 +224,7 @@ impl State {
             demand.visible.iter().all(|request| {
                 self.chunks
                     .get(&request.start)
-                    .is_some_and(|(_, chunk)| chunk.syntax_ready)
+                    .is_some_and(|chunk| chunk.syntax_ready)
             })
         })
     }
@@ -236,41 +235,26 @@ impl State {
             .filter(|r| {
                 self.chunks
                     .get(&r.start)
-                    .is_none_or(|(_, chunk)| !chunk.syntax_ready)
+                    .is_none_or(|chunk| !chunk.syntax_ready)
             })
             .copied()
     }
 
     fn publish(&mut self, chunk: Chunk) {
-        self.clock += 1;
-        self.bytes += chunk.bytes();
-        if let Some((_, old)) = self
-            .chunks
-            .insert(chunk.raw.start, (self.clock, Arc::new(chunk)))
-        {
-            self.bytes -= old.bytes();
-        }
+        let bytes = chunk.bytes();
+        self.chunks.insert(chunk.raw.start, chunk, bytes);
         self.evict();
     }
 
     fn evict(&mut self) {
-        while self.chunks.len() > CACHE_CHUNKS || self.bytes > CACHE_BYTES {
-            // The active viewport is pinned, even if one unusually long source
-            // row exceeds the cache target on its own.
-            let victim = self
-                .chunks
-                .iter()
-                .filter(|(start, _)| !self.wanted.iter().any(|r| r.start == **start))
-                .min_by_key(|(_, (stamp, _))| stamp)
-                .map(|(start, _)| *start);
-            let Some(victim) = victim else { break };
-            self.bytes -= self.chunks.remove(&victim).unwrap().1.bytes();
-            if self.prefetch.iter().any(|r| r.start == victim) {
-                // A speculative chunk that exceeds the remaining byte budget
-                // must not be regenerated and evicted in a busy loop.
-                self.attempted.insert(victim);
-            }
-        }
+        self.chunks.evict(
+            |start| self.wanted.iter().any(|r| r.start == start),
+            |victim| {
+                if self.prefetch.iter().any(|r| r.start == victim) {
+                    self.attempted.insert(victim);
+                }
+            },
+        );
     }
 }
 
@@ -384,16 +368,9 @@ impl SyntaxCache {
     ) -> BTreeMap<usize, Arc<Chunk>> {
         let requests = requests(diff, rows);
         let mut state = self.shared.state.lock().unwrap();
-        state.clock += 1;
-        let stamp = state.clock;
-        requests
-            .into_iter()
-            .filter_map(|request| {
-                let (used, chunk) = state.chunks.get_mut(&request.start)?;
-                *used = stamp;
-                Some((request.start, Arc::clone(chunk)))
-            })
-            .collect()
+        state
+            .chunks
+            .cached(requests.into_iter().map(|request| request.start))
     }
 
     #[cfg(test)]
@@ -417,7 +394,7 @@ impl SyntaxCache {
         let state = self.shared.state.lock().unwrap();
         (
             state.chunks.len(),
-            state.bytes,
+            state.chunks.bytes,
             self.shared.parsed_rows.load(Ordering::Relaxed),
         )
     }
@@ -537,7 +514,7 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
                     let inline = state
                         .chunks
                         .get(&request.start)
-                        .map(|(_, chunk)| Arc::clone(&chunk.inline));
+                        .map(|chunk| Arc::clone(&chunk.inline));
                     break (request, shared.request.load(Ordering::Acquire), inline);
                 }
                 state.idle = true;
@@ -561,12 +538,10 @@ fn run(diff: Arc<Diff>, shared: Arc<Shared>) {
                 scopes: Vec::new(),
                 colors: Mutex::default(),
             });
-            if changed {
+            if changed && state.wanted.contains(&request) {
                 shared.generation.fetch_add(1, Ordering::Release);
-                if state.wanted.contains(&request) {
-                    if let Some(wake) = &state.wake {
-                        wake.wake();
-                    }
+                if let Some(wake) = &state.wake {
+                    wake.wake();
                 }
             }
             continue;
@@ -634,9 +609,9 @@ fn publish_syntax(
         scopes,
         colors: Mutex::new((0, Arc::default())),
     });
-    shared.generation.fetch_add(1, Ordering::Release);
-    shared.published.notify_all();
     if state.wanted.contains(&request) {
+        shared.generation.fetch_add(1, Ordering::Release);
+        shared.published.notify_all();
         if let Some(wake) = &state.wake {
             wake.wake();
         }
@@ -663,7 +638,7 @@ mod tests {
             syntax_ready: true,
             colors: Mutex::default(),
         });
-        assert!(state.bytes > CACHE_BYTES);
+        assert!(state.chunks.bytes > CACHE_BYTES);
         assert_eq!(state.chunks.len(), 1);
         state.wanted = vec![Request {
             file: 0,
@@ -678,7 +653,7 @@ mod tests {
             syntax_ready: true,
             colors: Mutex::default(),
         });
-        assert_eq!(state.bytes, 0);
+        assert_eq!(state.chunks.bytes, 0);
         assert_eq!(state.chunks.len(), 1);
         assert!(state.chunks.contains_key(&128));
     }

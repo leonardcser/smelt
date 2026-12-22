@@ -117,9 +117,16 @@ function M.open(picker, spec, rows, result, refresh, selected)
   end
   poll(result)
 
+  -- `query` produced the visible rows and `wanted` is the latest one. While
+  -- they differ the rows are stale, and an accept waits for the fresh ones.
+  local choose
   function view:bind(query, accept)
-    self.query = query
-    local function choose(action)
+    self.query, self.wanted = query, query
+    function choose(action)
+      if self.wanted ~= self.query then
+        self.queued = { action = action, query = self.wanted }
+        return
+      end
       local index = list:cursor()
       local item = rows[index]
       if item and item._synthetic then return end
@@ -134,8 +141,15 @@ function M.open(picker, spec, rows, result, refresh, selected)
     picker:_select()
   end
 
+  -- The accept waiting for the rows of `query`: "enter", "tab" or nil.
+  function view:waiting(query)
+    local queued = self.queued
+    return queued and queued.query == query and queued.action or nil
+  end
+
   function view:update(next_rows, state, query, keep_position)
     poll(state)
+    self.wanted = query
     if M.should_keep_stale_rows(state, next_rows, rows) then return end
     -- Compare against the query that produced the visible rows, even after a stale refresh.
     local index = 1
@@ -146,6 +160,9 @@ function M.open(picker, spec, rows, result, refresh, selected)
     rows, self.query = next_rows, query
     options.highlight = state and state._highlight
     picker:_set_items(rows, index)
+    local action = self:waiting(query)
+    self.queued = nil
+    if action then choose(action) end
   end
   return view
 end

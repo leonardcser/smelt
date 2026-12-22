@@ -412,6 +412,8 @@ local function busy_reason()
   if (smelt.signal.get("running_agents") or 0) > 0 then return "an agent is running" end
   if smelt.signal.get("auto_continue_status") then return "a continuation is pending" end
   if #smelt.prompt.queued() > 0 then return "prompts are queued" end
+  local unsaved = __smelt_internal.prompt.unsaved_reason()
+  if unsaved then return unsaved .. " would be lost" end
 end
 
 local function away()

@@ -163,22 +163,13 @@ pub fn snap_grapheme(s: &str, pos: usize) -> usize {
     }
 }
 
-/// [`snap_grapheme`] over the `\n`-joined text of `lines`, without joining.
-/// Graphemes never span a line feed except `\r\n`.
-pub fn snap_grapheme_in_lines(lines: &[String], pos: usize) -> usize {
-    let mut start = 0;
-    for (index, line) in lines.iter().enumerate() {
-        let end = start + line.len();
-        if pos <= end {
-            let col = pos - start;
-            if col == line.len() && line.ends_with('\r') && index + 1 < lines.len() {
-                return end - 1;
-            }
-            return start + snap_grapheme(line, col);
-        }
-        start = end + 1;
+/// Snap within a line of newline-joined text. Only CRLF can span the join.
+pub fn snap_grapheme_in_line(line: &str, col: usize, has_next: bool) -> usize {
+    if has_next && col == line.len() && line.ends_with('\r') {
+        col - 1
+    } else {
+        snap_grapheme(line, col)
     }
-    start.saturating_sub(1)
 }
 
 /// Snap a byte offset to the nearest following grapheme boundary. Exact
@@ -839,30 +830,6 @@ mod tests {
                 .last()
                 .unwrap();
             assert_eq!(snap_grapheme(s, pos), expected, "pos {pos}");
-        }
-    }
-
-    #[test]
-    fn snap_grapheme_in_lines_matches_the_joined_text() {
-        for lines in [
-            vec![],
-            vec![String::new()],
-            vec![
-                "a\r".into(),
-                "e\u{301}".into(),
-                String::new(),
-                "🇨🇦\r".into(),
-            ],
-            vec!["\r".into(), "\r".into(), "日x".into()],
-        ] {
-            let joined = lines.join("\n");
-            for pos in 0..=joined.len() + 2 {
-                assert_eq!(
-                    snap_grapheme_in_lines(&lines, pos),
-                    snap_grapheme(&joined, pos),
-                    "{lines:?} pos {pos}"
-                );
-            }
         }
     }
 

@@ -641,6 +641,45 @@ impl LuaExecution {
         true
     }
 
+    pub(crate) fn dispatch_ex(&self, name: &str, bang: bool, arg: Option<&str>) -> bool {
+        let mut fields = vec![("command", name.to_owned())];
+        if bang {
+            fields.push(("bang", "!".into()));
+        }
+        if let Some(arg) = arg {
+            fields.push(("arg", arg.to_owned()));
+        }
+        api::keymap::run_action(&self.core.lua, &self.shared.core, "ex", &fields).unwrap_or_else(
+            |error| {
+                self.core.record_error(format!(":{name}: {error}"));
+                // An error must not fall through to the default close action.
+                true
+            },
+        )
+    }
+
+    /// Why a reload would lose work, or `None`: see `smelt.unsaved_check`.
+    pub(crate) fn unsaved_reason(&self) -> Option<String> {
+        unsaved_reason(&self.core.lua).unwrap_or_else(|error| {
+            self.core.record_error(format!("unsaved work: {error}"));
+            None
+        })
+    }
+
+    /// Call `function` of the `smelt.editor` module, which returns whether
+    /// it took over.
+    pub(crate) fn call_editor(&self, function: &str, args: impl mlua::IntoLuaMulti) -> bool {
+        let result = (|| {
+            let require: mlua::Function = self.core.lua.globals().get("require")?;
+            let editor: mlua::Table = require.call("smelt.editor")?;
+            editor.get::<mlua::Function>(function)?.call(args)
+        })();
+        result.unwrap_or_else(|error: mlua::Error| {
+            self.core.record_error(format!("editor: {error}"));
+            false
+        })
+    }
+
     /// Whether the user's request to quit goes through: see
     /// `smelt.quit_check`. A broken check never keeps the app open.
     pub(crate) fn confirm_quit(&self) -> bool {
@@ -1074,6 +1113,10 @@ impl LuaLoadManifest {
             target_cwd: target_cwd.map(std::path::Path::to_path_buf),
         }
     }
+}
+
+pub(crate) fn unsaved_reason(lua: &mlua::Lua) -> mlua::Result<Option<String>> {
+    smelt_core::lua::module::internal_api_function(lua, "smelt.prompt", "unsaved_reason")?.call(())
 }
 
 fn mode_note(core: &smelt_core::lua::LuaRuntime, name: &str) -> String {

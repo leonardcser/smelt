@@ -63,14 +63,11 @@ pub(crate) fn insert_char(ctx: &mut EditCtx<'_>, c: char) -> bool {
     true
 }
 
-pub(crate) fn insert_newline(ctx: &mut EditCtx<'_>) {
-    if selection_range(ctx.as_ref()).is_some() {
-        begin_undo(ctx, UndoGroup::Typing);
-        delete_selection(ctx);
-    }
+pub(crate) fn insert_whitespace(ctx: &mut EditCtx<'_>, whitespace: &str) {
     begin_undo(ctx, UndoGroup::Typing);
-    let p = ctx.buf.text_mut().insert(ctx.win.cpos(), '\n');
-    ctx.win.set_cpos(p + 1);
+    replace_selection_for_insert(ctx);
+    let p = ctx.buf.text_mut().insert_str(ctx.win.cpos(), whitespace);
+    ctx.win.set_cpos(p + whitespace.len());
     ctx.win.clamp_anchors_to_source(ctx.buf.source());
 }
 

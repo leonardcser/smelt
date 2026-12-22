@@ -145,6 +145,14 @@ impl LineNumberGutter {
             },
             Some(SourceLine::Synthetic) | None => Widths::default(),
         };
+        if !buf.has_line_decorations() {
+            if self.every_line && buf.line_count() > 0 {
+                w.new_digits = w
+                    .new_digits
+                    .max(smelt_buffer::buffer::line_number_digits(buf.line_count()) as u16);
+            }
+            return w;
+        }
         for row in 0..buf.line_count() {
             match self.row_number(buf, row) {
                 Some(SourceLine::Linear { lineno }) => {

@@ -17,6 +17,8 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/rewind`                                                              | Rewind to a previous turn (same as `Esc Esc`)                                                                |
 | `/resume`                                                              | Resume a saved session                                                                                       |
 | `/diff [--branch] [--base <base>] [--history] [revision] [-- path...]` | Review working changes, branch commits, history, or one revision                                             |
+| `/open [PATH[:LINE[:COLUMN]]]`                                         | [View a file](../guide/prompts.md#find-and-open-files)                                                       |
+| `/edit [PATH[:LINE[:COLUMN]]]`                                         | Edit or create a file                                                                                        |
 | `/files [--git] [query]`                                               | Find files by name and open them in your editor                                                              |
 | `/search [--git] [--regex] [query]`                                    | Search file contents and open matches in your editor                                                         |
 | `/session`                                                             | Show session, worktree, model, usage, and history metadata                                                   |

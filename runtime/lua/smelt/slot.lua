@@ -15,6 +15,7 @@ end
 
 -- Run `work()` in a task, then `done(...)` with what it returned, unless a
 -- newer task or `cancel` replaced it. `info` describes the task until then.
+-- An error in `work` ends the task as any task's error does.
 ---@param info any
 ---@param work fun(): ...
 ---@param done? fun(...)
@@ -23,10 +24,11 @@ function Slot:run(info, work, done)
   local current = { info = info }
   self.current = current
   current.job = smelt.spawn(function()
-    local results = table.pack(work())
+    local results = table.pack(pcall(work))
     if self.current ~= current then return end
     self.current = nil
-    if done then done(table.unpack(results, 1, results.n)) end
+    if not results[1] then error(results[2], 0) end
+    if done then done(table.unpack(results, 2, results.n)) end
   end)
 end
 

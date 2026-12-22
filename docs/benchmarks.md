@@ -440,6 +440,18 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
   100000,1000000,5000000 bytes. `SMELT_PROMPT_BENCH_CASE` filters prompt cases
   by name and `SMELT_PROMPT_BENCH_PROFILE=1` prints their slowest
   `smelt_perf` spans.
+- `cargo xtask bench files`: file finder, code search and the file editor.
+  `file_editor_benchmark` opens generated Rust files at 75% depth in a 120x40
+  terminal. It measures three opens and saves, and 24 inserts, movements,
+  newline pastes and undos per fixture. Allocation figures cover the UI thread
+  through the first frame after each insert or split. Near the 2 MiB limit it
+  varies row width from 8 to 4096 bytes.
+  Syntax times measure wall time after the first frame until the visible
+  rows are colored. `cold peak` is the longest follow-up frame while coloring.
+  Frame timings exclude terminal I/O. Saves include filesystem sync.
+  `file_jumps_paint_cached_syntax_on_the_first_frame` checks foreground colors
+  on real `G` and `gg` jumps in both modes. Run with `--nocapture` to see
+  cold and repeat timings and the number of frames missing syntax.
 - `cargo xtask bench file-search --help`: fuzzy ranking over a generated path tree.
 - `cargo run --release -p xtask -- bench session-search --help`: saved transcript
   search latency and peak memory over a state directory, including a full-scan miss.

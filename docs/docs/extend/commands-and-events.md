@@ -23,10 +23,32 @@ end, {
 Call another command with `smelt.cmd.run("name args")`. For prompt-template
 commands that need no Lua, see [Custom commands](../customize/commands.md).
 
-## Quit checks
+### Path arguments
+
+Set `complete` on `smelt.cmd.register` to suggest `file`, `dir` or `path`
+(either kind). Keys are 1-based argument positions, skipping flags and their
+values. For example, `complete = { [2] = "dir", rest = "path" }` completes the
+second argument and each path after `--`. Labels in `spec.args` and `spec.rest`
+are just help text.
+
+```lua
+smelt.cmd.register("inspect", function(_, args)
+  if args[1] then smelt.notify.info(args[1]) end
+end, { spec = { args = "SOURCE" }, complete = { "file" } })
+```
+
+For dynamic choices, use a function instead of a kind. It receives the query,
+result limit and preceding positional arguments. Return a page such as
+`{ items = { { label = "src/", path = "src" } } }`. An item's `insert_text`
+overrides `path` for insertion.
+
+`Tab` quotes paths for the command parser. With `raw = true`, the whole
+argument is one path and spaces are inserted literally.
+
+## Quit and unsaved work
 
 If any check returns a reason, repeat `/quit` or `Ctrl+C` within three seconds
-to quit. The built-in checks cover running commands (`processes`) and a
+to quit. The built-in quit checks cover running commands (`processes`) and a
 stashed prompt (`stash`).
 
 ```lua
@@ -34,6 +56,17 @@ smelt.quit_check("tests", function()
   if tests_running then return "tests running" end
 end)
 smelt.quit_check("stash", nil) -- quit without asking about a stash
+```
+
+Use `smelt.unsaved_check` for work your plugin would lose. A reason asks
+before quitting too, and also stops Lua reloads, workspace changes and
+restarts until the check clears; repeating the request does not override it.
+The file editor registers one as `editor`.
+
+```lua
+smelt.unsaved_check("notes", function()
+  if notes_dirty then return "unsaved notes" end
+end)
 ```
 
 ## Events and signals
@@ -48,7 +81,7 @@ subscriptions return a handle. Call `:remove()` to unsubscribe.
 | event  | `turn_start`          | none                                                            | The agent started a turn                                                                            |
 | event  | `turn_end`            | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
 | event  | `tool_start`          | `{ tool, args }`                                                | A tool call began                                                                                   |
-| event  | `tool_end`            | `{ tool, is_error, elapsed_ms }`                                | A tool call finished                                                                                |
+| event  | `tool_end`            | `{ tool, args, is_error, elapsed_ms }`                          | A tool call finished                                                                                |
 | event  | `input_submit`        | submitted text                                                  | A non-empty input starts running                                                                    |
 | event  | `prompt_submit`       | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
 | event  | `cwd_changed`         | `{ cwd, root, previous_root, cause }`                           | The session's directory changed                                                                     |

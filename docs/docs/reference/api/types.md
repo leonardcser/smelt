@@ -287,6 +287,7 @@ Options accepted by `smelt.cmd.register`.
 | `desc` | `string` |  | Human-readable description shown in `/help` and the slash-command picker. |
 | `args` | `string[]` |  | Positional argument labels used for help text and completion hints. Defaults to the usage of `spec`. |
 | `spec` | [smelt.cli.CommandSpec](types.md#smeltclicommandspec) |  | How the command reads its arguments, the table `smelt.cli.register_command` takes; its `name` is ignored, so one spec serves every alias. The handler then also gets the parsed `args`, `flags` and `rest`, and a parse error is shown instead of running it. |
+| `complete` | `table` |  | Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning `{ items, searching?, scanning? }`. Requires `spec`. |
 | `args_fn` | `fun(): string[]` |  | Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`. |
 | `busy` | `string` |  | Busy behavior while an agent turn is running: `run` (default), `reject`, `queue_request`, or `queue_command`. |
 | `busy_fn` | `fun(value: string?): string?` |  | Synchronously choose busy behavior from the trailing command arguments. Returning nil uses `busy`; errors or invalid results reject the command. |
@@ -415,6 +416,7 @@ Indexed unified patch with a continuous foldable row projection. File indices an
 | `section_range` | `fun(self: smelt.diff.Diff, section: 'unstaged'\|'staged'\|'changes'): integer, integer` | yes | Inclusive first and last file indices for a section. First exceeds last when the section is empty. |
 | `file_row` | `fun(self: smelt.diff.Diff, index: integer): integer?` | yes | Current display row of a file header. Accounts for expanded folds. |
 | `file_at` | `fun(self: smelt.diff.Diff, row: integer): integer?` | yes | File containing a display row. Logarithmic lookup. |
+| `source_line` | `fun(self: smelt.diff.Diff, row: integer): integer?` | yes | One-based line on the new side of the patch for an added or context row, otherwise nil. |
 | `hunk` | `fun(self: smelt.diff.Diff, row: integer, forward: boolean): integer?` | yes | Next/previous change group, strictly after/before row. Full-context Git patches retain navigation between edits separated by unchanged lines. |
 | `toggle_fold` | `fun(self: smelt.diff.Diff, row: integer): integer?` | yes | Toggle the context fold containing row. Returns the fold marker's row, or nil. Does not reparse the patch. |
 
@@ -485,6 +487,7 @@ A file read for previewing by `smelt.document.file`. Its document keeps parsed s
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `document` | `fun(self: smelt.document.File): smelt.document.Document` | yes | Row source for `win:document`: numbered source lines. Native storage is shared, not copied. |
+| `lines` | `fun(self: smelt.document.File, first: integer, last: integer): string[]` | yes | Preview text for inclusive 1-based rows, before tab expansion and without the truncation notice. Not a lossless file read. |
 | `mark` | `fun(self: smelt.document.File, opts?: { query?: string, regex?: boolean, line?: integer })` | yes | Replace the marks: lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background. No options clears them. |
 
 ### `smelt.document.Warm`
@@ -1337,10 +1340,10 @@ already-ranked providers.
 | --- | --- | --- | --- |
 | `name` | `string` |  | Allow extensions to target this provider by name. |
 | `item_key` | `fun(item: table): string` |  | Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity. |
-| `detect` | `fun(text: string, cpos: integer): integer?` | yes | Detect the active trigger and return its 0-based anchor byte offset. |
-| `matches` | `fun(anchor: integer, text: string, cpos: integer, limit: integer): table[]\|table` | yes | Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states. |
+| `detect` | `fun(text: string, cpos: integer): integer?, any?` | yes | Return the 0-based anchor byte offset and optional context for matches and accept. |
+| `matches` | `fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]\|table` | yes | Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states. |
 | `query` | `fun(text: string, anchor: integer, cpos: integer): string` |  | Query identity used to distinguish user edits from provider refreshes. |
-| `accept` | `fun(item: table, anchor: integer, action: string): nil` | yes | Splice the accepted candidate into the prompt. |
+| `accept` | `fun(item: table, anchor: integer, action: string, context?: any): nil` | yes | Splice the accepted candidate into the prompt. |
 | `manual` | `boolean` |  | Whether Tab can open this completer when no picker is active. |
 | `auto` | `boolean` |  | Set false to prevent text_changed from auto-opening this completer. |
 | `accept_single` | `boolean` |  | Set false to keep a manual Tab picker open when there is exactly one match. |

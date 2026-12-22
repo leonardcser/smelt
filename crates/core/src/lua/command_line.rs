@@ -139,6 +139,15 @@ pub struct CommandArgs {
     pub rest: Vec<String>,
 }
 
+/// The operand being typed, before the cursor in a slash command.
+#[derive(Debug)]
+pub(crate) struct Completion {
+    pub rest: bool,
+    pub start: usize,
+    pub query: String,
+    pub args: Vec<String>,
+}
+
 const ARGS: &str = "args";
 const REST: &str = "rest";
 
@@ -190,16 +199,63 @@ impl CommandSpec {
     /// splits them, without expanding anything; quotes and backslashes
     /// escape spaces. A raw spec reads its flags only before the free text.
     pub fn parse(&self, text: &str) -> Result<CommandArgs, String> {
-        let (words, raw) = if self.raw {
+        let (words, raw_start) = if self.raw {
             self.leading_flags(text)?
         } else {
             (split(text)?, None)
         };
         let mut command = self.parse_words(words)?;
         if self.raw {
-            command.args = raw.into_iter().collect();
+            command.args = raw_start
+                .map(|start| {
+                    smelt_text::slice(text, start..text.len())
+                        .trim_end()
+                        .to_owned()
+                })
+                .into_iter()
+                .collect();
         }
         Ok(command)
+    }
+
+    /// Resolve the active operand using the same lexer and flag parser as
+    /// submission. Only the unfinished word may have an open quote.
+    pub(crate) fn completion(&self, text: &str) -> Option<Completion> {
+        if self.raw {
+            let (flags, start) = self.leading_flags(text).ok()?;
+            self.parse_words(flags).ok()?;
+            if start.is_none() && !text.is_empty() && !text.ends_with(char::is_whitespace) {
+                return None;
+            }
+            let start = start.unwrap_or(text.len());
+            return Some(Completion {
+                rest: false,
+                start,
+                query: smelt_text::slice(text, start..text.len()).into(),
+                args: Vec::new(),
+            });
+        }
+
+        let mut words = Vec::new();
+        let mut start = text.len();
+        let mut query = String::new();
+        for word in tokens(text) {
+            if word.end == text.len() {
+                start = word.start;
+                query = word.value;
+                break;
+            }
+            words.push(word.value);
+        }
+        words.push(query.clone());
+        let command = self.command().no_help_flag();
+        let (id, previous) = command.operand_at_cursor(words)?;
+        Some(Completion {
+            rest: id == REST,
+            start,
+            query,
+            args: previous.values(ARGS),
+        })
     }
 
     /// Read words split already, as the shell splits `smelt <name> ...`.
@@ -216,23 +272,24 @@ impl CommandSpec {
     /// Split the flags off the start of `text` from the free text after
     /// them, which `--` may open. The free text is never split into words,
     /// so its quotes need not pair.
-    fn leading_flags(&self, text: &str) -> Result<(Vec<String>, Option<String>), String> {
-        let raw = |start: usize| Some(text[start..].trim_end().to_string());
+    fn leading_flags(&self, text: &str) -> Result<(Vec<String>, Option<usize>), String> {
         let mut flags = Vec::new();
-        let mut at = 0;
-        while let Some((start, word)) = word_at(text, at) {
-            if !text[start..].starts_with('-') {
-                return Ok((flags, raw(start)));
+        let mut words = tokens(text).peekable();
+        while let Some(token) = words.next() {
+            let start = token.start;
+            if text.as_bytes()[start] != b'-' {
+                return Ok((flags, Some(start)));
             }
-            let (word, end) = word?;
+            let word = token.finish()?;
             if word == "-" {
-                return Ok((flags, raw(start)));
+                return Ok((flags, Some(start)));
             }
             if word == "--" {
-                return Ok((flags, word_at(text, end).and_then(|(next, _)| raw(next))));
+                return Ok((flags, words.next().map(|next| next.start)));
             }
-            at = end;
-            let next = word_at(text, end).map(|(next, _)| &text[next..]);
+            let next = words
+                .peek()
+                .map(|v| smelt_text::slice(text, v.start..v.end));
             let takes = self
                 .flags
                 .iter()
@@ -242,10 +299,10 @@ impl CommandSpec {
                 })
                 .is_some_and(|flag| flag.takes(next));
             flags.push(word);
-            if let Some((_, value)) = word_at(text, end).filter(|_| takes) {
-                let (value, end) = value?;
-                flags.push(value);
-                at = end;
+            if takes {
+                if let Some(value) = words.next() {
+                    flags.push(value.finish()?);
+                }
             }
         }
         Ok((flags, None))
@@ -268,42 +325,66 @@ impl CommandSpec {
 /// and a backslash outside quotes keep the next character, so a space
 /// inside them does not end a word. Nothing else is special.
 fn split(text: &str) -> Result<Vec<String>, String> {
-    let mut words = Vec::new();
-    let mut at = 0;
-    while let Some((_, word)) = word_at(text, at) {
-        let (word, end) = word?;
-        words.push(word);
-        at = end;
-    }
-    Ok(words)
+    tokens(text).map(Word::finish).collect()
 }
 
-/// Where a word starts, then its text and where it ends.
-type WordAt = Option<(usize, Result<(String, usize), String>)>;
+fn tokens(text: &str) -> impl Iterator<Item = Word> + '_ {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let word = word_at(text, at)?;
+        at = word.end;
+        Some(word)
+    })
+}
 
-/// The first word of `text` at or after byte `from`, as [`split`] reads it.
-fn word_at(text: &str, from: usize) -> WordAt {
-    let start = from + text[from..].find(|ch: char| !ch.is_whitespace())?;
-    let mut word = String::new();
-    let mut quote = None;
-    let mut chars = text[start..].char_indices();
-    while let Some((at, ch)) = chars.next() {
-        match (quote, ch) {
-            (None, ch) if ch.is_whitespace() => return Some((start, Ok((word, start + at)))),
-            (Some(open), _) if ch == open => quote = None,
-            (Some('"') | None, '\\') => match chars.next() {
-                Some((_, next)) => word.push(next),
-                None => return Some((start, Err("trailing escape".into()))),
-            },
-            (Some(_), _) => word.push(ch),
-            (None, '\'' | '"') => quote = Some(ch),
-            (None, _) => word.push(ch),
+/// Completion needs the decoded prefix even if a quote is still open.
+struct Word {
+    start: usize,
+    end: usize,
+    value: String,
+    error: Option<&'static str>,
+}
+
+impl Word {
+    fn finish(self) -> Result<String, String> {
+        match self.error {
+            Some(error) => Err(error.into()),
+            None => Ok(self.value),
         }
     }
-    if quote.is_some() {
-        return Some((start, Err("unterminated quote".into())));
+}
+
+/// The first word of `text` at or after byte `from`, as [`split`] reads it.
+fn word_at(text: &str, from: usize) -> Option<Word> {
+    let start =
+        from + smelt_text::slice(text, from..text.len()).find(|ch: char| !ch.is_whitespace())?;
+    let mut word = Word {
+        start,
+        end: text.len(),
+        value: String::new(),
+        error: None,
+    };
+    let mut quote = None;
+    let mut chars = smelt_text::slice(text, start..text.len()).char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match (quote, ch) {
+            (None, ch) if ch.is_whitespace() => {
+                word.end = start + at;
+                break;
+            }
+            (Some(open), _) if ch == open => quote = None,
+            (Some('"') | None, '\\') => match chars.next() {
+                Some((_, next)) => word.value.push(next),
+                None => word.error = Some("trailing escape"),
+            },
+            (None, '\'' | '"') => quote = Some(ch),
+            _ => word.value.push(ch),
+        }
     }
-    Some((start, Ok((word, text.len()))))
+    if quote.is_some() && word.error.is_none() {
+        word.error = Some("unterminated quote");
+    }
+    Some(word)
 }
 
 #[cfg(test)]
@@ -427,6 +508,27 @@ mod tests {
         assert_eq!(parsed.args, strings(&["main..dev"]));
         assert_eq!(parsed.rest, strings(&["src", "*.rs"]));
         assert_eq!(parsed.flags["git"], FlagValue::Boolean(true));
+    }
+
+    #[test]
+    fn completion_tracks_flags_quotes_and_repeated_operands() {
+        let raw = spec(true, false);
+        let spec = spec(false, true);
+        assert!(spec.completion("add --base ma").is_none());
+        assert!(spec.completion("--gi").is_none());
+        let input = "-b 'two words' add -g \"α b";
+        let arg = spec.completion(input).unwrap();
+        assert!(!arg.rest);
+        assert_eq!(arg.args, ["add"]);
+        assert_eq!(arg.query, "α b");
+        assert_eq!(smelt_text::slice(input, arg.start..input.len()), "\"α b");
+        assert!(spec.parse(input).is_err());
+        assert_eq!(spec.completion("add here ").unwrap().args, ["add", "here"]);
+        let arg = spec.completion("main -- src/ --file").unwrap();
+        assert!(arg.rest);
+        assert_eq!(arg.query, "--file");
+        let arg = raw.completion("-g -- my file ").unwrap();
+        assert_eq!((arg.start, arg.query.as_str()), (6, "my file "));
     }
 
     #[test]

@@ -888,6 +888,13 @@ impl DiffView {
         )
     }
 
+    /// One-based source line on the new side, if the displayed row has one.
+    pub fn source_line(&self, row: u64) -> Option<u32> {
+        let raw = self.projection.lock().unwrap().raw_row(row)?;
+        let line = self.diff.lines.get(raw)?;
+        matches!(line.kind, Kind::Add | Kind::Context).then_some(line.new)
+    }
+
     pub fn file_at(&self, row: u64) -> Option<usize> {
         let raw = self.projection.lock().unwrap().raw_row(row)?;
         self.diff
@@ -897,7 +904,10 @@ impl DiffView {
     }
 
     pub fn hunk(&self, row: u64, forward: bool) -> Option<u64> {
-        let projection = self.projection.lock().unwrap();
+        self.projected_hunk(&self.projection.lock().unwrap(), row, forward)
+    }
+
+    fn projected_hunk(&self, projection: &Projection, row: u64, forward: bool) -> Option<u64> {
         if forward {
             let index = self
                 .diff
@@ -1273,6 +1283,16 @@ impl DiffView {
 }
 
 impl RowSource for DiffView {
+    fn warm(&self, view: ViewId, rows: Range<u64>) {
+        let projection = self.projection.lock().unwrap();
+        self.syntax.prepare(
+            view,
+            &self.diff,
+            std::iter::empty(),
+            projection.source_rows(rows),
+        );
+    }
+
     fn prepare(&self, view: ViewId, viewport: &DocumentViewport) {
         let projection = self.projection.lock().unwrap();
         let selected = projection
@@ -1306,11 +1326,21 @@ impl RowSource for DiffView {
                 )
             })
             .flatten();
+        // A hunk on this screen is already covered by visible demand.
+        let jumps = [
+            Some(0),
+            Some(projection.total.saturating_sub(height)),
+            self.projected_hunk(&projection, viewport.rows.start, false),
+            self.projected_hunk(&projection, viewport.rows.end.saturating_sub(1), true),
+        ]
+        .into_iter()
+        .flatten()
+        .flat_map(|top| projection.source_rows(top..top.saturating_add(height)));
         self.syntax.prepare(
             view,
             &self.diff,
             projection.source_rows(viewport.rows.clone()),
-            adjacent,
+            adjacent.chain(jumps),
         );
     }
 
@@ -1493,6 +1523,30 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         subscription
+    }
+
+    #[test]
+    fn jump_targets_are_warmed_in_projected_coordinates() {
+        let patch = "diff --git a/a.rs b/a.rs\n@@ -0,0 +1,5000 @@\n".to_owned()
+            + &"+fn start() {}\n".repeat(5000)
+            + "@@ -0,0 +5100,5000 @@\n"
+            + &"+fn last() {}\n".repeat(5000);
+        let view = DiffView::new(Arc::new(Diff::parse(patch)), 3);
+        let _subscription = subscribe(&view, 0..40);
+        let end = view.snapshot().total_rows;
+        for target in [view.hunk(10, true).unwrap(), end - 40] {
+            let rows = view.rows(target..target + 40, &THEME);
+            assert!(
+                rows.iter()
+                    .filter(|row| row.text.contains("fn last"))
+                    .count()
+                    > 35
+            );
+            assert!(rows
+                .iter()
+                .filter(|row| row.text.contains("fn last"))
+                .all(|row| row.spans.len() > 3));
+        }
     }
 
     #[test]
@@ -1799,7 +1853,8 @@ mod tests {
         let rows = highlighted(&view, 99000..99040);
         assert!(rows[0].spans.len() > 3, "{:?}", rows[0]);
         let (chunks, _, parsed) = view.syntax.stats();
-        assert!(chunks <= 4, "{chunks} chunks");
+        // At most two visible chunks, their neighbors and two ends.
+        assert!(chunks <= 8, "{chunks} chunks");
         assert!(
             parsed < chunks as u64 * 4096,
             "seek parsed {parsed} rows for {chunks} chunks"
@@ -1874,8 +1929,8 @@ mod tests {
         let rows = highlighted(&view, 0..40);
         assert_eq!(rows[2].spans.len(), 3);
         let (chunks, bytes, parsed) = view.syntax.stats();
-        // The visible chunk plus the prefetched chunk below it.
-        assert_eq!(chunks, 2);
+        // The visible chunk and its neighbor, plus two for the last screen.
+        assert_eq!(chunks, 4);
         assert!(bytes < 2048);
         assert!(parsed <= 256, "viewport parsed {parsed} rows");
         let calls = std::cell::Cell::new(0);
@@ -1969,6 +2024,8 @@ mod tests {
         assert_eq!(view.file_at(view.file_row(1).unwrap()), Some(1));
         let rows = view.rows(0..100, &THEME);
         assert_eq!(rows[4].text, "+ new");
+        assert_eq!(view.source_line(3), None);
+        assert_eq!(view.source_line(4), Some(2));
         assert_eq!(
             rows[4].decoration.source_line,
             Some(SourceLine::Diff {

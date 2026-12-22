@@ -13,23 +13,6 @@ fn fixture_app() -> (tempfile::TempDir, TestApp) {
     (dir, app)
 }
 
-fn wait_for_frame(app: &mut TestApp, text: &str) -> String {
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        app.feed_one(SourceEvent::LuaWakeup);
-        app.advance_animation(100);
-        let frame = app.render_to_frame().text();
-        if frame.contains(text) {
-            return frame;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "missing {text}:\n{frame}"
-        );
-        std::thread::yield_now();
-    }
-}
-
 #[test]
 fn file_completion_detects_only_the_token_at_the_cursor() {
     let mut app = TestApp::builder().build();
@@ -68,6 +51,145 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
 }
 
 #[test]
+fn enter_runs_the_command_on_the_selected_path() {
+    let (_dir, mut app) = fixture_app();
+    app.type_text("/edi");
+    app.press(KeyCode::Tab);
+    wait_for_frame(&mut app, "alpha.rs");
+    app.type_text("alrs:1:3");
+    wait_for_frame(&mut app, "alpha.rs");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "/edit alpha.rs:1:3");
+    assert!(!app.has_pickers());
+    app.press(KeyCode::Enter);
+    wait_for_frame(&mut app, "alpha_preview");
+    app.press_mod(KeyCode::Char('q'), KeyModifiers::ALT);
+    app.type_text("/edit alrs");
+    wait_for_frame(&mut app, "alpha.rs");
+    app.press(KeyCode::Enter);
+    wait_for_frame(&mut app, "alpha_preview");
+    app.press_mod(KeyCode::Char('q'), KeyModifiers::ALT);
+    app.type_text("/edit alrs");
+    wait_for_frame(&mut app, "alpha.rs");
+    app.press(KeyCode::Esc);
+    assert!(!app.has_pickers());
+    app.press(KeyCode::Enter);
+    let frame = wait_for_frame(&mut app, "alrs");
+    assert!(!frame.contains("alpha_preview"), "{frame}");
+    app.assert_invariants();
+}
+
+#[test]
+fn enter_keeps_a_path_typed_in_full() {
+    let (dir, mut app) = fixture_app();
+    std::fs::create_dir_all(dir.path().join("src/inner")).unwrap();
+    std::fs::write(dir.path().join("src/note"), "").unwrap();
+    std::fs::create_dir(dir.path().join("src/notes")).unwrap();
+    app.run_lua_result(
+        r#"
+        smelt.cmd.register('probe', function(_, args) chosen = args[1] end,
+            { spec = { args = 'PATH' }, complete = { 'path' } })
+    "#,
+    )
+    .unwrap();
+    for (path, neighbor) in [("./src/", "inner/"), ("./src/note", "notes/")] {
+        app.type_text(&format!("/probe {path}"));
+        wait_for_frame(&mut app, neighbor);
+        app.press(KeyCode::Enter);
+        app.settle_lua();
+        assert_eq!(app.eval_lua::<String>("return chosen").unwrap(), path);
+    }
+}
+
+#[test]
+fn enter_waits_for_the_rows_of_the_typed_path() {
+    for (query, opened) in [("beta", "beta preview"), ("gamma", "gamma")] {
+        let (_dir, mut app) = fixture_app();
+        mock_pending_file_search(&mut app);
+        app.type_text("/edit ");
+        wait_for_frame(&mut app, "alpha.rs");
+        app.type_text(query);
+        app.press(KeyCode::Enter);
+        assert_eq!(app.prompt_source(), format!("/edit {query}"));
+        app.run_lua_result("search_ready = true").unwrap();
+        app.advance_animation(16);
+        assert_eq!(app.prompt_source(), "");
+        let frame = wait_for_frame(&mut app, opened);
+        assert!(!frame.contains("alpha_preview"), "{frame}");
+    }
+}
+
+#[test]
+fn command_completion_uses_operand_kinds_and_quotes_parsed_paths() {
+    let (dir, mut app) = fixture_app();
+    std::fs::write(dir.path().join("my 'note'.rs"), "hi").unwrap();
+    app.run_lua_result(
+        r#"
+        smelt.cmd.register('probe', function(_, args, flags, rest) chosen = rest[2] end,
+            { spec = { args = 'DESTINATION', rest = 'INPUTS' }, complete = { 'dir', rest = 'path' } })
+    "#,
+    )
+    .unwrap();
+    app.type_text("/probe sc");
+    wait_for_frame(&mut app, "src/");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "/probe src/");
+    app.type_text(" -- alpha.rs \"./mnt");
+    wait_for_frame(&mut app, "my 'note'.rs");
+    app.press(KeyCode::Tab);
+    assert_eq!(
+        app.prompt_source(),
+        r#"/probe src/ -- alpha.rs "./my 'note'.rs""#
+    );
+    app.press(KeyCode::Enter);
+    app.settle_lua();
+    app.run_lua_result(r#"assert(chosen == "./my 'note'.rs", chosen)"#)
+        .unwrap();
+}
+
+#[test]
+fn command_providers_follow_registration_and_keep_literal_file_names() {
+    let (dir, mut app) = fixture_app();
+    std::fs::write(dir.path().join("report:23"), "").unwrap();
+    std::fs::write(dir.path().join("report"), "").unwrap();
+    app.run_lua_result(
+        r#"
+        local spec = { args = 'FILE' }
+        old = smelt.cmd.register('probe', function() end, { spec = spec, complete = {
+          function(query) return {items = {{label = 'custom/' .. query}}} end,
+        } })
+    "#,
+    )
+    .unwrap();
+    app.type_text("/probe rpt");
+    wait_for_frame(&mut app, "custom/rpt");
+    app.press(KeyCode::Esc);
+    app.run_lua_result(
+        r#"
+        replacement = smelt.cmd.register('probe', function() end, {
+          override = true, spec = { args = 'INPUT' }, complete = { 'file' },
+        })
+        old:remove()
+        smelt.prompt.set_text('/probe ./rpt:2')
+    "#,
+    )
+    .unwrap();
+    wait_for_frame(&mut app, "report:23");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.prompt_source(), "/probe ./report:23");
+    app.run_lua_result(
+        r#"
+        replacement:remove()
+        smelt.cmd.register('probe', function() end, { spec = { args = 'FILE' } })
+        smelt.prompt.set_text('/probe ./rpt')
+    "#,
+    )
+    .unwrap();
+    app.settle_lua();
+    assert!(!app.has_pickers());
+}
+
+#[test]
 fn file_finder_rearranges_live_controls_and_keeps_selection() {
     let (_dir, mut app) = fixture_app();
     app.run_lua_result(
@@ -80,6 +202,7 @@ fn file_finder_rearranges_live_controls_and_keeps_selection() {
                 { ui.hbox({{ p.preview, width = '50%' }, { p.list, width = 'fill' }}), height = 'fill' },
             })
         end)
+        smelt.settings.editor.default = 'external'
         smelt.terminal.open_editor = function(path) opened_file = path; return true end
         smelt.cmd.run('files')
         "#,
@@ -151,6 +274,26 @@ fn file_finder_keeps_input_and_result_visible_on_short_screens() {
 }
 
 #[test]
+fn picker_returns_to_the_same_result_after_editing_inside_smelt() {
+    let (dir, mut app) = fixture_app();
+    app.run_lua_result("smelt.cmd.run('files beta')").unwrap();
+    wait_for_frame(&mut app, "beta preview");
+    app.press(KeyCode::Enter);
+    app.render_silent();
+    app.type_text("iupdated ");
+    app.press_mod(KeyCode::Char('s'), KeyModifiers::CONTROL);
+    app.press(KeyCode::Esc);
+    let frame = wait_for_frame(&mut app, "updated beta preview");
+    assert!(frame.contains("beta.txt"), "{frame}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("beta.txt")).unwrap(),
+        "updated beta preview\n"
+    );
+    app.press(KeyCode::Esc);
+    assert!(!app.render_to_frame().text().contains("beta preview"));
+}
+
+#[test]
 fn file_finder_search_preview_accept_and_dismiss() {
     let (dir, mut app) = fixture_app();
     std::fs::write(dir.path().join("beta.txt"), "beta preview\n".repeat(318)).unwrap();
@@ -165,6 +308,7 @@ fn file_finder_search_preview_accept_and_dismiss() {
     };
     app.run_lua_result(
         r#"
+        smelt.settings.editor.default = 'external'
         smelt.terminal.open_editor = function(path) opened_file = path; return true end
         smelt.cmd.run("files")
         "#,
@@ -291,6 +435,7 @@ fn standalone_search_edits_matches_and_quits_when_closed() {
     app.dispatch_ui_window_events(false);
     app.run_lua_result(
         r#"
+        smelt.settings.editor.default = 'external'
         smelt.terminal.open_editor = function(path, opts)
           opened = { path, opts.line }
           assert(smelt.fs.write(path, smelt.fs.read(path) .. "-- saved in the editor\n"))
@@ -562,6 +707,7 @@ fn file_finder_uses_search_root_from_repository_subdirectory() {
         app.set_terminal_size(120, 30);
         app.run_lua_result(&format!(
             r#"
+            smelt.settings.editor.default = 'external'
             smelt.terminal.open_editor = function(path) opened_file = path; return true end
             smelt.cmd.run('files {source}')
         "#
@@ -868,6 +1014,36 @@ fn search_fixture() -> (tempfile::TempDir, TestApp) {
 }
 
 #[test]
+fn search_warms_distant_hits_in_one_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let body =
+        "fn first_hit() {}\n".to_owned() + &"fn filler() {}\n".repeat(6000) + "fn last_hit() {}\n";
+    std::fs::write(dir.path().join("hits.rs"), body).unwrap();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result("smelt.cmd.run('search _hit')").unwrap();
+    wait_for_frame(&mut app, "  1 fn first_hit");
+    let ui = app.ui_probe();
+    let win = ui.named_win("smelt.search.preview").unwrap();
+    let source = ui.win(win).unwrap().row_source().unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while source.rows(6001..6002, ui.theme())[0].spans.len() <= 3 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second hit was not warmed"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    app.press(KeyCode::Up);
+    let frame = app.render_to_frame();
+    assert!(
+        frame.text().contains("6002 fn last_hit"),
+        "{}",
+        frame.text()
+    );
+}
+
+#[test]
 fn search_shows_a_scrollbar_beside_overflowing_results() {
     let (_dir, mut app) = search_fixture();
     app.run_lua_result("smelt.cmd.run('search')").unwrap();
@@ -905,6 +1081,7 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
     app.run_lua_result(
         r#"
         smelt.settings.file_icons = true
+        smelt.settings.editor.default = 'external'
         smelt.terminal.open_editor = function(path, opts) opened = { path, opts and opts.line }; return true end
         smelt.cmd.run("search")
         "#,
@@ -912,7 +1089,8 @@ fn search_lists_matching_lines_and_previews_each_at_its_line() {
     .unwrap();
     wait_for_frame(&mut app, "type to search");
     app.type_text("task");
-    let frame = wait_for_frame(&mut app, "3 matches");
+    wait_for_frame(&mut app, "3 matches");
+    let frame = wait_for_frame(&mut app, "  2 Task list");
     // Matches read upward from the input in path order, with file icons,
     // and the first one is previewed.
     let rows: Vec<&str> = frame.lines().collect();

@@ -493,8 +493,11 @@ pub struct TurnEnd {
 #[derive(Debug, Clone)]
 pub struct ToolStart {
     pub tool: String,
-    pub args: std::collections::HashMap<String, serde_json::Value>,
+    pub args: ToolArgs,
 }
+
+/// The arguments of a tool call, shared by its start and end events.
+pub type ToolArgs = std::sync::Arc<std::collections::HashMap<String, serde_json::Value>>;
 
 /// A message accepted from the prompt, before any post-submit edits.
 #[derive(Debug, Clone, Copy)]
@@ -631,6 +634,7 @@ pub struct CwdChanged {
 #[derive(Debug, Clone)]
 pub struct ToolEnd {
     pub tool: String,
+    pub args: ToolArgs,
     pub is_error: bool,
     pub elapsed_ms: Option<u64>,
 }
@@ -856,6 +860,18 @@ pub fn builtin_event_names() -> Vec<&'static str> {
     builtin_names(SignalKind::Event)
 }
 
+fn set_tool_args(lua: &mlua::Lua, event: &mlua::Table, args: &ToolArgs) {
+    let Ok(table) = lua.create_table() else {
+        return;
+    };
+    for (name, value) in args.iter() {
+        if let Ok(value) = crate::lua::value::from_json(lua, value) {
+            let _ = table.set(name.as_str(), value);
+        }
+    }
+    let _ = event.set("args", table);
+}
+
 /// Register projectors and declare all built-in signals with their initial values.
 pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     let mut signals = Signals::new();
@@ -1021,14 +1037,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
             return mlua::Value::Nil;
         };
         let _ = t.set("tool", s.tool.as_str());
-        if let Ok(args) = lua.create_table() {
-            for (k, v) in &s.args {
-                if let Ok(lv) = crate::lua::value::from_json(lua, v) {
-                    let _ = args.set(k.as_str(), lv);
-                }
-            }
-            let _ = t.set("args", args);
-        }
+        set_tool_args(lua, &t, &s.args);
         mlua::Value::Table(t)
     });
     signals.register_lua_projector::<PromptSubmit, _>(|s, lua| {
@@ -1113,6 +1122,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         };
         let _ = t.set("tool", s.tool.as_str());
         let _ = t.set("is_error", s.is_error);
+        set_tool_args(lua, &t, &s.args);
         if let Some(n) = s.elapsed_ms {
             let _ = t.set("elapsed_ms", n);
         }
@@ -1754,13 +1764,14 @@ mod tests {
             "tool_start",
             Rc::new(ToolStart {
                 tool: "bash".into(),
-                args: std::collections::HashMap::new(),
+                args: ToolArgs::default(),
             }),
         );
         signals.emit_dyn(
             "tool_end",
             Rc::new(ToolEnd {
                 tool: "bash".into(),
+                args: ToolArgs::default(),
                 is_error: false,
                 elapsed_ms: None,
             }),

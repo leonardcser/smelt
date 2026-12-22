@@ -148,6 +148,11 @@ fn ex_command_effect(name: &str, arg: Option<&str>, ctx: CommandContext) -> Comm
         "q" | "quit" | "wq" | "x" => CommandEffect::QuitFocusedContextOrApp,
         "qa" | "qall" | "quitall" => CommandEffect::QuitApp,
         "close" => CommandEffect::CloseFocusedContext,
+        "e" => CommandEffect::RunCommand {
+            name: "edit".into(),
+            arg: arg.map(str::to_owned),
+            ctx,
+        },
         _ => CommandEffect::RunCommand {
             name: name.to_string(),
             arg: arg.map(str::to_string),
@@ -162,7 +167,14 @@ pub(crate) fn run_command_with_context(
     ctx: CommandContext,
 ) -> CommandAction {
     let _perf = smelt_perf::perf::begin("cmd:dispatch");
-    let effect = CommandEffect::from_parsed(parse_for_context(line, ctx), ctx);
+    let parsed = parse_for_context(line, ctx);
+    if let ParsedCommand::Ex { name, bang, arg } = parsed {
+        let lua = app.lua.execution();
+        if crate::lua::scope_app(app, || lua.dispatch_ex(name, bang, arg)) {
+            return CommandAction::Continue;
+        }
+    }
+    let effect = CommandEffect::from_parsed(parsed, ctx);
     app.apply_command_effect(effect)
 }
 
