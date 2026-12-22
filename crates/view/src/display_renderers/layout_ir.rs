@@ -2698,12 +2698,7 @@ fn render_row_prefix_runs_cap(
                 selected_row = selected_row.saturating_add(child_count);
                 continue;
             }
-            CapRow::Marker {
-                skipped,
-                kept,
-                total,
-                direction,
-            } => {
+            CapRow::Marker { count, direction } => {
                 if let Some(gutter) = gutter {
                     print_row_gutter(out, gutter);
                 }
@@ -2717,9 +2712,7 @@ fn render_row_prefix_runs_cap(
                 print_row_prefix(out, &row_prefix, width.saturating_sub(child_width), width);
                 render_cap_marker_text(
                     out,
-                    skipped,
-                    kept,
-                    total,
+                    count,
                     direction,
                     row_limit.saturating_sub(out.current_line_width()),
                 );
@@ -2731,17 +2724,10 @@ fn render_row_prefix_runs_cap(
     written
 }
 
-fn render_cap_marker_text(
-    out: &mut LineBuilder,
-    skipped: usize,
-    kept: usize,
-    total: Option<u64>,
-    direction: &str,
-    max_cols: u16,
-) {
+fn render_cap_marker_text(out: &mut LineBuilder, count: CapCount, direction: &str, max_cols: u16) {
     out.mark_elision();
     out.push_dim();
-    let text = cap_marker_text(skipped, kept, total, direction);
+    let text = count.marker(direction);
     let max_line_cols = out.current_line_width().saturating_add(max_cols);
     let keep = out.fitting_prefix_len(&text, max_line_cols);
     out.print(smelt_buffer::text::slice(&text, 0..keep));
@@ -3720,24 +3706,15 @@ impl CapRenderRange {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_retained_text_cap_marker(
     out: &mut LineBuilder,
     state: &mut CapRenderRange,
-    spec: &smelt_transcript::content::block_layout::CapSpec,
-    kept: usize,
+    count: impl FnOnce() -> CapCount,
     direction: &'static str,
-    total: Option<u64>,
     gutter: Option<&GutterSpec>,
 ) {
     if state.includes_current() {
-        let estimated_total = total
-            .or(spec.total_rows)
-            .unwrap_or(kept.saturating_add(1) as u64);
-        let skipped = estimated_total
-            .saturating_sub(kept as u64)
-            .min(usize::MAX as u64) as usize;
-        render_cap_marker(out, skipped, kept, total, direction, gutter);
+        render_cap_marker(out, count(), direction, gutter);
         state.written = state.written.saturating_add(1);
     }
     state.advance();
@@ -3794,6 +3771,7 @@ fn render_retained_text_cap(
     let probe_rows = spec.untruncated_rows().saturating_add(1);
     let probe = measure_retained_text_edge(&content.content, width, ansi, probe_rows);
     let (kept, truncated) = probe_kept_rows(spec, probe.row_count, probe.truncated);
+    let count = || CapCount::new(child, spec, width, kept, None);
     let mut state = CapRenderRange {
         start: row_start,
         end: row_start.saturating_add(row_count),
@@ -3804,32 +3782,24 @@ fn render_retained_text_cap(
     match spec.keep {
         CapKeep::Head { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
-                render_retained_text_cap_marker(out, &mut state, spec, kept, "above", None, gutter);
+                render_retained_text_cap_marker(out, &mut state, count, "above", gutter);
             }
             render_retained_text_cap_edge(
                 out, &mut state, content, hl, ansi, width, false, kept, gutter,
             );
             if truncated && marker == Some(CapMarker::Below) {
-                render_retained_text_cap_marker(out, &mut state, spec, kept, "below", None, gutter);
+                render_retained_text_cap_marker(out, &mut state, count, "below", gutter);
             }
         }
         CapKeep::Tail { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
-                render_retained_text_cap_marker(
-                    out,
-                    &mut state,
-                    spec,
-                    kept,
-                    "above",
-                    spec.total_rows.filter(|total| *total > kept as u64),
-                    gutter,
-                );
+                render_retained_text_cap_marker(out, &mut state, count, "above", gutter);
             }
             render_retained_text_cap_edge(
                 out, &mut state, content, hl, ansi, width, true, kept, gutter,
             );
             if truncated && marker == Some(CapMarker::Below) {
-                render_retained_text_cap_marker(out, &mut state, spec, kept, "below", None, gutter);
+                render_retained_text_cap_marker(out, &mut state, count, "below", gutter);
             }
         }
         CapKeep::HeadTail { head, marker } => {
@@ -3844,9 +3814,7 @@ fn render_retained_text_cap(
                     out, &mut state, content, hl, ansi, width, false, head_rows, gutter,
                 );
                 if marker {
-                    render_retained_text_cap_marker(
-                        out, &mut state, spec, kept, "omitted", None, gutter,
-                    );
+                    render_retained_text_cap_marker(out, &mut state, count, "omitted", gutter);
                 }
                 render_retained_text_cap_edge(
                     out, &mut state, content, hl, ansi, width, true, tail_rows, gutter,
@@ -3855,25 +3823,6 @@ fn render_retained_text_cap(
         }
     }
     Some(state.written)
-}
-
-fn render_retained_cap_marker(
-    out: &mut LineBuilder,
-    spec: &smelt_transcript::content::block_layout::CapSpec,
-    kept: usize,
-    direction: &'static str,
-    known_rows: Option<usize>,
-    total: Option<u64>,
-) {
-    let estimated_total = known_rows
-        .map(|rows| rows.min(u64::MAX as usize) as u64)
-        .or(total)
-        .or(spec.total_rows)
-        .unwrap_or(kept.saturating_add(1) as u64);
-    let skipped = estimated_total
-        .saturating_sub(kept as u64)
-        .min(usize::MAX as u64) as usize;
-    render_cap_marker(out, skipped, kept, total, direction, None);
 }
 
 fn render_retained_content_edge(
@@ -4413,6 +4362,7 @@ fn render_bounded_layout_cap(
         )?;
         return Some(u16::try_from(window.row_count).expect("capped output is terminal-bounded"));
     }
+    let count = || CapCount::new(child, spec, width, kept, exact_child_rows);
     let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
     let outcome = {
         let mut col = LineBuilder::new(&mut buf, out.theme(), width);
@@ -4420,14 +4370,7 @@ fn render_bounded_layout_cap(
         match spec.keep {
             CapKeep::Head { marker } => {
                 if marker_visible && marker == Some(CapMarker::Above) {
-                    render_retained_cap_marker(
-                        &mut col,
-                        spec,
-                        kept,
-                        "above",
-                        exact_child_rows,
-                        None,
-                    );
+                    render_cap_marker(&mut col, count(), "above", None);
                 }
                 render_bounded_layout_edge_inner(
                     &mut col,
@@ -4439,26 +4382,12 @@ fn render_bounded_layout_cap(
                     depth,
                 )?;
                 if marker_visible && marker == Some(CapMarker::Below) {
-                    render_retained_cap_marker(
-                        &mut col,
-                        spec,
-                        kept,
-                        "below",
-                        exact_child_rows,
-                        None,
-                    );
+                    render_cap_marker(&mut col, count(), "below", None);
                 }
             }
             CapKeep::Tail { marker } => {
                 if marker_visible && marker == Some(CapMarker::Above) {
-                    render_retained_cap_marker(
-                        &mut col,
-                        spec,
-                        kept,
-                        "above",
-                        exact_child_rows,
-                        spec.total_rows.filter(|total| *total > kept as u64),
-                    );
+                    render_cap_marker(&mut col, count(), "above", None);
                 }
                 render_bounded_layout_edge_inner(
                     &mut col,
@@ -4470,14 +4399,7 @@ fn render_bounded_layout_cap(
                     depth,
                 )?;
                 if marker_visible && marker == Some(CapMarker::Below) {
-                    render_retained_cap_marker(
-                        &mut col,
-                        spec,
-                        kept,
-                        "below",
-                        exact_child_rows,
-                        None,
-                    );
+                    render_cap_marker(&mut col, count(), "below", None);
                 }
             }
             CapKeep::HeadTail { head, marker } => {
@@ -4494,14 +4416,7 @@ fn render_bounded_layout_cap(
                         depth,
                     )?;
                     if marker_visible && marker {
-                        render_retained_cap_marker(
-                            &mut col,
-                            spec,
-                            kept,
-                            "omitted",
-                            exact_child_rows,
-                            None,
-                        );
+                        render_cap_marker(&mut col, count(), "omitted", None);
                     }
                     render_bounded_layout_edge_inner(
                         &mut col,
@@ -4663,11 +4578,119 @@ fn render_ir_cap(
     .expect("every cap has a bounded rendering policy")
 }
 
+/// What a cap keeps and hides, as its marker says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CapCount {
+    /// None when rows are hidden but nothing says how many.
+    hidden: Option<usize>,
+    kept: usize,
+    /// Set when the marker names the total.
+    total: Option<usize>,
+}
+
+impl CapCount {
+    /// Counts source lines for text and code, whatever rows they wrap to, and
+    /// rendered rows for any other child, `exact_rows` when known.
+    fn new(
+        child: &LayoutIr,
+        spec: &smelt_transcript::content::block_layout::CapSpec,
+        width: u16,
+        kept: usize,
+        exact_rows: Option<usize>,
+    ) -> Self {
+        use smelt_transcript::content::block_layout::CapKeep;
+
+        let (kept, counted) = match child {
+            BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                content,
+                render: render @ (ContentRenderSpec::Text { .. } | ContentRenderSpec::Code { .. }),
+            })) => {
+                let ansi = matches!(render, ContentRenderSpec::Text { ansi: true, .. });
+                let (head, tail) = match spec.keep {
+                    CapKeep::Head { .. } => (kept, 0),
+                    CapKeep::Tail { .. } => (0, kept),
+                    CapKeep::HeadTail { head, .. } => {
+                        let head = usize::from(head).min(kept);
+                        (head, kept - head)
+                    }
+                };
+                let lines = content.read().logical_line_count();
+                let hidden = hidden_source_lines(content, lines, width, ansi, head, tail);
+                (lines - hidden, Some(lines))
+            }
+            _ => (kept, exact_rows),
+        };
+        Self::of(spec, kept, counted)
+    }
+
+    /// Counts from `counted`, the size of the child. The end of an output can be
+    /// all that the child has of it, so there a larger total in `spec` wins.
+    fn of(
+        spec: &smelt_transcript::content::block_layout::CapSpec,
+        kept: usize,
+        counted: Option<usize>,
+    ) -> Self {
+        use smelt_transcript::content::block_layout::CapKeep;
+
+        let given = spec
+            .total_rows
+            .map(|total| usize::try_from(total).unwrap_or(usize::MAX));
+        let names_total = given.is_some() && matches!(spec.keep, CapKeep::Tail { .. });
+        let total = if names_total {
+            counted.max(given)
+        } else {
+            counted.or(given)
+        };
+        let hidden = total
+            .and_then(|total| total.checked_sub(kept))
+            .filter(|lines| *lines > 0);
+        Self {
+            hidden,
+            kept,
+            total: total.filter(|_| names_total && hidden.is_some()),
+        }
+    }
+
+    fn marker(self, direction: &str) -> String {
+        if let (Some(total), "above") = (self.total, direction) {
+            return format!(
+                "… showing last {} of {}",
+                self.kept,
+                pluralize(total, "line", "lines")
+            );
+        }
+        let lines = self.hidden.map_or("more lines".to_string(), |lines| {
+            pluralize(lines, "line", "lines")
+        });
+        let end = if direction == "omitted" { " …" } else { "" };
+        format!("… {lines} {direction}{end}")
+    }
+}
+
+/// Of the `lines` lines of `content`, those without a row among the first
+/// `head` and last `tail` rows.
+fn hidden_source_lines(
+    content: &smelt_transcript::transcript_content::TranscriptContent,
+    lines: usize,
+    width: u16,
+    ansi: bool,
+    head: usize,
+    tail: usize,
+) -> usize {
+    let mut head_end = 0;
+    content.visit_text_layout_head_rows(width, ansi, head, |row| {
+        head_end = row.logical_line() + 1;
+    });
+    let mut tail_start = lines;
+    content.visit_text_layout_tail_rows(width, ansi, tail, |row| {
+        tail_start = tail_start.min(row.logical_line());
+    });
+    tail_start.saturating_sub(head_end)
+}
+
 fn render_cap_marker(
     out: &mut LineBuilder,
-    skipped: usize,
-    kept: usize,
-    total: Option<u64>,
+    count: CapCount,
     direction: &str,
     gutter: Option<&GutterSpec>,
 ) {
@@ -4679,28 +4702,9 @@ fn render_cap_marker(
     if let Some(gutter) = gutter.filter(|g| g.styled) {
         out.print_gutter(&gutter.text);
     }
-    let text = cap_marker_text(skipped, kept, total, direction);
-    out.print(&text);
+    out.print(&count.marker(direction));
     out.pop_style();
     out.newline();
-}
-
-fn cap_marker_text(skipped: usize, kept: usize, total: Option<u64>, direction: &str) -> String {
-    if direction == "above" {
-        if let Some(total) = total {
-            format!(
-                "… showing last {} of {}",
-                kept,
-                pluralize(total.min(usize::MAX as u64) as usize, "line", "lines")
-            )
-        } else {
-            format!("… {} {direction}", pluralize(skipped, "line", "lines"))
-        }
-    } else if direction == "omitted" {
-        format!("… {} omitted …", pluralize(skipped, "line", "lines"))
-    } else {
-        format!("… {} {direction}", pluralize(skipped, "line", "lines"))
-    }
 }
 
 mod hbox;
@@ -5030,7 +5034,7 @@ mod tests {
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
         assert_eq!(content.retained_bytes(), retained_bytes);
         let expected = [
-            "… showing last 2 of 70001 lines".to_string(),
+            "… showing last 1 of 70001 lines".to_string(),
             "x".repeat(40),
             "x".to_string(),
         ];
@@ -6009,7 +6013,10 @@ mod tests {
         smelt_perf::perf::clear();
 
         assert!(matches!(measured.kind, MeasuredLayoutKind::Cap(_)));
-        assert_eq!(lines, vec![BOUNDED_TRANSIENT_OMITTED, "… 1 line omitted …"]);
+        assert_eq!(
+            lines,
+            vec![BOUNDED_TRANSIENT_OMITTED, "… more lines omitted …"]
+        );
         for forbidden in ["render:layout:measure_text", "render:layout:render_text"] {
             assert_eq!(
                 snapshot
@@ -6103,7 +6110,7 @@ mod tests {
         };
         assert_eq!(
             render_lines(&layout, 40),
-            vec![BOUNDED_TRANSIENT_OMITTED, "… 1 line omitted …"]
+            vec![BOUNDED_TRANSIENT_OMITTED, "… more lines omitted …"]
         );
     }
 
@@ -6210,6 +6217,27 @@ mod tests {
                     5,
                 ),
                 vec!["… showing last 2 of 5 lines", "four nine ", "five ten  "],
+            ),
+            (
+                "few lines that wrap past the cap",
+                tail_cap(retained_text_layout(format!("{}end", "x".repeat(120))), 1),
+                vec![
+                    "… more lines above",
+                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "end",
+                ],
+            ),
+            (
+                "wrapped rows of a kept line",
+                tail_cap(
+                    retained_text_layout(format!("one\ntwo\nthree\n{}end", "x".repeat(40))),
+                    4,
+                ),
+                vec![
+                    "… showing last 1 of 4 lines",
+                    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "end",
+                ],
             ),
             (
                 "nested cap",
@@ -6383,9 +6411,11 @@ mod tests {
         assert_eq!(
             rows.row_at(2),
             Some(CapRow::Marker {
-                skipped: 6,
-                kept: 4,
-                total: None,
+                count: CapCount {
+                    hidden: Some(6),
+                    kept: 4,
+                    total: None,
+                },
                 direction: "omitted",
             })
         );

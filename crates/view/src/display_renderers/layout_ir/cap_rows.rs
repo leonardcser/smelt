@@ -1,10 +1,10 @@
+use super::CapCount;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CapRow {
     Child(usize),
     Marker {
-        skipped: usize,
-        kept: usize,
-        total: Option<u64>,
+        count: CapCount,
         direction: &'static str,
     },
 }
@@ -16,9 +16,7 @@ enum CapSegment {
         count: usize,
     },
     Marker {
-        skipped: usize,
-        kept: usize,
-        total: Option<u64>,
+        count: CapCount,
         direction: &'static str,
         omitted: Option<(usize, usize)>,
     },
@@ -68,19 +66,10 @@ impl CapRows {
                     base = end;
                 }
                 CapSegment::Marker {
-                    skipped,
-                    kept,
-                    total,
-                    direction,
-                    ..
+                    count, direction, ..
                 } => {
                     if output_row == base {
-                        return Some(CapRow::Marker {
-                            skipped,
-                            kept,
-                            total,
-                            direction,
-                        });
+                        return Some(CapRow::Marker { count, direction });
                     }
                     base = base.saturating_add(1);
                 }
@@ -124,14 +113,13 @@ pub(super) fn cap_rows(
     use smelt_transcript::content::block_layout::{CapKeep, CapMarker};
 
     let (kept, truncated) = spec.kept_rows(child_rows);
+    let count = CapCount::of(spec, kept, Some(child_rows));
     let mut rows = CapRows::default();
     match spec.keep {
         CapKeep::Head { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
                 rows.push(CapSegment::Marker {
-                    skipped: child_rows.saturating_sub(kept),
-                    kept,
-                    total: None,
+                    count,
                     direction: "above",
                     omitted: None,
                 });
@@ -142,9 +130,7 @@ pub(super) fn cap_rows(
             });
             if truncated && marker == Some(CapMarker::Below) {
                 rows.push(CapSegment::Marker {
-                    skipped: child_rows.saturating_sub(kept),
-                    kept,
-                    total: None,
+                    count,
                     direction: "below",
                     omitted: None,
                 });
@@ -153,9 +139,7 @@ pub(super) fn cap_rows(
         CapKeep::Tail { marker } => {
             if truncated && marker == Some(CapMarker::Above) {
                 rows.push(CapSegment::Marker {
-                    skipped: child_rows.saturating_sub(kept),
-                    kept,
-                    total: spec.total_rows.filter(|total| *total > kept as u64),
+                    count,
                     direction: "above",
                     omitted: None,
                 });
@@ -166,9 +150,7 @@ pub(super) fn cap_rows(
             });
             if truncated && marker == Some(CapMarker::Below) {
                 rows.push(CapSegment::Marker {
-                    skipped: child_rows.saturating_sub(kept),
-                    kept,
-                    total: None,
+                    count,
                     direction: "below",
                     omitted: None,
                 });
@@ -189,9 +171,7 @@ pub(super) fn cap_rows(
                 });
                 if marker {
                     rows.push(CapSegment::Marker {
-                        skipped: child_rows.saturating_sub(kept),
-                        kept,
-                        total: None,
+                        count,
                         direction: "omitted",
                         omitted: Some((head_rows, child_rows.saturating_sub(tail_rows))),
                     });
