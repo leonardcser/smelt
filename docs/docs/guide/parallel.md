@@ -42,9 +42,10 @@ To run more than one agent from a script, use [headless mode](headless.md).
 
 ## Run commands in the background
 
-Press `Ctrl+G` to move a running command to the background. The `bash` tool
-rejects a trailing `&`. Use `/ps` to read output, stop a command or check its
-exit status. Finished commands stay listed while smelt retains their output.
+Press `Ctrl+G` to move every running command to the background, so the agent goes
+on without them. After 10 seconds, or at once while a steer waits, the bar above
+the prompt reminds you and counts them. The `bash` tool rejects a trailing `&`. Use `/ps` to read output, stop a
+command or check its exit status. Finished commands stay listed while smelt retains their output.
 
 ## Watch subagents
 

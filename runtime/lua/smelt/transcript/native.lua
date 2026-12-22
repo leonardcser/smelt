@@ -7,7 +7,6 @@
 -- metadata.
 
 local defaults = require("smelt.transcript.defaults")
-local detach = require("smelt._detach")
 local layout = smelt.layout
 
 local M = {}
@@ -146,16 +145,10 @@ local function running(block)
   return block.status == "pending" or block.status == "confirm" or block.status == "drafting"
 end
 
---- What the agent works on, as Claude Code reports it, in its last `rows` rows,
---- then how to stop waiting for it.
+--- What the agent works on, as Claude Code reports it, in its last `rows` rows.
 local function agent_progress(block, ctx, rows)
-  local items = {}
-  if has_output(block.output) then
-    items[#items + 1] = defaults.render_tool_output_tail(block.output, ctx, { rows = rows })
-  end
-  items[#items + 1] = detach.waiting_hint(block)
-  if #items == 0 then return nil end
-  return layout.vbox(items)
+  if not has_output(block.output) then return nil end
+  return defaults.render_tool_output_tail(block.output, ctx, { rows = rows })
 end
 
 --- The agent's instructions, then its progress while it runs or its report

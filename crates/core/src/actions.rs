@@ -160,15 +160,17 @@ impl crate::Core {
         process.background || self.actions.process_effect(&process.id) == Some(Effect::Background)
     }
 
-    /// Whether the work tool call `call_id` of the native session waits for,
-    /// a shell command or an agent, runs in the background, as the user sees
-    /// it. Its call shows so until its result arrives.
+    /// Whether the work tool call `call_id` waits for, a shell command or an
+    /// agent, runs in the background, as the user sees it. Its call shows so
+    /// until its result arrives.
     pub fn call_in_background(&self, call_id: &str) -> bool {
         let call = Some(call_id);
-        self.native_processes
-            .iter()
-            .filter(|process| process.call_id.as_deref() == call)
-            .any(|process| self.native_process_in_background(process))
+        self.jobs.call_in_background(call_id)
+            || self
+                .native_processes
+                .iter()
+                .filter(|process| process.call_id.as_deref() == call)
+                .any(|process| self.native_process_in_background(process))
             || self.native_session.as_deref().is_some_and(|session| {
                 self.agents
                     .runs(session)

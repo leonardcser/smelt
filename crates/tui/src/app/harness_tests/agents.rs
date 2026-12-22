@@ -653,6 +653,65 @@ fn native_shells_join_the_process_list_and_stop_through_their_agent() {
     assert!(!app.render_to_frame().text().contains("proc"));
 }
 
+/// A native turn that runs `calls`, the first of them a foreground command,
+/// with a steer waiting for them.
+fn steer_waiting_for(calls: &[&str]) -> (TestApp, Vec<protocol::InvocationId>) {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    native_session(&mut app, true, true);
+    let invocations = calls
+        .iter()
+        .map(|call| app.tool_started(*call, "bash", Default::default()))
+        .collect();
+    app.feed_one(SourceEvent::engine(native_shell(0, false)));
+    app.type_text("change of plan");
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Enter);
+    app.drain_engine_sends();
+    (app, invocations)
+}
+
+/// Presses Enter and returns whether it asked to background the command, and
+/// whether it interrupted the turn.
+fn enter_backgrounds_or_interrupts(app: &mut TestApp) -> (bool, bool) {
+    app.press(KeyCode::Enter);
+    let sends = app.drain_engine_sends();
+    let any = |matches: fn(&protocol::UiCommand) -> bool| sends.iter().any(matches);
+    (
+        any(|command| matches!(command, protocol::UiCommand::BackgroundNativeCall { .. })),
+        any(|command| matches!(command, protocol::UiCommand::Cancel)),
+    )
+}
+
+#[test]
+fn empty_enter_backgrounds_the_command_a_steer_waits_for() {
+    let (mut app, invocations) = steer_waiting_for(&["call-dev"]);
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (true, false));
+    // The steer is on its way: while the command moves, once it left the
+    // foreground but its call has not returned, and after the call returns.
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (false, false));
+    app.feed_one(SourceEvent::engine(EngineEvent::NativeProcesses {
+        processes: Vec::new(),
+    }));
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (false, false));
+    app.tool_finished(
+        invocations[0],
+        "call-dev",
+        protocol::ToolOutcome::new("moved".into(), false, None),
+        None,
+    );
+    assert!(app.pending_tool_invocation_ids().is_empty());
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (false, false));
+    assert!(app.agent_running());
+}
+
+#[test]
+fn empty_enter_interrupts_only_once_no_command_is_left_to_background() {
+    let (mut app, _) = steer_waiting_for(&["call-dev", "call-search"]);
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (true, false));
+    assert_eq!(enter_backgrounds_or_interrupts(&mut app), (false, true));
+}
+
 #[test]
 fn ps_dialog_lists_a_shell_the_agent_starts_while_it_is_open() {
     let mut app = TestApp::builder().build();

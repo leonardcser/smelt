@@ -406,7 +406,7 @@ impl TuiApp {
                         started_at,
                         cancel: Some(cancel),
                         background_on_timeout: false,
-                        detachable: false,
+                        waiting_call: None,
                     },
                     |line| {
                         let _ = tx.send(ExecEvent::Output(line));

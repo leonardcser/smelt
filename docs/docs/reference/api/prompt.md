@@ -393,8 +393,9 @@ Types: [`smelt.bar.Bar`](types.md#smeltbarbar)
 
 ── top and bottom bars ─────────────────────────────────────────────
 The bar right above the prompt input, a rule by default. Built-in sources:
-`pause`, `indicator`, `elapsed` and `retry` on the left, `model`, `reasoning`,
-`tokens` and `cost` on the right. Dragging it resizes the prompt.
+`pause`, `indicator`, `elapsed`, `retry` and `background` (from
+`smelt.plugins.process_control`) on the left, `model`, `reasoning`, `tokens`
+and `cost` on the right. Dragging it resizes the prompt.
 
 ## `smelt.prompt.unqueue`
 

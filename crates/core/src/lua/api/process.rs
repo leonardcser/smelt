@@ -136,10 +136,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.live_only_fn(
         "detach_foreground",
-        "Move the latest detachable foreground job to the background. If none qualifies, ask the native agent to background its commands and agents. They return to the foreground on refusal or timeout. Returns `true` if a request was sent.",
+        "Move every command and agent the main agent waits for to the background. Those of a native agent return to the foreground on refusal or timeout. Returns `true` if a request was sent.",
         &[],
         |_, ()| -> LuaResult<bool> {
-            Ok(crate::host::try_with_core(|core| core.detach_foreground_process()).unwrap_or(false))
+            Ok(crate::host::try_with_core(|core| core.detach_foreground()).unwrap_or(false))
         },
     )?;
     m.fn_(

@@ -35,18 +35,16 @@ dim: 82 24
  10  18   2 attrs=dim
  10  20  10 fg=AnsiValue(117) attrs=dim
  10  63  18 attrs=dim
- 11   2   6 fg=AnsiValue(208)
- 11   8  21 attrs=dim
- 13   0  19 fg=AnsiValue(9) attrs=italic
- 13  19   6 fg=AnsiValue(9) attrs=bold|italic
- 13  25  19 fg=AnsiValue(9) attrs=italic
- 14   2   6 attrs=dim
- 16   0  17 fg=AnsiValue(213) attrs=italic
- 16  17  11 fg=AnsiValue(213) attrs=bold|italic
- 16  28   9 fg=AnsiValue(213) attrs=italic
- 18   0  19 fg=AnsiValue(117) attrs=italic
- 18  19  14 fg=AnsiValue(117) attrs=bold|italic
- 18  33  12 fg=AnsiValue(117) attrs=italic
+ 12   0  19 fg=AnsiValue(9) attrs=italic
+ 12  19   6 fg=AnsiValue(9) attrs=bold|italic
+ 12  25  19 fg=AnsiValue(9) attrs=italic
+ 13   2   6 attrs=dim
+ 15   0  17 fg=AnsiValue(213) attrs=italic
+ 15  17  11 fg=AnsiValue(213) attrs=bold|italic
+ 15  28   9 fg=AnsiValue(213) attrs=italic
+ 17   0  19 fg=AnsiValue(117) attrs=italic
+ 17  19  14 fg=AnsiValue(117) attrs=bold|italic
+ 17  33  12 fg=AnsiValue(117) attrs=italic
  20   0   1 fg=AnsiValue(237)
  20   2   1 fg=Rgb { r: 46, g: 44, b: 44 } attrs=bold
  20   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold

@@ -3,7 +3,6 @@
 
 local M = {}
 local transcript_defaults = require("smelt.transcript.defaults")
-local detach = require("smelt._detach")
 
 local DEFAULT_TIMEOUT_MS = 120000
 local MAX_TIMEOUT_MS = 600000
@@ -70,21 +69,13 @@ smelt.transcript.register_tool("bash", {
     text = text:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", "")
     if text ~= "" then return "# " .. text end
   end,
-  compact = function(block)
-    return detach.waiting_hint(block)
-  end,
   body = function(block, ctx)
     if block.status == "denied" then return nil end
-    local items = {}
     local fields = block.output and block.output.content_fields
     local output = (fields and fields.captured) or block.output
     if output and (tonumber(output.content_bytes) or 0) > 0 then
-      items[#items + 1] = transcript_defaults.render_tool_output(output, ctx)
+      return transcript_defaults.render_tool_output(output, ctx)
     end
-    local hint = detach.waiting_hint(block)
-    if hint then items[#items + 1] = smelt.layout.gutter(hint, { text = "  " }) end
-    if #items == 0 then return nil end
-    return smelt.layout.vbox(items)
   end,
 })
 

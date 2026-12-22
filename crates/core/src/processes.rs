@@ -134,16 +134,24 @@ impl Core {
         });
     }
 
-    /// Leaves the latest foreground job, or else each shell command and
-    /// agent the native session's main agent waits for, running in the
-    /// background, and shows them there at once. Returns whether it asked
-    /// for that.
-    pub fn detach_foreground_process(&mut self) -> bool {
-        if self.jobs.detach_latest_foreground().requested() {
-            return true;
+    /// The tool calls of the main agent that wait for a command or an agent
+    /// they can leave running in the background.
+    pub fn foreground_calls(&self) -> Vec<String> {
+        let mut calls = self.jobs.foreground_calls();
+        if let Some(session) = &self.native_session {
+            let work = self.native_foreground_work(session);
+            calls.extend(work.into_iter().map(|(_, call)| call));
         }
+        calls
+    }
+
+    /// Leaves the work of each of the `foreground_calls` running in the
+    /// background, and shows it there at once. Returns whether it asked for
+    /// any.
+    pub fn detach_foreground(&mut self) -> bool {
+        let detached = self.jobs.detach_foreground();
         let Some(session_id) = self.native_session.clone() else {
-            return false;
+            return detached;
         };
         let work = self.native_foreground_work(&session_id);
         for (target, call_id) in &work {
@@ -154,7 +162,7 @@ impl Core {
                 action,
             });
         }
-        !work.is_empty()
+        detached || !work.is_empty()
     }
 
     /// What the main agent of native session `session` waits for: its shell

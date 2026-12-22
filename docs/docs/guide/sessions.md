@@ -14,8 +14,11 @@ You don't have to wait for a response to finish. Keep typing:
 
 - `Enter` while busy queues your message for after the turn.
 - `Ctrl+Enter` or `Ctrl+Q` steers the response in progress.
-- `Enter` on an empty prompt promotes the next queued message to steering. A
-  second empty `Enter` interrupts and starts that message as a fresh turn.
+- `Enter` on an empty prompt promotes the next queued message to steering. The
+  agent reads it once its running tools return.
+- A second empty `Enter` sends the message now. If the agent waits for commands or
+  subagents, they keep running in the background. Otherwise it interrupts and
+  starts that message as a fresh turn.
 - `Esc` pulls queued messages back into the prompt so you can edit them.
 - `Esc Esc` cancels active work.
 - `Enter` on an empty prompt after an interrupt continues the turn where it

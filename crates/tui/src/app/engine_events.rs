@@ -188,7 +188,9 @@ impl TuiApp {
         self.pump_lua();
         pending.push(PendingTool {
             invocation_id,
+            call_id,
             name: tool_name,
+            started_at: self.core.clock.instant_now(),
         });
     }
 

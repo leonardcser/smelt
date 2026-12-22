@@ -7,7 +7,7 @@
 ---@class smelt.process
 local process = {}
 
---- Move the latest detachable foreground job to the background. If none qualifies, ask the native agent to background its commands and agents. They return to the foreground on refusal or timeout. Returns `true` if a request was sent.
+--- Move every command and agent the main agent waits for to the background. Those of a native agent return to the foreground on refusal or timeout. Returns `true` if a request was sent.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 process.detach_foreground = nil

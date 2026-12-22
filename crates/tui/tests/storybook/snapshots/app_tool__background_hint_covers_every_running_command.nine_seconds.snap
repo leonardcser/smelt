@@ -2,7 +2,11 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-* bash cargo build --release                             9.0s  14:37:03
+* execute ×2                                                   14:37:03
+  bash cargo build --release
+  bash cargo clippy --workspace
+
+
 
 
 
@@ -11,4 +15,4 @@ expression: frame.text()
 ─ ● … 9s ───────────────────────────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────
- ○ read                                                         1:1 100%
+ ○ read  2 procs                                                1:1 100%

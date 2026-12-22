@@ -750,7 +750,7 @@ impl TuiApp {
             PromptWorkState::TurnActive => {
                 self.clear_prompt_prediction();
                 if self.prompt.has_queued_request() {
-                    return EventOutcome::InterruptWithQueued;
+                    return self.send_queued_request_now();
                 }
                 if self.prompt.front_turn_can_be_request() {
                     self.promote_next_queued_turn_to_request();
@@ -780,6 +780,29 @@ impl TuiApp {
             EventOutcome::ContinueTurn
         } else {
             EventOutcome::Noop
+        }
+    }
+
+    /// Gets the next steer to the agent now. The commands and agents the turn
+    /// waits for go on in the background. With none, the turn is interrupted,
+    /// unless the agent is about to read the steer anyway.
+    fn send_queued_request_now(&mut self) -> EventOutcome {
+        let steer = self.prompt.front_request_id();
+        let moved = self.core.detach_foreground();
+        let nothing_blocks = self.conversation.active().is_some_and(|turn| {
+            !turn.pending.is_empty()
+                && turn
+                    .pending
+                    .iter()
+                    .all(|tool| self.core.call_in_background(&tool.call_id))
+        });
+        if nothing_blocks {
+            self.prompt.cleared_steer = steer;
+        }
+        if moved || self.prompt.cleared_steer == steer {
+            EventOutcome::Noop
+        } else {
+            EventOutcome::InterruptWithQueued
         }
     }
 

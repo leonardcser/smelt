@@ -1,0 +1,18 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* execute ×2                                                   14:37:03
+  bash cargo build --release
+  bash cargo clippy --workspace
+
+
+
+
+
+
+
+─ ● … 10s · ctrl+g background 2 ────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read  2 procs                                                1:1 100%

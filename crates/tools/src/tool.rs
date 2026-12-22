@@ -84,6 +84,8 @@ pub struct Context {
     /// Fires when the call should stop. Work that dropping the call does not
     /// stop, such as blocking work, checks it.
     pub cancel: CancellationToken,
+    /// The tool call being answered.
+    pub call_id: Option<String>,
     /// Receives the output of the call as it runs, line by line.
     pub output: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
@@ -96,6 +98,7 @@ impl Context {
             confinement: None,
             prepared: None,
             cancel: CancellationToken::new(),
+            call_id: None,
             output: None,
         }
     }
@@ -310,6 +313,7 @@ impl Tools for Toolset {
                 let output = call.output.clone();
                 let cx = Context {
                     cancel: call.context.cancel.clone(),
+                    call_id: Some(call.call_id.clone()),
                     output: Some(Arc::new(move |line| output.line(line))),
                     ..Context::new(self.env.clone())
                 };

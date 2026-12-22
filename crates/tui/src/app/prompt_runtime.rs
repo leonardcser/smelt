@@ -18,6 +18,9 @@ pub(crate) struct PromptRuntime {
     input: PromptState,
     queues: InputQueue<QueuedInput>,
     queue_revision: u64,
+    /// The steer the agent reads next, since everything the turn waited for
+    /// moved to the background.
+    pub(super) cleared_steer: Option<protocol::SteerId>,
     last_published_text: std::sync::Arc<String>,
     last_published_source: Option<(BufId, u64)>,
     placeholders: PlaceholderState,
@@ -77,6 +80,7 @@ impl PromptRuntime {
             input,
             queues: InputQueue::default(),
             queue_revision: 0,
+            cleared_steer: None,
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
             placeholders,
@@ -409,6 +413,7 @@ impl PromptRuntime {
 
     /// The active turn ended, so its steers wait for the next turn again.
     pub(crate) fn settle_turn(&mut self) {
+        self.cleared_steer = None;
         self.queues.settle_turn();
     }
 

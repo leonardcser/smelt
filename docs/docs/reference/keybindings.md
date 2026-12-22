@@ -21,7 +21,7 @@ does nothing, see [Terminal setup](#terminal-setup).
 | `Ctrl+R`                        | Fuzzy search input history                                |
 | `Ctrl+S`                        | Stash / unstash input                                     |
 | `Ctrl+C`                        | Clear input (undoable) / cancel agent / quit              |
-| `Ctrl+G`                        | Move a foreground bash tool call to the background        |
+| `Ctrl+G`                        | Move running commands and agents to the background        |
 | `Ctrl+T`                        | Cycle reasoning effort                                    |
 | `Shift+Tab`                     | Cycle mode (read → plan → write → yolo)                   |
 | `Ctrl+End`                      | Jump the transcript to the bottom and follow it           |

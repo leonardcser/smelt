@@ -7,6 +7,7 @@ use protocol::EngineEvent;
 use serde_json::json;
 
 use crate::app_story;
+use crate::storybook::app_ctx::AppStoryCtx;
 
 app_story!(bash_tool_states, |ctx| {
     ctx.set_viewport(72, 20);
@@ -90,9 +91,39 @@ app_story!(tool_header_parts_compose_chrome, |ctx| {
     ctx.assert_snapshot_named("restored_chrome");
 });
 
-app_story!(bash_background_hint_appears_after_ten_seconds, |ctx| {
-    ctx.set_viewport(72, 10);
+/// Claude Code's report of the foreground commands its Bash calls `calls` run.
+fn foreground_commands(calls: &[&str]) -> EngineEvent {
+    EngineEvent::NativeProcesses {
+        processes: calls
+            .iter()
+            .map(|call| protocol::NativeProcess {
+                id: format!("claude-code:{call}"),
+                command: "cargo build".into(),
+                started_at_ms: 0,
+                background: false,
+                agent_id: None,
+                call_id: Some((*call).into()),
+                output: String::new(),
+            })
+            .collect(),
+    }
+}
+
+fn start_native_session(ctx: &mut AppStoryCtx) {
+    let session_id = ctx.session_id();
+    ctx.engine(EngineEvent::NativeSessionState {
+        session_id,
+        active: true,
+        working: true,
+    });
+}
+
+app_story!(background_hint_covers_every_running_command, |ctx| {
+    ctx.set_viewport(72, 14);
     ctx.tool_started("bash", &[("command", json!("cargo build --release"))]);
+    ctx.tool_started("bash", &[("command", json!("cargo clippy --workspace"))]);
+    start_native_session(ctx);
+    ctx.engine(foreground_commands(&["bash-1", "bash-2"]));
 
     ctx.advance_time(9000);
     ctx.assert_snapshot_named("nine_seconds");
@@ -100,8 +131,19 @@ app_story!(bash_background_hint_appears_after_ten_seconds, |ctx| {
     ctx.advance_time(1500);
     ctx.assert_snapshot_named("ten_seconds");
 
-    ctx.run_lua("smelt.transcript.fold('all', 'close')");
-    ctx.assert_snapshot_named("ten_seconds_collapsed");
+    ctx.engine(foreground_commands(&["bash-1"]));
+    ctx.assert_snapshot_named("one_left");
+});
+
+app_story!(background_hint_shows_at_once_while_a_steer_waits, |ctx| {
+    ctx.set_viewport(72, 10);
+    ctx.tool_started("bash", &[("command", json!("cargo build --release"))]);
+    start_native_session(ctx);
+    ctx.engine(foreground_commands(&["bash-1"]));
+    ctx.push_queued_message("also update the changelog");
+    ctx.promote_next_queued_message();
+    ctx.advance_time(2000);
+    ctx.assert_snapshot();
 });
 
 /// Claude Code's report of the dev server the Bash call `bash-1` runs.
@@ -123,12 +165,7 @@ app_story!(native_call_moves_to_background_at_once, |ctx| {
     ctx.set_viewport(72, 10);
     // Claude Code's Bash shows as smelt's bash.
     let invocation = ctx.tool_started("bash", &[("command", json!("npm run dev"))]);
-    let session_id = ctx.session_id();
-    ctx.engine(EngineEvent::NativeSessionState {
-        session_id,
-        active: true,
-        working: true,
-    });
+    start_native_session(ctx);
     ctx.engine(dev_server(false));
     ctx.advance_time(10500);
     ctx.assert_snapshot_named("waiting");
@@ -162,21 +199,6 @@ app_story!(native_call_moves_to_background_at_once, |ctx| {
         Some(12_000),
     );
     ctx.assert_snapshot_named("confirmed");
-});
-
-app_story!(agent_background_hint_appears_after_ten_seconds, |ctx| {
-    ctx.set_viewport(72, 10);
-    ctx.tool_started(
-        "claude-code/Agent",
-        &[
-            ("description", json!("Review diff")),
-            ("prompt", json!("Review")),
-        ],
-    );
-    ctx.advance_time(9000);
-    ctx.assert_snapshot_named("nine_seconds");
-    ctx.advance_time(1500);
-    ctx.assert_snapshot_named("ten_seconds");
 });
 
 app_story!(write_file_tool_states, |ctx| {

@@ -821,6 +821,8 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     state("work_busy"),
     state("work_continuation_token"),
     state("work_elapsed_ms"),
+    state("work_foreground_count"),
+    state("work_foreground_elapsed_ms"),
     state("work_label"),
     state("work_outcome"),
     state("work_pause_kind"),
@@ -1192,6 +1194,8 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("agent_status", String::from("idle"));
     signals.declare("work_label", String::new());
     signals.declare("work_elapsed_ms", 0u64);
+    signals.declare("work_foreground_count", 0u32);
+    signals.declare("work_foreground_elapsed_ms", 0u64);
     signals.declare("work_busy", Vec::<WorkBusyEntry>::new());
     signals.declare("work_continuation_token", 0u64);
     signals.declare("work_pause_kind", String::new());

@@ -13,7 +13,6 @@ expression: frame.text()
 * claude-code/Monitor tail -f log                                 1m12s  14:37:03
 
 * bash npm run dev  background                                    2m13s  14:37:03
-  ctrl+g to run in background
 
 background process proc_2 exited with code 1
   1 line
@@ -21,6 +20,7 @@ background process proc_2 exited with code 1
 background agent Review diff finished
 
 background process claude-code:m1 was stopped
+
 
 ─ ● … 2m 13s ─────────────────────────────────────────────────────────────────────
 

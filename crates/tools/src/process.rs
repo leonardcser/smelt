@@ -279,7 +279,9 @@ pub struct JobRunConfig {
     pub started_at: Instant,
     pub cancel: Option<CancellationToken>,
     pub background_on_timeout: bool,
-    pub detachable: bool,
+    /// The tool call that waits for the command and can leave it running in the
+    /// background.
+    pub waiting_call: Option<String>,
 }
 
 /// Shell used to run a string-form command (`sh -c <cmd>` by default).
@@ -478,7 +480,7 @@ impl JobSupervisor {
                 &config.shell,
                 &config.cwd,
                 config.started_at,
-                config.detachable,
+                config.waiting_call,
             )
             .await
         {
@@ -680,18 +682,6 @@ const MAX_RUNNING_JOBS: usize = 64;
 const MAX_COMPLETED_JOBS: usize = 64;
 const MAX_COMPLETED_JOB_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DetachResult {
-    Requested,
-    NoForegroundJob,
-}
-
-impl DetachResult {
-    pub fn requested(self) -> bool {
-        matches!(self, Self::Requested)
-    }
-}
-
 struct ForegroundFollower {
     order: u64,
     detach_tx: Option<watch::Sender<bool>>,
@@ -734,6 +724,7 @@ struct Job {
     log: Option<Arc<OutputLog>>,
     lifecycle: JobLifecycle,
     visibility: JobVisibility,
+    waiting_call: Option<String>,
     command: String,
     started_at: Instant,
     /// The session position when the job started. See
@@ -937,6 +928,18 @@ impl Job {
             JobLifecycle::Running { .. } => None,
             JobLifecycle::Finished { termination, .. } => Some(termination),
         }
+    }
+
+    /// Asks the call that waits for the job to leave it running. `None` when no
+    /// call can, or one was asked already.
+    fn detach_switch(&self) -> Option<&watch::Sender<bool>> {
+        let JobVisibility::Foreground {
+            follower: Some(follower),
+        } = &self.visibility
+        else {
+            return None;
+        };
+        follower.detach_tx.as_ref().filter(|asked| !*asked.borrow())
     }
 
     /// Whether a background job will notify, or has notified, its owner of
@@ -1199,7 +1202,7 @@ impl JobSupervisor {
             cwd,
             started_at,
             Some(notify_on_completion),
-            false,
+            None,
         )
         .await
         .map(|(id, _)| id)
@@ -1277,9 +1280,9 @@ impl JobSupervisor {
         shell: &ShellSpec,
         cwd: &Path,
         started_at: Instant,
-        detachable: bool,
+        waiting_call: Option<String>,
     ) -> io::Result<JobFollower> {
-        self.spawn_job(command, shell, cwd, started_at, None, detachable)
+        self.spawn_job(command, shell, cwd, started_at, None, waiting_call)
             .await
             .map(|(_, follower)| follower.expect("foreground jobs have a follower"))
     }
@@ -1291,7 +1294,7 @@ impl JobSupervisor {
         cwd: &Path,
         started_at: Instant,
         background: Option<bool>,
-        detachable: bool,
+        waiting_call: Option<String>,
     ) -> io::Result<(String, Option<JobFollower>)> {
         let running_permit = Arc::clone(&self.0.running_slots)
             .try_acquire_owned()
@@ -1345,7 +1348,7 @@ impl JobSupervisor {
             )
         } else {
             let (lines_tx, lines_rx) = mpsc::channel(64);
-            let (detach_tx, detach_rx) = if detachable {
+            let (detach_tx, detach_rx) = if waiting_call.is_some() {
                 let (tx, rx) = watch::channel(false);
                 (Some(tx), Some(rx))
             } else {
@@ -1386,6 +1389,7 @@ impl JobSupervisor {
                 stop_tx: Some(stop_tx),
             },
             visibility,
+            waiting_call,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
             started_at,
             position: self.0.position.load(Ordering::Relaxed),
@@ -1408,29 +1412,34 @@ impl JobSupervisor {
         Ok((id, follower))
     }
 
-    /// The detach switch of the latest foreground job a caller follows.
-    fn latest_foreground_detach(&self) -> Option<watch::Sender<bool>> {
+    /// The tool calls that wait for a job they can leave running in the
+    /// background.
+    pub fn foreground_calls(&self) -> Vec<String> {
         let jobs = self.0.jobs.lock().unwrap();
         jobs.values()
-            .filter_map(|job| match &job.visibility {
-                JobVisibility::Foreground {
-                    follower: Some(follower),
-                } => Some((follower.order, follower.detach_tx.as_ref()?.clone())),
-                _ => None,
-            })
-            .max_by_key(|(order, _)| *order)
-            .map(|(_, sender)| sender)
+            .filter(|job| job.detach_switch().is_some())
+            .filter_map(|job| job.waiting_call.clone())
+            .collect()
     }
 
-    pub fn detach_latest_foreground(&self) -> DetachResult {
-        let Some(sender) = self.latest_foreground_detach() else {
-            return DetachResult::NoForegroundJob;
-        };
-        if sender.send(true).is_ok() {
-            DetachResult::Requested
-        } else {
-            DetachResult::NoForegroundJob
+    /// Whether tool call `call_id` left its job running in the background, or
+    /// was asked to.
+    pub fn call_in_background(&self, call_id: &str) -> bool {
+        let jobs = self.0.jobs.lock().unwrap();
+        jobs.values()
+            .filter(|job| job.waiting_call.as_deref() == Some(call_id))
+            .any(|job| job.detach_switch().is_none())
+    }
+
+    /// Asks each of the `foreground_calls` to leave its job running in the
+    /// background. Returns whether it asked any.
+    pub fn detach_foreground(&self) -> bool {
+        let jobs = self.0.jobs.lock().unwrap();
+        let mut asked = false;
+        for switch in jobs.values().filter_map(Job::detach_switch) {
+            asked |= switch.send(true).is_ok();
         }
+        asked
     }
 
     fn next_id(&self) -> String {
@@ -2064,6 +2073,7 @@ mod tests {
             visibility: JobVisibility::Background {
                 notification: NotificationState::Pending,
             },
+            waiting_call: None,
             command: "cmd".into(),
             started_at,
             position: 0,
@@ -2241,7 +2251,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |line| streamed.push(line),
         )
@@ -2264,7 +2274,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |line| streamed.push(line),
         )
@@ -2325,7 +2335,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |line| lines.push(line),
         )
@@ -2349,7 +2359,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |line| lines.push(line),
         )
@@ -2404,7 +2414,7 @@ mod tests {
                     started_at: Instant::now(),
                     cancel: None,
                     background_on_timeout: true,
-                    detachable: false,
+                    waiting_call: None,
                 },
                 |line| lines.push(line),
             )
@@ -2442,7 +2452,7 @@ mod tests {
                     started_at: Instant::now(),
                     cancel: None,
                     background_on_timeout: false,
-                    detachable: false,
+                    waiting_call: None,
                 },
                 |_| {},
             ),
@@ -2472,7 +2482,7 @@ mod tests {
                             started_at: Instant::now(),
                             cancel: Some(cancel),
                             background_on_timeout: false,
-                            detachable: false,
+                            waiting_call: None,
                         },
                         |_| {},
                     )
@@ -2514,7 +2524,7 @@ mod tests {
                             started_at: Instant::now(),
                             cancel: None,
                             background_on_timeout: false,
-                            detachable: false,
+                            waiting_call: None,
                         },
                         |_| {},
                     )
@@ -2548,7 +2558,7 @@ mod tests {
                             started_at: Instant::now(),
                             cancel: None,
                             background_on_timeout: false,
-                            detachable: false,
+                            waiting_call: None,
                         },
                         |_| {},
                     )
@@ -2586,7 +2596,7 @@ mod tests {
                             started_at: Instant::now(),
                             cancel: None,
                             background_on_timeout: false,
-                            detachable: true,
+                            waiting_call: Some("call".into()),
                         },
                         |_| {},
                     )
@@ -2596,7 +2606,7 @@ mod tests {
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
-            if supervisor.detach_latest_foreground().requested() {
+            if supervisor.detach_foreground() {
                 break;
             }
             assert!(
@@ -2616,6 +2626,43 @@ mod tests {
             wait_for_snapshot(&supervisor, &id, |snapshot| snapshot.text.contains("start")).await;
         assert!(snapshot.running);
         let _ = supervisor.stop(&id).await;
+    }
+
+    #[tokio::test]
+    async fn detach_moves_every_detachable_foreground_job() {
+        let supervisor = process_group_supervisor();
+        let mut followers = Vec::new();
+        for call in [Some("a"), Some("b"), None] {
+            let follower = supervisor
+                .start_foreground(
+                    "sleep 30",
+                    &ShellSpec::default(),
+                    &test_cwd(),
+                    Instant::now(),
+                    call.map(str::to_owned),
+                )
+                .await
+                .unwrap();
+            followers.push(follower);
+        }
+        let mut calls = supervisor.foreground_calls();
+        calls.sort();
+        assert_eq!(calls, ["a", "b"]);
+        assert!(!supervisor.call_in_background("a"));
+
+        assert!(supervisor.detach_foreground());
+        // The calls count as in the background before they take the request.
+        assert!(supervisor.foreground_calls().is_empty());
+        assert!(supervisor.call_in_background("a") && supervisor.call_in_background("b"));
+        assert!(!supervisor.detach_foreground());
+        for follower in &mut followers[..2] {
+            assert!(matches!(follower.next_event().await, FollowEvent::Detached));
+            follower.background();
+        }
+
+        assert!(supervisor.call_in_background("a") && supervisor.call_in_background("b"));
+        assert_eq!(supervisor.running_count(), 3);
+        supervisor.clear();
     }
 
     #[tokio::test]
@@ -2674,7 +2721,7 @@ mod tests {
                     started_at: Instant::now(),
                     cancel: None,
                     background_on_timeout: false,
-                    detachable: false,
+                    waiting_call: None,
                 },
                 |_| {},
             )
@@ -2695,7 +2742,7 @@ mod tests {
                 &ShellSpec::default(),
                 &test_cwd(),
                 Instant::now(),
-                true,
+                Some("call".into()),
             )
             .await
             .unwrap();
@@ -2703,10 +2750,7 @@ mod tests {
             follower.finished_rx.changed().await.unwrap();
         }
 
-        assert_eq!(
-            supervisor.detach_latest_foreground(),
-            DetachResult::Requested
-        );
+        assert!(supervisor.detach_foreground());
         assert!(matches!(follower.next_event().await, FollowEvent::Detached));
         follower.background();
 
@@ -2755,7 +2799,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |_| {},
         )
@@ -2812,7 +2856,7 @@ mod tests {
                 started_at: Instant::now(),
                 cancel: None,
                 background_on_timeout: false,
-                detachable: false,
+                waiting_call: None,
             },
             |_| {},
         )

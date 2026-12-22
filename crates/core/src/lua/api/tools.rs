@@ -515,7 +515,7 @@ fn builtin(name: &str) -> LuaResult<Arc<dyn smelt_tools::Tool>> {
 
 /// Where a built-in tool call runs: the project and session, and inside a
 /// tool call, what the call may touch. `call_id` names the live tool call
-/// that shows the output of the call as it runs.
+/// that shows the output of the call as it runs and waits for its command.
 fn builtin_context(
     shared: &LuaShared,
     prepared: Option<serde_json::Value>,
@@ -547,6 +547,7 @@ fn builtin_context(
     if let Some(cancel) = crate::lua::current_task_cancel() {
         cx.cancel = cancel;
     }
+    cx.call_id = call_id.clone();
     let invocation = crate::lua::current_tool_invocation();
     if let (Some(injector), Some(invocation), Some(call_id)) = (injector, invocation, call_id) {
         cx.output = Some(Arc::new(move |line| {

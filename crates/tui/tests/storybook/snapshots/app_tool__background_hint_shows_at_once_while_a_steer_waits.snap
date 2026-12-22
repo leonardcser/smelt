@@ -1,0 +1,14 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* bash cargo build --release                             2.0s  14:37:03
+
+
+
+
+  » also update the changelog
+─ ● … 2s · ctrl+g background ───────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────
+ ○ read  1 proc                                                 1:1 100%

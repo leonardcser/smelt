@@ -182,7 +182,7 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
         cancel: Some(cx.cancel.clone()),
         background_on_timeout: background
             && bool_arg(args, "background_on_timeout").unwrap_or(true),
-        detachable: background,
+        waiting_call: cx.call_id.clone().filter(|_| background),
     };
     let on_line = |line: String| {
         if let Some(output) = &cx.output {

@@ -3,12 +3,12 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 * bash npm run dev                                        12s  14:37:03
-  ctrl+g to run in background
+
 
 
 
   × cannot move to background: busy
-─ ● … 12s ──────────────────────────────────────────────────────────────
+─ ● … 12s · ctrl+g background ──────────────────────────────────────────
 
 ────────────────────────────────────────────────────────────────────────
  ○ read  1 proc                                                 1:1 100%

@@ -868,7 +868,9 @@ pub(crate) enum CommandTurnStart {
 
 pub(crate) struct PendingTool {
     pub(crate) invocation_id: protocol::InvocationId,
+    pub(crate) call_id: String,
     pub(crate) name: String,
+    pub(crate) started_at: Instant,
 }
 
 impl TuiApp {
@@ -985,6 +987,25 @@ impl TuiApp {
         } else {
             PromptWorkState::Idle
         }
+    }
+
+    /// How many running calls wait for work they can leave in the background,
+    /// and how long the oldest has waited.
+    fn foreground_wait(&self) -> (usize, std::time::Duration) {
+        let calls = self.core.foreground_calls();
+        let turn = self.conversation.active();
+        let started_at = turn
+            .map_or(&[][..], |turn| turn.pending.as_slice())
+            .iter()
+            .chain(&self.native_ui.pending)
+            .filter(|tool| calls.contains(&tool.call_id))
+            .map(|tool| tool.started_at)
+            .min();
+        let now = self.core.clock.instant_now();
+        let waited = started_at.map_or(std::time::Duration::ZERO, |started_at| {
+            now.saturating_duration_since(started_at)
+        });
+        (calls.len(), waited)
     }
 
     pub(crate) fn turn_input_is_active(&self) -> bool {
@@ -2096,6 +2117,13 @@ impl TuiApp {
         self.core
             .signals
             .publish_if_changed("work_elapsed_ms", elapsed_ms);
+        let (foreground, waited) = self.foreground_wait();
+        self.core
+            .signals
+            .publish_if_changed("work_foreground_count", foreground as u32);
+        self.core
+            .signals
+            .publish_if_changed("work_foreground_elapsed_ms", waited.as_millis() as u64);
         self.core
             .signals
             .publish_if_changed("work_outcome", outcome_str.to_string());

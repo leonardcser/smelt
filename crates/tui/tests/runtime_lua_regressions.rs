@@ -16,7 +16,6 @@ fn install_source_registry(lua: &mlua::Lua) {
         .exec()
         .unwrap();
 }
-const DETACH_LUA: &str = include_str!("../../../runtime/lua/smelt/_detach.lua");
 const PROMPT_CHROME_LUA: &str = include_str!("../../../runtime/lua/smelt/prompt_chrome.lua");
 const COPY_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/copy.lua");
 const SESSION_TREE_LUA: &str = include_str!("../../../runtime/lua/smelt/session_tree.lua");
@@ -129,7 +128,6 @@ fn bash_summary_shows_background_or_timeout() {
     lua.load(
         r#"
         package.loaded["smelt.transcript.defaults"] = {}
-        package.loaded["smelt._detach"] = {}
         __smelt_internal = { tools = { with_watchdog = function(def) return def end } }
         smelt = {
           tools = {
@@ -1552,12 +1550,6 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
     preload
         .set("smelt._bar", bar_loader)
         .expect("install bar preload");
-    let detach_loader = lua
-        .create_function(|lua, ()| lua.load(DETACH_LUA).eval::<mlua::Value>())
-        .expect("detach loader");
-    preload
-        .set("smelt._detach", detach_loader)
-        .expect("install detach preload");
 
     for (name, source) in [
         (

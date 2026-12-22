@@ -75,7 +75,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
             started_at: std::time::Instant::now(),
             cancel: None,
             background_on_timeout: false,
-            detachable: false,
+            waiting_call: None,
         },
         |_| {},
     )

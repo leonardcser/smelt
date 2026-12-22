@@ -342,6 +342,11 @@ for _, tip in ipairs({
     text = "open a link or file path in the transcript",
   },
   {
+    id = "queue.send_now",
+    action = "submit",
+    text = "with a message queued, press again to steer, once more to send it now",
+  },
+  {
     id = "esc.unqueue",
     key = "esc",
     text = "bring queued messages back into the prompt to edit them",
@@ -364,7 +369,7 @@ for _, tip in ipairs({
   {
     id = "process.detach",
     key = "ctrl+g",
-    text = "move the running command to the background",
+    text = "move running commands to the background",
   },
   {
     id = "commands.ps",

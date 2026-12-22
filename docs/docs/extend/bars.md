@@ -14,7 +14,7 @@ prompt bars all use the same `smelt.bar.Bar` API, available in the terminal UI.
 | `smelt.headerline`    | Above the transcript                                       | `goal`                                                                                                                           |
 | `smelt.prompt.aux`    | Between transcript and prompt; notifications float over it | `tip`                                                                                                                            |
 | `smelt.prompt.queue`  | Above the prompt, one row per queued message               | `stash`, `queued`                                                                                                                |
-| `smelt.prompt.top`    | Rule above the input                                       | `pause`, `indicator`, `elapsed`, `retry`, `model`, `reasoning`, `tokens`, `cost`                                                 |
+| `smelt.prompt.top`    | Rule above the input                                       | `pause`, `indicator`, `elapsed`, `retry`, `background`, `model`, `reasoning`, `tokens`, `cost`                                   |
 | `smelt.prompt.bottom` | Rule below the input                                       | None                                                                                                                             |
 
 ## Add, wrap or move a source

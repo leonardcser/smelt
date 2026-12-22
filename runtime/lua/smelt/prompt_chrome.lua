@@ -460,6 +460,7 @@ define("elapsed", { "auto_continue_status", "work_state" }, function(ctx)
     text = smelt.text.format_duration(elapsed_ms),
     style = COMMENT_DIM_STYLE,
     priority = SECONDARY_PRIORITY,
+    separated = true,
   }
 end)
 
@@ -559,8 +560,9 @@ end)
 -- ── top and bottom bars ─────────────────────────────────────────────
 
 --- The bar right above the prompt input, a rule by default. Built-in sources:
---- `pause`, `indicator`, `elapsed` and `retry` on the left, `model`, `reasoning`,
---- `tokens` and `cost` on the right. Dragging it resizes the prompt.
+--- `pause`, `indicator`, `elapsed`, `retry` and `background` (from
+--- `smelt.plugins.process_control`) on the left, `model`, `reasoning`, `tokens`
+--- and `cost` on the right. Dragging it resizes the prompt.
 ---@tier ui_host
 ---@type smelt.bar.Bar
 smelt.prompt.top = bar.new({

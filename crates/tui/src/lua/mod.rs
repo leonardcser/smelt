@@ -3283,7 +3283,7 @@ mod tests {
             if chord == "<C-g>" {
                 assert_eq!(
                     desc.as_deref(),
-                    Some("move running command or agent to background")
+                    Some("move running commands and agents to background")
                 );
                 found = true;
             }

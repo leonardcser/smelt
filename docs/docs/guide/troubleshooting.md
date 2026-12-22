@@ -90,9 +90,9 @@ Set `kitty_graphics = "off"` if graphics draw incorrectly.
 
 ## A shell command is taking too long
 
-Press `Ctrl+G` to stop following a foreground agent-started `bash` job while the
-same supervised job keeps running. `/ps` shows its bounded output and lets you
-stop it. Press `Esc Esc` instead when you want to cancel active agent work.
+Press `Ctrl+G` to stop following the agent's foreground `bash` jobs while the
+same supervised jobs keep running. `/ps` shows their bounded output and lets you
+stop them. Press `Esc Esc` instead when you want to cancel active agent work.
 
 The `bash` tool also keeps a command running in the background after its timeout
 by default. It rejects shell `&` because smelt must retain ownership of the
