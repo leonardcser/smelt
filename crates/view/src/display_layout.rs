@@ -1,3 +1,4 @@
+use crate::terminal_memory;
 use crate::transcript_scene::{
     NodeLayoutKey, RenderGroupNode, RenderNode, RenderNodeId, TranscriptDefaultViewPolicy,
 };
@@ -104,35 +105,22 @@ fn kitty_cell_pixels_packed() -> u64 {
     }
 }
 
-/// The last detection answer for one terminal, kept across launches so the
-/// first frame already draws what the probe will confirm a moment later.
-#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+/// The last detection answer, kept across launches so the first frame already
+/// draws what the probe will confirm a moment later.
+#[derive(Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct KittyMemory {
-    terminal: String,
     supported: bool,
     cell: Option<(u32, u32)>,
 }
 
+const KITTY_TOPIC: &str = "kitty_graphics";
 static KITTY_MEMORY: std::sync::Mutex<Option<KittyMemory>> = std::sync::Mutex::new(None);
-
-fn kitty_memory_path(state_root: &std::path::Path) -> std::path::PathBuf {
-    state_root.join("kitty_graphics.json")
-}
-
-fn terminal_identity() -> String {
-    let var = |name| std::env::var(name).unwrap_or_default();
-    let tmux = std::env::var_os("TMUX").is_some();
-    format!("{}|{}|tmux={tmux}", var("TERM"), var("TERM_PROGRAM"))
-}
 
 /// Starts from the answer remembered for this terminal, or no support.
 pub fn restore_kitty_detection(state_root: &std::path::Path) {
-    let memory = std::fs::read(kitty_memory_path(state_root))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<KittyMemory>(&bytes).ok())
-        .filter(|memory| memory.terminal == terminal_identity());
-    set_kitty_detected(memory.as_ref().is_some_and(|memory| memory.supported));
-    set_kitty_cell_pixels(memory.as_ref().and_then(|memory| memory.cell));
+    let memory: Option<KittyMemory> = terminal_memory::recall(state_root, KITTY_TOPIC);
+    set_kitty_detected(memory.is_some_and(|memory| memory.supported));
+    set_kitty_cell_pixels(memory.and_then(|memory| memory.cell));
     *KITTY_MEMORY.lock().unwrap_or_else(|e| e.into_inner()) = memory;
 }
 
@@ -140,18 +128,14 @@ pub fn restore_kitty_detection(state_root: &std::path::Path) {
 pub fn remember_kitty_detection(state_root: &std::path::Path) {
     let packed = KITTY_CELL_PIXELS.load(Ordering::Relaxed);
     let current = KittyMemory {
-        terminal: terminal_identity(),
         supported: KITTY_DETECTED.load(Ordering::Relaxed),
         cell: (packed != 0).then_some(((packed >> 32) as u32, packed as u32)),
     };
     let mut remembered = KITTY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
-    if remembered.as_ref() == Some(&current) {
-        return;
-    }
-    if let Ok(json) = serde_json::to_vec(&current) {
-        if std::fs::write(kitty_memory_path(state_root), json).is_ok() {
-            *remembered = Some(current);
-        }
+    if *remembered != Some(current)
+        && terminal_memory::remember(state_root, KITTY_TOPIC, current).is_ok()
+    {
+        *remembered = Some(current);
     }
 }
 
@@ -2366,7 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn kitty_detection_is_restored_only_for_the_same_terminal() {
+    fn kitty_detection_is_restored_from_the_last_launch() {
         let state = tempfile::tempdir().unwrap();
         set_kitty_graphics_setting(KittyGraphics::Auto);
         set_kitty_detected(true);
@@ -2378,17 +2362,7 @@ mod tests {
         restore_kitty_detection(state.path());
         assert_eq!(kitty_cell_pixels(), Some((9, 19)));
 
-        let other = KittyMemory {
-            terminal: "another-terminal".into(),
-            supported: true,
-            cell: Some((9, 19)),
-        };
-        std::fs::write(
-            kitty_memory_path(state.path()),
-            serde_json::to_vec(&other).unwrap(),
-        )
-        .unwrap();
-        restore_kitty_detection(state.path());
+        restore_kitty_detection(tempfile::tempdir().unwrap().path());
         assert_eq!(kitty_cell_pixels(), None);
     }
 

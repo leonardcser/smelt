@@ -16,6 +16,7 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
+use smelt_term::TerminalColors;
 
 #[cfg(unix)]
 const ESC_TIMEOUT: Duration = Duration::from_millis(40);
@@ -102,9 +103,7 @@ pub(crate) struct TerminalReplies {
     #[cfg(unix)]
     tmux_rx: tokio::sync::mpsc::Receiver<TerminalReply>,
     #[cfg(unix)]
-    probe_rx: tokio::sync::mpsc::UnboundedReceiver<Option<u8>>,
-    #[cfg(unix)]
-    geometry_rx: tokio::sync::mpsc::UnboundedReceiver<(u32, u32)>,
+    direct_rx: tokio::sync::mpsc::UnboundedReceiver<TerminalReply>,
 }
 
 #[cfg_attr(not(unix), allow(dead_code))]
@@ -119,25 +118,21 @@ pub(crate) enum TerminalReply {
     },
     /// Cell width and height in pixels.
     CellPixels((u32, u32)),
+    /// The colors reported before a status report, which ends the answer to
+    /// a color query.
+    Colors(Box<TerminalColors>),
 }
 
 impl TerminalInput {
-    /// Start reading terminal input. `pending` holds bytes already read from
-    /// the terminal (for example during the startup color probe); they are
-    /// parsed before any new input, so keys typed early are not lost.
-    pub(crate) fn spawn(pending: Vec<u8>) -> io::Result<(Self, TerminalReplies)> {
+    /// Start reading terminal input.
+    pub(crate) fn spawn() -> io::Result<(Self, TerminalReplies)> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         #[cfg(unix)]
-        let (probe_tx, probe_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (direct_tx, direct_rx) = tokio::sync::mpsc::unbounded_channel();
         #[cfg(unix)]
-        let (geometry_tx, geometry_rx) = tokio::sync::mpsc::unbounded_channel();
-        #[cfg(unix)]
-        let shutdown = platform::spawn_reader(pending, tx, probe_tx, geometry_tx)?;
+        let shutdown = platform::spawn_reader(tx, direct_tx)?;
         #[cfg(not(unix))]
-        let shutdown = {
-            drop(pending);
-            platform::spawn_reader(tx)?
-        };
+        let shutdown = platform::spawn_reader(tx)?;
         let input = Self {
             rx,
             shutdown: Some(shutdown),
@@ -156,9 +151,7 @@ impl TerminalInput {
             #[cfg(unix)]
             tmux_rx,
             #[cfg(unix)]
-            probe_rx,
-            #[cfg(unix)]
-            geometry_rx,
+            direct_rx,
         };
         Ok((input, replies))
     }
@@ -166,22 +159,13 @@ impl TerminalInput {
     #[cfg(all(unix, test))]
     fn spawn_from_fd(fd: std::os::fd::RawFd) -> io::Result<(Self, TerminalReplies)> {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (probe_tx, probe_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (geometry_tx, geometry_rx) = tokio::sync::mpsc::unbounded_channel();
-        let shutdown = platform::spawn_reader_from_fd(fd, Vec::new(), tx, probe_tx, geometry_tx)?;
+        let (direct_tx, replies) = TerminalReplies::for_test();
+        let shutdown = platform::spawn_reader_from_fd(fd, tx, direct_tx)?;
         let input = Self {
             rx,
             shutdown: Some(shutdown),
         };
-        Ok((
-            input,
-            TerminalReplies {
-                refresh: tokio::sync::mpsc::channel(1).0,
-                tmux_rx: tokio::sync::mpsc::channel(1).1,
-                probe_rx,
-                geometry_rx,
-            },
-        ))
+        Ok((input, replies))
     }
 
     pub(crate) fn pause_handle(&self) -> TerminalInputPause {
@@ -211,6 +195,18 @@ impl Drop for TerminalInput {
 }
 
 impl TerminalReplies {
+    /// Replies that come from the returned sender.
+    #[cfg(all(unix, test))]
+    pub(crate) fn for_test() -> (tokio::sync::mpsc::UnboundedSender<TerminalReply>, Self) {
+        let (direct_tx, direct_rx) = tokio::sync::mpsc::unbounded_channel();
+        let replies = Self {
+            refresh: tokio::sync::mpsc::channel(1).0,
+            tmux_rx: tokio::sync::mpsc::channel(1).1,
+            direct_rx,
+        };
+        (direct_tx, replies)
+    }
+
     /// Coalesce requests during a resize. A tmux reply can also arrive when
     /// another terminal attaches without changing the pane size.
     #[cfg(unix)]
@@ -218,17 +214,17 @@ impl TerminalReplies {
         let _ = self.refresh.try_send(());
     }
 
-    /// Only accept a direct terminal answer while a query is outstanding.
+    /// Drops a direct graphics answer unless its query is outstanding.
     pub(crate) async fn recv(&mut self, kitty_probe_pending: bool) -> TerminalReply {
         #[cfg(unix)]
-        {
-            tokio::select! {
+        loop {
+            let reply = tokio::select! {
                 Some(reply) = self.tmux_rx.recv() => reply,
-                Some(layers) = self.probe_rx.recv(), if kitty_probe_pending => {
-                    TerminalReply::KittyGraphics(layers)
-                }
-                Some(pixels) = self.geometry_rx.recv() => TerminalReply::CellPixels(pixels),
+                Some(reply) = self.direct_rx.recv() => reply,
                 else => std::future::pending().await,
+            };
+            if kitty_probe_pending || !matches!(reply, TerminalReply::KittyGraphics(_)) {
+                return reply;
             }
         }
         #[cfg(not(unix))]
@@ -552,20 +548,16 @@ mod platform {
     }
 
     pub(super) fn spawn_reader(
-        pending: Vec<u8>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
-        geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
+        replies: tokio::sync::mpsc::UnboundedSender<TerminalReply>,
     ) -> io::Result<Shutdown> {
-        spawn_reader_from_fd(open_input_fd()?, pending, tx, probe_tx, geometry_tx)
+        spawn_reader_from_fd(open_input_fd()?, tx, replies)
     }
 
     pub(super) fn spawn_reader_from_fd(
         fd: RawFd,
-        pending: Vec<u8>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
-        geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
+        replies: tokio::sync::mpsc::UnboundedSender<TerminalReply>,
     ) -> io::Result<Shutdown> {
         let (shutdown_read_fd, shutdown_write_fd) = match open_shutdown_pipe() {
             Ok(pipe) => pipe,
@@ -581,17 +573,8 @@ mod platform {
         }));
         let thread = match std::thread::Builder::new()
             .name("smelt-terminal-input".into())
-            .spawn(move || {
-                reader_loop(
-                    fd,
-                    shutdown_read_fd,
-                    pending,
-                    command_rx,
-                    tx,
-                    probe_tx,
-                    geometry_tx,
-                )
-            }) {
+            .spawn(move || reader_loop(fd, shutdown_read_fd, command_rx, tx, replies))
+        {
             Ok(thread) => thread,
             Err(e) => {
                 unsafe {
@@ -660,21 +643,14 @@ mod platform {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn reader_loop(
         fd: RawFd,
         shutdown_fd: RawFd,
-        pending: Vec<u8>,
         commands: std::sync::mpsc::Receiver<ReaderCommand>,
         tx: tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: tokio::sync::mpsc::UnboundedSender<Option<u8>>,
-        geometry_tx: tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
+        replies: tokio::sync::mpsc::UnboundedSender<TerminalReply>,
     ) {
         let mut parser = Parser::new();
-        if !forward(&mut parser, &pending, &tx, &probe_tx, &geometry_tx) {
-            close_reader_fds(fd, shutdown_fd);
-            return;
-        }
         let mut buf = [0u8; 1024];
         loop {
             let timeout_ms = if parser.awaiting_escape_tail() {
@@ -759,13 +735,7 @@ mod platform {
             if n == 0 {
                 break;
             }
-            if !forward(
-                &mut parser,
-                &buf[..n as usize],
-                &tx,
-                &probe_tx,
-                &geometry_tx,
-            ) {
+            if !forward(&mut parser, &buf[..n as usize], &tx, &replies) {
                 close_reader_fds(fd, shutdown_fd);
                 return;
             }
@@ -779,15 +749,21 @@ mod platform {
         parser: &mut Parser,
         bytes: &[u8],
         tx: &tokio::sync::mpsc::UnboundedSender<Event>,
-        probe_tx: &tokio::sync::mpsc::UnboundedSender<Option<u8>>,
-        geometry_tx: &tokio::sync::mpsc::UnboundedSender<(u32, u32)>,
+        replies: &tokio::sync::mpsc::UnboundedSender<TerminalReply>,
     ) -> bool {
         let events = parser.advance(bytes);
-        if let Some(supported) = parser.probe_response.take() {
-            let _ = probe_tx.send(supported.then_some(0));
-        }
-        if let Some(geometry) = parser.cell_geometry.take() {
-            let _ = geometry_tx.send(geometry);
+        let probe = parser.probe_response.take();
+        let geometry = parser.cell_geometry.take();
+        let colors = parser.colors.take();
+        for reply in [
+            probe.map(|supported| TerminalReply::KittyGraphics(supported.then_some(0))),
+            geometry.map(TerminalReply::CellPixels),
+            colors.map(|colors| TerminalReply::Colors(Box::new(colors))),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let _ = replies.send(reply);
         }
         events.into_iter().all(|ev| tx.send(ev).is_ok())
     }
@@ -872,6 +848,9 @@ const PASTE_END: &[u8] = b"\x1b[201~";
 /// Longest incomplete escape sequence the parser holds before dropping it.
 #[cfg(any(unix, test))]
 const MAX_SEQUENCE_LEN: usize = 256;
+/// Most OSC payloads kept for one color answer, which has 18.
+#[cfg(any(unix, test))]
+const MAX_OSC_REPLIES: usize = 32;
 
 /// What the parser does with the next input byte.
 #[cfg(any(unix, test))]
@@ -884,6 +863,8 @@ enum Mode {
     Paste(Vec<u8>),
     /// Discard bytes through the next CSI final byte.
     DropCsiTail,
+    /// Collect an OSC payload through the next BEL or ST terminator.
+    Osc { payload: Vec<u8>, prev_esc: bool },
     /// Discard bytes through the next BEL or ST terminator.
     DropStringTail { prev_esc: bool },
     /// Discard this many more bytes.
@@ -898,6 +879,9 @@ pub(crate) struct Parser {
     mode: Mode,
     probe_response: Option<bool>,
     cell_geometry: Option<(u32, u32)>,
+    /// OSC payloads since the last status report, which ends a color answer.
+    osc: Vec<Vec<u8>>,
+    colors: Option<TerminalColors>,
 }
 
 #[cfg(any(unix, test))]
@@ -925,6 +909,22 @@ impl Parser {
                 Mode::DropCsiTail => {
                     if csi_final_byte(b) {
                         self.mode = Mode::Sequence;
+                    }
+                }
+                Mode::Osc { payload, prev_esc } => {
+                    if b == 0x07 || (*prev_esc && b == b'\\') {
+                        payload.truncate(payload.len() - usize::from(*prev_esc && b != 0x07));
+                        if self.osc.len() < MAX_OSC_REPLIES {
+                            self.osc.push(std::mem::take(payload));
+                        }
+                        self.mode = Mode::Sequence;
+                    } else if payload.len() < MAX_SEQUENCE_LEN {
+                        payload.push(b);
+                        *prev_esc = b == 0x1b;
+                    } else {
+                        self.mode = Mode::DropStringTail {
+                            prev_esc: b == 0x1b,
+                        };
                     }
                 }
                 Mode::DropStringTail { prev_esc } => {
@@ -1022,6 +1022,12 @@ impl Parser {
                     self.buf.drain(..consumed);
                     self.probe_response.get_or_insert(false);
                 }
+                ParseResult::StatusReport { consumed } => {
+                    self.buf.drain(..consumed);
+                    let replies = std::mem::take(&mut self.osc);
+                    let replies = replies.iter().map(Vec::as_slice);
+                    self.colors = Some(TerminalColors::from_replies(replies));
+                }
                 ParseResult::Invalid { consumed } => {
                     self.buf.drain(..consumed.clamp(1, self.buf.len()));
                 }
@@ -1093,6 +1099,9 @@ enum ParseResult {
     DeviceAttributes {
         consumed: usize,
     },
+    StatusReport {
+        consumed: usize,
+    },
     Invalid {
         consumed: usize,
     },
@@ -1135,7 +1144,10 @@ fn parse_escape(buf: &[u8]) -> ParseResult {
     match buf[1] {
         b'[' => parse_csi(buf),
         b']' => ParseResult::Enter {
-            mode: Mode::DropStringTail { prev_esc: false },
+            mode: Mode::Osc {
+                payload: Vec::new(),
+                prev_esc: false,
+            },
             consumed: 2,
         },
         b'_' => parse_kitty_response(buf),
@@ -1159,6 +1171,7 @@ fn parse_escape(buf: &[u8]) -> ParseResult {
             ParseResult::Enter { consumed, .. }
             | ParseResult::Probe { consumed, .. }
             | ParseResult::CellGeometry { consumed, .. }
+            | ParseResult::StatusReport { consumed }
             | ParseResult::DeviceAttributes { consumed } => invalid(consumed + 1),
         },
     }
@@ -1235,6 +1248,7 @@ fn parse_csi(buf: &[u8]) -> ParseResult {
         b'M' => parse_rxvt_mouse(params, consumed),
         b'u' => parse_csi_u(params, consumed),
         b't' => parse_cell_geometry(params, consumed),
+        b'n' if params == b"0" => ParseResult::StatusReport { consumed },
         b'c' if params.starts_with(b"?") => ParseResult::DeviceAttributes { consumed },
         _ => invalid(consumed),
     }
@@ -1996,6 +2010,10 @@ mod tests {
         );
         assert_eq!(keys_text(&events), "abcd");
         assert_eq!(events.len(), 4);
+        let colors = p.colors.take().unwrap();
+        assert_eq!(colors.fg, Some((255, 255, 255)));
+        assert_eq!(colors.light, Some(false));
+        assert_eq!(colors.ansi[1], Some((205, 0, 0)));
     }
 
     #[test]

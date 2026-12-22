@@ -3,7 +3,7 @@
 //! real value through the palette of the terminal that shows them.
 
 use crate::style::Color;
-use std::sync::OnceLock;
+use std::sync::{PoisonError, RwLock};
 
 /// An sRGB triple.
 pub type Rgb = (u8, u8, u8);
@@ -108,18 +108,17 @@ fn ansi_index(color: Color) -> Option<u8> {
     })
 }
 
-static TERMINAL: OnceLock<Palette> = OnceLock::new();
-const FALLBACK: Palette = Palette::xterm(false);
+static TERMINAL: RwLock<Palette> = RwLock::new(Palette::xterm(false));
 
 /// The palette of the terminal smelt draws to: what the startup probe read,
 /// or the dark xterm palette when it has not run or got no answer.
-pub fn terminal() -> &'static Palette {
-    TERMINAL.get().unwrap_or(&FALLBACK)
+pub fn terminal() -> Palette {
+    *TERMINAL.read().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Record the terminal's palette. Only the first call takes effect.
+/// Record the terminal's palette.
 pub fn set_terminal(palette: Palette) {
-    let _ = TERMINAL.set(palette);
+    *TERMINAL.write().unwrap_or_else(PoisonError::into_inner) = palette;
 }
 
 #[cfg(test)]

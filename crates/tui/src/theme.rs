@@ -452,22 +452,6 @@ fn resolve_group(
 }
 
 // ---------------------------------------------------------------------------
-// Light / dark terminal detection
-// ---------------------------------------------------------------------------
-
-/// Probe the terminal's colors and record them as the process palette.
-/// Must be called before entering raw mode / alternate screen.
-///
-/// Returns whether the background is light, when the terminal says, and the
-/// keys typed while the probe waited, so the caller hands them to the input
-/// reader instead of dropping them.
-pub(crate) fn detect_background() -> (Option<bool>, Vec<u8>) {
-    let query = smelt_term::colors::query();
-    smelt_core::palette::set_terminal(query.colors.palette());
-    (query.colors.light, query.input)
-}
-
-// ---------------------------------------------------------------------------
 // Default baked theme
 // ---------------------------------------------------------------------------
 

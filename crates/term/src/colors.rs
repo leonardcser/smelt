@@ -5,6 +5,9 @@
 //! typed while it waits come back in [`ColorQuery::input`]. Programs that
 //! parse input bytes themselves can replay them; programs that read crossterm
 //! events cannot, so those keys are lost.
+//!
+//! A program with its own input parser can instead send [`request`] and pass
+//! the replies it finds to [`TerminalColors::from_replies`].
 
 use smelt_style::palette::{Palette, Rgb};
 
@@ -40,8 +43,18 @@ impl TerminalColors {
     }
 
     /// Read the colors from OSC reply payloads such as `4;1;rgb:cd/00/00`.
-    /// `light` follows the reported background.
-    fn from_replies<'a>(replies: impl IntoIterator<Item = &'a [u8]>) -> Self {
+    /// `light` follows the reported background, or `$COLORFGBG` without one.
+    pub fn from_replies<'a>(replies: impl IntoIterator<Item = &'a [u8]>) -> Self {
+        let mut colors = Self::parse(replies);
+        if colors.light.is_none() {
+            colors.light = std::env::var("COLORFGBG")
+                .ok()
+                .and_then(|value| colorfgbg_is_light(&value));
+        }
+        colors
+    }
+
+    fn parse<'a>(replies: impl IntoIterator<Item = &'a [u8]>) -> Self {
         let mut colors = Self::default();
         for reply in replies {
             let Ok(reply) = std::str::from_utf8(reply) else {
@@ -78,19 +91,12 @@ impl TerminalColors {
 /// some of them still end the wait, and read the replies from the
 /// controlling terminal. Waits at most 100 ms for each read and 200 ms in
 /// total. Turns raw mode on for the wait when it is off. Returns no colors on
-/// a `dumb` terminal, without a controlling terminal, or off Unix. When the
-/// terminal does not report its background, `light` comes from `$COLORFGBG`.
+/// a `dumb` terminal, without a controlling terminal, or off Unix.
 pub fn query() -> ColorQuery {
     let response = exchange();
     let scan = Scan::new(&response);
-    let mut colors = TerminalColors::from_replies(scan.replies);
-    if colors.light.is_none() {
-        colors.light = std::env::var("COLORFGBG")
-            .ok()
-            .and_then(|value| colorfgbg_is_light(&value));
-    }
     ColorQuery {
-        colors,
+        colors: TerminalColors::from_replies(scan.replies),
         input: scan.input,
     }
 }
@@ -109,9 +115,9 @@ fn exchange() -> Vec<u8> {
     /// Longest total wait, so continuous typing cannot extend it.
     const TOTAL_TIMEOUT: Duration = Duration::from_millis(200);
 
-    if std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+    let Some(request) = request() else {
         return Vec::new();
-    }
+    };
     let Ok(mut tty) = OpenOptions::new().read(true).write(true).open("/dev/tty") else {
         return Vec::new();
     };
@@ -121,7 +127,7 @@ fn exchange() -> Vec<u8> {
     }
 
     let mut response = Vec::new();
-    if tty.write_all(&request()).and_then(|()| tty.flush()).is_ok() {
+    if tty.write_all(&request).and_then(|()| tty.flush()).is_ok() {
         let deadline = Instant::now() + TOTAL_TIMEOUT;
         let mut chunk = [0u8; 1024];
         while !Scan::new(&response).fenced {
@@ -151,16 +157,20 @@ fn exchange() -> Vec<u8> {
     Vec::new()
 }
 
-/// OSC 10, 11 and 4 queries for every ANSI color, then a device status
-/// report request. Terminals answer in order, so the status report comes last.
-#[cfg(unix)]
-fn request() -> Vec<u8> {
+/// The color queries: OSC 10, 11 and 4 for every ANSI color, then a device
+/// status report request. Terminals answer in order, so the status report
+/// (`ESC [ 0 n`) ends the answer, even from one that ignores some queries.
+/// `None` on a `dumb` terminal or off Unix.
+pub fn request() -> Option<Vec<u8>> {
+    if cfg!(not(unix)) || std::env::var("TERM").is_ok_and(|term| term == "dumb") {
+        return None;
+    }
     let mut request = b"\x1b]10;?\x07\x1b]11;?\x07".to_vec();
     for index in 0..16 {
         request.extend_from_slice(format!("\x1b]4;{index};?\x07").as_bytes());
     }
     request.extend_from_slice(b"\x1b[5n");
-    request
+    Some(request)
 }
 
 /// Terminal output split into OSC reply payloads, the status report fence,
@@ -278,7 +288,7 @@ mod tests {
     use smelt_style::palette::XTERM_ANSI;
 
     fn colors(bytes: &[u8]) -> TerminalColors {
-        TerminalColors::from_replies(Scan::new(bytes).replies)
+        TerminalColors::parse(Scan::new(bytes).replies)
     }
 
     #[test]

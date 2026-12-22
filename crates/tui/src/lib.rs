@@ -40,6 +40,7 @@ pub use term_input::InputDecoder;
 #[cfg(any(test, feature = "harness"))]
 pub(crate) mod session_fixtures;
 pub(crate) mod term_setup;
+pub(crate) mod terminal_colors;
 pub(crate) mod text_edit;
 pub mod theme;
 pub use ::smelt_edit;

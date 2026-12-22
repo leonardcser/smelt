@@ -2881,6 +2881,15 @@ impl TuiApp {
         Some((self.conversation.restart_argv()?, &self.core.config))
     }
 
+    /// Draw with the terminal's own palette, on its light or dark background.
+    fn use_terminal_colors(&mut self, colors: &smelt_term::TerminalColors) {
+        smelt_core::palette::set_terminal(colors.palette());
+        if let Some(light) = colors.light {
+            let theme = self.lua.shared().appearance().set_background(light);
+            self.show_theme(theme);
+        }
+    }
+
     fn terminate(&mut self) {
         self.exit_kind = ExitKind::Terminated;
         self.pending_quit = true;
@@ -2901,18 +2910,32 @@ impl TuiApp {
         );
         smelt_view::display_layout::update_kitty_geometry();
         let platform_startup = smelt_perf::perf::begin("startup:platform");
-        let (light, probe_input) = crate::theme::detect_background();
-        // Install the background-aware baked theme before Lua loads so a
-        // configured colorscheme remains authoritative for the first frame.
-        if let Some(light) = light {
-            let theme = self.lua.shared().appearance().set_background(light);
-            self.show_theme(theme);
-        }
-
         // PlatformRuntime owns the terminal envelope and restores it on normal
         // shutdown, early return, or panic. Lua title effects are committed only
         // after the platform has claimed the terminal.
         self.platform.start(http_client);
+        let (mut term_events, mut term_replies) = match crate::term_input::TerminalInput::spawn() {
+            Ok(input) => input,
+            Err(e) => {
+                self.notify_error(format!("terminal input: {e}"));
+                self.platform.claim_failed_terminal();
+                self.platform.shutdown();
+                return;
+            }
+        };
+        self.platform.set_input_pause(term_events.pause_handle());
+        // Install the background-aware baked theme before Lua loads so a
+        // configured colorscheme remains authoritative for the first frame.
+        #[cfg(unix)]
+        let answers_due = tokio::time::Instant::now() + crate::terminal_colors::LONGEST_WAIT;
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut color_probe = crate::terminal_colors::ColorProbe::start(
+            self.core.recent.state_root().to_path_buf(),
+            &mut term_replies,
+            |bytes| matches!(self.platform.write_terminal_control(bytes), Ok(true)),
+        )
+        .await;
+        self.use_terminal_colors(color_probe.colors());
         let agent_session = self.agent_session();
         if agent_session {
             if let Err(error) = self.core.session_control.initialize() {
@@ -2966,17 +2989,6 @@ impl TuiApp {
             self.notify("project .smelt/ content not trusted; run /trust to load it".to_string());
         }
 
-        let (mut term_events, mut term_replies) =
-            match crate::term_input::TerminalInput::spawn(probe_input) {
-                Ok(input) => input,
-                Err(e) => {
-                    self.notify_error(format!("terminal input: {e}"));
-                    self.platform.claim_failed_terminal();
-                    self.platform.shutdown();
-                    return;
-                }
-            };
-        self.platform.set_input_pause(term_events.pause_handle());
         // The kitty graphics answer arrives through `term_replies` while the
         // loop runs, so the first frame never waits for it.
         let mut kitty_probe = crate::term_input::KittyProbe::start(&term_replies, |bytes| {
@@ -3275,6 +3287,15 @@ impl TuiApp {
                             TerminalReply::CellPixels(pixels) => {
                                 smelt_view::display_layout::set_kitty_cell_pixels(Some(pixels));
                             }
+                            TerminalReply::Colors(colors) => {
+                                if color_probe.answered(*colors) {
+                                    self.use_terminal_colors(color_probe.colors());
+                                    // The configuration builds on them.
+                                    if self.agent_session() {
+                                        self.schedule_lua_config_reload();
+                                    }
+                                }
+                            }
                         }
                         smelt_view::display_layout::remember_kitty_detection(
                             self.core.recent.state_root(),
@@ -3326,6 +3347,24 @@ impl TuiApp {
         .err();
         let persistence_error = persistence_error.or(archive_error);
         self.core.engine.shutdown().await;
+
+        // After a quick quit, let the reader take the terminal's answers, which
+        // would otherwise reach the shell as typed text.
+        #[cfg(unix)]
+        while color_probe.pending() || kitty_probe.pending() {
+            use crate::term_input::TerminalReply;
+            let reply = term_replies.recv(kitty_probe.pending());
+            match tokio::time::timeout_at(answers_due, reply).await {
+                Ok(TerminalReply::Colors(colors)) => {
+                    color_probe.answered(*colors);
+                }
+                Ok(TerminalReply::KittyGraphics(layers)) => {
+                    kitty_probe.answered(layers.is_some(), |_| false);
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
 
         // Stop the stdin reader before releasing terminal modes so no background
         // thread can keep consuming bytes after the TUI gives the terminal back.
