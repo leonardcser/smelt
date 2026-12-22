@@ -546,6 +546,20 @@
 --- Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
 ---@class smelt.layout.Node
 
+--- One column of a structured list row. Widths are in display cells.
+---@class smelt.list.Cell
+---@field name? string Semantic name for extensions.
+---@field text string Text of the column.
+---@field style? smelt.Style|string Highlight applied to the text.
+---@field w? integer Fixed width. Defaults to the text width.
+---@field max? integer Cap the natural text width without padding shorter labels. Ignored for fixed or flexible columns.
+---@field flex? boolean Share remaining space equally with other flexible columns, ignoring `w`.
+---@field min? integer Hide this column below this row width.
+---@field align? "left"|"right" Text alignment. Defaults to left.
+---@field nogap? boolean Omit the gap before this column.
+---@field cut? "left"|"right" Which end to truncate. Defaults to right.
+---@field highlight? fun(text: string): integer[][] Sorted disjoint match ranges, as zero-based start and exclusive end bytes on grapheme boundaries.
+
 --- Structured list returned by `smelt.list.new`. Cursor indices are 1-based
 --- positions among the visible items.
 ---@class smelt.list.List
@@ -553,7 +567,7 @@
 ---@field refresh fun(self: smelt.list.List) Re-apply the filter, render visible rows, and move the cursor to the first item.
 ---@field set_items fun(self: smelt.list.List, items: any[]?, opts: smelt.list.SetItemsOpts?) Replace the source items and refresh the list. With `opts.key`, keep the selected item selected.
 ---@field set_filter fun(self: smelt.list.List, fn: (fun(item: any): boolean)?) Replace or clear the filter predicate and refresh the list.
----@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer?): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer): smelt.list.Row) Replace the row renderer and redraw the current visible items.
 ---@field redraw fun(self: smelt.list.List) Render the visible rows again, keeping the cursor. Use it when state the renderer reads changes.
 ---@field set_empty_text fun(self: smelt.list.List, text: string) Replace the placeholder and redraw it if the list is empty.
 ---@field visible fun(self: smelt.list.List): any[] Return the filtered items in display order.
@@ -571,8 +585,9 @@
 
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
+---@field name? string Opt into `smelt.list.extend` for this target.
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
----@field render fun(item: any, width: integer?): smelt.list.Row Render a visible row. `width` is the available content width in cells, or nil before layout.
+---@field render fun(item: any, width: integer): smelt.list.Row Render a visible row once the window has a positive content width in cells.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
 ---@field empty_text? string Placeholder line shown when no row passes the filter.
 ---@field reverse? fun(win: smelt.win.Win): boolean Reverse display order without changing logical indices. Evaluated at render time.
@@ -582,9 +597,11 @@
 ---@field pad_right? integer Right padding in cells. Defaults to 1.
 ---@field hide_cursor? boolean Hide the terminal cursor while the list has focus.
 
---- Row shape returned by a `smelt.list` render callback.
+--- Return one of `cells`, `spans` or `text`, optionally with marks.
 ---@class smelt.list.Row
----@field text? string Plain row text. Used when `spans` is omitted.
+---@field cells? smelt.list.Cell[] Columns laid out after extensions run.
+---@field gap? integer Space between columns. Defaults to 2.
+---@field text? string Plain row text.
 ---@field spans? smelt.Span[] Styled spans for the row.
 ---@field marks? smelt.list.Mark[] Extmarks to apply after rendering.
 
@@ -986,6 +1003,12 @@
 ---@field on_notification? fun(method: string, params: any) Handle a notification of the server. It runs in the task that reads the server's output, in the order the notifications arrive, so it must not yield: a wait stalls every later message, and `client:request` never gets its answer. Start work that waits with `smelt.spawn`.
 ---@field on_request? table<string, fun(params: any): any> Handlers of the server's requests, by method. Each runs in its own task and may yield; what it returns is the result, and an error it raises answers with that error. A method without a handler answers "method not found".
 ---@field on_exit? fun(exit: { code?: integer, signal?: integer }, stderr: string) Called once when the server exits on its own, with the end of its error output. Requests still waiting fail first. Like `on_notification`, it runs in the reading task and must not yield.
+
+--- One matching saved session.
+---@class smelt.session.SearchMatch
+---@field id string Saved session ID.
+---@field history_idx integer Latest matching history item (zero-based), for `smelt.session.render_preview_into`.
+---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
 
 --- Options for `smelt.session.set_title`.
 ---@class smelt.session.SetTitleOpts

@@ -49,7 +49,7 @@ end
 function Preview:clear()
   self:cancel()
   self.id, self.args = nil, nil
-  __smelt_internal.session.clear_preview(self.win)
+  smelt.session.clear_preview(self.win)
   self.buf:set_lines({})
   self.win:set_scroll(1)
 end

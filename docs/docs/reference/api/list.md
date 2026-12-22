@@ -11,6 +11,29 @@ description: "Selectable list of arbitrary items. Lua API reference for smelt.li
 
 Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout. UiHost-only.
 
+## `smelt.list.extend`
+
+```lua
+fun(target: string, name: string, fn: fun(next: fun(item: any, width: integer): smelt.list.Row, item: any, width: integer): smelt.list.Row?): smelt.Reg
+```
+
+Types: [`smelt.list.Row`](types.md#smeltlistrow), [`smelt.Reg`](types.md#smeltreg)
+
+Wrap a named list's row renderer. Later extensions run first. Delegate with
+`next(item, width)` to edit the row before layout or return a replacement.
+Treat the source item as read-only. Returning nil or raising an error falls
+back to the previous renderer. Changes apply on the next render.
+Reusing a name replaces that extension until the registration is removed.
+
+Built-in lists and their cell names (some cells are conditional):
+
+- `resume`: tree, title, project, worktree, age
+- `messages`: icon, source, summary, count, age
+- `skills`: name, origin, description
+- `mcp`: icon, name, status, tools, description
+- `ps`: icon, id, command, status
+- `subagents`: tree, icon, title, activity, tokens, status
+
 ## `smelt.list.nav`
 
 ```lua
@@ -30,8 +53,8 @@ fun(opts: smelt.list.Opts): smelt.list.List
 Types: [`smelt.list.Opts`](types.md#smeltlistopts), [`smelt.list.List`](types.md#smeltlistlist)
 
 Build a structured list with its own buffer and list window.
-`opts.items` is the data source; `opts.render(item, width)` returns
-`{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
+`opts.render(item, width)` returns `cells`, `spans` or `text` for an
+entry in `opts.items`. The optional `opts.filter(item)` runs
 whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
 row passes the filter. `opts.anchor = "bottom"` pads short result sets
 above the rows so filtered pickers stay pinned to the bottom of their

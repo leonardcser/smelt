@@ -3,8 +3,8 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ messages ───────────────────────────────────────────────── 1 error ─
- i  upgrade           update available: v0.6.0                    now
- ×  upgrade           /upgrade: cargo install exited 101          now
+ i  upgrade           update available: v0.6.0                     0s
+ ×  upgrade           /upgrade: cargo install exited 101           0s
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  update available: v0.6.0
 

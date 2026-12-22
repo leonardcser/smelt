@@ -2,7 +2,6 @@
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local rows = require("smelt.widgets.rows")
-local spans = require("smelt.widgets.spans")
 local kit = require("smelt.widgets.panes")
 local ui = smelt.ui
 local compose = ui.composer("subagents", { root = { "list", "preview" } }, "overlay")
@@ -104,25 +103,18 @@ local function state(run)
 end
 
 local function render(run, width)
-  width = width or 60
   local kind, time = state(run)
   local glyph, gstyle = glyphs.status(kind)
   local detail = run.activity ~= "" and run.activity or run.task or ""
-  local cells = {
-    { text = run.tree_prefix or "", style = { fg = "Comment" } },
-    { text = glyph, style = gstyle, nogap = true },
-    { text = run.title or run.id, flex = true, style = { fg = false, bold = kind == "running" } },
-    { text = detail, w = math.floor(width * 0.35), min = 90, style = { fg = "Comment" } },
-    { text = run.total_tokens and smelt.text.format_tokens(run.total_tokens) or "", w = 6, align = "right",
-      min = 50, style = { fg = "Comment" } },
-    { text = time, w = 7, align = "right", style = kind == "failed" and { fg = "ErrorMsg" } or { fg = "Comment" } },
-  }
-  if cells[1].text == "" then
-    table.remove(cells, 1)
-    cells[1].nogap = nil
-  end
-  local row = spans.cells(width, cells)
-  return { text = spans.text(row), spans = row }
+  local tokens = run.total_tokens and smelt.text.format_tokens(run.total_tokens) or ""
+  return { cells = {
+    { name = "tree", text = run.tree_prefix, style = { fg = "Comment" } },
+    { name = "icon", text = glyph, style = gstyle, nogap = true },
+    { name = "title", text = run.title or run.id, flex = true, style = { fg = false, bold = kind == "running" } },
+    { name = "activity", text = detail, w = math.floor(width * 0.35), min = 90, style = { fg = "Comment" } },
+    { name = "tokens", text = tokens, w = 6, align = "right", min = 50, style = { fg = "Comment" } },
+    { name = "status", text = time, w = 7, align = "right", style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
+  } }
 end
 
 local function summary(entries)
@@ -215,8 +207,7 @@ function M.open()
     local parent_id = smelt.session.info().id
     local entries, restore_error = {}, nil
     local list = smelt.list.new({
-      items = entries,
-      render = render,
+      name = "subagents", items = entries, render = render,
       empty_text = "no subagents in this session",
       hide_cursor = true,
     })

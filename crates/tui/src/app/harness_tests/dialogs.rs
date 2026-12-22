@@ -464,6 +464,7 @@ fn structured_list_renders_once_per_resize() {
                 return {text = item}
             end,
         })
+        assert(render_calls == 0, 'defer rendering until layout')
         smelt.dialog.new({height = 10, panels = {{list:win()}}})
     "#,
     )
@@ -523,6 +524,90 @@ fn wrapped_menu_preserves_item_index_when_replacing_rows() {
         })
         assert(ctrl:cursor() == 2, "replacing rows must preserve the selected item")
     "#).unwrap();
+}
+
+#[test]
+fn structured_list_extensions_compose_before_layout_and_restore_on_removal() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local extend = smelt.list.extend
+        extend('test.list', 'prefix', function(next, item, width)
+            local row = next(item, width)
+            table.insert(row.cells, 1, {text = 'before'})
+            return row
+        end)
+        extend('test.list', 'suffix', function(next, item, width)
+            local row = next(item, width)
+            table.insert(row.cells, {text = 'after', flex = true, align = 'right'})
+            return row
+        end)
+        local cell = {text = '界', flex = true}
+        results = smelt.list.new({name = 'test.list', items = {'original'},
+            render = function(_, width)
+                assert(width == results:win():content_width())
+                return {cells = {cell}}
+            end})
+        smelt.dialog.new({panels = {{results:win()}}})
+        "#,
+    )
+    .unwrap();
+    for width in [80, 36] {
+        app.set_terminal_size(width, 20);
+        let frame = app.render_to_frame().text();
+        let row = frame.lines().find(|s| s.contains("before  界")).unwrap();
+        assert!(row.contains("after"), "{frame}");
+    }
+    app.run_lua_result(
+        r#"
+        local replacement = smelt.list.extend('test.list', 'prefix', function(_, item)
+            return {cells = {{text = item}}}
+        end)
+        results:redraw()
+        restore = function() replacement:remove(); results:redraw() end
+        "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("original") && frame.contains("after"),
+        "{frame}"
+    );
+    assert!(!frame.contains("before"), "{frame}");
+    app.run_lua_result("restore()").unwrap();
+    assert!(app.render_to_frame().text().contains("before  界"));
+}
+
+#[test]
+fn structured_list_recovers_from_broken_extensions() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        reports = 0
+        smelt.notify.error = function(message)
+            assert(message:find('example.broken', 1, true))
+            reports = reports + 1
+        end
+        smelt.list.extend('example', 'broken', function(next, item, width)
+            local row = next(item, width)
+            row.text = 'partial'
+            error('bad row')
+        end)
+        smelt.list.extend('example', 'outer', function(next, item, width)
+            return {text = 'outer ' .. next(item, width).text}
+        end)
+        local list = smelt.list.new({name = 'example', items = {'one', 'two'},
+            render = function(item) return {text = item} end})
+        smelt.dialog.new({panels = {{list:win()}}})
+        "#,
+    )
+    .unwrap();
+    let frame = app.render_to_frame().text();
+    assert!(
+        frame.contains("outer one") && frame.contains("outer two"),
+        "{frame}"
+    );
+    assert_eq!(app.lua_int_global("reports"), Some(1));
 }
 
 #[test]

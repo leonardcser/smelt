@@ -35,6 +35,26 @@ fn file_rows_preserve_provider_data_and_explicit_presentation() {
 }
 
 #[test]
+fn list_cells_share_space_after_hidden_columns_and_clip_gaps() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local spans = require('smelt.widgets.spans')
+        local cells = {{text = '界', flex = true}, {text = 'X', min = 14},
+                       {text = 'B', flex = true}, {text = 'end'}}
+        for _, c in ipairs(cells) do setmetatable(c, {__newindex = error}) end
+        local function line(w) return spans.text(spans.cells(w, cells, 1)) end
+        assert(line(11) == '界  B   end', line(11))
+        assert(line(15) == '界   X B    end', line(15))
+        assert(line(1) == ' ', line(1))
+        local labels = {{text = 'a', max = 3}, {text = 'abcdef', max = 3}}
+        assert(spans.text(spans.cells(10, labels)) == 'a  ab…')
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn clipped_paths_keep_the_original_hits_and_whole_graphemes() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(

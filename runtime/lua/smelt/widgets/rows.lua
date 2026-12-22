@@ -161,8 +161,7 @@ function M.browser(name)
     local function entries()
       if empty then return (M.body(function() return M.empty(table.unpack(opts.empty)) end)) end
       local list = smelt.list.new({
-        items = opts.items, hide_cursor = true,
-        render = function(item, width) return { spans = opts.render(item, width or 60) } end,
+        name = name, items = opts.items, render = opts.render, hide_cursor = true,
       })
       if cursor then list:set_cursor(cursor) end
       local function update()
@@ -198,11 +197,11 @@ function M.browser(name)
   end
 end
 
--- Compact age of a past time: `now`, `4m`, `2h`, `3d`.
-function M.ago(at_ms)
-  if not at_ms then return "" end
-  local secs = math.max(0, smelt.time.now_ms() - at_ms) // 1000
-  if secs < 60 then return "now" end
+-- Compact age of a past time: `42s`, `4m`, `2h`, `3d`.
+function M.ago(at_ms, now_ms)
+  if not at_ms or at_ms <= 0 then return "" end
+  local secs = math.max(0, (now_ms or smelt.time.now_ms()) - at_ms) // 1000
+  if secs < 60 then return secs .. "s" end
   if secs < 3600 then return (secs // 60) .. "m" end
   if secs < 86400 then return (secs // 3600) .. "h" end
   return (secs // 86400) .. "d"

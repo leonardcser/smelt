@@ -51,14 +51,4 @@ function M.duration(ms)
   return string.format("%dh %02dm", secs // 3600, (secs % 3600) // 60)
 end
 
--- How long ago `ts_ms` was: `42s`, `7m`, `3h`, `2d`.
-function M.ago(ts_ms, now_ms)
-  if not ts_ms or ts_ms <= 0 then return "" end
-  local secs = math.max(0, (now_ms - ts_ms) // 1000)
-  if secs < 60 then return secs .. "s" end
-  if secs < 3600 then return (secs // 60) .. "m" end
-  if secs < 86400 then return (secs // 3600) .. "h" end
-  return (secs // 86400) .. "d"
-end
-
 return M

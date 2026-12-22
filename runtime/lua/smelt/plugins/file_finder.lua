@@ -98,7 +98,7 @@ local function file_row(item, width, highlight)
   item = files.picker(item)
   local spec = { { text = item.label, flex = true, cut = "left", highlight = highlight } }
   if item.description then spec[2] = { text = item.description, min = 60, style = { fg = "Comment" } } end
-  local cells = spans.cells(math.max(1, (width or 80) - smelt.text.width(item.prefix or "")), spec)
+  local cells = spans.cells(math.max(1, width - smelt.text.width(item.prefix or "")), spec)
   -- Highlighting may split either side of the last slash into several runs.
   local in_dir = false
   for i = #cells, 1, -1 do

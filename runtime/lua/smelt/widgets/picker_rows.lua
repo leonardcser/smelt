@@ -52,7 +52,7 @@ local function rows(items, opts, size, limit)
 end
 
 local function render(row, cols)
-  local room = math.max(0, (cols or 0) - 1 - width(row.prefix))
+  local room = math.max(0, cols - 1 - width(row.prefix))
   local check = row.current and room > 2
   if check then room = room - 2 end
   local spans = { { text = " " }, { text = row.prefix, style = row.prefix_style } }

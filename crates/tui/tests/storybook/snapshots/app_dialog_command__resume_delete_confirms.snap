@@ -2,7 +2,7 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─ sessions ─────────────────────────────────────────────────────── cwd ─
+─ delete drop this session? ────────────────────────────────────────────
 
 
 
@@ -15,7 +15,7 @@ expression: frame.text()
 
 
  keep this session                                                   0s
- delete drop this session?
+ drop this session                                                   0s
 ────────────────────────────────────────────────────────────────────────
  filter sessions
 ────────────────────────────────────────────────────────────────────────

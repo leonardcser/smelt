@@ -31,13 +31,13 @@ local function render(server, width)
   local kind, word = state(server)
   local glyph, gstyle = glyphs.status(kind)
   local connected = server.status and server.status.kind == "connected"
-  return spans.cells(width, {
-    { text = glyph, style = gstyle },
-    { text = server.name or "", w = width >= 60 and 14 or nil, flex = width < 60 },
-    { text = word, w = 10, style = kind == "failed" and { fg = "ErrorMsg" } or MUTED },
-    { text = connected and tool_count(server) or "", w = 8, align = "right", style = MUTED, min = 60 },
-    { text = server.description or "", flex = true, style = MUTED, min = 80 },
-  })
+  return { cells = {
+    { name = "icon", text = glyph, style = gstyle },
+    { name = "name", text = server.name or "", w = 14, flex = width < 60 },
+    { name = "status", text = word, w = 10, style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
+    { name = "tools", text = connected and tool_count(server) or "", w = 8, align = "right", style = { fg = "Comment" }, min = 60 },
+    { name = "description", text = server.description or "", flex = true, style = { fg = "Comment" }, min = 80 },
+  } }
 end
 
 local function sorted_tools(server)

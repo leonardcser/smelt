@@ -420,6 +420,31 @@ fn browser_preview_tracks_selection_and_releases_its_subscription() {
 }
 
 #[test]
+fn process_preview_replacement_tracks_selection_without_reading_output() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.process.list = function()
+            return {{id = 'one', running = true}, {id = 'two', running = true}}
+        end
+        smelt.process.output = function() read_output = true end
+        smelt.ui.source('ps', 'preview', function(ctx)
+            local buf = smelt.buf.new({readonly = true})
+            ctx.on_select(function(job) buf:set_source('selected ' .. job.id) end)
+            return smelt.ui.text({buf = buf})
+        end)
+        smelt.cmd.run('ps')
+        "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    assert!(app.render_to_frame().text().contains("selected one"));
+    app.press(KeyCode::Down);
+    assert!(app.render_to_frame().text().contains("selected two"));
+    app.run_lua_result("assert(not read_output)").unwrap();
+}
+
+#[test]
 fn inspector_override_restores_the_active_tab() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(

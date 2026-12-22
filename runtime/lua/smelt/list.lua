@@ -103,6 +103,57 @@ for name, action in pairs(defaults) do
 end
 
 local NS = smelt.ns("smelt.list.marks")
+local Registry = require("smelt.ui.registry")
+local layout_cells = require("smelt.widgets.spans").cells
+local extensions = {}
+
+--- Wrap a named list's row renderer. Later extensions run first. Delegate with
+--- `next(item, width)` to edit the row before layout or return a replacement.
+--- Treat the source item as read-only. Returning nil or raising an error falls
+--- back to the previous renderer. Changes apply on the next render.
+--- Reusing a name replaces that extension until the registration is removed.
+---
+--- Built-in lists and their cell names (some cells are conditional):
+---
+--- - `resume`: tree, title, project, worktree, age
+--- - `messages`: icon, source, summary, count, age
+--- - `skills`: name, origin, description
+--- - `mcp`: icon, name, status, tools, description
+--- - `ps`: icon, id, command, status
+--- - `subagents`: tree, icon, title, activity, tokens, status
+---@type fun(target: string, name: string, fn: fun(next: fun(item: any, width: integer): smelt.list.Row, item: any, width: integer): smelt.list.Row?): smelt.Reg
+function smelt.list.extend(target, name, fn)
+  assert(type(target) == "string" and target ~= "", "expected a non-empty list name")
+  assert(type(fn) == "function", "expected a list renderer")
+  if not extensions[target] then
+    extensions[target] = Registry.new(function()
+      if #extensions[target] == 0 then extensions[target] = nil end
+    end)
+  end
+  return extensions[target]:add({ name = name, fn = fn })
+end
+
+-- Snapshot the chain once for the projected range, not once per item.
+local function renderer(self)
+  local render = self._render
+  local group = extensions[self._name]
+  if not group then return render end
+  for _, entry in ipairs(group) do
+    local previous = render
+    render = function(item, width)
+      local ok, row = pcall(entry.fn, previous, item, width)
+      if ok and type(row) == "table" then return row end
+      -- Report once per registration, not once per row or live refresh.
+      if not entry.reported and (not ok or row ~= nil) then
+        entry.reported = true
+        local reason = ok and "expected a row or nil" or tostring(row)
+        smelt.notify.error("List " .. self._name .. "." .. entry.name .. ": " .. reason)
+      end
+      return previous(item, width)
+    end
+  end
+  return render
+end
 
 local List = {}
 List.__index = List
@@ -115,8 +166,6 @@ local function clone_marks(marks)
 end
 
 local function fit_spans(spans, width)
-  if not width or width <= 0 then return spans end
-
   local fitted = {}
   local remaining = width
   for _, span in ipairs(spans) do
@@ -145,10 +194,16 @@ end
 local function render_range(self, first, last)
   local buf = self._buf
   buf:clear_ns(NS)
-  local visible = self._visible
   local width = self._win:content_width()
-  local pad = self._row_offset
   local lines = {}
+  -- Projection needs the row count for sizing and selection before first paint.
+  if not width or width <= 0 then
+    for i = 1, last - first + 1 do lines[i] = "" end
+    return buf:set_lines(lines)
+  end
+  local visible = self._visible
+  local render = renderer(self)
+  local pad = self._row_offset
   local row_marks = {}
   for i = 1, pad do lines[i] = "" end
   for i = first, last - pad do
@@ -157,14 +212,14 @@ local function render_range(self, first, last)
     if #visible == 0 then
       rendered = { spans = { { text = self._empty_text, style = { dim = true } } } }
     else
-      rendered = self._render(visible[map_index(self, i)], width) or {}
+      rendered = render(visible[map_index(self, i)], width) or {}
     end
-    -- set_lines accepts both forms in one buffer. Fit each row only once.
-    if rendered.spans then
+    if rendered.cells then
+      lines[row] = layout_cells(width, rendered.cells, rendered.gap)
+    elseif rendered.spans then
       lines[row] = fit_spans(rendered.spans, width)
     else
-      local text = rendered.text or ""
-      lines[row] = width and width > 0 and smelt.text.fit(text, width) or text
+      lines[row] = smelt.text.fit(rendered.text or "", width)
     end
     row_marks[row] = clone_marks(rendered.marks)
   end
@@ -311,9 +366,25 @@ end
 ---@field col? integer 0-based byte column for the mark.
 ---@field opts? smelt.buf.MarkOpts Mark/highlight options.
 
---- Row shape returned by a `smelt.list` render callback.
+--- One column of a structured list row. Widths are in display cells.
+---@class smelt.list.Cell
+---@field name? string Semantic name for extensions.
+---@field text string Text of the column.
+---@field style? smelt.Style|string Highlight applied to the text.
+---@field w? integer Fixed width. Defaults to the text width.
+---@field max? integer Cap the natural text width without padding shorter labels. Ignored for fixed or flexible columns.
+---@field flex? boolean Share remaining space equally with other flexible columns, ignoring `w`.
+---@field min? integer Hide this column below this row width.
+---@field align? "left"|"right" Text alignment. Defaults to left.
+---@field nogap? boolean Omit the gap before this column.
+---@field cut? "left"|"right" Which end to truncate. Defaults to right.
+---@field highlight? fun(text: string): integer[][] Sorted disjoint match ranges, as zero-based start and exclusive end bytes on grapheme boundaries.
+
+--- Return one of `cells`, `spans` or `text`, optionally with marks.
 ---@class smelt.list.Row
----@field text? string Plain row text. Used when `spans` is omitted.
+---@field cells? smelt.list.Cell[] Columns laid out after extensions run.
+---@field gap? integer Space between columns. Defaults to 2.
+---@field text? string Plain row text.
 ---@field spans? smelt.Span[] Styled spans for the row.
 ---@field marks? smelt.list.Mark[] Extmarks to apply after rendering.
 
@@ -328,7 +399,7 @@ end
 ---@field refresh fun(self: smelt.list.List) Re-apply the filter, render visible rows, and move the cursor to the first item.
 ---@field set_items fun(self: smelt.list.List, items: any[]?, opts: smelt.list.SetItemsOpts?) Replace the source items and refresh the list. With `opts.key`, keep the selected item selected.
 ---@field set_filter fun(self: smelt.list.List, fn: (fun(item: any): boolean)?) Replace or clear the filter predicate and refresh the list.
----@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer?): smelt.list.Row) Replace the row renderer and redraw the current visible items.
+---@field set_render fun(self: smelt.list.List, fn: fun(item: any, width: integer): smelt.list.Row) Replace the row renderer and redraw the current visible items.
 ---@field redraw fun(self: smelt.list.List) Render the visible rows again, keeping the cursor. Use it when state the renderer reads changes.
 ---@field set_empty_text fun(self: smelt.list.List, text: string) Replace the placeholder and redraw it if the list is empty.
 ---@field visible fun(self: smelt.list.List): any[] Return the filtered items in display order.
@@ -341,8 +412,9 @@ end
 
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
+---@field name? string Opt into `smelt.list.extend` for this target.
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
----@field render fun(item: any, width: integer?): smelt.list.Row Render a visible row. `width` is the available content width in cells, or nil before layout.
+---@field render fun(item: any, width: integer): smelt.list.Row Render a visible row once the window has a positive content width in cells.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
 ---@field empty_text? string Placeholder line shown when no row passes the filter.
 ---@field reverse? fun(win: smelt.win.Win): boolean Reverse display order without changing logical indices. Evaluated at render time.
@@ -353,8 +425,8 @@ end
 ---@field hide_cursor? boolean Hide the terminal cursor while the list has focus.
 
 -- Build a structured list with its own buffer and list window.
--- `opts.items` is the data source; `opts.render(item, width)` returns
--- `{ text, spans?, marks }`; `opts.filter(item)` is optional and re-runs
+-- `opts.render(item, width)` returns `cells`, `spans` or `text` for an
+-- entry in `opts.items`. The optional `opts.filter(item)` runs
 -- whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
 -- row passes the filter. `opts.anchor = "bottom"` pads short result sets
 -- above the rows so filtered pickers stay pinned to the bottom of their
@@ -368,6 +440,10 @@ function smelt.list.new(opts)
     error("smelt.list.new: opts.render must be a function", 2)
   end
 
+  if opts.name ~= nil then
+    assert(type(opts.name) == "string" and opts.name ~= "", "expected a non-empty list name")
+  end
+
   local buf = smelt.buf.new()
   local win = smelt.win.new(buf, {
     surface     = opts.surface or "list",
@@ -378,6 +454,7 @@ function smelt.list.new(opts)
     hide_cursor = opts.hide_cursor,
   })
   local self = setmetatable({
+    _name       = opts.name,
     _win        = win,
     _buf        = buf,
     _render     = opts.render,

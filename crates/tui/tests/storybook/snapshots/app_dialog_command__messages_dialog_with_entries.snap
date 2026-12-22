@@ -3,8 +3,8 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ messages ───────────────────────────────────── 1 error · 1 warning ─
- !  renderer          second warning                              now
- ×  parser            first error message                         now
+ !  renderer          second warning                               0s
+ ×  parser            first error message                          0s
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  second warning
 

@@ -63,7 +63,7 @@ function M.cut(spans, max)
   return out
 end
 
--- Plain text of spans, for lists that need `text` beside `spans`.
+-- Plain text of spans.
 function M.text(spans)
   local out = {}
   for i, s in ipairs(spans) do out[i] = s.text end
@@ -147,53 +147,64 @@ function M.path(path)
   return path or ""
 end
 
--- Lay out one list row in `width` cells. Cells: `{ text, style, w?, flex?,
--- align?, min?, nogap?, cut?, highlight? }`. `w` fixes a width, `flex` takes what is
--- left (cut with an ellipsis, or from the left with `cut = "left"` for
--- paths), `min` drops the cell below that row width. Cells are separated by
--- `gap` (default 2).
-function M.cells(width, cells, gap)
-  gap = gap or 2
-  local shown = {}
-  for _, c in ipairs(cells) do
-    if not c.min or width >= c.min then shown[#shown + 1] = c end
-  end
-  local fixed, flex = 0, nil
-  for i, c in ipairs(shown) do
-    if c.flex then flex = c
-    else c._w = c.w or width_of(c.text); fixed = fixed + c._w end
-    if i > 1 then fixed = fixed + (c.nogap and 0 or gap) end
-  end
-  if flex then flex._w = math.max(0, width - fixed) end
-  local out, used = {}, 0
-  for i, c in ipairs(shown) do
-    if i > 1 and not c.nogap then out[#out + 1] = { text = string.rep(" ", gap) }; used = used + gap end
-    local w = math.max(0, math.min(c._w, width - used))
-    local text = c.text or ""
-    local runs
-    if c.highlight then
-      runs = M.matched(text, c.style, c.highlight, w, c.cut)
-      text = M.text(runs)
-    elseif width_of(text) > w then
-      if c.cut == "left" then
-        text = glyphs.ell .. M.tail(text, w - width_of(glyphs.ell))
-        if w < width_of(glyphs.ell) then text = "" end
-      else
-        text = smelt.text.fit(text, w, { pad = false, suffix = w > 1 and glyphs.ell or "" })
-      end
-    end
-    local pad = w - width_of(text)
-    local right = c.align == "right"
-    if right and pad > 0 then out[#out + 1] = { text = string.rep(" ", pad) } end
-    if runs then
-      for _, run in ipairs(runs) do out[#out + 1] = run end
+local function append_cell(out, c, size, w, last)
+  if w <= 0 then return end
+  local text = c.text or ""
+  local runs
+  if c.highlight then
+    runs = M.matched(text, c.style, c.highlight, w, c.cut)
+    size = M.width(runs)
+  elseif size > w then
+    if c.cut == "left" then
+      local room = w - width_of(glyphs.ell)
+      text = room >= 0 and (glyphs.ell .. M.tail(text, room)) or ""
     else
-      out[#out + 1] = { text = text, style = c.style }
+      text = smelt.text.fit(text, w, { pad = false, suffix = w > 1 and glyphs.ell or "" })
     end
-    if not right and pad > 0 and (c.flex or c.w) and i < #shown then
-      out[#out + 1] = { text = string.rep(" ", pad) }
+    size = width_of(text)
+  end
+  local pad = w - size
+  local right = c.align == "right"
+  if right and pad > 0 then out[#out + 1] = { text = string.rep(" ", pad) } end
+  if runs then
+    table.move(runs, 1, #runs, #out + 1, out)
+  else
+    out[#out + 1] = { text = text, style = c.style }
+  end
+  if not right and pad > 0 and not last then out[#out + 1] = { text = string.rep(" ", pad) } end
+end
+
+-- Reserve visible fixed columns and gaps, then split the remainder among
+-- flexible columns. Never write measured widths back into the row.
+function M.cells(width, cells, gap)
+  gap = math.max(0, gap or 2)
+  local shown, fixed, flex = {}, 0, 0
+  for _, c in ipairs(cells) do
+    if not c.min or width >= c.min then
+      local space = #shown > 0 and not c.nogap and gap or 0
+      local size = width_of(c.text)
+      local w = math.max(0, c.w or math.min(size, c.max or size))
+      shown[#shown + 1] = { cell = c, size = size, w = w, space = space }
+      fixed = fixed + space
+      if c.flex then flex = flex + 1 else fixed = fixed + w end
     end
-    used = used + w
+  end
+  local free = math.max(0, width - fixed)
+  local out, remaining = {}, width
+  for i, col in ipairs(shown) do
+    if col.space > 0 then
+      local space = math.min(col.space, remaining)
+      out[#out + 1] = { text = string.rep(" ", space) }
+      remaining = remaining - space
+    end
+    if remaining <= 0 then break end
+    local w = math.min(col.w, remaining)
+    if col.cell.flex then
+      w = free // flex
+      free, flex = free - w, flex - 1
+    end
+    append_cell(out, col.cell, col.size, w, i == #shown)
+    remaining = remaining - w
   end
   return out
 end

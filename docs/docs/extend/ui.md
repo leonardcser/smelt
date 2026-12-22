@@ -761,8 +761,9 @@ the overlay. A popup can use `anchor = "cursor"` with `row_offset = 1` to
 follow the caret instead of a screen region.
 
 For a different picker frontend, put an input and a list in a dialog. The
-list's `render(item, width)` returns a `{ text, marks }` or `{ spans }` row.
-`width` is the available content width in cells, or `nil` before layout.
+list's `render(item, width)` returns a row with `text`, `spans` or `cells`,
+optionally with `marks`. Rendering starts once the window has a positive
+content `width` in cells.
 Use `list:set_empty_text(text)` to update the placeholder without changing the
 items. `smelt.list.nav` drives the list from the input:
 
@@ -787,6 +788,40 @@ smelt.dialog.new({
   on_submit = function(dialog) dialog:resolve(list:selected()) end,
 })
 ```
+
+### Customize list rows
+
+Use [`smelt.list.extend`](../reference/api/list.md#smeltlistextend) to edit a
+built-in row without taking over navigation, search or previews. For example,
+replace the age in `/resume` with the session slug when there's room:
+
+```lua
+smelt.list.extend("resume", "my.slug", function(next, session, width)
+  local row = next(session, width)
+  for i, cell in ipairs(row.cells or {}) do
+    if cell.name == "age" and session.slug and width >= 80 then
+      row.cells[i] = { name = "slug", text = session.slug, style = "Comment" }
+    end
+  end
+  return row
+end)
+```
+
+The first name identifies the list, the second identifies your extension.
+Later extensions wrap earlier ones. Call `next` to keep their work or return
+another row, such as `{ text = session.display_title }`. If an extension raises
+an error or returns `nil`, the previous renderer supplies the row. Remove a
+registration with `reg:remove()`. Changes take effect on the next render.
+
+For your own list, give `smelt.list.new` a `name` and return fresh cells from
+`render`. The list lays them out after extensions run. Fixed widths (`w`) and
+natural text widths come first. Flexible cells (`flex = true`) share the rest.
+Set `min` to hide a cell on narrow screens or `max` to cap its natural width
+without padding short labels.
+
+To replace a whole panel instead, use `smelt.ui.source`. For example, a
+`preview` source on `ps` receives the selected process through `ctx.on_select`
+on navigation and refresh. The default preview only reads output when mounted.
 
 ### Virtual rows
 

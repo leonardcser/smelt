@@ -676,10 +676,14 @@ pub(super) fn register(
             Ok(())
         },
     )?;
-    m.private_live_only_fn("clear_preview", &["win"], |lua, value: LuaValue| {
-        let win = super::win::LuaWin::from_lua(value, lua)?;
-        crate::lua::with_session_host(|host| host.clear_session_preview(win.id))
-    })?;
+    m.live_only_fn(
+        "clear_preview",
+        "Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.",
+        &["win"],
+        |_, (win,): (super::win::LuaWin,)| {
+            crate::lua::with_session_host(|host| host.clear_session_preview(win.id))
+        },
+    )?;
     m.fn_(
         "render_preview_into",
         "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail, or at the last literal `opts.query` match in history item `opts.history_idx` (zero-based). Resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",

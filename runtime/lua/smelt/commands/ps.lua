@@ -4,10 +4,10 @@
 
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
-local spans = require("smelt.widgets.spans")
 local duration = require("smelt.widgets.panes").duration
 local declare = smelt.ui.declare
-local LIST, LOGS = declare("ps"), declare("ps.logs")
+local LIST = declare("ps", { panels = { "preview" } })
+local LOGS = declare("ps.logs")
 
 smelt.keymap.scope("ps", {
   desc = "Processes",
@@ -42,17 +42,14 @@ local function state(job)
 end
 
 local function render(job, width)
-  width = width or 60
   local kind, time = state(job)
   local glyph, gstyle = glyphs.status(kind)
-  local cells = {
-    { text = glyph, style = gstyle },
-    { text = job.id or "", w = width >= 60 and 14 or nil, flex = width < 60, style = { fg = false, bold = kind == "running" } },
-    { text = job.command or "", flex = true, min = 60, style = { fg = "Comment" } },
-    { text = time, w = 7, align = "right", style = kind == "failed" and { fg = "ErrorMsg" } or { fg = "Comment" } },
-  }
-  local row = spans.cells(width, cells)
-  return { text = spans.text(row), spans = row }
+  return { cells = {
+    { name = "icon", text = glyph, style = gstyle },
+    { name = "id", text = job.id or "", w = 14, flex = width < 60, style = { fg = false, bold = kind == "running" } },
+    { name = "command", text = job.command or "", flex = true, min = 60, style = { fg = "Comment" } },
+    { name = "status", text = time, w = 7, align = "right", style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
+  } }
 end
 
 local function summary(rows)
@@ -128,25 +125,28 @@ local function output(id)
   }
 end
 
+local function preview(ctx)
+  local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
+  local win = smelt.ui.text({ buf = buf, wrap = false })
+  ctx.on_select(function(job)
+    buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")
+    win:set_scroll("tail")
+  end)
+  return smelt.ui.vbox({ { frame.divider(), height = 1 }, { smelt.ui.leaf(win), height = "fill" } })
+end
+
 local function open_ps()
   local rows = {}
   local list = smelt.list.new({
-    items = rows, render = render, empty_text = "no background processes",
-    hide_cursor = true,
+    name = LIST, render = render, empty_text = "no background processes", hide_cursor = true,
   })
-  local preview_buf = smelt.buf.new({ readonly = true, mode = "ansi" })
-  local preview = smelt.ui.text({ buf = preview_buf, wrap = false })
-  local function show_preview()
-    local job = list:selected()
-    preview_buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")
-    preview:set_scroll("tail")
-  end
-  list:win():on("cursor_moved", show_preview)
+  local subscribe, publish = smelt.ui.selection()
+  list:win():on("cursor_moved", function() publish(list:selected()) end)
 
   local function refresh_list()
     rows = smelt.process.list({ finished = true })
     list:set_items(rows, { key = function(job) return job.id end })
-    show_preview()
+    publish(list:selected())
   end
   local function kill_selected()
     local job = list:selected()
@@ -162,8 +162,10 @@ local function open_ps()
       if #rows == 0 then return { { "esc", "close" } } end
       return hints(list:selected(), { "enter", "output" })
     end,
+    on_select = subscribe,
     panels = {
-      { list:win(), height = "fit" }, { frame.divider(), height = 1 }, { preview, height = "fill" },
+      { list:win(), height = "fit" },
+      { preview, name = "preview", height = "fill" },
     },
     focus = list:win(), scope = "ps",
     actions = { kill = kill_selected, refresh = refresh_list },

@@ -18,12 +18,11 @@ local function origin(skill)
 end
 
 local function render(skill, width)
-  local narrow = width < 60
-  return spans.cells(width, {
-    { text = skill.name or "", w = not narrow and 18 or nil, flex = narrow },
-    { text = origin(skill), w = 7, style = MUTED, min = 70 },
-    { text = skill.description or "", flex = true, style = MUTED, min = 60 },
-  })
+  return { cells = {
+    { name = "name", text = skill.name or "", w = 18, flex = width < 60 },
+    { name = "origin", text = origin(skill), w = 7, style = { fg = "Comment" }, min = 70 },
+    { name = "description", text = skill.description or "", flex = true, style = { fg = "Comment" }, min = 60 },
+  } }
 end
 
 local function preview(skill, width)

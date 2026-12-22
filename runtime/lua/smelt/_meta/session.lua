@@ -14,6 +14,13 @@ local session = {}
 session.checkpoint = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@see smelt.session.render_preview_into
+---@type fun(win: smelt.win.Win): nil
+session.clear_preview = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): any
@@ -148,11 +155,11 @@ session.rewind_to = nil
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Find saved sessions whose conversation text (`smelt.session.text`)
 --- contains `query`, ignoring case, using the full-text index off the UI
---- thread. Must run in a yieldable task. Returns the matching session ids
+--- thread. Must run in a yieldable task. Returns one match per session
 --- in no particular order; queries shorter than three characters match
 --- nothing. Returns `nil, err` when the index cannot be read.
 ---@see smelt.session.text
----@type fun(query: string): string[]?, string?
+---@type fun(query: string): smelt.session.SearchMatch[]?, string?
 session.search = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.

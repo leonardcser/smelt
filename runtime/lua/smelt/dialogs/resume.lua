@@ -7,10 +7,8 @@
 --
 -- This project covers the main checkout and its linked worktrees. A row
 -- names where its session ran, right of the title: its worktree, after its
--- project across projects. The title and that name take the color of the
--- row's group, the worktree within one project and the project across all
--- of them, so the names double as the legend. Sessions whose directory or
--- worktree is gone are gray.
+-- project across projects. The location label takes the group's color.
+-- Sessions whose directory or worktree is gone are gray.
 --
 -- Browse by fork family. While filtering, keep the best name matches
 -- nearest the input, then prompts, then the rest of the conversation.
@@ -19,6 +17,7 @@ local session_tree = require("smelt.session_tree")
 local search = require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
 local kit = require("smelt.widgets.panes")
+local ago = require("smelt.widgets.rows").ago
 local glyphs = require("smelt.chrome.glyphs")
 
 local finder = require("smelt.widgets.finder")("resume")
@@ -44,11 +43,9 @@ smelt.keymap.scope("resume", {
 -- Group colors. The plot series are distinct from each other and follow
 -- the theme.
 local PALETTE = { "SmeltPlot1", "SmeltPlot2", "SmeltPlot3", "SmeltPlot4", "SmeltPlot5", "SmeltPlot6" }
-local MUTED = { fg = "Comment" }
 
--- Where a session ran shows right of its title in rows at least
--- `PLACE_MIN` wide, in at most `PLACE_SHARE` of the row.
-local PLACE_MIN, PLACE_SHARE = 48, 0.35
+-- Below this width, show the selected location in the header instead.
+local PLACE_MIN = 48
 
 local function is_junk(s)
   if s == nil then return true end
@@ -110,7 +107,7 @@ local function recent_colors(times)
     return a < b
   end)
   local colors = {}
-  for i, name in ipairs(recent) do colors[name] = { fg = PALETTE[i] } end
+  for i, name in ipairs(recent) do colors[name] = PALETTE[i] end
   return colors
 end
 
@@ -191,58 +188,40 @@ smelt.cmd.register("resume", function()
       return rows
     end
 
-    -- The color of a row's title and place: its group's, the worktree within
-    -- one project and the project across all of them, while the group is
-    -- recent; gray once its session's place is gone.
-    local function group_color(e)
-      if e.gone then return MUTED end
-      if all_projects then return project_colors[project_key(e)] end
-      return worktree_colors[e.worktree]
-    end
-
-    -- Where a session ran, as `{ text, style }` parts: its worktree in its
-    -- group's color, or across projects, its project in that color and the
-    -- worktree after it in gray.
+    -- The same location labels appear in the header on narrow screens.
     local function place_parts(e)
-      local style = group_color(e) or MUTED
+      local parts = {}
+      if all_projects then
+        parts[1] = { name = "project", text = project_name(e),
+          style = { fg = project_colors[project_key(e)] or "Comment" } }
+      end
       local tag = worktree_tag(e)
-      if not all_projects then return tag and { { text = tag, style = style } } or {} end
-      local parts = { { text = project_name(e), style = style } }
-      if tag then parts[2] = { text = " " .. tag, style = MUTED } end
+      if tag then
+        parts[#parts + 1] = { name = "worktree", text = all_projects and (" " .. tag) or tag,
+          style = { fg = not all_projects and worktree_colors[e.worktree] or "Comment" } }
+      end
+      if e.gone and parts[1] then parts[1].style.fg = "Comment" end
       return parts
     end
 
-    -- The session a first delete press marked; its row turns into the
-    -- question, and a second press deletes it.
-    local armed_id
+    -- Keep destructive confirmation in the header, outside replaceable rows.
+    local armed
 
     -- One row: the fork rail and title, then where it ran and its age.
     local function render(entry, width)
-      width = width or 60
-      if armed_id == entry.id then
-        local row = spans.cells(width, {
-          { text = "delete " .. entry.display_title .. "?", flex = true, style = { fg = "ErrorMsg" } },
-        })
-        return { text = spans.text(row), spans = row }
-      end
-      local cells = {}
-      if (entry.tree_prefix or "") ~= "" then
-        cells[#cells + 1] = { text = entry.tree_prefix, style = MUTED, nogap = true }
-      end
-      cells[#cells + 1] = { text = entry.display_title, flex = true, nogap = true,
-        style = group_color(entry), highlight = match and match.text }
-      if width >= PLACE_MIN then
-        local room = math.floor(width * PLACE_SHARE)
-        for i, part in ipairs(place_parts(entry)) do
-          if room < 3 then break end
-          local w = math.min(smelt.text.width(part.text), room)
-          cells[#cells + 1] = { text = part.text, w = w, style = part.style, nogap = i > 1, highlight = match and match.name }
-          room = room - w
-        end
+      local cells = {
+        { name = "tree", text = entry.tree_prefix or "", style = { fg = "Comment" } },
+        { name = "title", text = entry.display_title, flex = true, nogap = true,
+          style = entry.gone and { fg = "Comment" } or nil, highlight = match and match.text },
+      }
+      for i, part in ipairs(place_parts(entry)) do
+        part.min, part.max = PLACE_MIN, width // 4
+        part.nogap, part.highlight = i > 1, match and match.name
+        cells[#cells + 1] = part
       end
       local ts = entry.updated_at_ms > 0 and entry.updated_at_ms or entry.created_at_ms
-      cells[#cells + 1] = { text = kit.ago(ts, now_ms), w = 4, align = "right", style = MUTED }
-      return { spans = spans.cells(width, cells) }
+      cells[#cells + 1] = { name = "age", text = ago(ts, now_ms), w = 4, align = "right", style = { fg = "Comment" } }
+      return { cells = cells }
     end
 
     local task_id
@@ -257,6 +236,7 @@ smelt.cmd.register("resume", function()
     local preview = require("smelt.session_preview").new(preview_buf, preview_leaf)
 
     local list = smelt.list.new({
+      name        = "resume",
       surface     = "list_inert",
       render      = render,
       anchor      = "bottom",
@@ -287,15 +267,10 @@ smelt.cmd.register("resume", function()
     end
 
     local on_select, selected = smelt.ui.selection()
-    local function disarm()
-      if not armed_id then return end
-      armed_id = nil
-      list:redraw()
-    end
 
     local function render_preview()
       local e = list:selected()
-      if armed_id and (not e or e.id ~= armed_id) then disarm() end
+      if armed and (not e or e.id ~= armed.id) then armed = nil end
       selected(e)
       -- The hints follow the selection.
       if surface then surface:invalidate() end
@@ -326,9 +301,9 @@ smelt.cmd.register("resume", function()
       -- that happened while this particular search was in flight.
       local initial = list:selected()
       content_search = smelt.spawn(function()
-        local matches = __smelt_internal.session.search_matches(q)
+        local matches = smelt.session.search(q)
         if resolved or q ~= query then return end
-        content_matches = matches or {}
+        for _, hit in ipairs(matches or {}) do content_matches[hit.id] = hit end
         local current = list:selected()
         if current == initial then current = nil end
         refilter(current)
@@ -358,8 +333,8 @@ smelt.cmd.register("resume", function()
     list_leaf:on("submit", function() submit() end)
     -- Esc first takes back a marked delete, then closes.
     local function dismiss()
-      if armed_id then
-        disarm()
+      if armed then
+        armed = nil
         if surface then surface:invalidate() end
         return
       end
@@ -386,19 +361,17 @@ smelt.cmd.register("resume", function()
       refilter()
     end
 
-    -- Deleting a session cannot be undone, so the first press marks the
-    -- row and a second press deletes.
     local function delete_selected()
       local e = list:selected()
       if not e then return end
-      if armed_id == e.id then
-        armed_id = nil
+      if armed and armed.id == e.id then
+        armed = nil
+        surface:invalidate()
         delete_session(e)
-        return
+      else
+        armed = e
+        surface:invalidate()
       end
-      armed_id = e.id
-      list:redraw()
-      if surface then surface:invalidate() end
     end
 
     local function toggle_workspace()
@@ -411,9 +384,12 @@ smelt.cmd.register("resume", function()
     end
 
     surface = require("smelt.surface").new("resume", false, {
-      title = function() return all_projects and narrow() and "all sessions" or "sessions" end,
+      title = function()
+        if armed then return { text = "delete " .. armed.display_title .. "?", style = { fg = "ErrorMsg" } } end
+        return all_projects and narrow() and "all sessions" or "sessions"
+      end,
       context = function()
-        if #entries == 0 then return nil end
+        if armed or #entries == 0 then return nil end
         local e = narrow() and list:selected()
         if e then
           if not all_projects and not e.worktree then return project_name(e) end
@@ -428,7 +404,7 @@ smelt.cmd.register("resume", function()
       end,
       hints = function()
         local actions = {}
-        if armed_id then return { { action = "delete", mode = "i" }, { "esc", "keep" } } end
+        if armed then return { { action = "delete", mode = "i" }, { "esc", "keep" } } end
         if list:selected() then actions[#actions + 1] = { action = "open", label = "resume", mode = "i" } end
         if #entries > 0 then
           actions[#actions + 1] = {

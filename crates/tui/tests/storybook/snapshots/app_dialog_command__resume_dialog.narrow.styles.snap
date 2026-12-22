@@ -9,11 +9,9 @@ dim: 40 18
   0  28   6 fg=AnsiValue(208) attrs=bold
   0  34   4 fg=AnsiValue(75)
   0  38   2 fg=AnsiValue(237)
- 13   0   1 bg=AnsiValue(237)
- 13   1  12 fg=AnsiValue(75) bg=AnsiValue(237)
+ 13   0  13 bg=AnsiValue(237)
  13  13   6 fg=AnsiValue(208) bg=AnsiValue(237) attrs=bold
- 13  19  11 fg=AnsiValue(75) bg=AnsiValue(237)
- 13  30   7 bg=AnsiValue(237)
+ 13  19  18 bg=AnsiValue(237)
  13  37   2 fg=AnsiValue(244) bg=AnsiValue(237)
  13  39   1 bg=AnsiValue(237)
  14   0  40 fg=AnsiValue(237)

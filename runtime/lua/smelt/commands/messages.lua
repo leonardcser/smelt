@@ -2,7 +2,6 @@
 -- the full body of the selected one.
 
 local glyphs = require("smelt.chrome.glyphs")
-local spans = require("smelt.widgets.spans")
 local kit = require("smelt.widgets.rows")
 
 local browse = kit.browser("messages")
@@ -29,13 +28,14 @@ end
 
 local function render(entry, width)
   local g, gs = glyph(entry.kind)
-  return spans.cells(width, {
-    { text = g, style = gs },
-    { text = entry.source or "", w = width >= 60 and 16 or 10, style = MUTED },
-    { text = first_line(entry.summary or entry.full), flex = true },
-    { text = (entry.count or 1) > 1 and (entry.count .. "x") or "", w = 3, align = "right", style = MUTED },
-    { text = kit.ago(entry.ts_ms), w = 4, align = "right", style = MUTED, min = 50 },
-  })
+  local count = (entry.count or 1) > 1 and (entry.count .. "x") or ""
+  return { cells = {
+    { name = "icon", text = g, style = gs },
+    { name = "source", text = entry.source or "", w = width >= 60 and 16 or 10, style = { fg = "Comment" } },
+    { name = "summary", text = first_line(entry.summary or entry.full), flex = true },
+    { name = "count", text = count, w = 3, align = "right", style = { fg = "Comment" } },
+    { name = "age", text = kit.ago(entry.ts_ms), w = 4, align = "right", style = { fg = "Comment" }, min = 50 },
+  } }
 end
 
 local function body_lines(entry, width)

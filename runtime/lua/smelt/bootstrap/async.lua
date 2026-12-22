@@ -174,33 +174,23 @@ if smelt.session then
     return result.entries, nil
   end
 
-  -- The picker uses the preview target and prompt flag; plugins need only ids.
-  local function session_hits(query)
-    require_yieldable("smelt.session.search")
-    local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
-    return result.matches, result.err
-  end
-
-  function internal.session.search_matches(query)
-    local hits, err = session_hits(query)
-    if err then return nil, err end
-    local matches = {}
-    for _, hit in ipairs(hits) do matches[hit.id] = hit end
-    return matches
-  end
+  --- One matching saved session.
+  ---@class smelt.session.SearchMatch
+  ---@field id string Saved session ID.
+  ---@field history_idx integer Latest matching history item (zero-based), for `smelt.session.render_preview_into`.
+  ---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
 
   --- Find saved sessions whose conversation text (`smelt.session.text`)
   --- contains `query`, ignoring case, using the full-text index off the UI
-  --- thread. Must run in a yieldable task. Returns the matching session ids
+  --- thread. Must run in a yieldable task. Returns one match per session
   --- in no particular order; queries shorter than three characters match
   --- nothing. Returns `nil, err` when the index cannot be read.
   ---@tier ui_host
-  ---@type fun(query: string): string[]?, string?
+  ---@type fun(query: string): smelt.session.SearchMatch[]?, string?
   function smelt.session.search(query)
-    local hits, err = session_hits(query)
-    if err then return nil, err end
-    for i, hit in ipairs(hits) do hits[i] = hit.id end
-    return hits, nil
+    require_yieldable("smelt.session.search")
+    local result = smelt.task.external(function(id) internal.session.__start_search(id, query) end)
+    return result.matches, result.err
   end
 end
 

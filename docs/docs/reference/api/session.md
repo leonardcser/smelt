@@ -23,6 +23,20 @@ fun(spec: table): boolean?
 
 Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 
+## `smelt.session.clear_preview`
+
+```lua
+fun(win: smelt.win.Win): nil
+```
+
+Types: [`smelt.win.Win`](types.md#smeltwinwin)
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.
+
 ## `smelt.session.context_breakdown`
 
 ```lua
@@ -258,14 +272,16 @@ Rewind the session to the user turn at `history_idx`, a `turns()` coordinate, pu
 ## `smelt.session.search`
 
 ```lua
-fun(query: string): string[]?, string?
+fun(query: string): smelt.session.SearchMatch[]?, string?
 ```
+
+Types: [`smelt.session.SearchMatch`](types.md#smeltsessionsearchmatch)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 Find saved sessions whose conversation text (`smelt.session.text`)
 contains `query`, ignoring case, using the full-text index off the UI
-thread. Must run in a yieldable task. Returns the matching session ids
+thread. Must run in a yieldable task. Returns one match per session
 in no particular order; queries shorter than three characters match
 nothing. Returns `nil, err` when the index cannot be read.
 
