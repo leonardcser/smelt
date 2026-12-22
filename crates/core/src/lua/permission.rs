@@ -60,6 +60,8 @@ struct Call {
     workspace: Option<crate::projects::WorkspaceUpdate>,
     /// The first declared path a `deny` rule forbids.
     denied: Option<(PathBuf, Intent)>,
+    /// The rules for the declared paths. Empty when there are none, because
+    /// resolving rules looks up every path they name.
     rules: PathRules,
 }
 
@@ -84,7 +86,6 @@ fn call(
         .get(mode.as_str())
         .cloned()
         .ok_or_else(|| LuaError::RuntimeError(format!("unknown mode `{}`", mode.as_str())))?;
-    let rules = path_rules(shared, mode.name.as_str())?;
     let meta = lua
         .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool}"))
         .ok();
@@ -97,7 +98,7 @@ fn call(
             paths: Vec::new(),
             workspace: None,
             denied: None,
-            rules,
+            rules: PathRules::default(),
         });
     };
     let declared: String = match meta.get::<mlua::Value>("access")? {
@@ -152,6 +153,10 @@ fn call(
         )
     } else {
         None
+    };
+    let rules = match &declared_paths {
+        Some(paths) if !paths.is_empty() => path_rules(shared, mode.name.as_str())?,
+        _ => PathRules::default(),
     };
     let mut paths = Vec::new();
     let mut denied = None;
