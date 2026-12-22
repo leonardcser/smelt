@@ -365,32 +365,22 @@ impl PinnedBlocks {
     /// A record now sits at `idx`: the pinned ones from there on, other than
     /// `id`, moved one later.
     pub(super) fn record_inserted(&mut self, idx: usize, id: BlockId) {
-        self.remap(|record, pinned| {
-            Some(if pinned != id && record >= idx {
-                record + 1
-            } else {
-                record
-            })
-        });
+        for (record, pinned) in self.by_record.split_off(&idx) {
+            let moved = usize::from(pinned != id);
+            self.by_record.insert(record + moved, pinned);
+            self.records.insert(pinned, record + moved);
+        }
     }
 
     /// The record at `idx` is gone, its pin with it; the later ones moved one
     /// earlier.
     pub(super) fn record_removed(&mut self, idx: usize) {
-        self.remap(|record, _| match record.cmp(&idx) {
-            std::cmp::Ordering::Less => Some(record),
-            std::cmp::Ordering::Equal => None,
-            std::cmp::Ordering::Greater => Some(record - 1),
-        });
-    }
-
-    fn remap(&mut self, to: impl Fn(usize, BlockId) -> Option<usize>) {
-        let pins = std::mem::take(&mut self.by_record);
-        self.records.clear();
-        for (record, id) in pins {
-            if let Some(record) = to(record, id) {
-                self.by_record.insert(record, id);
-                self.records.insert(id, record);
+        for (record, pinned) in self.by_record.split_off(&idx) {
+            if record == idx {
+                self.records.remove(&pinned);
+            } else {
+                self.by_record.insert(record - 1, pinned);
+                self.records.insert(pinned, record - 1);
             }
         }
     }
