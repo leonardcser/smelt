@@ -1,12 +1,17 @@
 //! Labelled scope guards plus a pretty-printer.
 //!
-//! Wrap a scope with [`begin`] (RAII guard); on drop it appends a sample to a per-label ring
-//! (capacity [`RING_CAPACITY`]). When [`crate::alloc::enabled`] is also true, allocs that happened
-//! on the same thread between begin and drop are recorded alongside the duration. Use
-//! [`record_value`] for non-duration metrics and [`begin_value_ms`] for elapsed-millisecond value
-//! samples. [`snapshot`] returns sortable rows; [`print_summary`] emits a colored ANSI table.
+//! Wrap a scope with [`begin`] (RAII guard); on drop it records its duration under a label. When
+//! [`crate::alloc::enabled`] is also true, allocs that happened on the same thread between begin
+//! and drop are recorded alongside the duration. Use [`record_value`] for non-duration metrics and
+//! [`begin_value_ms`] for elapsed-millisecond value samples. [`snapshot`] returns sortable rows;
+//! [`print_summary`] emits a colored ANSI table.
+//!
+//! Counts, totals and maxima cover every sample since the last [`clear`]. Percentiles cover the
+//! latest [`RING_CAPACITY`] samples. Durations include nested spans, so totals of nested labels
+//! overlap; `self_us` leaves out the time spent in spans nested on the same thread and adds up.
 
 use crate::alloc;
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -14,62 +19,69 @@ use std::time::{Duration, Instant};
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
-/// Max retained samples per label. Oldest sample is dropped when the buffer fills.
+/// Latest samples kept per label for percentiles.
 pub const RING_CAPACITY: usize = 1024;
 
-#[derive(Clone, Debug)]
-struct SampleRing<T> {
-    values: VecDeque<T>,
+thread_local! {
+    /// Nanoseconds spent in finished child spans of the innermost open span.
+    static CHILD_NS: Cell<u64> = const { Cell::new(0) };
 }
 
-impl<T> Default for SampleRing<T> {
-    fn default() -> Self {
-        Self {
-            values: VecDeque::with_capacity(RING_CAPACITY),
+fn swap_child_ns(ns: u64) -> u64 {
+    CHILD_NS.with(|child| child.replace(ns))
+}
+
+/// Lifetime totals of one metric plus its latest samples.
+#[derive(Clone, Debug, Default)]
+struct Series {
+    count: usize,
+    total: u64,
+    max: u64,
+    recent: VecDeque<u64>,
+}
+
+impl Series {
+    fn push(&mut self, value: u64) {
+        self.count += 1;
+        self.total = self.total.saturating_add(value);
+        self.max = self.max.max(value);
+        if self.recent.len() == RING_CAPACITY {
+            self.recent.pop_front();
         }
+        self.recent.push_back(value);
+    }
+
+    fn last(&self) -> u64 {
+        self.recent.back().copied().unwrap_or(0)
+    }
+
+    /// Nearest-rank percentiles of the latest samples.
+    fn percentiles<const N: usize>(&self, ranks: [usize; N]) -> [u64; N] {
+        let mut sorted = self.recent.iter().copied().collect::<Vec<_>>();
+        sorted.sort_unstable();
+        ranks.map(|rank| {
+            let position = ((sorted.len() * rank + 99) / 100).max(1);
+            sorted.get(position - 1).copied().unwrap_or(0)
+        })
     }
 }
 
-impl<T> SampleRing<T> {
-    fn push(&mut self, value: T) {
-        if self.values.len() == RING_CAPACITY {
-            self.values.pop_front();
-        }
-        self.values.push_back(value);
-    }
-
-    fn len(&self) -> usize {
-        self.values.len()
-    }
-
-    fn is_empty(&self) -> bool {
-        self.values.is_empty()
-    }
-
-    fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
-        self.values.iter()
-    }
-
-    fn last(&self) -> Option<&T> {
-        self.values.back()
-    }
+#[derive(Default)]
+struct Span {
+    ns: Series,
+    self_ns: u64,
+    allocs: Series,
+    alloc_bytes: Series,
 }
 
-fn samples() -> &'static Mutex<HashMap<&'static str, SampleRing<Duration>>> {
-    static S: OnceLock<Mutex<HashMap<&'static str, SampleRing<Duration>>>> = OnceLock::new();
+fn spans() -> &'static Mutex<HashMap<&'static str, Span>> {
+    static S: OnceLock<Mutex<HashMap<&'static str, Span>>> = OnceLock::new();
     S.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn value_samples() -> &'static Mutex<HashMap<&'static str, SampleRing<u64>>> {
-    static V: OnceLock<Mutex<HashMap<&'static str, SampleRing<u64>>>> = OnceLock::new();
+fn values() -> &'static Mutex<HashMap<&'static str, Series>> {
+    static V: OnceLock<Mutex<HashMap<&'static str, Series>>> = OnceLock::new();
     V.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-type AllocSamples = Mutex<HashMap<&'static str, SampleRing<(u64, u64)>>>;
-
-fn alloc_samples() -> &'static AllocSamples {
-    static A: OnceLock<AllocSamples> = OnceLock::new();
-    A.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 pub fn enabled() -> bool {
@@ -100,8 +112,8 @@ pub fn record_value(label: &'static str, value: u64) {
     if !enabled() {
         return;
     }
-    if let Ok(mut m) = value_samples().lock() {
-        m.entry(label).or_default().push(value);
+    if let Ok(mut values) = values().lock() {
+        values.entry(label).or_default().push(value);
     }
 }
 
@@ -131,16 +143,13 @@ impl Drop for ValueTimer {
     }
 }
 
-/// Drop all retained samples.
+/// Drop everything recorded so far.
 pub fn clear() {
-    if let Ok(mut s) = samples().lock() {
-        s.clear();
+    if let Ok(mut spans) = spans().lock() {
+        spans.clear();
     }
-    if let Ok(mut a) = alloc_samples().lock() {
-        a.clear();
-    }
-    if let Ok(mut v) = value_samples().lock() {
-        v.clear();
+    if let Ok(mut values) = values().lock() {
+        values.clear();
     }
 }
 
@@ -154,6 +163,8 @@ pub struct DurationRow {
     pub p99_us: u64,
     pub max_us: u64,
     pub total_us: u64,
+    /// Total without the time spent in spans nested on the same thread.
+    pub self_us: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -187,117 +198,72 @@ pub struct Snapshot {
     pub allocs: Vec<AllocRow>,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct DurationSeed {
-    label: &'static str,
-    count: usize,
-    last_us: u64,
-    total_us: u64,
-}
-
-fn pct_idx(count: usize, p: usize) -> usize {
-    ((count * p) / 100).min(count.saturating_sub(1))
-}
-
-fn duration_seed(label: &'static str, durs: &SampleRing<Duration>) -> Option<DurationSeed> {
-    if durs.is_empty() {
-        return None;
-    }
-    Some(DurationSeed {
+fn duration_row(label: &'static str, span: &Span) -> DurationRow {
+    let [p50, p95, p99] = span.ns.percentiles([50, 95, 99]);
+    DurationRow {
         label,
-        count: durs.len(),
-        last_us: durs.last().map(|d| d.as_micros() as u64).unwrap_or(0),
-        total_us: durs.iter().map(|d| d.as_micros() as u64).sum(),
-    })
+        count: span.ns.count,
+        last_us: span.ns.last() / 1_000,
+        p50_us: p50 / 1_000,
+        p95_us: p95 / 1_000,
+        p99_us: p99 / 1_000,
+        max_us: span.ns.max / 1_000,
+        total_us: span.ns.total / 1_000,
+        self_us: span.self_ns / 1_000,
+    }
 }
 
-fn duration_row(seed: DurationSeed, durs: &SampleRing<Duration>) -> Option<DurationRow> {
-    if durs.is_empty() {
-        return None;
-    }
-    let mut sorted: Vec<u64> = durs.iter().map(|d| d.as_micros() as u64).collect();
-    sorted.sort_unstable();
-    Some(DurationRow {
-        label: seed.label,
-        count: seed.count,
-        last_us: seed.last_us,
-        p50_us: sorted[pct_idx(sorted.len(), 50)],
-        p95_us: sorted[pct_idx(sorted.len(), 95)],
-        p99_us: sorted[pct_idx(sorted.len(), 99)],
-        max_us: *sorted.last().unwrap(),
-        total_us: seed.total_us,
-    })
-}
-
-fn value_row(label: &'static str, vs: &SampleRing<u64>) -> Option<ValueRow> {
-    if vs.is_empty() {
-        return None;
-    }
-    let mut sorted = vs.iter().copied().collect::<Vec<_>>();
-    sorted.sort_unstable();
-    Some(ValueRow {
+fn value_row(label: &'static str, series: &Series) -> ValueRow {
+    let [p50, p95, p99] = series.percentiles([50, 95, 99]);
+    ValueRow {
         label,
-        count: sorted.len(),
-        last: vs.last().copied().unwrap_or(0),
-        p50: sorted[pct_idx(sorted.len(), 50)],
-        p95: sorted[pct_idx(sorted.len(), 95)],
-        p99: sorted[pct_idx(sorted.len(), 99)],
-        max: *sorted.last().unwrap(),
-        total: sorted.iter().sum(),
-    })
-}
-
-fn alloc_row(label: &'static str, samples: &SampleRing<(u64, u64)>) -> Option<AllocRow> {
-    if samples.is_empty() {
-        return None;
+        count: series.count,
+        last: series.last(),
+        p50,
+        p95,
+        p99,
+        max: series.max,
+        total: series.total,
     }
-    let mut bytes = samples.iter().map(|(_, bytes)| *bytes).collect::<Vec<_>>();
-    bytes.sort_unstable();
-    Some(AllocRow {
-        label,
-        count: samples.len(),
-        allocs_last: samples.last().map(|(allocs, _)| *allocs).unwrap_or(0),
-        allocs_total: samples.iter().map(|(allocs, _)| *allocs).sum(),
-        bytes_last: samples.last().map(|(_, bytes)| *bytes).unwrap_or(0),
-        bytes_total: samples.iter().map(|(_, bytes)| *bytes).sum(),
-        bytes_p95: bytes[pct_idx(bytes.len(), 95)],
-        bytes_max: *bytes.last().unwrap(),
-    })
 }
 
-/// Snapshot current sample buffers. Durations sorted by total descending; values and allocs by label.
+fn alloc_row(label: &'static str, span: &Span) -> AllocRow {
+    let [bytes_p95] = span.alloc_bytes.percentiles([95]);
+    AllocRow {
+        label,
+        count: span.allocs.count,
+        allocs_last: span.allocs.last(),
+        allocs_total: span.allocs.total,
+        bytes_last: span.alloc_bytes.last(),
+        bytes_total: span.alloc_bytes.total,
+        bytes_p95,
+        bytes_max: span.alloc_bytes.max,
+    }
+}
+
+/// Everything recorded so far. Durations sorted by total descending; values and allocs by label.
 pub fn snapshot() -> Snapshot {
     let _perf = begin("perf:snapshot");
     let mut out = Snapshot::default();
-    if let Ok(map) = samples().lock() {
-        for (label, durs) in map.iter() {
-            let Some(seed) = duration_seed(label, durs) else {
-                continue;
-            };
-            if let Some(row) = duration_row(seed, durs) {
-                out.durations.push(row);
+    if let Ok(spans) = spans().lock() {
+        for (label, span) in spans.iter() {
+            out.durations.push(duration_row(label, span));
+            if span.allocs.count > 0 {
+                out.allocs.push(alloc_row(label, span));
             }
         }
     }
-    out.durations.sort_by_key(|r| std::cmp::Reverse(r.total_us));
-
-    if let Ok(map) = value_samples().lock() {
-        for (label, vs) in map.iter() {
-            if let Some(row) = value_row(label, vs) {
-                out.values.push(row);
-            }
-        }
+    out.durations
+        .sort_by_key(|row| std::cmp::Reverse(row.total_us));
+    out.allocs.sort_by_key(|row| row.label);
+    if let Ok(values) = values().lock() {
+        out.values.extend(
+            values
+                .iter()
+                .map(|(label, series)| value_row(label, series)),
+        );
     }
-    out.values.sort_by(|a, b| a.label.cmp(b.label));
-
-    if let Ok(map) = alloc_samples().lock() {
-        for (label, samples) in map.iter() {
-            if let Some(row) = alloc_row(label, samples) {
-                out.allocs.push(row);
-            }
-        }
-    }
-    out.allocs.sort_by(|a, b| a.label.cmp(b.label));
+    out.values.sort_by_key(|row| row.label);
     out
 }
 
@@ -309,204 +275,154 @@ pub fn snapshot_top(limit: usize) -> Snapshot {
     if limit == 0 {
         return out;
     }
-    if let Ok(map) = samples().lock() {
-        let mut seeds = map
-            .iter()
-            .filter_map(|(label, durs)| duration_seed(label, durs))
-            .collect::<Vec<_>>();
-        seeds.sort_by_key(|seed| std::cmp::Reverse(seed.total_us));
-        seeds.truncate(limit);
-        for seed in seeds {
-            let Some(durs) = map.get(seed.label) else {
-                continue;
-            };
-            if let Some(row) = duration_row(seed, durs) {
-                out.durations.push(row);
-            }
-        }
+    if let Ok(spans) = spans().lock() {
+        let mut top = spans.iter().collect::<Vec<_>>();
+        top.sort_by_key(|(_, span)| std::cmp::Reverse(span.ns.total));
+        top.truncate(limit);
+        out.durations.extend(
+            top.into_iter()
+                .map(|(label, span)| duration_row(label, span)),
+        );
     }
     out
 }
 
-/// RAII guard that records a self-time (and allocation delta when enabled) for `label` on drop.
+/// RAII guard that records the duration (and allocation delta when enabled) of `label` on drop.
 pub fn begin(label: &'static str) -> Option<Guard> {
     if !enabled() {
         return None;
     }
     Some(Guard {
         label,
-        start: Instant::now(),
+        outer_child_ns: swap_child_ns(0),
         allocs_start: alloc::thread_snapshot(),
+        start: Instant::now(),
     })
 }
 
 pub struct Guard {
     label: &'static str,
-    start: Instant,
+    /// Child time the enclosing span had gathered when this one opened.
+    outer_child_ns: u64,
     allocs_start: (u64, u64),
+    start: Instant,
 }
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        let dur = self.start.elapsed();
-        if let Ok(mut s) = samples().lock() {
-            s.entry(self.label).or_default().push(dur);
-        }
-        if alloc::enabled() {
-            let (c1, b1) = alloc::thread_snapshot();
-            let (c0, b0) = self.allocs_start;
-            if let Ok(mut m) = alloc_samples().lock() {
-                m.entry(self.label)
-                    .or_default()
-                    .push((c1.saturating_sub(c0), b1.saturating_sub(b0)));
+        let ns = u64::try_from(self.start.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        let allocs = alloc::enabled().then(alloc::thread_snapshot);
+        let child_ns = swap_child_ns(self.outer_child_ns.saturating_add(ns));
+        if let Ok(mut spans) = spans().lock() {
+            let span = spans.entry(self.label).or_default();
+            span.ns.push(ns);
+            span.self_ns += ns.saturating_sub(child_ns);
+            if let Some((count, bytes)) = allocs {
+                let (count_start, bytes_start) = self.allocs_start;
+                span.allocs.push(count.saturating_sub(count_start));
+                span.alloc_bytes.push(bytes.saturating_sub(bytes_start));
             }
         }
     }
 }
 
-const TABLE_WIDTH: usize = 115;
+const TABLE_WIDTH: usize = 126;
 
-/// Print a summary table of all recorded timings to stdout.
+/// Print a summary table of everything recorded to stdout.
 pub fn print_summary() {
     if !enabled() {
         return;
     }
-    let map = samples().lock().unwrap();
-    if map.is_empty() {
+    let mut snapshot = snapshot();
+    if snapshot.durations.is_empty() {
         return;
     }
-    let mut groups: Vec<(&'static str, Vec<Duration>)> = map
-        .iter()
-        .map(|(label, values)| (*label, values.iter().copied().collect()))
-        .collect();
-    drop(map);
-    groups.sort_by(|a, b| {
-        let ta: Duration = a.1.iter().sum();
-        let tb: Duration = b.1.iter().sum();
-        tb.cmp(&ta)
-    });
-    let max_total: Duration = groups
-        .iter()
-        .map(|(_, ds)| ds.iter().sum::<Duration>())
-        .max()
-        .unwrap_or_default();
-
     let bar = "─".repeat(TABLE_WIDTH);
     let title = "── bench ";
-    let title_bar = format!(
-        "{}{}",
-        title,
+    println!(
+        "\n{title}{}",
         "─".repeat(TABLE_WIDTH - title.chars().count())
     );
-    println!("\n{}", title_bar);
-    print_header("function", &bar);
-    for (label, mut durs) in groups {
-        durs.sort();
-        let total: Duration = durs.iter().sum();
-        let avg = total / durs.len() as u32;
-        let row = format_row(label, &durs, total, avg, fmt_dur);
-        println!("{}", colorize_row(&row, total, max_total));
+    print_header("function", "self", &bar);
+    let max_total = snapshot.durations[0].total_us;
+    for row in &snapshot.durations {
+        let cells = [
+            row.total_us,
+            row.self_us,
+            row.total_us / row.count as u64,
+            row.p50_us,
+            row.p95_us,
+            row.p99_us,
+            row.max_us,
+        ];
+        let line = format_row(row.label, row.count, cells.map(fmt_us));
+        println!(
+            "{}",
+            colorize_row(
+                &line,
+                Duration::from_micros(row.total_us),
+                Duration::from_micros(max_total)
+            )
+        );
     }
-    println!("{}", bar);
+    println!("{bar}");
 
-    let alloc_map = alloc_samples().lock().unwrap();
-    if !alloc_map.is_empty() {
-        let mut agroups: Vec<(&'static str, Vec<(u64, u64)>)> = alloc_map
-            .iter()
-            .map(|(label, values)| (*label, values.iter().copied().collect()))
-            .collect();
-        drop(alloc_map);
-        agroups.sort_by(|a, b| {
-            let ta: u64 = a.1.iter().map(|(_, b)| *b).sum();
-            let tb: u64 = b.1.iter().map(|(_, b)| *b).sum();
-            tb.cmp(&ta)
-        });
-        print_header("allocs", &bar);
-        for (label, samples) in agroups {
-            let mut counts: Vec<u64> = samples.iter().map(|(c, _)| *c).collect();
-            let mut bytes: Vec<u64> = samples.iter().map(|(_, b)| *b).collect();
-            counts.sort();
-            bytes.sort();
-            let total_bytes: u64 = bytes.iter().sum();
-            let avg_bytes = total_bytes / bytes.len() as u64;
-            let total_count: u64 = counts.iter().sum();
-            let avg_count = total_count / counts.len() as u64;
+    if !snapshot.allocs.is_empty() {
+        snapshot
+            .allocs
+            .sort_by_key(|row| std::cmp::Reverse(row.bytes_total));
+        println!(
+            "{:<40} {:>8} {:>10} {:>10} {:>10} {:>10} {:>10}",
+            "allocs", "count", "allocs", "bytes", "avg", "p95", "max"
+        );
+        println!("{bar}");
+        for row in &snapshot.allocs {
             println!(
-                "{}",
-                format_row(
-                    &format!("{label}  (n)"),
-                    &counts,
-                    total_count,
-                    avg_count,
-                    |v| v.to_string(),
-                )
-            );
-            println!(
-                "{}",
-                format_row(
-                    &format!("{label}  (bytes)"),
-                    &bytes,
-                    total_bytes,
-                    avg_bytes,
-                    fmt_bytes,
-                )
+                "{:<40} {:>8} {:>10} {:>10} {:>10} {:>10} {:>10}",
+                row.label,
+                row.count,
+                row.allocs_total,
+                fmt_bytes(row.bytes_total),
+                fmt_bytes(row.bytes_total / row.count as u64),
+                fmt_bytes(row.bytes_p95),
+                fmt_bytes(row.bytes_max),
             );
         }
-        println!("{}", bar);
-    } else {
-        drop(alloc_map);
+        println!("{bar}");
     }
 
-    let value_map = value_samples().lock().unwrap();
-    if !value_map.is_empty() {
-        let mut vgroups: Vec<(&'static str, Vec<u64>)> = value_map
-            .iter()
-            .map(|(label, values)| (*label, values.iter().copied().collect()))
-            .collect();
-        drop(value_map);
-        vgroups.sort_by_key(|(k, _)| *k);
-        print_header("value", &bar);
-        for (label, mut vs) in vgroups {
-            vs.sort();
-            let total: u64 = vs.iter().sum();
-            let avg = total / vs.len() as u64;
-            println!("{}", format_row(label, &vs, total, avg, fmt_bytes));
+    if !snapshot.values.is_empty() {
+        print_header("value", "last", &bar);
+        for row in &snapshot.values {
+            let cells = [
+                row.total,
+                row.last,
+                row.total / row.count as u64,
+                row.p50,
+                row.p95,
+                row.p99,
+                row.max,
+            ];
+            println!("{}", format_row(row.label, row.count, cells.map(fmt_bytes)));
         }
-        println!("{}", bar);
+        println!("{bar}");
     }
 }
 
-fn print_header(first: &str, bar: &str) {
+fn print_header(first: &str, second: &str, bar: &str) {
     println!(
-        "{:<40} {:>8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
-        first, "count", "total", "avg", "p50", "p95", "p99", "max"
+        "{first:<40} {:>8} {:>10} {second:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
+        "count", "total", "avg", "p50", "p95", "p99", "max"
     );
-    println!("{}", bar);
+    println!("{bar}");
 }
 
-/// Format one row. `samples` must be sorted ascending.
-fn format_row<T, F>(label: &str, samples: &[T], total: T, avg: T, fmt: F) -> String
-where
-    T: Copy,
-    F: Fn(T) -> String,
-{
-    let count = samples.len();
-    let pct = |p: usize| -> T {
-        let idx = ((count * p) / 100).min(count - 1);
-        samples[idx]
-    };
-    let max = *samples.last().unwrap();
-    format!(
-        "{:<40} {:>8} {:>10} {:>10} {:>10} {:>10} {:>10} {:>10}",
-        label,
-        count,
-        fmt(total),
-        fmt(avg),
-        fmt(pct(50)),
-        fmt(pct(95)),
-        fmt(pct(99)),
-        fmt(max),
-    )
+fn format_row(label: &str, count: usize, cells: [String; 7]) -> String {
+    let mut row = format!("{label:<40} {count:>8}");
+    for cell in cells {
+        row.push_str(&format!(" {cell:>10}"));
+    }
+    row
 }
 
 fn colorize_row(row: &str, total: Duration, max_total: Duration) -> String {
@@ -532,14 +448,13 @@ fn severity_color(total: Duration, max_total: Duration) -> &'static str {
     }
 }
 
-fn fmt_dur(d: Duration) -> String {
-    let us = d.as_micros();
+fn fmt_us(us: u64) -> String {
     if us < 1_000 {
-        format!("{}µs", us)
+        format!("{us}µs")
     } else if us < 1_000_000 {
         format!("{:.1}ms", us as f64 / 1_000.0)
     } else {
-        format!("{:.2}s", d.as_secs_f64())
+        format!("{:.2}s", us as f64 / 1_000_000.0)
     }
 }
 
@@ -563,15 +478,38 @@ mod tests {
     }
 
     #[test]
-    fn sample_ring_evicts_oldest_in_constant_time_order() {
-        let mut ring = SampleRing::default();
-        for value in 0..RING_CAPACITY + 3 {
-            ring.push(value);
+    fn totals_cover_every_sample_and_percentiles_the_latest() {
+        let mut series = Series::default();
+        for value in 0..RING_CAPACITY as u64 + 100 {
+            series.push(value);
         }
 
-        assert_eq!(ring.len(), RING_CAPACITY);
-        assert_eq!(ring.iter().copied().next(), Some(3));
-        assert_eq!(ring.last(), Some(&(RING_CAPACITY + 2)));
+        let count = RING_CAPACITY as u64 + 100;
+        assert_eq!(series.count as u64, count);
+        assert_eq!(series.total, count * (count - 1) / 2);
+        assert_eq!(series.last(), count - 1);
+        assert_eq!(series.percentiles([50, 100]), [611, count - 1]);
+    }
+
+    #[test]
+    fn self_time_leaves_out_nested_spans() {
+        let _lock = test_lock();
+        set_enabled(true);
+        clear();
+        {
+            let _outer = begin("test:outer");
+            for _ in 0..2 {
+                let _inner = begin("test:inner");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let rows = snapshot().durations;
+        let row = |label| rows.iter().find(|row| row.label == label).unwrap();
+        let (outer, inner) = (row("test:outer"), row("test:inner"));
+        assert!(outer.total_us >= inner.total_us);
+        assert!(outer.self_us.abs_diff(outer.total_us - inner.total_us) <= 1);
+        assert_eq!(inner.self_us, inner.total_us);
     }
 
     #[test]
@@ -591,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_recording_stays_bounded() {
+    fn concurrent_samples_are_all_counted() {
         let _lock = test_lock();
         set_enabled(true);
         clear();
@@ -613,6 +551,6 @@ mod tests {
             .into_iter()
             .find(|row| row.label == "test:concurrent")
             .expect("concurrent samples");
-        assert_eq!(row.count, RING_CAPACITY);
+        assert_eq!(row.count, 8 * RING_CAPACITY);
     }
 }

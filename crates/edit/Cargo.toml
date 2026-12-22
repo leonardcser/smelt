@@ -16,3 +16,6 @@ path = "src/lib.rs"
 smelt-term = { workspace = true }
 smelt-buffer = { workspace = true }
 crossterm = { workspace = true }
+
+[dev-dependencies]
+smelt-test-support = { workspace = true }

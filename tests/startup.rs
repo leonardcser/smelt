@@ -2727,7 +2727,8 @@ fn logged_reply(log: &Path, request_id: &str, deadline: Instant) -> serde_json::
 }
 
 fn drain_pty(master: &mut File, captured: &mut Vec<u8>) {
-    const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x07\x1b[5n";
+    // Ends smelt's color queries, whichever colors they ask for.
+    const STATUS_QUERY: &[u8] = b"\x1b[5n";
     const DARK_BACKGROUND_RESPONSE: &[u8] = b"\x1b]11;rgb:0000/0000/0000\x1b\\\x1b[0n";
 
     let mut buffer = [0_u8; 64 * 1024];
@@ -2738,12 +2739,11 @@ fn drain_pty(master: &mut File, captured: &mut Vec<u8>) {
                 let output = &buffer[..read];
                 let previous_len = captured.len();
                 captured.extend_from_slice(output);
-                let query_start =
-                    previous_len.saturating_sub(BACKGROUND_QUERY.len().saturating_sub(1));
+                let query_start = previous_len.saturating_sub(STATUS_QUERY.len().saturating_sub(1));
                 // A real terminal answers this probe immediately. Search across
                 // read boundaries so the harness cannot accidentally trigger
                 // background detection's 100 ms fallback.
-                if contains(&captured[query_start..], BACKGROUND_QUERY) {
+                if contains(&captured[query_start..], STATUS_QUERY) {
                     master
                         .write_all(DARK_BACKGROUND_RESPONSE)
                         .expect("answer terminal background query");
@@ -2776,28 +2776,30 @@ fn process_rss_kib(_pid: u32) -> u64 {
     0
 }
 
-fn print_sample_summary(name: &str, unit: &str, values: Vec<f64>) {
-    let stats = smelt_test_support::bench::Stats::from(&values);
-    println!(
-        "LIFECYCLE_BENCH_SUMMARY metric={name} runs={} mean_{unit}={:.3} stddev_{unit}={:.3} p50_{unit}={:.3} p95_{unit}={:.3} p99_{unit}={:.3} max_{unit}={:.3}",
-        values.len(),
-        stats.mean,
-        stats.stddev,
-        stats.p50,
-        stats.p95,
-        stats.p99,
-        stats.max,
-    );
-}
+/// Report the lifecycle of one `case` through the shared bench records.
+fn record_lifecycle(case: &str, samples: &[LifecycleSample]) {
+    use smelt_test_support::bench;
 
-fn print_duration_summary(name: &str, samples: impl Iterator<Item = Duration>) {
-    print_sample_summary(
-        name,
-        "ms",
-        samples
-            .map(|duration| duration.as_secs_f64() * 1_000.0)
-            .collect(),
+    let record = |metric, durations: Vec<Duration>| {
+        if !durations.is_empty() {
+            bench::record_durations("lifecycle", case, metric, &durations);
+        }
+    };
+    record(
+        "first_frame",
+        samples.iter().filter_map(|s| s.first_frame).collect(),
     );
+    record("ready", samples.iter().map(|s| s.ready).collect());
+    record("shutdown", samples.iter().map(|s| s.shutdown).collect());
+    record(
+        "terminal_restored",
+        samples.iter().filter_map(|s| s.terminal_restored).collect(),
+    );
+    let peak_rss: Vec<_> = samples
+        .iter()
+        .map(|sample| sample.peak_rss_kib as f64 / 1024.0)
+        .collect();
+    bench::record("lifecycle", case, "peak_rss", "MiB", &peak_rss);
 }
 
 fn copy_fixture_directory(source: &Path, destination: &Path) {
@@ -2953,7 +2955,7 @@ impl LifecycleBenchmark<'_> {
 }
 
 #[test]
-#[ignore = "manual PTY lifecycle benchmark; see docs/transcript-layout-benchmarks.md"]
+#[ignore = "manual PTY lifecycle benchmark; see docs/benchmarks.md"]
 fn interactive_lifecycle_benchmark_suite() {
     let target = std::env::var_os("SMELT_LIFECYCLE_BENCH_TARGET")
         .map(std::path::PathBuf::from)
@@ -3038,37 +3040,10 @@ smelt.provider.register("local", {
         }
         let sample = benchmark.run_sample(&run_root);
         std::fs::remove_dir_all(run_root).expect("remove lifecycle benchmark run directory");
-        let first_frame_ms = sample
-            .first_frame
-            .map(|duration| format!("{:.3}", duration.as_secs_f64() * 1_000.0))
-            .unwrap_or_else(|| "na".to_string());
-        println!(
-            "LIFECYCLE_BENCH_RUN run={run} first_frame_ms={first_frame_ms} ready_ms={:.3} shutdown_ms={:.3} peak_rss_kib={}",
-            sample.ready.as_secs_f64() * 1_000.0,
-            sample.shutdown.as_secs_f64() * 1_000.0,
-            sample.peak_rss_kib,
-        );
         samples.push(sample);
     }
 
-    let first_frames = samples.iter().filter_map(|sample| sample.first_frame);
-    if first_frames.clone().next().is_some() {
-        print_duration_summary("first_frame", first_frames);
-    }
-    print_duration_summary("ready", samples.iter().map(|sample| sample.ready));
-    print_duration_summary("shutdown", samples.iter().map(|sample| sample.shutdown));
-    print_duration_summary(
-        "terminal_restored",
-        samples.iter().filter_map(|sample| sample.terminal_restored),
-    );
-    print_sample_summary(
-        "peak_rss",
-        "kib",
-        samples
-            .iter()
-            .map(|sample| sample.peak_rss_kib as f64)
-            .collect(),
-    );
+    record_lifecycle(session_id.as_deref().unwrap_or("fresh"), &samples);
     if let (Some(database), Some(before)) = (&fixture_database, fixture_database_before) {
         assert_eq!(
             std::fs::read(database).expect("reread benchmark fixture"),

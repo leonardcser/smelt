@@ -1,4 +1,5 @@
 use super::*;
+use smelt_test_support::bench;
 use std::sync::Arc;
 
 const DIFF_VIEWS: [&str; 3] = ["status", "branch", "history"];
@@ -3796,7 +3797,7 @@ fn show_tree_row(app: &mut TestApp, win: WinId, row: usize) -> u16 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "timed benchmark: cargo xtask bench-diff"]
+#[ignore = "timed benchmark: cargo xtask bench diff"]
 async fn diff_loading_benchmark() {
     for (count, file_count, tracked) in [
         (10_000, 2, false),
@@ -3869,7 +3870,12 @@ async fn diff_loading_benchmark() {
             buf.highlights_at(row).len() > 3,
             "first viewport has no syntax"
         );
-        println!("real Git diff {count} rows {file_count} files tracked={tracked}: usable={usable:?} first_syntax={highlighted:?}");
+        let case = format!(
+            "git-{count}-rows-{file_count}-files-{}",
+            if tracked { "tracked" } else { "untracked" }
+        );
+        bench::record_durations("diff", &case, "usable", &[usable]);
+        bench::record_durations("diff", &case, "first_syntax", &[highlighted]);
         let win = preview(&app);
         focus_pane(&mut app, win);
         for (key, action) in [('s', "stage"), ('u', "unstage")] {
@@ -3922,12 +3928,15 @@ async fn diff_loading_benchmark() {
                 );
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
+            bench::record_durations(
+                "diff",
+                &case,
+                &format!("{action}_elapsed"),
+                &[start.elapsed()],
+            );
+            bench::record_durations("diff", &case, &format!("{action}_frame"), &frames);
             frames.sort();
             let p95 = frames[frames.len() * 95 / 100];
-            println!(
-                "  {action}: elapsed={:?} frame_p95={p95:?} max_allocated={max_allocated}",
-                start.elapsed()
-            );
             assert!(
                 p95 < Duration::from_millis(16),
                 "index operation blocked a frame"
@@ -3948,7 +3957,7 @@ async fn diff_loading_benchmark() {
 }
 
 #[test]
-#[ignore = "timed benchmark: cargo xtask bench-diff"]
+#[ignore = "timed benchmark: cargo xtask bench diff"]
 fn diff_viewer_benchmark() {
     for (count, file_count, replacement) in [
         (10_000, 2, false),
@@ -4002,14 +4011,11 @@ fn diff_viewer_benchmark() {
             .total_rows;
         assert_eq!(total, (count + file_count * 4 - 2) as u64);
         assert!(app.render_to_frame().text().contains("compute"));
-        let languages = if file_count == 2 {
-            "rs/py"
-        } else {
-            "rs/py/ts/lua"
-        };
-        println!(
-            "diff {count} rows {file_count} files replacement={replacement}, syntax={languages}: fixture_usable={load:?}"
+        let case = format!(
+            "viewer-{count}-rows-{file_count}-files{}",
+            if replacement { "-replaced" } else { "" }
         );
+        bench::record_durations("diff", &case, "usable", &[load]);
         for operation in [
             "seek",
             "wheel",
@@ -4128,11 +4134,8 @@ fn diff_viewer_benchmark() {
                 }
                 assert!(app.ui_probe().buf(window.buf).unwrap().line_count() <= 40);
             }
+            bench::record_durations("diff", &case, operation, &samples);
             samples.sort();
-            println!(
-                "  {operation}: p50={:?} p95={:?} max={:?} max_allocated={max_allocated}",
-                samples[100], samples[190], samples[199]
-            );
             assert!(
                 samples[190] < Duration::from_millis(16),
                 "{operation} exceeded 60fps budget"
@@ -4275,23 +4278,15 @@ fn wait_for_colours(app: &mut TestApp, win: WinId, timeout: Duration) -> Option<
     }
 }
 
-fn summarize(label: &str, mut samples: Vec<Duration>) {
-    samples.sort();
-    let at = |q: usize| samples[(samples.len() - 1) * q / 100];
-    println!(
-        "  {label:<24} n={:<4} p50={:>9.2?} p95={:>9.2?} max={:>9.2?}",
-        samples.len(),
-        at(50),
-        at(95),
-        samples[samples.len() - 1]
-    );
+fn summarize(metric: &str, samples: Vec<Duration>) {
+    bench::record_durations("diff", "interaction", metric, &samples);
 }
 
 /// What users do in a huge diff: fling the wheel, hold keys, page, jump,
 /// drag the scrollbar and search. Reports frame cost, how long seeks stay
 /// uncoloured, and how often continuous scrolling shows plain rows.
 #[test]
-#[ignore = "timed benchmark: cargo xtask bench-diff"]
+#[ignore = "timed benchmark: cargo xtask bench diff"]
 fn diff_interaction_benchmark() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let patch = interaction_fixture();
@@ -4321,11 +4316,7 @@ fn diff_interaction_benchmark() {
         .unwrap()
         .snapshot()
         .total_rows;
-    println!(
-        "diff interaction: patch_rows={} display_rows={total} usable={:?}",
-        patch.lines().count(),
-        start.elapsed()
-    );
+    bench::record_durations("diff", "interaction", "usable", &[start.elapsed()]);
     let mut rng = 0x2545F4914F6CDD1Du64;
     let mut random = move |bound: u64| {
         rng ^= rng << 13;
@@ -4361,7 +4352,7 @@ fn diff_interaction_benchmark() {
     let samples = (0..300)
         .map(|i| frame(&mut app, &mut |app| wheel(app, i % 100 < 50)))
         .collect();
-    summarize("wheel burst x8", samples);
+    summarize("wheel_burst8", samples);
     let samples = (0..300)
         .map(|i| {
             frame(&mut app, &mut |app| {
@@ -4369,7 +4360,7 @@ fn diff_interaction_benchmark() {
             })
         })
         .collect();
-    summarize("held j/k", samples);
+    summarize("held_jk", samples);
     let samples = (0..200)
         .map(|i| {
             frame(&mut app, &mut |app| {
@@ -4380,14 +4371,14 @@ fn diff_interaction_benchmark() {
             })
         })
         .collect();
-    summarize("ctrl-d/u", samples);
+    summarize("ctrl_du", samples);
     let samples = (0..200)
         .map(|_| {
             let row = random(total) + 1;
             frame(&mut app, &mut |app| app.type_text(&format!("{row}G")))
         })
         .collect();
-    summarize("random NG", samples);
+    summarize("random_jump", samples);
     let samples = (0..100)
         .map(|i| {
             let row = rect.y + (i * 7 % rect.height as u64) as u16;
@@ -4407,7 +4398,7 @@ fn diff_interaction_benchmark() {
             })
         })
         .collect();
-    summarize("scrollbar click", samples);
+    summarize("scrollbar_click", samples);
 
     // Time to colour: how long a freshly revealed viewport stays plain.
     let mut seeks = Vec::new();
@@ -4421,13 +4412,19 @@ fn diff_interaction_benchmark() {
         }
     }
     if !seeks.is_empty() {
-        summarize("seek -> colours", seeks);
+        summarize("seek_to_colours", seeks);
     }
-    println!("  seek -> colours stalled (>30s): {stalled}");
+    bench::record(
+        "diff",
+        "interaction",
+        "seeks_never_coloured",
+        "count",
+        &[f64::from(stalled)],
+    );
 
     // Continuous scrolling at a 60 Hz cadence from a coloured start: the
     // share of frames that show plain code rows is what reads as stutter.
-    for (label, step) in [("ctrl-d 60Hz", None), ("wheel x8 60Hz", Some(()))] {
+    for (label, step) in [("ctrl_d", None), ("wheel8", Some(()))] {
         app.type_text("gg");
         wait_for_colours(&mut app, win, Duration::from_secs(30));
         let (mut plain_frames, mut plain_rows, frames) = (0, 0, 180);
@@ -4445,19 +4442,29 @@ fn diff_interaction_benchmark() {
             plain_rows += plain;
             std::thread::sleep(Duration::from_micros(16_667).saturating_sub(tick.elapsed()));
         }
-        println!(
-            "  {label:<24} plain frames {plain_frames}/{frames} ({}%), plain rows/frame {:.1}",
-            plain_frames * 100 / frames,
-            plain_rows as f64 / frames as f64
+        let share = plain_frames as f64 * 100.0 / f64::from(frames);
+        bench::record(
+            "diff",
+            "interaction",
+            &format!("{label}_plain_frames"),
+            "%",
+            &[share],
+        );
+        bench::record(
+            "diff",
+            "interaction",
+            &format!("{label}_plain_rows"),
+            "rows/frame",
+            &[plain_rows as f64 / f64::from(frames)],
         );
     }
 
     // Search is incremental: every query keystroke scans on the UI thread, so
     // the slowest keystroke is how long typing freezes.
     for (label, query) in [
-        ("search near", "fn new"),
-        ("search far (tree/)", "fn interaction_fixture"),
-        ("search miss", "zzz_absent_needle_zzz"),
+        ("search_near", "fn new"),
+        ("search_far", "fn interaction_fixture"),
+        ("search_miss", "zzz_absent_needle_zzz"),
     ] {
         app.type_text("gg");
         paint_diff(&mut app);
@@ -4467,19 +4474,14 @@ fn diff_interaction_benchmark() {
             .map(|c| frame(&mut app, &mut |app| app.type_char(c)))
             .collect();
         keystrokes.push(frame(&mut app, &mut |app| app.press(KeyCode::Enter)));
-        let total: Duration = keystrokes.iter().sum();
-        let slowest = keystrokes.iter().max().unwrap();
-        let cursor = app.ui_probe().win(win).unwrap().cursor_abs_row();
-        println!(
-            "  {label:<24} typing total={total:>9.2?} slowest key={slowest:>9.2?} cursor={cursor}"
-        );
+        summarize(&format!("{label}_key"), keystrokes);
     }
     app.type_text("gg/self");
     app.press(KeyCode::Enter);
     let samples = (0..100)
         .map(|_| frame(&mut app, &mut |app| app.type_char('n')))
         .collect();
-    summarize("search n", samples);
+    summarize("search_next", samples);
 }
 
 #[test]

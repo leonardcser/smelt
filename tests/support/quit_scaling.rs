@@ -78,7 +78,7 @@ fn fixture(root: &Path, count: usize, workload: Workload) -> String {
 }
 
 #[test]
-#[ignore = "manual PTY quit scaling benchmark; see docs/transcript-layout-benchmarks.md"]
+#[ignore = "manual PTY quit scaling benchmark; see docs/benchmarks.md"]
 fn interactive_quit_scaling_benchmark() {
     let sizes =
         std::env::var("SMELT_QUIT_BENCH_SIZES").unwrap_or_else(|_| "4096,65536,262144".into());
@@ -144,21 +144,7 @@ smelt.provider.register("local", {
                     samples.push(sample);
                 }
             }
-            println!("QUIT_SCALING workload={workload:?} records={count}");
-            print_duration_summary("ready", samples.iter().map(|sample| sample.ready));
-            print_duration_summary("shutdown", samples.iter().map(|sample| sample.shutdown));
-            print_duration_summary(
-                "terminal_restored",
-                samples.iter().filter_map(|sample| sample.terminal_restored),
-            );
-            print_sample_summary(
-                "peak_rss",
-                "kib",
-                samples
-                    .iter()
-                    .map(|sample| sample.peak_rss_kib as f64)
-                    .collect(),
-            );
+            record_lifecycle(&format!("{workload:?}-{count}-records"), &samples);
             std::fs::remove_dir_all(fixture_root).unwrap();
         }
     }

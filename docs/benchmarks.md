@@ -1,27 +1,124 @@
-# Transcript benchmarks
+# Benchmarks
 
-Transcript timing suites are feature-gated, ignored release tests. Run them
-through `cargo xtask bench-transcript-layout`; `--suite NAME` selects exactly one
-suite, without environment-variable enable flags. `--help` lists names and
-options. The default runs layout, navigation, and tall-write fixtures; the
-additional flags below retain their combined-suite behavior.
-
-All suites build isolated fixtures. Never benchmark against a live sessions
-root: copy one with SQLite's online backup API first. See [Testing](../TESTING.md)
-for the repository-wide command map.
+`cargo xtask bench` runs every performance workload. Run it without arguments
+for the list of suites, or with `--help` after a suite for its options.
 
 ```bash
-cargo xtask bench-transcript-layout --suite layout --runs 5
-cargo xtask bench-transcript-layout --suite stream --stream-workload bash --runs 5
-cargo xtask bench-transcript-layout --suite ui
-cargo xtask bench-transcript-layout --suite resume-dialog
-cargo xtask bench-transcript-layout --suite history-search --runs 5
+cargo xtask bench all --out base.jsonl            # every in-process suite
+cargo xtask bench all --out new.jsonl --only diff,search
+cargo xtask bench compare base.jsonl new.jsonl
+cargo xtask bench live --binary target/dist/smelt # the whole program
+```
+
+Two kinds of workload answer different questions:
+
+- **In-process suites** time the work inside a frame, a key or a query. They
+  build isolated fixtures and call the code that production calls, without the
+  test harness's layout checks.
+- **`live`** runs a smelt binary in a real terminal, and headless, against a
+  local model. It measures what users notice: CPU while idle, waiting and
+  streaming, how evenly text appears, how soon a key shows, memory, startup and
+  quit. It runs any binary, so it also compares releases.
+
+Start with `live` to find what matters, then use an in-process suite to work on
+it. A faster suite that does not move `live` is rarely worth more code.
+
+## Getting reliable numbers
+
+- Use an idle machine with a fixed clock. `--jobs N` runs workloads at once,
+  each pinned to two cores of its own from core 2 up; keep `N` below half the
+  cores minus one.
+- Repeat a run and compare it with itself first. That difference is the noise.
+  `compare` knows only the noise inside each run: other work on the machine
+  during one of them shows up as a change.
+- `compare` reports a change only when the 99% interval of the median excludes
+  zero and the change is at least 3%. Metrics with fewer than five samples are
+  listed as unclear; run them again instead of reading them.
+- `compare` reads medians. When samples form two groups, as `held_jk` in `diff`
+  does, the median can jump between them; read the mean and the samples too.
+- Compare binaries built the same way. Linux x86-64 releases use
+  profile-guided optimization, so an ordinary `dist` build of the same source
+  is larger and starts slower.
+- Suites build with the `bench-cpu` profile: release code with line tables, so
+  `perf` and `samply` explain the code that was timed.
+- Never measure a live sessions root. Copy one with SQLite's online backup API.
+- Put `TMPDIR` under `~/tmp` for fixtures of 50 MiB and larger, so they do not
+  fill `/tmp`.
+
+To measure on a machine without a toolchain, build a bundle and copy it:
+
+```bash
+cargo xtask bench bundle ~/tmp/bundle
+rsync -a ~/tmp/bundle/ HOST:bundle/
+ssh HOST 'cd bundle && SMELT_BENCH_BUNDLE=$PWD ./xtask bench all --out new.jsonl --jobs 5'
+```
+
+`diff_interaction_benchmark` and `file_finder_benchmark` read smelt's own Rust
+files from the checkout that built them, so copy `crates/` to the same path too.
+Build on HOST instead when it has a toolchain.
+
+Do not copy files into the directory of a binary while `live` measures it: smelt
+watches that directory for upgrades.
+
+## Results
+
+Workloads report through `smelt_test_support::bench::record`. Each metric prints
+one line and, with `--out` or `SMELT_BENCH_OUT=FILE`, appends one JSON line with
+its statistics and samples. Lower is better for every metric. `bench all` starts
+the file with the commit, machine, kernel and load.
+
+`process/<test>` holds the peak memory and CPU of a whole workload with its
+fixtures. Compare those only with the same workload.
+
+`smelt --bench` and the suites' perf rows come from `smelt_perf` spans. A span's
+`total` includes the spans inside it; `self` leaves them out, so only `self` adds
+up. Counts, totals and maxima cover every sample, percentiles the latest 1,024.
+
+## Live
+
+```bash
+cargo xtask bench live --binary PATH [--label NAME] [--seconds N] [--jobs N] [--spans] [SCENARIO...]
+```
+
+`--spans` also prints where smelt spent its time over the whole run, from its own
+spans.
+
+To compare two builds, copy both binaries the same way at the same time. How a
+copy sits in the page cache moves headless CPU by 5% and peak memory by 10%. A
+second copy of one build shows how much of a difference is noise.
+
+| Metric                               | Meaning                                                             |
+| ------------------------------------ | ------------------------------------------------------------------- |
+| `cpu`                                | CPU milliseconds per second of wall time, over every thread         |
+| `wakeups`                            | Times any thread was scheduled, per second                          |
+| `frames`, `frame_interval`           | Terminal frames and the time between them                           |
+| `frame_bytes`, `terminal_bytes`      | What the terminal has to parse                                      |
+| `text_lag`                           | From the model sending a word to the word on screen                 |
+| `text_gap`                           | Longest waits between frames that show new text                     |
+| `text_unevenness`, `sent_unevenness` | Variation of words per 200 ms on screen, and as the model sent them |
+| `row_flashes`                        | Rows that changed and changed back within three frames              |
+| `key_echo`, `wheel_to_frame`         | From input to the frame that shows it                               |
+| `memory_heap`, `memory_file`         | Private and file-backed proportional memory                         |
+
+A smooth stream has `text_unevenness` well below `sent_unevenness` with a low
+`text_lag`: smelt hides the bursts of the model without holding text back.
+
+## Transcript suites
+
+`cargo xtask bench transcript` runs one suite with `--suite NAME`. The default
+runs layout, navigation, and tall-write fixtures; the flags below add suites.
+
+```bash
+cargo xtask bench transcript --suite layout --runs 5
+cargo xtask bench transcript --suite stream --stream-workload bash --runs 5
+cargo xtask bench transcript --suite ui
+cargo xtask bench transcript --suite resume-dialog
+cargo xtask bench transcript --suite history-search --runs 5
 ```
 
 `ui` measures idle, typing, streaming and scrolling frames, plus opening a
 30- or 10,000-item picker, moving to the next item, wrapping to the last item
-and typing the first filter key. `DEFAULT_UI` reports sample count, p50 and
-p95 milliseconds, then allocations and bytes per frame. `SMELT_UI_BENCH_SAMPLES`
+and typing the first filter key, with allocations per frame. `SMELT_UI_BENCH_SAMPLES`
 defaults to 1000 frames, capped at 100 for each picker operation.
 
 `history-search` measures Ctrl-R to the first visible result and each key in
@@ -36,23 +133,13 @@ session switch. `SMELT_RESUME_BENCH_SESSIONS` sets the total session count
 (default 1), and `SMELT_RESUME_BENCH_PREVIEW_BYTES` the selected conversation's
 size (default 5 MiB). Fixture creation is outside the timings.
 
-The runner builds once per package/profile/feature set, then executes only the
-selected ignored tests. Summary timings use sample standard deviation and
-nearest-rank percentiles. Peak RSS is measured by GNU time on Linux when
-available; the runner otherwise samples `/proc`, or reports memory unavailable
-on platforms without either measurement source.
-
-Put `TMPDIR` under `~/tmp` for 50 MiB and larger fixtures so temporary databases
-do not fill `/tmp`. Use `--debug` only for instrumentation work, never for timing
-baselines.
-
 ## Layout, navigation, and scroll pills
 
 ```bash
-cargo xtask bench-transcript-layout --runs 5
-cargo xtask bench-transcript-layout --runs 10 --workloads mixed_10mib
-cargo xtask bench-transcript-layout --runs 1 --workloads mixed_50mib --skip-nav
-cargo xtask bench-transcript-layout --runs 5 --workloads markdown_4mib,tool_output_4mib
+cargo xtask bench transcript --runs 5
+cargo xtask bench transcript --runs 10 --workloads mixed_10mib
+cargo xtask bench transcript --runs 1 --workloads mixed_50mib --skip-nav
+cargo xtask bench transcript --runs 5 --workloads markdown_4mib,tool_output_4mib
 ```
 
 Reports per-workload projection and cache timings, structural counters (layout
@@ -68,17 +155,18 @@ than 1,024 materialized rows.
 ## Session-size scaling
 
 ```bash
-cargo xtask bench-transcript-layout --scaling
-cargo xtask bench-transcript-layout --scaling --scaling-blocks 2000,32000 --runs 48
-cargo xtask bench-transcript-layout --scaling --scaling-compacted
+cargo xtask bench transcript --scaling
+cargo xtask bench transcript --scaling --scaling-blocks 2000,32000 --runs 48
+cargo xtask bench transcript --scaling --scaling-unsaved
 ```
 
 Sweeps transcript block count (default `2000,8000,32000`) and reports the median
 cost of interactions that should not depend on session size, plus the fitted
 exponent between the smallest and largest session (about 0 is constant, about 1
-is linear). `--scaling-compacted` saves every 256 blocks, so durable blocks outside the
-record window leave memory, and also reports on-disk bytes per block and each
-save duration.
+is linear). The session is saved every 256 blocks, so durable blocks outside the
+record window leave memory as they do in the app; it also reports on-disk bytes
+and each save duration. `--scaling-unsaved` never saves, which keeps every block
+in memory. `keys` takes the same options.
 `SMELT_TRANSCRIPT_SCALING_PERF=1` prints the top perf spans per operation.
 
 Operations: `prompt_key`, `idle_frame`, `gg_then_G`, `ctrl_d`, `fold_mid`,
@@ -95,8 +183,8 @@ indexed text per keystroke, about 0.85 ms at 32,000 blocks).
 ## Tall expanded `write_file` and diffs
 
 ```bash
-cargo xtask bench-transcript-layout --runs 5 --tall-write-only --tall-write-lines 20000
-cargo xtask bench-transcript-layout --runs 5 --tall-diff-only --tall-diff-lines 20000
+cargo xtask bench transcript --runs 5 --tall-write-only --tall-write-lines 20000
+cargo xtask bench transcript --runs 5 --tall-diff-only --tall-diff-lines 20000
 ```
 
 Expands a completed `write_file` with a real Enter and scrolls 12 wheel frames at
@@ -108,28 +196,28 @@ highlighted source lines.
 ## Streaming
 
 ```bash
-cargo xtask bench-transcript-layout --runs 5 --stream-only \
+cargo xtask bench transcript --runs 5 --stream-only \
   --stream-workload bash --stream-scheduled --stream-history 5 \
   --stream-chunks 512 --stream-bytes 65536
 
-cargo xtask bench-transcript-layout --runs 1 --stream-only \
+cargo xtask bench transcript --runs 1 --stream-only \
   --stream-workload explore-group --stream-scheduled \
   --stream-parallel-tools 8 --stream-chunks 16 --stream-bytes 1048576
 
 # Autonomous frames after a sparse 5 MiB tail stops streaming.
-cargo xtask bench-transcript-layout --runs 1 --stream-only \
+cargo xtask bench transcript --runs 1 --stream-only \
   --stream-workload text --stream-scheduled --stream-resumed-bytes 5242880 \
   --stream-resumed-position tail --stream-chunks 1 --stream-bytes 1 \
   --stream-idle-frames 100
 
 # Large records at persisted extent boundaries.
-cargo xtask bench-transcript-layout --runs 1 --stream-only \
+cargo xtask bench transcript --runs 1 --stream-only \
   --stream-workload text --stream-scheduled --stream-resumed-bytes 1 \
   --stream-resumed-position tail --stream-boundary-record-bytes 524288 \
   --stream-chunks 1 --stream-bytes 1 --stream-idle-frames 20
 
 # Navigation while streaming into a large prior transcript.
-cargo xtask bench-transcript-layout --runs 5 --stream-only --stream-scroll \
+cargo xtask bench transcript --runs 5 --stream-only --stream-scroll \
   --stream-workload text --stream-history 10000 \
   --stream-chunks 512 --stream-bytes 16384
 ```
@@ -155,20 +243,20 @@ Gates:
 ## Submit, persistence, and provider history
 
 ```bash
-cargo xtask bench-transcript-layout --runs 3 --skip-nav \
+cargo xtask bench transcript --runs 3 --skip-nav \
   --workloads tiny_blocks_1mib --save-request-history 10000
 
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 20 \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 20 \
   --save-request-only --save-request-operations submit_enter \
   --save-request-history 1024 --save-request-heterogeneous
 
 # Replay a copied sessions root through the normal resume and Enter paths.
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 20 \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 20 \
   --save-request-fixture ~/tmp/session-fixtures/sessions \
   --save-request-session-id <session-id> \
   --save-request-operations submit_enter
 
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --save-request-history 2000 \
   --save-request-item-bytes 8192
 ```
@@ -188,25 +276,25 @@ process high-water mark.
 ## Search and resume
 
 ```bash
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --search --search-bytes 52428800
 
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --resume --resume-bytes 52428800 --resumed-wheel
 
 # 500 MiB stress target; warmup is disabled automatically.
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --scale-500mb
 ```
 
 ```bash
 # Previous-user jumps (`[u`) from the tail of a resumed session.
-cargo xtask bench-transcript-layout --suite user-jumps
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --suite user-jumps \
+cargo xtask bench transcript --suite user-jumps
+TMPDIR=~/tmp cargo xtask bench transcript --suite user-jumps \
   --resume-bytes 52428800 --user-jump-count 100000
 
 # Walk every prompt of a copied real session.
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --suite user-jumps \
+TMPDIR=~/tmp cargo xtask bench transcript --suite user-jumps \
   --user-jump-count 100000 --user-jump-fixture ~/tmp/session-fixtures/state \
   --user-jump-session-id <session-id>
 ```
@@ -221,29 +309,27 @@ Expected on the generated session: p95 under 5 ms and max under 25 ms at
 the blocks in the window. Real sessions with large tool output pay more to load
 and lay out the window they land in; compare them on a copied fixture.
 
-Search setup waits for the derived search projection before timing. Rare,
-common, and absent queries are all measured because latency scales with posting
-and candidate cardinality. A measured search fails unless it used the persisted
-candidate index and current root manifest. Two-character literal searches still
-scan indexed text and are the known unindexed weak spot.
+Rare, common, and absent queries are all measured. A search reads the session's
+saved text in block order and stops at its limit, so a common word is fast and
+an absent one costs a scan of the whole session. A measured search fails unless
+it read the saved transcript and returned no more candidates than expected.
 
 ## Active transcript memory
 
 ```bash
-TMPDIR=~/tmp cargo xtask bench-transcript-layout --runs 1 --skip-nav \
+TMPDIR=~/tmp cargo xtask bench transcript --runs 1 --skip-nav \
   --workloads tiny_blocks_1mib --active-memory --active-memory-bytes 52428800
 ```
 
 Builds an active session in 256-block saves, then measures first render,
-Ctrl-D, indexed search, `n`, and a `G` then `gg` round trip across record
-windows. Emits `TRANSCRIPT_ACTIVE_MEMORY_JSON`. Fails if durable blocks outside
-the window stay in memory, the window grows with the session, resident blocks
-pass the record window's byte budget, the render cache exceeds its budget,
-search skips the index, or a settled window is read again.
+Ctrl-D, search, `n`, and a `G` then `gg` round trip across record windows.
+Fails if durable blocks outside the window stay in memory, the window grows
+with the session, resident blocks pass the record window's byte budget, the
+render cache exceeds its budget, search skips the saved transcript, or a
+settled window is read again.
 
 Resident blocks are one record window within its 16 MiB budget however large
-the session is, so retained memory should not grow between 50 MiB and 500 MiB. Prebuild the test binary
-before wrapping it with `/usr/bin/time -v`, or rustc dominates peak RSS.
+the session is, so retained memory should not grow between 50 MiB and 500 MiB.
 
 ## Startup and shutdown
 
@@ -300,10 +386,10 @@ load unchanged when comparing binaries.
 
 ```bash
 # Sparse watcher dispatch; must reuse one metadata and one window reader.
-cargo xtask bench-transcript-layout --suite sparse-watch
+cargo xtask bench transcript --suite sparse-watch
 
 # Resumed sparse versus live autonomous frames.
-cargo xtask bench-transcript-layout --suite sparse-idle
+cargo xtask bench transcript --suite sparse-idle
 ```
 
 ## Session storage resource acceptance
@@ -326,10 +412,10 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
 
 ## Other performance workloads
 
-- `cargo xtask bench-diff`: indexed core access, real Git loading, virtualized
+- `cargo xtask bench diff`: indexed core access, real Git loading, virtualized
   viewer frames, and stage/unstage interaction.
-- `cargo xtask bench-search`: incremental viewer search with distant/absent matches.
-- `cargo xtask bench-paste [--sizes CSV]`: decoder-to-application harness workload
+- `cargo xtask bench search`: incremental viewer search with distant/absent matches.
+- `cargo xtask bench paste [--sizes CSV]`: decoder-to-application harness workload
   for bracketed paste, the first frame, an unchanged frame, one key afterwards,
   and submit. Key handling and submission are measured separately from their
   following frames, so edit cost is not confused with projection/render cost.
@@ -345,7 +431,7 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
   do not. Command registration/removal refreshes cached prompt styling. Filesystem
   references are checked in reparsed text; unchanged prefixes refresh on a full
   parse (for example, resize or explicit invalidation), not by filesystem polling.
-- `cargo xtask bench-edit [--sizes CSV]`: editing a large text, one keystroke at
+- `cargo xtask bench edit [--sizes CSV]`: editing a large text, one keystroke at
   a time. `edit_layer_benchmark` times the shared building blocks below any app
   (text boundary helpers, motions, undo snapshots, buffer sync, window wrap
   layout, vim commands). `prompt_edit_benchmark` times key-to-frame latency in
@@ -354,14 +440,14 @@ the standard suite. Do not add these acceptance runs to commit/push hooks.
   100000,1000000,5000000 bytes. `SMELT_PROMPT_BENCH_CASE` filters prompt cases
   by name and `SMELT_PROMPT_BENCH_PROFILE=1` prints their slowest
   `smelt_perf` spans.
-- `cargo xtask bench-file-search --help`: fuzzy ranking over a generated path tree.
-- `cargo run --release -p xtask -- bench-session-search --help`: saved transcript
+- `cargo xtask bench file-search --help`: fuzzy ranking over a generated path tree.
+- `cargo run --release -p xtask -- bench session-search --help`: saved transcript
   search latency and peak memory over a state directory, including a full-scan miss.
-- `cargo run --release -p xtask -- bench-store --help`: session store scaling with
+- `cargo run --release -p xtask -- bench store --help`: session store scaling with
   many and very long sessions: saves, resume, searches, fork, delete and size on
   disk. See [Session storage](session-storage.md#scaling).
-- [Cross-agent memory/install](../benchmarks/memory/README.md): reproducible
-  published comparisons with versioned data, not a product gate.
+- [harness-resource-bench](https://github.com/leonardcser/harness-resource-bench):
+  reproducible published comparisons with other agents, not a product gate.
 
 Timing targets here are manual acceptance criteria. Compare optimized runs on the
 same idle machine with the same fixtures. Remove settled diagnostic experiments

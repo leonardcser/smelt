@@ -116,11 +116,17 @@ impl TestApp {
     /// under fuzz without per-iteration megabytes of ANSI bytes hitting
     /// libFuzzer's log file.
     pub fn render_silent(&mut self) {
+        self.render_unchecked();
+        self.assert_render_layout_invariants();
+        self.assert_prompt_cursor_projection();
+    }
+
+    /// [`Self::render_silent`] without its layout checks, for timed code: users
+    /// never pay for those.
+    pub fn render_unchecked(&mut self) {
         let mut sink = std::io::sink();
         self.tui.render_normal_to(&mut sink);
         self.settle_transcript_loads(&mut sink);
-        self.assert_render_layout_invariants();
-        self.assert_prompt_cursor_projection();
     }
 
     /// Render exactly one production frame without waiting for asynchronous

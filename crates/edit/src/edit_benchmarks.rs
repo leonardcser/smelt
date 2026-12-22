@@ -1,6 +1,6 @@
 //! Cost of the editing building blocks on a large text, below any app.
 //!
-//! Run with `cargo xtask bench-edit`. `SMELT_EDIT_BENCH_SIZES` sets the text
+//! Run with `cargo xtask bench edit`. `SMELT_EDIT_BENCH_SIZES` sets the text
 //! sizes in bytes.
 
 use crate::vim::{self, VimContext, VimMode, VimWindowState};
@@ -19,11 +19,13 @@ fn edit_layer_benchmark() {
         .ok()
         .map(|s| s.split(',').filter_map(|n| n.trim().parse().ok()).collect())
         .unwrap_or_else(|| vec![100_000, 1_000_000, 5_000_000]);
-    println!("size_bytes,case,median_ms");
     for size in sizes {
         let text = LINE.repeat(size / LINE.len());
         let mid = text.len() / 2 / LINE.len() * LINE.len() + 4;
-        let report = |case: &str, ms: f64| println!("{},{case},{ms:.4}", text.len());
+        let report = |case: &str, samples: Vec<f64>| {
+            let case = format!("{case}-{}kb", text.len() / 1000);
+            smelt_test_support::bench::record("edit-layer", &case, "elapsed", "ms", &samples);
+        };
 
         report(
             "string insert",
@@ -101,14 +103,12 @@ fn edit_layer_benchmark() {
 
 const SAMPLES: usize = 15;
 
-/// Median of `SAMPLES` runs of `f`, which returns the time it measured.
-fn time(mut f: impl FnMut() -> std::time::Duration) -> f64 {
-    let mut ms: Vec<f64> = (0..SAMPLES).map(|_| f().as_secs_f64() * 1_000.0).collect();
-    ms.sort_by(f64::total_cmp);
-    ms[SAMPLES / 2]
+/// Milliseconds of `SAMPLES` runs of `f`, which returns the time it measured.
+fn time(mut f: impl FnMut() -> std::time::Duration) -> Vec<f64> {
+    (0..SAMPLES).map(|_| f().as_secs_f64() * 1_000.0).collect()
 }
 
-fn time_fn<T>(mut f: impl FnMut() -> T) -> f64 {
+fn time_fn<T>(mut f: impl FnMut() -> T) -> Vec<f64> {
     time(|| {
         let start = std::time::Instant::now();
         std::hint::black_box(f());

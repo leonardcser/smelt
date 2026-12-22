@@ -37,4 +37,5 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 base64.workspace = true
 
 [dev-dependencies]
+smelt-test-support = { workspace = true }
 tempfile.workspace = true

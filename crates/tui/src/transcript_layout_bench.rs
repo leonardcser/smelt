@@ -342,23 +342,10 @@ struct TranscriptBenchSample {
     no_cache_counters: TranscriptProjectionCounters,
 }
 
-use smelt_test_support::bench::Stats as MetricStats;
+use smelt_test_support::bench::record_fields;
 
 fn elapsed_ms(elapsed: std::time::Duration) -> f64 {
     elapsed.as_secs_f64() * 1_000.0
-}
-
-fn counters_json(counters: TranscriptProjectionCounters) -> String {
-    format!(
-            "{{\"full_row_builds\":{},\"layout_cache\":{},\"exact_height_measured_blocks\":{},\"range_materialized_blocks\":{},\"max_range_materialized_blocks\":{},\"range_materialized_rows\":{},\"max_range_materialized_rows\":{}}}",
-            counters.full_row_builds,
-            counters.layout_cache,
-            counters.exact_height_measured_blocks,
-            counters.range_materialized_blocks,
-            counters.max_range_materialized_blocks,
-            counters.range_materialized_rows,
-            counters.max_range_materialized_rows,
-        )
 }
 
 fn selectable_copy_range_from_rows(
@@ -498,10 +485,6 @@ fn print_resume_perf_snapshot(snapshot: &smelt_perf::perf::Snapshot) {
                 "TRANSCRIPT_RESUME_PERF_DURATION metric={} count={} last_us={} total_us={} p95_us={} max_us={}",
                 row.label, row.count, row.last_us, row.total_us, row.p95_us, row.max_us
             );
-        eprintln!(
-                "TRANSCRIPT_RESUME_PERF_DURATION_JSON {{\"type\":\"resume_perf_duration\",\"metric\":\"{}\",\"count\":{},\"last_us\":{},\"total_us\":{},\"p95_us\":{},\"max_us\":{}}}",
-                row.label, row.count, row.last_us, row.total_us, row.p95_us, row.max_us
-            );
     }
     for row in snapshot
         .values
@@ -512,10 +495,6 @@ fn print_resume_perf_snapshot(snapshot: &smelt_perf::perf::Snapshot) {
             "TRANSCRIPT_RESUME_PERF_VALUE metric={} count={} last={} total={} p95={} max={}",
             row.label, row.count, row.last, row.total, row.p95, row.max
         );
-        eprintln!(
-                "TRANSCRIPT_RESUME_PERF_VALUE_JSON {{\"type\":\"resume_perf_value\",\"metric\":\"{}\",\"count\":{},\"last\":{},\"total\":{},\"p95\":{},\"max\":{}}}",
-                row.label, row.count, row.last, row.total, row.p95, row.max
-            );
     }
 }
 
@@ -527,18 +506,6 @@ fn print_layout_alloc_snapshot(workload: &str, snapshot: &smelt_perf::perf::Snap
     {
         eprintln!(
                 "TRANSCRIPT_LAYOUT_ALLOC workload={} metric={} count={} allocs_last={} allocs_total={} bytes_last={} bytes_total={} bytes_p95={} bytes_max={}",
-                workload,
-                row.label,
-                row.count,
-                row.allocs_last,
-                row.allocs_total,
-                row.bytes_last,
-                row.bytes_total,
-                row.bytes_p95,
-                row.bytes_max
-            );
-        eprintln!(
-                "TRANSCRIPT_LAYOUT_ALLOC_JSON {{\"type\":\"layout_alloc\",\"workload\":\"{}\",\"metric\":\"{}\",\"count\":{},\"allocs_last\":{},\"allocs_total\":{},\"bytes_last\":{},\"bytes_total\":{},\"bytes_p95\":{},\"bytes_max\":{}}}",
                 workload,
                 row.label,
                 row.count,
@@ -622,8 +589,7 @@ fn write_record_backed_resume_fixture(
     sessions: &smelt_session::SessionStorage,
     session: &smelt_session::Session,
     target_bytes: usize,
-) -> (usize, usize, f64) {
-    let setup_start = std::time::Instant::now();
+) -> usize {
     let mut writer = sessions
         .store()
         .writer(&session.id)
@@ -656,9 +622,7 @@ fn write_record_backed_resume_fixture(
             .commit(&identity, &chunk)
             .expect("write record resume fixture chunk");
     }
-    drop(writer);
-    let setup_ms = elapsed_ms(setup_start.elapsed());
-    (record_count, generated_bytes, setup_ms)
+    record_count
 }
 
 fn run_true_resume_bench_sample(target_bytes: usize) {
@@ -673,8 +637,7 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
     let session_id = session.id.clone();
     let storage_dir = tempfile::tempdir().expect("resume benchmark storage");
     let sessions = smelt_session::SessionStorage::new(storage_dir.path().join("smelt"));
-    let (record_count, generated_bytes, setup_ms) =
-        write_record_backed_resume_fixture(&sessions, &session, target_bytes);
+    let record_count = write_record_backed_resume_fixture(&sessions, &session, target_bytes);
 
     smelt_perf::perf::clear();
     let tail_alloc_before = smelt_perf::alloc::snapshot();
@@ -731,36 +694,15 @@ fn run_true_resume_bench_sample(target_bytes: usize) {
         .delete(&session_id)
         .expect("delete resume benchmark session");
     smelt_perf::perf::set_enabled(false);
-    eprintln!(
-            "TRANSCRIPT_TRUE_RESUME_SAMPLE mode=record_backed target_bytes={} generated_bytes={} records={} rows={} setup_ms={:.3} tail_load_ms={:.3} tail_render_ms={:.3} tail_bytes_allocated={} tail_bytes_deallocated={} tail_current_bytes_before={} tail_current_bytes_after={} tail_retained_bytes={}",
-            target_bytes,
-            generated_bytes,
-            record_count,
-            tail_rows.total_rows,
-            setup_ms,
-            tail_load_ms,
-            tail_render_ms,
-            tail_alloc.bytes_allocated,
-            tail_alloc.bytes_deallocated,
-            tail_alloc_before.current_bytes,
-            tail_alloc_after.current_bytes,
-            tail_retained_bytes,
-        );
-    eprintln!(
-            "TRANSCRIPT_TRUE_RESUME_JSON {{\"type\":\"resume_summary\",\"mode\":\"record_backed\",\"target_bytes\":{},\"generated_bytes\":{},\"records\":{},\"rows\":{},\"setup_ms\":{:.3},\"tail_load_ms\":{:.3},\"tail_render_ms\":{:.3},\"tail_bytes_allocated\":{},\"tail_bytes_deallocated\":{},\"tail_current_bytes_before\":{},\"tail_current_bytes_after\":{},\"tail_retained_bytes\":{}}}",
-            target_bytes,
-            generated_bytes,
-            record_count,
-            tail_rows.total_rows,
-            setup_ms,
-            tail_load_ms,
-            tail_render_ms,
-            tail_alloc.bytes_allocated,
-            tail_alloc.bytes_deallocated,
-            tail_alloc_before.current_bytes,
-            tail_alloc_after.current_bytes,
-            tail_retained_bytes,
-        );
+    let case = format!("{}mib", target_bytes >> 20);
+    for (metric, unit, value) in [
+        ("tail_load", "ms", tail_load_ms),
+        ("tail_render", "ms", tail_render_ms),
+        ("allocated", "bytes", tail_alloc.bytes_allocated as f64),
+        ("retained", "bytes", tail_retained_bytes as f64),
+    ] {
+        smelt_test_support::bench::record("resume", &case, metric, unit, &[value]);
+    }
 }
 fn assert_projection_bench_gates(
     counters: TranscriptProjectionCounters,
@@ -1032,152 +974,47 @@ fn print_transcript_bench_summary(
     workload: TranscriptBenchWorkload,
     samples: &[TranscriptBenchSample],
 ) {
-    let first = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.first_ms)
-            .collect::<Vec<_>>(),
-    );
-    let resize = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.resize_ms)
-            .collect::<Vec<_>>(),
-    );
-    let theme = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.theme_ms)
-            .collect::<Vec<_>>(),
-    );
-    let scroll = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.scroll12_ms)
-            .collect::<Vec<_>>(),
-    );
-    let visible = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.visible_ms)
-            .collect::<Vec<_>>(),
-    );
-    let copy = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.copy_ms)
-            .collect::<Vec<_>>(),
-    );
-    let append = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.append_ms)
-            .collect::<Vec<_>>(),
-    );
-    let no_cache = MetricStats::from(
-        &samples
-            .iter()
-            .map(|sample| sample.no_cache_ms)
-            .collect::<Vec<_>>(),
-    );
     let sample = samples[0];
-    eprintln!(
-            "| {:<18} | {:>8.2} | {:>6} | {:>8} | {:>12} | {:>12} | {:>12} | {:>12} | {:>12} | {:>12} | {:>12} | {:>12} |",
-            workload.name,
-            sample.input_bytes as f64 / (1024.0 * 1024.0),
-            sample.blocks,
-            sample.total_rows,
-            first.display(),
-            resize.display(),
-            theme.display(),
-            scroll.display(),
-            visible.display(),
-            copy.display(),
-            append.display(),
-            no_cache.display(),
-        );
-    eprintln!(
-            "TRANSCRIPT_LAYOUT_BENCH_SUMMARY workload={} runs={} input_bytes={} generated_bytes={} blocks={} rows={} first_mean_ms={:.3} first_stddev_ms={:.3} resize_mean_ms={:.3} resize_stddev_ms={:.3} theme_mean_ms={:.3} theme_stddev_ms={:.3} scroll12_mean_ms={:.3} scroll12_stddev_ms={:.3} visible_mean_ms={:.3} visible_stddev_ms={:.3} copy_mean_ms={:.3} copy_stddev_ms={:.3} append_mean_ms={:.3} append_stddev_ms={:.3} no_cache_mean_ms={:.3} no_cache_stddev_ms={:.3} allocs={} bytes_allocated={} alloc_current_bytes={} alloc_peak_bytes={} visible_rows={} copied_rows={} appended_rows={} scroll_materialized_rows={} first_min_ms={:.3} first_max_ms={:.3}",
-            workload.name,
-            samples.len(),
-            sample.input_bytes,
-            sample.generated_bytes,
-            sample.blocks,
-            sample.total_rows,
-            first.mean,
-            first.stddev,
-            resize.mean,
-            resize.stddev,
-            theme.mean,
-            theme.stddev,
-            scroll.mean,
-            scroll.stddev,
-            visible.mean,
-            visible.stddev,
-            copy.mean,
-            copy.stddev,
-            append.mean,
-            append.stddev,
-            no_cache.mean,
-            no_cache.stddev,
-            sample.allocs,
-            sample.bytes_allocated,
-            sample.alloc_current_bytes,
-            sample.alloc_peak_bytes,
-            sample.visible_rows,
-            sample.copied_rows,
-            sample.appended_rows,
-            sample.scroll_materialized_rows,
-            first.min,
-            first.max,
-        );
-    eprintln!(
-            "TRANSCRIPT_LAYOUT_BENCH_JSON {{\"type\":\"layout_summary\",\"workload\":\"{}\",\"runs\":{},\"input_bytes\":{},\"generated_bytes\":{},\"blocks\":{},\"rows\":{},\"first_mean_ms\":{:.3},\"first_stddev_ms\":{:.3},\"resize_mean_ms\":{:.3},\"resize_stddev_ms\":{:.3},\"theme_mean_ms\":{:.3},\"theme_stddev_ms\":{:.3},\"scroll12_mean_ms\":{:.3},\"scroll12_stddev_ms\":{:.3},\"visible_mean_ms\":{:.3},\"visible_stddev_ms\":{:.3},\"copy_mean_ms\":{:.3},\"copy_stddev_ms\":{:.3},\"append_mean_ms\":{:.3},\"append_stddev_ms\":{:.3},\"no_cache_mean_ms\":{:.3},\"no_cache_stddev_ms\":{:.3},\"allocs\":{},\"bytes_allocated\":{},\"alloc_current_bytes\":{},\"alloc_peak_bytes\":{},\"visible_rows\":{},\"copied_rows\":{},\"appended_rows\":{},\"scroll_materialized_rows\":{},\"first_min_ms\":{:.3},\"first_max_ms\":{:.3}}}",
-            workload.name,
-            samples.len(),
-            sample.input_bytes,
-            sample.generated_bytes,
-            sample.blocks,
-            sample.total_rows,
-            first.mean,
-            first.stddev,
-            resize.mean,
-            resize.stddev,
-            theme.mean,
-            theme.stddev,
-            scroll.mean,
-            scroll.stddev,
-            visible.mean,
-            visible.stddev,
-            copy.mean,
-            copy.stddev,
-            append.mean,
-            append.stddev,
-            no_cache.mean,
-            no_cache.stddev,
-            sample.allocs,
-            sample.bytes_allocated,
-            sample.alloc_current_bytes,
-            sample.alloc_peak_bytes,
-            sample.visible_rows,
-            sample.copied_rows,
-            sample.appended_rows,
-            sample.scroll_materialized_rows,
-            first.min,
-            first.max,
-        );
-    eprintln!(
-            "TRANSCRIPT_LAYOUT_COUNTERS_JSON {{\"type\":\"layout_counters\",\"workload\":\"{}\",\"first\":{},\"resize\":{},\"theme\":{},\"scroll12\":{},\"visible\":{},\"copy\":{},\"append\":{},\"no_cache\":{}}}",
-            workload.name,
-            counters_json(sample.first_counters),
-            counters_json(sample.resize_counters),
-            counters_json(sample.theme_counters),
-            counters_json(sample.scroll_counters),
-            counters_json(sample.visible_counters),
-            counters_json(sample.copy_counters),
-            counters_json(sample.append_counters),
-            counters_json(sample.no_cache_counters),
-        );
+    let case = workload.name;
+    record_fields(
+        "layout",
+        case,
+        "ms",
+        samples,
+        &[
+            ("first", |s| s.first_ms),
+            ("resize", |s| s.resize_ms),
+            ("theme", |s| s.theme_ms),
+            ("scroll12", |s| s.scroll12_ms),
+            ("visible", |s| s.visible_ms),
+            ("copy", |s| s.copy_ms),
+            ("append", |s| s.append_ms),
+            ("no_cache", |s| s.no_cache_ms),
+        ],
+    );
+    record_fields(
+        "layout",
+        case,
+        "count",
+        samples,
+        &[
+            ("allocs", |s| s.allocs as f64),
+            ("rows", |s| s.total_rows as f64),
+            ("visible_rows", |s| s.visible_rows as f64),
+            ("copied_rows", |s| s.copied_rows as f64),
+            ("appended_rows", |s| s.appended_rows as f64),
+            ("scroll_materialized_rows", |s| {
+                s.scroll_materialized_rows as f64
+            }),
+        ],
+    );
+    record_fields(
+        "layout",
+        case,
+        "bytes",
+        samples,
+        &[("allocated", |s| s.bytes_allocated as f64)],
+    );
     eprintln!(
             "TRANSCRIPT_LAYOUT_BENCH_COUNTERS workload={} first={:?} resize={:?} theme={:?} scroll12={:?} visible={:?} copy={:?} append={:?} no_cache={:?}",
             workload.name,
@@ -1200,12 +1037,6 @@ pub fn run_layout_benchmark() {
         "TRANSCRIPT_LAYOUT_BENCH runs={runs} workloads={}",
         workloads.len()
     );
-    eprintln!(
-            "| workload           |      MiB | blocks |     rows |     first ms |    resize ms |     theme ms |   scroll12 ms |   visible ms |      copy ms |    append ms |   nocache ms |"
-        );
-    eprintln!(
-            "|--------------------|----------|--------|----------|--------------|--------------|--------------|--------------|--------------|--------------|--------------|--------------|"
-        );
     for workload in workloads {
         let _warmup = run_transcript_bench_sample(workload);
         let mut samples = Vec::with_capacity(runs);

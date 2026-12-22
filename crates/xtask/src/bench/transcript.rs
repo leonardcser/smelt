@@ -1,4 +1,5 @@
-use crate::bench_support::{run_cargo_test_benchmark, CargoTestBenchmark};
+use super::runner::{self, Workload};
+use super::TUI;
 
 use std::collections::BTreeMap;
 
@@ -75,7 +76,7 @@ const SWITCHES: &[(&str, &str)] = &[
     ("stream-scheduled", "SMELT_TRANSCRIPT_STREAM_SCHEDULED"),
     ("stream-scroll", "SMELT_TRANSCRIPT_STREAM_SCROLL"),
     ("no-warmup", "SMELT_TRANSCRIPT_BENCH_NO_WARMUP"),
-    ("scaling-compacted", "SMELT_TRANSCRIPT_SCALING_COMPACTED"),
+    ("scaling-unsaved", "SMELT_TRANSCRIPT_SCALING_UNSAVED"),
 ];
 const SELECTORS: &[&str] = &[
     "skip-nav",
@@ -92,7 +93,6 @@ const SELECTORS: &[&str] = &[
     "tall-diff-only",
     "scale-500mb",
     "keys",
-    "debug",
 ];
 
 const SUITES: &[(&str, &str)] = &[
@@ -337,26 +337,29 @@ pub fn run(args: Vec<String>) {
         return;
     }
     let plan = Plan::parse(args).unwrap_or_else(|error| {
-        eprintln!("bench-transcript-layout: {error}");
+        eprintln!("bench transcript: {error}");
         std::process::exit(2);
     });
 
-    for test_filter in &plan.suites {
-        run_cargo_test_benchmark(CargoTestBenchmark {
-            package: "smelt-tui",
-            test_filter,
-            release: !plan.options.contains_key("debug"),
-            features: &["harness", "transcript-bench"],
-            env: plan.env(),
-            bench_name: test_filter,
-        });
+    for test in &plan.suites {
+        if let Err(error) = runner::run(&Workload::new("smelt-tui", test, TUI), &plan.env(), &[]) {
+            eprintln!("bench transcript: {test}: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
+/// Every transcript suite, with its default options.
+pub fn workloads() -> impl Iterator<Item = Workload> {
+    SUITES
+        .iter()
+        .map(|(_, test)| Workload::new("smelt-tui", test, TUI))
+}
+
 fn print_usage() {
-    eprintln!("usage: cargo xtask bench-transcript-layout [options]");
-    eprintln!("Default: release profile, 5 runs, layout, navigation and tall-write suites.");
-    eprintln!("Workloads, defaults, metrics and examples: docs/transcript-layout-benchmarks.md");
+    eprintln!("usage: cargo xtask bench transcript [options]");
+    eprintln!("Default: 5 runs of the layout, navigation and tall-write suites.");
+    eprintln!("Workloads, defaults, metrics and examples: docs/benchmarks.md");
     eprintln!(
         "--suite NAME runs only that suite: {}",
         SUITES

@@ -2459,7 +2459,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "manual in-memory workspace file fuzzy-search benchmark; prefer `cargo xtask bench-file-search`"]
+    #[ignore = "manual in-memory workspace file fuzzy-search benchmark; prefer `cargo xtask bench file-search`"]
     fn workspace_file_search_benchmark_suite() {
         let runs = file_search_bench_runs();
         let entries_count = file_search_bench_entries();
@@ -2517,7 +2517,7 @@ mod tests {
         peak_bytes: usize,
     }
 
-    use smelt_test_support::bench::Stats as BenchStats;
+    use smelt_test_support::bench;
 
     fn file_search_bench_runs() -> usize {
         env_usize("SMELT_FILE_SEARCH_BENCH_RUNS", 10)
@@ -2678,58 +2678,32 @@ mod tests {
         include_dirs: bool,
         samples: &[FileSearchBenchSample],
     ) {
-        let total = BenchStats::from(
-            &samples
-                .iter()
-                .map(|sample| sample.total_ms)
-                .collect::<Vec<_>>(),
+        println!(
+            "  {query}: {} matches, first {}",
+            samples[0].matched, samples[0].first_path
         );
-        let rank = BenchStats::from(
-            &samples
-                .iter()
-                .map(|sample| sample.rank_ms)
-                .collect::<Vec<_>>(),
+        let case = format!(
+            "{query}-{entries}-entries{}",
+            if include_dirs { "-dirs" } else { "" }
         );
-        let items = BenchStats::from(
-            &samples
-                .iter()
-                .map(|sample| sample.items_ms)
-                .collect::<Vec<_>>(),
+        bench::record_fields(
+            "file-search",
+            &case,
+            "ms",
+            samples,
+            &[
+                ("total", |s| s.total_ms),
+                ("rank", |s| s.rank_ms),
+                ("items", |s| s.items_ms),
+            ],
         );
-        let sample = &samples[0];
-        eprintln!(
-            "| {:<14} | {:>7} | {:<52} | {:>10} | {:>10} | {:>10} |",
-            query,
-            sample.matched,
-            truncate(&sample.first_path, 52),
-            total.display(),
-            rank.display(),
-            items.display(),
+        bench::record_fields(
+            "file-search",
+            &case,
+            "bytes",
+            samples,
+            &[("allocated", |s| s.bytes_allocated as f64)],
         );
-        eprintln!(
-            "FILE_SEARCH_BENCH_SUMMARY query={} runs={} entries={} include_dirs={} matched={} first_path={} total_mean_ms={:.3} total_stddev_ms={:.3} total_min_ms={:.3} total_max_ms={:.3} rank_mean_ms={:.3} rank_stddev_ms={:.3} items_mean_ms={:.3} items_stddev_ms={:.3} allocs={} bytes_allocated={} peak_bytes={}",
-            query,
-            samples.len(),
-            entries,
-            include_dirs,
-            sample.matched,
-            sample.first_path,
-            total.mean,
-            total.stddev,
-            total.min,
-            total.max,
-            rank.mean,
-            rank.stddev,
-            items.mean,
-            items.stddev,
-            sample.allocs,
-            sample.bytes_allocated,
-            sample.peak_bytes,
-        );
-    }
-
-    fn truncate(s: &str, max_len: usize) -> String {
-        smelt_transcript::content::width::truncate_to_cells(s, max_len, "…")
     }
 
     fn wait_until_ready(files: &mut WorkspaceFiles, cwd: &Path) {

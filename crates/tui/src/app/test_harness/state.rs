@@ -1320,13 +1320,17 @@ impl TestApp {
         self.tui.platform.try_recv_app_event()
     }
 
-    /// Applies app events until the live search has its worker result.
+    /// Applies app events until the live search has its worker result, and draws
+    /// the frames that load the transcript window its match is in.
     #[cfg(test)]
     pub(crate) fn settle_live_search(&mut self) {
         let deadline = super::wait_deadline();
         while self.tui.overlays.search_state().awaiting_worker() {
             match self.tui.platform.try_recv_app_event() {
                 Some(event) => self.tui.handle_app_event(event),
+                None if self.tui.conversation.transcript_window_load_is_pending() => {
+                    self.render_unchecked();
+                }
                 None => {
                     super::assert_before(deadline, "live search worker");
                     std::thread::yield_now();

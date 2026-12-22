@@ -145,7 +145,7 @@ strip = true
 [profile.bench-cpu]
 inherits = "release"
 strip = false
-debug = true
+debug = "line-tables-only"
 
 # Faster dev/test builds: dependencies don't need debug info (we never
 # step into them), and line-tables-only on our own code keeps backtraces

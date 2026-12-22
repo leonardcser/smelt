@@ -181,7 +181,7 @@ checkpoints and first messages of 40 to 100 KiB in `session_values`, listing
 
 ## Scaling
 
-`cargo run --release -p xtask -- bench-store` builds 300 sessions of 60 turns and
+`cargo run --release -p xtask -- bench store` builds 300 sessions of 60 turns and
 one of 4,000, with realistic tool output, reasoning and images, and checks that the
 interactions users wait on stay flat. `--state-dir` measures a copy of a real
 state directory instead; `--mutate` also forks and deletes its largest session.

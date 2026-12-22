@@ -1,11 +1,13 @@
-use crate::bench_support::{run_cargo_test_benchmark, CargoTestBenchmark};
+use super::runner::{self, Workload};
+
+pub const WORKLOAD: Workload =
+    Workload::new("smelt-core", "workspace_file_search_benchmark_suite", &[]);
 
 pub fn run(args: Vec<String>) {
     let mut runs = String::from("10");
     let mut entries = String::from("500000");
     let mut queries: Option<String> = None;
     let mut include_dirs = true;
-    let mut release = true;
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -22,13 +24,12 @@ pub fn run(args: Vec<String>) {
                 queries = Some(value(&mut iter, "--queries"));
             }
             "--files-only" => include_dirs = false,
-            "--debug" => release = false,
             "-h" | "--help" => {
                 print_usage();
                 return;
             }
             other => {
-                eprintln!("bench-file-search: unknown argument `{other}`");
+                eprintln!("bench file-search: unknown argument `{other}`");
                 print_usage();
                 std::process::exit(2);
             }
@@ -50,42 +51,31 @@ pub fn run(args: Vec<String>) {
         env.push(("SMELT_FILE_SEARCH_BENCH_QUERIES".to_string(), queries));
     }
 
-    eprintln!(
-        "running file search benchmark: profile={} runs={} entries={} include_dirs={}",
-        if release { "release" } else { "test/debug" },
-        runs,
-        entries,
-        include_dirs
-    );
-    run_cargo_test_benchmark(CargoTestBenchmark {
-        package: "smelt-core",
-        test_filter: "workspace_file_search_benchmark_suite",
-        release,
-        features: &[],
-        env,
-        bench_name: "bench-file-search",
-    });
+    if let Err(error) = runner::run(&WORKLOAD, &env, &[]) {
+        eprintln!("bench file-search: {error}");
+        std::process::exit(1);
+    }
 }
 
 fn value(iter: &mut impl Iterator<Item = String>, flag: &str) -> String {
     iter.next().unwrap_or_else(|| {
-        eprintln!("bench-file-search: {flag} requires a value");
+        eprintln!("bench file-search: {flag} requires a value");
         std::process::exit(2);
     })
 }
 
 fn positive_usize(flag: &str, value: &str) {
     if value.parse::<usize>().ok().filter(|n| *n > 0).is_none() {
-        eprintln!("bench-file-search: {flag} must be a positive integer");
+        eprintln!("bench file-search: {flag} must be a positive integer");
         std::process::exit(2);
     }
 }
 
 fn print_usage() {
-    eprintln!("usage: cargo xtask bench-file-search [--runs N] [--entries N] [--queries CSV] [--files-only] [--debug]");
+    eprintln!("usage: cargo xtask bench file-search [--runs N] [--entries N] [--queries CSV] [--files-only]");
     eprintln!();
     eprintln!("Runs the ignored in-memory workspace file fuzzy-search benchmark.");
-    eprintln!("Default profile is --release, default runs is 10, default entries is 500000.");
+    eprintln!("Defaults: 10 runs, 500000 entries.");
     eprintln!(
         "No filesystem tree is created; the benchmark generates synthetic indexed paths in memory."
     );

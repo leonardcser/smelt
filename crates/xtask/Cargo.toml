@@ -24,3 +24,5 @@ libc.workspace = true
 smelt-llm.workspace = true
 smelt-session.workspace = true
 smelt-cli.workspace = true
+vt100 = "0.18.1"
+smelt-test-support = { workspace = true }

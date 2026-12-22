@@ -2148,8 +2148,9 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "timed benchmark: cargo xtask bench-diff"]
+    #[ignore = "timed benchmark: cargo xtask bench diff"]
     fn diff_index_benchmark() {
+        use smelt_test_support::bench;
         use std::time::Instant;
         for count in [10_000, 1_000_000] {
             for context in [false, true] {
@@ -2164,7 +2165,6 @@ mod tests {
                 }
                 .repeat(count)
                     + "-old\n+new\n";
-                let patch_bytes = patch.len();
                 let start = Instant::now();
                 let view = DiffView::new(Arc::new(Diff::parse(patch)), 3);
                 let load = start.elapsed();
@@ -2184,8 +2184,20 @@ mod tests {
                     assert!(rows.len() <= 40);
                     samples.push(start.elapsed());
                 }
+                let case = format!(
+                    "index-{count}-rows-{}",
+                    if context { "context" } else { "added" }
+                );
+                bench::record_durations("diff", &case, "load", &[load]);
+                bench::record_durations("diff", &case, "viewport", &samples);
+                bench::record(
+                    "diff",
+                    &case,
+                    "indexed",
+                    "bytes",
+                    &[view.diff.indexed_bytes() as f64],
+                );
                 samples.sort();
-                println!("diff index {count} rows context={context}: patch_bytes={patch_bytes} indexed_bytes={} load={load:?} immediate viewport/fold p50={:?} p95={:?}", view.diff.indexed_bytes(), samples[100], samples[190]);
                 assert!(samples[190] < std::time::Duration::from_millis(16));
                 if !cfg!(debug_assertions) {
                     assert!(load < std::time::Duration::from_secs(1));
@@ -2201,11 +2213,8 @@ mod tests {
                     std::hint::black_box(view.rows(0..40, &THEME));
                     samples.push(start.elapsed());
                 }
+                bench::record_durations("diff", &case, "cached_viewport", &samples);
                 samples.sort();
-                println!(
-                    "  cached syntax viewport p50={:?} p95={:?}",
-                    samples[100], samples[190]
-                );
                 assert!(samples[190] < std::time::Duration::from_millis(16));
             }
         }

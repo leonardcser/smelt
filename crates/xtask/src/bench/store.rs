@@ -1,4 +1,4 @@
-//! `cargo xtask bench-store`: how the session store scales with the number and
+//! `cargo xtask bench store`: how the session store scales with the number and
 //! size of sessions.
 //!
 //! Builds a store of many sessions and one very long one, shaped like real use:
@@ -10,6 +10,7 @@
 //! `--state-dir` measures a copy of a real state directory instead of building
 //! one. It only reads, unless `--mutate` also allows forking and deleting.
 
+use smelt_test_support::bench;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -48,7 +49,7 @@ struct Options {
 pub fn run(args: Vec<String>) {
     let options = parse_options(&args);
     if let Err(error) = run_benchmark(&options) {
-        eprintln!("bench-store: {error}");
+        eprintln!("bench store: {error}");
         std::process::exit(1);
     }
 }
@@ -104,17 +105,17 @@ fn parse_options(args: &[String]) -> Options {
 }
 
 fn usage_error(message: &str) -> ! {
-    eprintln!("bench-store: {message}");
+    eprintln!("bench store: {message}");
     print_usage();
     std::process::exit(2);
 }
 
 fn print_usage() {
     eprintln!(
-        "usage: cargo run --release -p xtask -- bench-store [--sessions N] [--turns N] [--big-turns N] [--runs N] [--out DIR]"
+        "usage: cargo run --release -p xtask -- bench store [--sessions N] [--turns N] [--big-turns N] [--runs N] [--out DIR]"
     );
     eprintln!(
-        "       cargo run --release -p xtask -- bench-store --state-dir PATH [--mutate] [--runs N]"
+        "       cargo run --release -p xtask -- bench store --state-dir PATH [--mutate] [--runs N]"
     );
     eprintln!("The first form builds a synthetic store in --out (default: a temporary directory).");
     eprintln!(
@@ -125,7 +126,7 @@ fn print_usage() {
 
 fn run_benchmark(options: &Options) -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(debug_assertions) && !options.allow_debug {
-        return Err("bench-store must run in release mode; use `cargo run --release -p xtask -- bench-store` or pass --allow-debug".into());
+        return Err("bench store must run in release mode; use `cargo run --release -p xtask -- bench store` or pass --allow-debug".into());
     }
     smelt_perf::perf::enable();
     let temp;
@@ -200,16 +201,26 @@ impl Report {
     }
 
     fn print(&self) {
+        let sessions = self.get("sessions");
+        let case = format!("{sessions}-sessions");
         for (name, value) in &self.values {
-            eprintln!("{name:<36} {value:>14.3}");
+            let (metric, unit) = [("_ms", "ms"), ("_seconds", "s"), ("_mib", "MiB")]
+                .into_iter()
+                .find_map(|(suffix, unit)| Some((name.strip_suffix(suffix)?, unit)))
+                .unwrap_or((
+                    name,
+                    if name.contains("bytes") {
+                        "bytes"
+                    } else {
+                        "count"
+                    },
+                ));
+            bench::record("store", &case, metric, unit, &[*value]);
         }
         for (table, bytes) in &self.tables {
-            eprintln!("table {table:<30} {:>11.1} MiB", *bytes as f64 / 1048576.0);
+            let metric = format!("table_{table}");
+            bench::record("store", &case, &metric, "bytes", &[*bytes as f64]);
         }
-        println!(
-            "STORE_BENCH_JSON {}",
-            json!({ "values": self.values, "table_bytes": self.tables })
-        );
     }
 
     /// Fails when an interaction a user waits on does not stay flat as the store grows.
@@ -492,7 +503,7 @@ fn build_store(store: &Store, options: &Options) -> Result<Build, Box<dyn std::e
         builder.session(&format!("{session:064x}"), options.turns, &first)?;
         if session % 50 == 49 {
             eprintln!(
-                "bench-store: built {}/{} sessions",
+                "bench store: built {}/{} sessions",
                 session + 1,
                 options.sessions
             );

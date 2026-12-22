@@ -2949,10 +2949,9 @@ fn prompt_tail_edit_has_bounded_projection_allocations() {
 }
 
 /// Decoder-to-application paste workload, excluding OS reads and channels.
-/// Reports per-stage medians and growth exponents between payload sizes:
-/// about 1 is linear, about 2 is quadratic.
+/// Each stage should grow at most linearly with the payload.
 #[test]
-#[ignore = "timed benchmark: cargo xtask bench-paste"]
+#[ignore = "timed benchmark: cargo xtask bench paste"]
 fn prompt_paste_benchmark() {
     let sizes: Vec<usize> = std::env::var("SMELT_PASTE_BENCH_SIZES")
         .unwrap_or_else(|_| "65536,262144,1048576".into())
@@ -2965,7 +2964,7 @@ fn prompt_paste_benchmark() {
             && sizes.windows(2).all(|pair| pair[0] < pair[1]),
         "SMELT_PASTE_BENCH_SIZES must contain positive, strictly increasing sizes"
     );
-    const RUNS: usize = 5;
+    const RUNS: usize = 10;
     const STAGES: [&str; 8] = [
         "parse",
         "insert",
@@ -2976,7 +2975,6 @@ fn prompt_paste_benchmark() {
         "submit",
         "submit_frame",
     ];
-    let mut rows: Vec<(usize, [std::time::Duration; STAGES.len()])> = Vec::new();
     for &size in &sizes {
         let mut payload = String::with_capacity(size + 64);
         let mut line = 0;
@@ -3063,39 +3061,11 @@ fn prompt_paste_benchmark() {
         };
         run();
         let samples: Vec<_> = (0..RUNS).map(|_| run()).collect();
-        let medians = std::array::from_fn(|stage| {
-            let mut times: Vec<_> = samples.iter().map(|sample| sample[stage]).collect();
-            times.sort_unstable();
-            times[RUNS / 2]
-        });
-        rows.push((size, medians));
-    }
-
-    for (size, times) in &rows {
-        let cells: Vec<String> = STAGES
-            .iter()
-            .zip(times)
-            .map(|(stage, time)| format!("{stage}={time:>9.2?}"))
-            .collect();
-        eprintln!("  paste {:>8} bytes  {}", size, cells.join("  "));
-    }
-    for pair in rows.windows(2) {
-        let (small, large) = (&pair[0], &pair[1]);
-        let ratio = (large.0 as f64 / small.0 as f64).ln();
-        let cells: Vec<String> = STAGES
-            .iter()
-            .enumerate()
-            .map(|(i, stage)| {
-                let grow = large.1[i].as_secs_f64().max(1e-7) / small.1[i].as_secs_f64().max(1e-7);
-                format!("{stage}={:>5.2}", grow.ln() / ratio)
-            })
-            .collect();
-        eprintln!(
-            "  exponent {:>8} -> {:>8}  {}",
-            small.0,
-            large.0,
-            cells.join("  ")
-        );
+        let case = format!("{}kib", size >> 10);
+        for (stage, name) in STAGES.iter().enumerate() {
+            let times: Vec<_> = samples.iter().map(|sample| sample[stage]).collect();
+            smelt_test_support::bench::record_durations("paste", &case, name, &times);
+        }
     }
 }
 

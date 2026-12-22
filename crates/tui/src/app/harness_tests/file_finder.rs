@@ -1,4 +1,5 @@
 use super::*;
+use smelt_test_support::bench;
 
 fn fixture_app() -> (tempfile::TempDir, TestApp) {
     let dir = tempfile::tempdir().unwrap();
@@ -666,7 +667,7 @@ fn previewed(frame: &str) -> Option<String> {
 /// preview. Frame cost is one terminal-loop iteration; preview latency adds
 /// timer delays on a virtual clock, so it counts debounce waits too.
 #[test]
-#[ignore = "timed benchmark: cargo xtask bench-files"]
+#[ignore = "timed benchmark: cargo xtask bench files"]
 fn file_finder_benchmark() {
     let dir = source_tree_fixture();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
@@ -674,17 +675,6 @@ fn file_finder_benchmark() {
     app.animate_with_virtual_clock();
     app.run_lua_result("smelt.cmd.run('files')").unwrap();
     wait_for_frame(&mut app, "// bench ");
-    let summarize = |label: &str, mut samples: Vec<Duration>| {
-        samples.sort();
-        let at = |q: usize| samples[(samples.len() - 1) * q / 100];
-        println!(
-            "  {label:<28} n={:<4} p50={:>9.2?} p95={:>9.2?} max={:>9.2?}",
-            samples.len(),
-            at(50),
-            at(95),
-            samples[samples.len() - 1]
-        );
-    };
 
     // Held key: a frame per repeat, 30 ms apart. A frame is stale when the
     // preview still changes once timers settle.
@@ -703,8 +693,14 @@ fn file_finder_benchmark() {
             stale += 1;
         }
     }
-    summarize("held key frame", frames);
-    println!("  held key frames showing a stale preview: {stale} / 300");
+    bench::record_durations("files", "finder", "held_key_frame", &frames);
+    bench::record(
+        "files",
+        "finder",
+        "stale_previews",
+        "count",
+        &[f64::from(stale)],
+    );
 
     // One key press, then a frame every 1 ms until the preview changes. The
     // latency is the timer wait plus the wall time of the press and of the
@@ -733,8 +729,8 @@ fn file_finder_benchmark() {
         preview_frames.push(painted);
         latencies.push(press + painted + Duration::from_millis(waited));
     }
-    summarize("preview frame", preview_frames);
-    summarize("key to preview", latencies);
+    bench::record_durations("files", "finder", "preview_frame", &preview_frames);
+    bench::record_durations("files", "finder", "key_to_preview", &latencies);
     app.press(KeyCode::Esc);
 }
 
@@ -742,7 +738,7 @@ fn file_finder_benchmark() {
 /// the results. Search time is wall time until the counter stops showing
 /// progress; frames run every 1 ms meanwhile.
 #[test]
-#[ignore = "timed benchmark: cargo xtask bench-files"]
+#[ignore = "timed benchmark: cargo xtask bench files"]
 fn code_search_benchmark() {
     let dir = tempfile::tempdir().unwrap();
     let source = source_tree_fixture();
@@ -796,12 +792,12 @@ fn code_search_benchmark() {
             }
             assert!(start.elapsed() < Duration::from_secs(30), "{frame}");
         };
-        println!(
-            "  search {query:<16} first row {:>9}  done {:>9.2?}  {}",
-            first.map_or("-".to_string(), |first| format!("{first:.2?}")),
-            start.elapsed(),
-            counter
-        );
+        println!("  search {query}: {counter}");
+        let case = format!("code-search-{}", query.trim());
+        if let Some(first) = first {
+            bench::record_durations("files", &case, "first_row", &[first]);
+        }
+        bench::record_durations("files", &case, "done", &[start.elapsed()]);
         if query != "self" {
             app.press(KeyCode::Esc);
         }
@@ -809,17 +805,6 @@ fn code_search_benchmark() {
 
     // Browse the `self` results: one frame per held-key repeat, and the frame
     // that paints each new preview.
-    let summarize = |label: &str, mut samples: Vec<Duration>| {
-        samples.sort();
-        let at = |q: usize| samples[(samples.len() - 1) * q / 100];
-        println!(
-            "  {label:<28} n={:<4} p50={:>9.2?} p95={:>9.2?} max={:>9.2?}",
-            samples.len(),
-            at(50),
-            at(95),
-            samples[samples.len() - 1]
-        );
-    };
     let mut frames = Vec::new();
     for i in 0..300 {
         let start = std::time::Instant::now();
@@ -831,7 +816,7 @@ fn code_search_benchmark() {
         app.advance_animation(30);
         frames.push(start.elapsed());
     }
-    summarize("held key frame", frames);
+    bench::record_durations("files", "code-search", "held_key_frame", &frames);
     app.press(KeyCode::Esc);
 }
 

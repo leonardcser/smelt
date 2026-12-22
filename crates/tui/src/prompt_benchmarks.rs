@@ -1,6 +1,6 @@
 //! Latency of editing a large prompt, one keystroke and frame at a time.
 //!
-//! Run with `cargo xtask bench-edit`. `SMELT_PROMPT_BENCH_SIZES`
+//! Run with `cargo xtask bench edit`. `SMELT_PROMPT_BENCH_SIZES`
 //! sets the prompt sizes in bytes, `SMELT_PROMPT_BENCH_SAMPLES` the
 //! keystrokes per case and `SMELT_PROMPT_BENCH_CASE` keeps the cases whose
 //! name contains it. `SMELT_PROMPT_BENCH_PROFILE=1` also prints the slowest
@@ -8,7 +8,7 @@
 
 use crate::app::test_harness::*;
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use smelt_test_support::bench::Stats;
+use smelt_test_support::bench;
 
 const LINE: &str = "The quick brown fox jumps over the lazy dog, again and again and again.\n";
 
@@ -70,7 +70,6 @@ fn prompt_edit_benchmark() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(30);
     let filter = std::env::var("SMELT_PROMPT_BENCH_CASE").unwrap_or_default();
-    println!("size_bytes,case,p50_ms,p95_ms,max_ms,alloc_kb_per_key,undo_history_mb");
     for &size in &sizes {
         let text = LINE.repeat(size / LINE.len());
         for case in CASES.iter().filter(|case| case.name.contains(&filter)) {
@@ -95,7 +94,7 @@ fn run_case(text: &str, case: &Case, samples: usize) {
         At::End => text.len(),
     };
     prepare(&mut app, case, cpos, samples);
-    app.render_silent();
+    app.render_unchecked();
 
     let profile = std::env::var_os("SMELT_PROMPT_BENCH_PROFILE").is_some();
     smelt_perf::perf::clear();
@@ -111,7 +110,7 @@ fn run_case(text: &str, case: &Case, samples: usize) {
         let before = smelt_perf::alloc::thread_snapshot();
         let start = std::time::Instant::now();
         press(&mut app, case.key, i);
-        app.render_silent();
+        app.render_unchecked();
         timings.push(start.elapsed().as_secs_f64() * 1_000.0);
         bytes += smelt_perf::alloc::thread_snapshot().1 - before.1;
     }
@@ -121,17 +120,18 @@ fn run_case(text: &str, case: &Case, samples: usize) {
         print_profile(samples);
     }
 
-    let stats = Stats::from(&timings);
-    println!(
-        "{},{},{:.3},{:.3},{:.3},{:.0},{:.1}",
-        text.len(),
-        case.name,
-        stats.p50,
-        stats.p95,
-        stats.max,
-        bytes as f64 / samples as f64 / 1024.0,
-        undo_history_bytes(&app) as f64 / 1e6,
+    let case_name = format!("prompt-{}-{}kb", case.name, text.len() / 1000);
+    let bytes_per_key = bytes as f64 / samples as f64;
+    let undo_bytes = undo_history_bytes(&app) as f64;
+    bench::record("edit", &case_name, "key_to_frame", "ms", &timings);
+    bench::record(
+        "edit",
+        &case_name,
+        "allocated_per_key",
+        "bytes",
+        &[bytes_per_key],
     );
+    bench::record("edit", &case_name, "undo_history", "bytes", &[undo_bytes]);
 }
 
 /// The spans that took the most time per key, with their allocations.

@@ -65,6 +65,6 @@ Keep deterministic resource bounds in normal tests. Keep distinct timing workloa
 as explicit optimized benchmarks, not commit/push hooks or shared-CI latency gates.
 Retain timeout/deadlock checks; remove settled experiments and duplicate metrics.
 
-See [benchmark commands and resource acceptance](docs/transcript-layout-benchmarks.md),
+See [benchmark commands and resource acceptance](docs/benchmarks.md),
 [cross-agent comparisons](https://github.com/leonardcser/harness-resource-bench), and
 [documentation recordings](docs/shots/README.md).
