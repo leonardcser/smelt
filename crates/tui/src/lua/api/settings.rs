@@ -35,6 +35,12 @@ const STARTUP_FIELDS: &[&str] = &["model", "mode", "reasoning_effort"];
 
 const TABLE_SETTINGS: &[TableSettingDecl] = &[
     TableSettingDecl {
+        key: "wheel",
+        init: |lua, shared| commit_wheel(lua, shared, lua.create_table()?),
+        fields: Some(&["lines", "max_lines", "smooth_ms"]),
+        commit: Some(commit_wheel),
+    },
+    TableSettingDecl {
         key: "notifications",
         init: |lua, _| {
             let table = lua.create_table()?;
@@ -83,6 +89,34 @@ const TABLE_SETTINGS: &[TableSettingDecl] = &[
 
 fn table_setting_decl(key: &str) -> Option<&'static TableSettingDecl> {
     TABLE_SETTINGS.iter().find(|decl| decl.key == key)
+}
+
+fn commit_wheel(lua: &Lua, _: &SharedRef, table: mlua::Table) -> LuaResult<mlua::Table> {
+    use crate::app::scroll::WheelSettings;
+    let mut opts = smelt_core::lua::options::LuaOptions::new(table, "smelt.settings.wheel");
+    let lines = opts.integer::<u16>("lines")?.unwrap_or(1);
+    let max_lines = opts.integer::<u16>("max_lines")?.unwrap_or(3.max(lines));
+    if lines == 0 || max_lines < lines {
+        return Err(LuaError::external(
+            "smelt.settings.wheel: expected 1 <= lines <= max_lines",
+        ));
+    }
+    let smooth_ms = opts.integer::<u16>("smooth_ms")?.unwrap_or_default();
+    if smooth_ms > 1000 {
+        return Err(LuaError::external(
+            "smelt.settings.wheel.smooth_ms: maximum is 1000",
+        ));
+    }
+    let normalized = lua.create_table()?;
+    normalized.set("lines", lines)?;
+    normalized.set("max_lines", max_lines)?;
+    normalized.set("smooth_ms", smooth_ms)?;
+    lua.set_app_data(WheelSettings {
+        lines,
+        max_lines,
+        smooth_ms,
+    });
+    Ok(normalized)
 }
 
 fn commit_defaults(lua: &Lua, shared: &SharedRef, table: mlua::Table) -> LuaResult<mlua::Table> {
@@ -358,7 +392,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &SharedRef) -> Lu
         lua,
         smelt,
         "settings",
-        "Metatable-backed proxy table for preferences. Read and write scalar keys directly (`settings.foo = true`, `settings.compact_threshold = 0.65`) or iterate with `pairs`. Values are typed per the schema; type mismatches raise. Every scalar key publishes its value as the `settings_<key>` signal, such as `settings_vim`. `settings.defaults` and `settings.remember` hold startup choices with fields `model`, `mode` and `reasoning_effort`: `defaults` sets the strings a fresh session starts from, and `remember` takes `false` for a field that should start from `defaults` instead of the last-used pick (every field defaults to `true`). CLI flags and resumed sessions still win. `settings.notifications`, `settings.splits` and `settings.transcript` are Lua tables for plugin preferences. `settings.directory_roots` lists the directories that the `/workspace` and `/access` pickers search, `{ '~' }` by default; entries may start with `~` or use `$VAR`. `settings.splits` maps a split key such as `diff` or `file_finder` to its default size (cells, a percentage such as 30%, or ratio:N/M); a size the user dragged wins. Transcript keys are `show_timestamps`, `view`, and `limits`. Unknown keys raise in `defaults`, `remember` and `transcript`, including on table replacement; replacing `defaults` or `remember` resets the fields it omits. Nested `view` and `limits` tables remain extensible. Available during configuration loading and in headless mode.",
+        "Metatable-backed proxy table for preferences. Read and write scalar keys directly (`settings.foo = true`, `settings.compact_threshold = 0.65`) or iterate with `pairs`. Values are typed per the schema; type mismatches raise. Every scalar key publishes its value as the `settings_<key>` signal, such as `settings_vim`. Vertical wheel speed ranges from `settings.wheel.lines` visual rows per tick (default 1) to `settings.wheel.max_lines` (default `max(3, lines)`). Equal positive integers disable acceleration. `settings.wheel.smooth_ms` sets animation time (0-1000 ms, default 0). `settings.defaults` and `settings.remember` hold startup choices with fields `model`, `mode` and `reasoning_effort`: `defaults` sets the strings a fresh session starts from, and `remember` takes `false` for a field that should start from `defaults` instead of the last-used pick (every field defaults to `true`). CLI flags and resumed sessions still win. `settings.notifications`, `settings.splits` and `settings.transcript` are Lua tables for plugin preferences. `settings.directory_roots` lists the directories that the `/workspace` and `/access` pickers search, `{ '~' }` by default; entries may start with `~` or use `$VAR`. `settings.splits` maps a split key such as `diff` or `file_finder` to its default size (cells, a percentage such as 30%, or ratio:N/M); a size the user dragged wins. Transcript keys are `show_timestamps`, `view`, and `limits`. Unknown keys raise in `defaults`, `remember` and `transcript`, including on table replacement; replacing `defaults` or `remember` resets the fields it omits. Nested `view` and `limits` tables remain extensible. Available during configuration loading and in headless mode.",
         Tier::Host,
     )?;
     // Keep table settings behind the proxy so replacing an existing table is validated too.

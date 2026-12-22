@@ -7,6 +7,7 @@ use crate::smelt_edit::{RowIndex, WinId};
 use serde_json::json;
 
 pub(crate) enum WindowScrollCommand {
+    By { rows: isize, duration_ms: u16 },
     Pin(RowIndex),
     Tail,
 }
@@ -74,7 +75,20 @@ impl TuiApp {
         let buf_id = win.buf;
 
         match scroll {
+            WindowScrollCommand::By { rows, duration_ms } => {
+                if rows != 0 && win.viewport.is_some() {
+                    let delta = self.scroll.relative(
+                        win_id,
+                        rows,
+                        duration_ms,
+                        self.core.clock.instant_now(),
+                    );
+                    self.pan_window(win_id, delta, "lua_scroll_by");
+                    self.request_urgent_render();
+                }
+            }
             WindowScrollCommand::Pin(target) => {
+                self.scroll.cancel_window(win_id);
                 let viewport_rows = win.viewport.map(|v| v.rect.height).unwrap_or(0);
                 let resolved_scroll = {
                     let (win, buf) = self.ui.win_and_buf_mut(win_id, buf_id);
@@ -102,6 +116,7 @@ impl TuiApp {
                 }
             }
             WindowScrollCommand::Tail => {
+                self.scroll.cancel_window(win_id);
                 if let (true, Some(window_scroll_before)) = (is_transcript, window_scroll_before) {
                     self.record_transcript_scroll_intent(
                         "lua_scroll_tail",

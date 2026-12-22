@@ -24,6 +24,7 @@ impl crate::smelt_edit::UiHost for TuiApp {
         self.ui.win_open_split(buf, config)
     }
     fn win_close(&mut self, id: crate::smelt_edit::WinId) -> Vec<u64> {
+        self.scroll.cancel_window(id);
         self.ui.win_close(id)
     }
     fn win_mut(&mut self, id: crate::smelt_edit::WinId) -> Option<&mut crate::smelt_edit::Window> {

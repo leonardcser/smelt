@@ -1012,6 +1012,37 @@ fn close_handlers_run_once_after_the_window_is_removed() {
     assert_eq!(closed, "leaf:gone,first:gone,second:gone,dialog");
 }
 
+#[test]
+fn lua_scroll_by_is_independent_of_wheel_settings_and_other_windows() {
+    let mut app = TestApp::builder().build();
+    app.exec_lua_entry(
+        r#"
+        smelt.settings.wheel = { lines = 7, smooth_ms = 200 }
+        local buf = smelt.buf.new()
+        local lines = {}
+        for i = 1, 100 do lines[i] = tostring(i) end
+        buf:set_lines(lines)
+        _G.win = smelt.win.new(buf, { surface = 'inert', scrollbar = false })
+        smelt.overlay.new({ layout = smelt.ui.leaf(win), modal = false })
+    "#,
+    )
+    .unwrap();
+    app.render_silent();
+    app.exec_lua_entry(
+        r#"
+        win:set_scroll(1):scroll_by(3)
+        assert(win:scroll().top == 4)
+        win:scroll_by(5, { duration_ms = 100 })
+        assert(win:scroll().top == 5)
+        smelt.transcript.win:scroll_by(-1)
+    "#,
+    )
+    .unwrap();
+    app.feed_one(SourceEvent::Tick(100));
+    app.render_silent();
+    app.exec_lua_entry("assert(win:scroll().top == 9)").unwrap();
+}
+
 /// Reopening a named window returns it showing the new buffer; the same
 /// buffer keeps its view.
 #[test]

@@ -943,9 +943,10 @@ impl TuiApp {
         if self.standalone_without_view() {
             return;
         }
-        let frame_trace = self
-            .frame_scheduler
-            .begin_frame(self.core.clock.instant_now());
+        // Streaming output can paint before the next animation deadline.
+        let now = self.core.clock.instant_now();
+        let compose = self.advance_scroll(now) || compose;
+        let frame_trace = self.frame_scheduler.begin_frame(now);
         let _perf = smelt_perf::perf::begin("app:tick_compositor");
         let size = self.ui.terminal_size();
         let composed_stale = self

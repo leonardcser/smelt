@@ -2308,16 +2308,10 @@ fn resume_overlay_scrolls_virtualized_preview_across_sparse_session() {
     let pointer_column = preview.viewport.rect.x.saturating_add(2);
     let pointer_row = preview.viewport.rect.y.saturating_add(2);
     let initial_scroll_top = preview.scroll_top;
-    assert!(
-        app.scroll_at_with_transcript_intent(
-            pointer_column,
-            pointer_row,
-            -3,
-            "coalesced_resume_preview_wheel"
-        ),
-        "coalesced wheel input should be handled by the preview transcript",
+    app.mouse(
+        crossterm::event::MouseEventKind::ScrollUp,
+        (pointer_column, pointer_row),
     );
-    app.render_silent();
     for step in 0..39 {
         app.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
             crossterm::event::MouseEvent {
@@ -4788,6 +4782,7 @@ fn folds_survive_the_window_moving_away_and_back() {
 fn resumed_heterogeneous_sparse_wheel_scroll_up_keeps_visible_records_monotonic() {
     let count = 600;
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(count, 78, 18);
+    app.fixed_wheel(3);
     let loaded = app
         .conversation_probe()
         .transcript()
@@ -4825,6 +4820,7 @@ fn resumed_heterogeneous_sparse_wheel_scroll_up_keeps_visible_records_monotonic(
 #[test]
 fn first_resumed_wheel_after_tiny_initial_layout_moves_exact_rows() {
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(700, 78, 1);
+    app.fixed_wheel(3);
     app.set_transcript_scroll_trace_for_harness(true);
     app.set_terminal_size(78, 18);
     app.render_silent();
@@ -5055,6 +5051,7 @@ fn resumed_session_wheel_moves_exact_visible_rows_end_to_end() {
     let mut app = TestApp::builder().build_without_test_home_reset(&guard);
     app.set_terminal_size(78, 18);
     app.load_session_by_id(&session_id);
+    app.fixed_wheel(3);
     app.focus_transcript();
     app.render_silent();
 
@@ -5079,6 +5076,7 @@ fn resumed_session_wheel_moves_exact_visible_rows_end_to_end() {
 fn resumed_sparse_wheel_moves_exact_visible_rows_across_pages() {
     use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(900, 78, 18);
+    app.fixed_wheel(3);
     app.set_transcript_scroll_trace_for_harness(true);
     app.take_transcript_scroll_trace_frames_for_harness();
     let extent_reads = app
@@ -5223,6 +5221,8 @@ fn resumed_sparse_transcript_reaches_exact_bottom_while_bash_output_streams() {
     assert!(!app.transcript_window().following_tail);
 
     for line in 12..96 {
+        // Scroll faster than the one new output row per event.
+        app.feed_one(SourceEvent::Tick(20));
         wheel_transcript(&mut app, crossterm::event::MouseEventKind::ScrollDown);
         app.feed_one(SourceEvent::engine(EngineEvent::Turn(
             TurnEvent::ToolOutput {
@@ -5418,6 +5418,7 @@ fn resumed_sparse_downward_inputs_pin_and_follow_semantic_tail() {
 #[test]
 fn resumed_sparse_scroll_down_to_tail_hides_jump_to_bottom() {
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(260, 78, 18);
+    app.fixed_wheel(3);
 
     for _ in 0..140 {
         wheel_transcript(&mut app, crossterm::event::MouseEventKind::ScrollUp);
@@ -5501,6 +5502,7 @@ fn committed_view_previous_user_includes_block_containing_viewport_top() {
 
     assert!(app.reveal_transcript_record_block(2, 0, false));
     app.render_silent();
+    wheel_transcript(&mut app, crossterm::event::MouseEventKind::ScrollDown);
     wheel_transcript(&mut app, crossterm::event::MouseEventKind::ScrollDown);
     app.render_silent();
 
@@ -6092,6 +6094,7 @@ fn resumed_sparse_first_wheel_after_tail_jumps_stays_incremental() {
 fn resumed_sparse_wheel_bursts_preserve_visible_movement_before_and_after_top() {
     let count = 320;
     let (mut app, _dir) = resumed_heterogeneous_transcript_app(count, 78, 18);
+    app.fixed_wheel(3);
     let loaded = app
         .conversation_probe()
         .transcript()
@@ -6206,7 +6209,7 @@ fn resumed_sparse_scroll_down_after_scroll_up_does_not_snap_to_tail() {
     let after_down = app.transcript_window().scroll_top;
     assert_eq!(
         after_down,
-        after_up.saturating_add(3),
+        after_up.saturating_add(1),
         "first wheel down should move by one wheel tick, not snap to tail; bottom={bottom_scroll}, after_up={after_up}, after_down={after_down}, lines={:?}",
         transcript_viewport_lines(&app)
     );
@@ -6303,6 +6306,7 @@ impl TranscriptScrollReplay {
     }
 
     fn run(self, app: &mut TestApp) -> TranscriptScrollReplayReport {
+        app.fixed_wheel(3);
         app.set_transcript_scroll_trace_timings_for_harness(true);
         app.take_transcript_scroll_trace_frames_for_harness();
         let mut report = TranscriptScrollReplayReport::default();
@@ -6336,16 +6340,11 @@ impl TranscriptScrollReplay {
                 }
                 TranscriptReplayStep::CoalescedWheel { rows } => {
                     let before = app.transcript_window().scroll_top;
-                    let (row, col) = transcript_content_point(app, 1);
-                    assert!(
-                        app.scroll_at_with_transcript_intent(
-                            col,
-                            row,
-                            rows,
-                            &format!("coalesced_wheel:{rows}")
-                        ),
-                        "coalesced wheel replay should pan the transcript"
-                    );
+                    assert!(app.tui.pan_window(
+                        crate::app::TRANSCRIPT_WIN,
+                        rows,
+                        "coalesced_wheel"
+                    ));
                     set_replay_trace_input(
                         app,
                         format!("coalesced_wheel:{rows}"),
@@ -8350,7 +8349,7 @@ fn transcript_wheel_preserves_user_delta_intent() {
 
     assert_eq!(
         frame.scroll_intent,
-        TranscriptScrollIntent::UserDelta { rows: -3 },
+        TranscriptScrollIntent::UserDelta { rows: -1 },
         "wheel replay must preserve the semantic user delta instead of collapsing to {:?}",
         frame.scroll_intent
     );

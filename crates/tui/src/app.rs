@@ -31,6 +31,7 @@ pub(crate) mod render_loop;
 pub(crate) mod reveal;
 pub(crate) mod runtime_sync;
 pub(crate) mod scope_actions;
+pub(crate) mod scroll;
 pub(crate) mod search;
 pub(crate) mod session_document;
 mod session_frontend;
@@ -64,7 +65,7 @@ use smelt_core::ConfirmRequest;
 use smelt_core::FrontendKind;
 use std::sync::Arc;
 
-use crossterm::{event, terminal};
+use crossterm::terminal;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -298,6 +299,7 @@ pub struct TuiApp {
     pub(crate) standalone: Option<smelt_core::lua::CommandArgs>,
     pub(crate) paint_registry: crate::lua::paint::PaintRegistry,
     pub(crate) paint_timeline: crate::lua::paint::PaintTimeline,
+    scroll: scroll::ScrollState,
     /// Leaf under the pointer while hover events are subscribed.
     pub(crate) hovered_leaf: Option<crate::smelt_edit::WinId>,
     pub(crate) working: crate::app::working::WorkingState,
@@ -1693,6 +1695,7 @@ impl TuiApp {
             standalone,
             paint_registry: crate::lua::paint::PaintRegistry::default(),
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
+            scroll: scroll::ScrollState::default(),
             hovered_leaf: None,
             working: crate::app::working::WorkingState::new(working_clock),
             host_work: host_dispatch::HostWorkState::default(),
@@ -3091,6 +3094,9 @@ impl TuiApp {
                 self.request_urgent_render();
             }
             animating_last_tick = has_animation;
+            if let Some(delay) = self.scroll.next_delay(now) {
+                self.request_animation_render(delay);
+            }
             self.schedule_lua_frame();
             let next_scheduled_frame_delay = self.scheduled_frame_delay();
             let persistence_wake = self.conversation.open().persistence_wake();
@@ -3108,52 +3114,12 @@ impl TuiApp {
                         self.terminate();
                         continue 'main;
                     };
-                    // Coalesce scroll: batch rapid wheel ticks into a single motion + one render.
-                    // Disabled when an overlay is focused so wheel events route into it.
-                    let coalesce_scroll = self.ui.focused_overlay().is_none();
-                    let mut scroll_delta: isize = 0;
-                    let mut scroll_row: u16 = 0;
-                    let mut scroll_col: u16 = 0;
-                    let absorb = |ev: event::Event,
-                                      delta: &mut isize,
-                                      row: &mut u16,
-                                      col: &mut u16|
-                     -> Option<event::Event> {
-                        if !coalesce_scroll {
-                            return Some(ev);
-                        }
-                        if let event::Event::Mouse(m) = &ev {
-                            match m.kind {
-                                event::MouseEventKind::ScrollUp => {
-                                    *delta -= 3;
-                                    *row = m.row;
-                                    *col = m.column;
-                                    return None;
-                                }
-                                event::MouseEventKind::ScrollDown => {
-                                    *delta += 3;
-                                    *row = m.row;
-                                    *col = m.column;
-                                    return None;
-                                }
-                                _ => {}
-                            }
-                        }
-                        Some(ev)
-                    };
-
+                    // Batch frames, not input: each wheel tick has its own target and modifiers.
                     let mut needs_frame = self.event_needs_frame(&ev);
                     let drain_started_at = self.core.clock.instant_now();
                     let mut drained_events = 1usize;
-                    if let Some(ev) = absorb(
-                        ev,
-                        &mut scroll_delta,
-                        &mut scroll_row,
-                        &mut scroll_col,
-                    ) {
-                        if self.dispatch_terminal_event(ev) {
-                            break 'main;
-                        }
+                    if self.dispatch_terminal_event(ev) {
+                        break 'main;
                     }
 
                     while drained_events < READY_QUEUE_DRAIN_MAX_ITEMS_PER_FRAME
@@ -3169,20 +3135,9 @@ impl TuiApp {
                         };
                         drained_events = drained_events.saturating_add(1);
                         needs_frame |= self.event_needs_frame(&ev);
-                        if let Some(ev) = absorb(
-                            ev,
-                            &mut scroll_delta,
-                            &mut scroll_row,
-                            &mut scroll_col,
-                        ) {
-                            if self.dispatch_batched_terminal_event(ev, &mut std::io::stdout()) {
-                                break 'main;
-                            }
+                        if self.dispatch_batched_terminal_event(ev, &mut std::io::stdout()) {
+                            break 'main;
                         }
-                    }
-
-                    if scroll_delta != 0 {
-                        let _ = self.scroll_at_with_transcript_intent(scroll_col, scroll_row, scroll_delta, format!("coalesced_wheel:{scroll_delta}"));
                     }
 
                     if needs_frame {

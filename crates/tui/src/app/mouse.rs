@@ -6,8 +6,7 @@ use crate::content::layout::HitRegion;
 use crate::smelt_edit::{ChromeOwner, HitTarget, RowIndex, WinId};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
-/// `true` for the four wheel directions. Used to decide whether an event
-/// merits a redraw after `Ui::dispatch_event` consumed it.
+/// `true` for the four wheel directions.
 pub(crate) fn is_scroll_event(kind: MouseEventKind) -> bool {
     matches!(
         kind,
@@ -91,28 +90,64 @@ impl TuiApp {
         self.ui.win(win).and_then(|w| w.config().click_focus)
     }
 
-    pub(crate) fn scroll_at_with_transcript_intent(
-        &mut self,
-        x: u16,
-        y: u16,
-        delta: isize,
-        label: impl Into<String>,
-    ) -> bool {
-        if let Some(candidate) = self.transcript_window_at(x, y).and_then(|window| {
-            self.transcript_scroll_target(window)
-                .map(|target| TranscriptScrollInputCandidate {
-                    target,
-                    label: label.into(),
-                    intent: TranscriptScrollIntent::UserDelta { rows: delta },
-                    window_scroll_before: self
-                        .ui
-                        .win(window)
-                        .map_or(0, |window| window.scroll_top()),
-                })
-        }) {
-            return self.apply_transcript_scroll_input(candidate);
+    pub(crate) fn pan_window(&mut self, window: WinId, rows: isize, label: &str) -> bool {
+        if let Some(target) = self.transcript_scroll_target(window) {
+            return self.apply_transcript_scroll_input(TranscriptScrollInputCandidate {
+                target,
+                label: label.into(),
+                intent: TranscriptScrollIntent::UserDelta { rows },
+                window_scroll_before: self.ui.win(window).map_or(0, |win| win.scroll_top()),
+            });
         }
-        self.ui.scroll_at(x, y, delta)
+        self.ui.pan_window(window, rows)
+    }
+
+    fn handle_wheel(&mut self, me: MouseEvent) -> EventOutcome {
+        let window = match self.ui.hit_test(me.column, me.row) {
+            Some(HitTarget::Window(win) | HitTarget::Scrollbar { owner: win })
+                if self.ui.win(win).is_some_and(|w| w.supports_wheel_scroll()) =>
+            {
+                win
+            }
+            hit => {
+                self.scroll.cancel();
+                if let Some(HitTarget::Paint(paint)) = hit {
+                    let leaf = WinId(paint.0);
+                    let event = crate::smelt_edit::WinEvent::Wheel;
+                    if self.ui.has_win_event(leaf, event) {
+                        self.fire_pointer_event(leaf, event, me, None);
+                        return EventOutcome::Redraw;
+                    }
+                }
+                return EventOutcome::Noop;
+            }
+        };
+        let (direction, label) = match me.kind {
+            MouseEventKind::ScrollUp => (-1, "wheel_up"),
+            MouseEventKind::ScrollDown => (1, "wheel_down"),
+            _ => {
+                self.scroll.cancel();
+                self.ui
+                    .dispatch_event(crate::smelt_edit::Event::Mouse(me), &mut |_, _, _| {});
+                self.pin_well_known_horizontal_scroll();
+                return EventOutcome::Redraw;
+            }
+        };
+        let rows = {
+            let settings = self
+                .lua
+                .lua()
+                .app_data_ref::<super::scroll::WheelSettings>()
+                .expect("wheel settings registered");
+            self.scroll
+                .wheel(window, direction, self.core.clock.instant_now(), &settings)
+        };
+        if !self.pan_window(window, rows, label) {
+            self.scroll.cancel();
+            return EventOutcome::Noop;
+        }
+        self.pin_well_known_horizontal_scroll();
+        EventOutcome::Redraw
     }
 
     pub(crate) fn tick_drag_autoscroll_with_transcript_intent(&mut self) -> bool {
@@ -166,13 +201,6 @@ impl TuiApp {
             .unwrap_or(0)
     }
 
-    fn transcript_window_at(&self, x: u16, y: u16) -> Option<WinId> {
-        match self.ui.hit_test(x, y)? {
-            HitTarget::Window(win) | HitTarget::Scrollbar { owner: win } => Some(win),
-            HitTarget::Paint(_) | HitTarget::Chrome { .. } => None,
-        }
-    }
-
     fn transcript_scroll_target(&self, window: WinId) -> Option<TranscriptScrollTarget> {
         if window == crate::app::TRANSCRIPT_WIN {
             Some(TranscriptScrollTarget::Main)
@@ -181,29 +209,6 @@ impl TuiApp {
         } else {
             None
         }
-    }
-
-    fn transcript_wheel_input_candidate(
-        &self,
-        me: MouseEvent,
-    ) -> Option<TranscriptScrollInputCandidate> {
-        let rows = match me.kind {
-            MouseEventKind::ScrollUp => -3,
-            MouseEventKind::ScrollDown => 3,
-            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => return None,
-            _ => return None,
-        };
-        let window = self.transcript_window_at(me.column, me.row)?;
-        Some(TranscriptScrollInputCandidate {
-            target: self.transcript_scroll_target(window)?,
-            label: match me.kind {
-                MouseEventKind::ScrollUp => "wheel_up".to_string(),
-                MouseEventKind::ScrollDown => "wheel_down".to_string(),
-                _ => unreachable!(),
-            },
-            intent: TranscriptScrollIntent::UserDelta { rows },
-            window_scroll_before: self.ui.win(window).map_or(0, |window| window.scroll_top()),
-        })
     }
 
     fn transcript_scrollbar_input_candidate(
@@ -298,6 +303,10 @@ impl TuiApp {
         if matches!(me.kind, MouseEventKind::Moved) {
             return self.handle_pointer_move(me);
         }
+        if is_scroll_event(me.kind) {
+            return self.handle_wheel(me);
+        }
+        self.scroll.cancel();
         if is_left_down(me.kind) {
             let now = self.core.clock.instant_now();
             if let Some(owner) = self.ui.reset_size_on_double_click(me.column, me.row, now) {
@@ -320,48 +329,15 @@ impl TuiApp {
             }
         }
 
-        if is_scroll_event(me.kind) {
-            let event = crate::smelt_edit::WinEvent::Wheel;
-            if let Some(HitTarget::Paint(paint)) = self.ui.hit_test(me.column, me.row) {
-                let leaf = WinId(paint.0);
-                if self.ui.has_win_event(leaf, event) {
-                    self.fire_pointer_event(leaf, event, me, None);
-                    return EventOutcome::Redraw;
-                }
-            }
-        }
-
-        // `Ui::dispatch_event` handles wheel-over-overlay, modal click-outside absorb,
-        // and scrollbar drag. Virtualized transcript wheels become semantic intent
-        // before generic windows can pan beyond their materialized backing range.
         let cap_before = self.ui.capture();
-        let scroll_input = self
-            .transcript_wheel_input_candidate(me)
-            .or_else(|| self.transcript_scrollbar_input_candidate(me, cap_before));
-        if is_scroll_event(me.kind)
-            && matches!(
-                scroll_input.as_ref().map(|input| &input.intent),
-                Some(TranscriptScrollIntent::UserDelta { .. })
-            )
-        {
-            if let Some(scroll_input) = scroll_input {
-                self.apply_transcript_scroll_input(scroll_input);
-            }
-            self.pin_well_known_horizontal_scroll();
-            return EventOutcome::Redraw;
-        }
-        let virtual_transcript_scrollbar = scroll_input.as_ref().is_some_and(|input| {
-            matches!(
-                &input.intent,
-                TranscriptScrollIntent::ScrollbarFraction { .. }
-                    | TranscriptScrollIntent::ApproximateRowSeek(_)
-            )
-        }) || match (me.kind, cap_before) {
-            (MouseEventKind::Up(MouseButton::Left), Some(HitTarget::Scrollbar { owner })) => {
-                self.transcript_scroll_target(owner).is_some()
-            }
-            _ => false,
-        };
+        let scroll_input = self.transcript_scrollbar_input_candidate(me, cap_before);
+        let virtual_transcript_scrollbar = scroll_input.is_some()
+            || match (me.kind, cap_before) {
+                (MouseEventKind::Up(MouseButton::Left), Some(HitTarget::Scrollbar { owner })) => {
+                    self.transcript_scroll_target(owner).is_some()
+                }
+                _ => false,
+            };
         if virtual_transcript_scrollbar
             && matches!(
                 self.ui.dispatch_virtual_scrollbar_event(me),
@@ -382,9 +358,6 @@ impl TuiApp {
             if let Some(scroll_input) = scroll_input {
                 self.apply_transcript_scroll_input(scroll_input);
             }
-            if is_scroll_event(me.kind) {
-                self.pin_well_known_horizontal_scroll();
-            }
             if let Some(HitTarget::Chrome { owner, .. }) = cap_before.or(cap_after) {
                 if let ChromeOwner::Window(win) = owner {
                     if is_left_down(me.kind) && self.ui.active_modal().is_none() {
@@ -397,17 +370,6 @@ impl TuiApp {
             if is_scrollbar_capture_transition(cap_before, cap_after) {
                 return EventOutcome::Redraw;
             }
-            return if is_scroll_event(me.kind) {
-                EventOutcome::Redraw
-            } else {
-                EventOutcome::Noop
-            };
-        }
-
-        // Wheel scroll is handled generically by `Ui::dispatch_event` - when it
-        // falls through here, the wheel didn't land on a scrollable leaf and is
-        // safe to drop.
-        if is_scroll_event(me.kind) {
             return EventOutcome::Noop;
         }
 

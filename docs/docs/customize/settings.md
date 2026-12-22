@@ -64,6 +64,26 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 <!-- SETTINGS_REFERENCE_END -->
 <!-- rumdl-enable -->
 
+## Mouse wheel
+
+Scroll slowly for one visual row per tick or flick for up to three.
+Vertical scrolling resets to base speed when you slow down, reverse direction
+or switch windows. Batched ticks don't accelerate.
+
+`lines` sets the base distance (default 1) and `max_lines` caps it (default
+`max(3, lines)`). Both must be positive integers.
+
+```lua
+smelt.settings.wheel.max_lines = 2                   -- Up to 2 rows per tick
+smelt.settings.wheel = { lines = 2, max_lines = 2 }  -- Always 2 rows
+```
+
+`smooth_ms` animates multi-row steps (0-1000 ms, default 0). The first row
+moves immediately. Reversing direction cancels the rest.
+
+Wheel settings don't affect keys, scrollbar drags, custom paint handlers or
+plugin calls like `win:scroll_by(-5)` and `win:scroll_by(10, { duration_ms = 80 })`.
+
 ## Web search
 
 `web_search_provider = "auto"` uses Brave when its API key is available and

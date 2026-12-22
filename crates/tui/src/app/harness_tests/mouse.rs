@@ -140,6 +140,133 @@ fn top_scroll_pill_click_preserves_focus_and_cursor_and_advances_target() {
 }
 
 #[test]
+fn wheel_follows_cadence_and_returns_to_precision() {
+    use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+    let mut app = row_document_transcript_app(200, false);
+    for (gap, expected) in [
+        (0, 8),
+        (5, 8),
+        (8, 10),
+        (80, 8),
+        (65, 11),
+        (50, 14),
+        (20, 20),
+    ] {
+        let top = app.transcript_window().scroll_top;
+        app.feed_one(SourceEvent::Tick(150));
+        for _ in 0..8 {
+            app.mouse(ScrollUp, (10, 5));
+            app.feed_one(SourceEvent::Tick(gap));
+        }
+        assert_eq!(
+            top - app.transcript_window().scroll_top,
+            expected,
+            "gap {gap}ms"
+        );
+    }
+    let top = app.transcript_window().scroll_top;
+    app.mouse(ScrollDown, (10, 5));
+    assert_eq!(app.transcript_window().scroll_top, top + 1);
+    for gap in [20, 20, 20, 90] {
+        app.feed_one(SourceEvent::Tick(gap));
+        app.mouse(ScrollDown, (10, 5));
+    }
+    assert_eq!(app.transcript_window().scroll_top, top + 9);
+}
+
+#[test]
+fn wheel_bounds_are_validated_and_take_effect_live() {
+    use crossterm::event::MouseEventKind::ScrollUp;
+    let mut app = row_document_transcript_app(100, false);
+    app.exec_lua_entry(
+        r#"
+        smelt.settings.wheel = { lines = 2, max_lines = 4 }
+        local wheel = smelt.settings.wheel
+        assert(not pcall(function() wheel.lines = 0 end))
+        assert(not pcall(function() wheel.max_lines = 1 end))
+        assert(not pcall(function() wheel.smooth_ms = -1 end))
+        assert(wheel.lines == 2 and wheel.max_lines == 4)
+    "#,
+    )
+    .unwrap();
+    let top = app.transcript_window().scroll_top;
+    for offset in [2, 5, 8, 12] {
+        app.mouse(ScrollUp, (10, 5));
+        assert_eq!(app.transcript_window().scroll_top, top - offset);
+        app.feed_one(SourceEvent::Tick(20));
+    }
+    app.exec_lua_entry("smelt.settings.wheel.max_lines = 2")
+        .unwrap();
+    app.mouse(ScrollUp, (10, 5));
+    assert_eq!(app.transcript_window().scroll_top, top - 14);
+}
+
+#[test]
+fn smooth_wheel_moves_immediately_and_settles_without_drift() {
+    use crossterm::event::MouseEventKind::{ScrollDown, ScrollUp};
+    let mut app = row_document_transcript_app(100, false);
+    app.exec_lua_entry("smelt.settings.wheel = { lines = 5, smooth_ms = 80 }")
+        .unwrap();
+    let top = app.transcript_window().scroll_top;
+    app.mouse(ScrollUp, (10, 5));
+    assert_eq!(app.transcript_window().scroll_top, top - 1);
+    for offset in [3, 5] {
+        assert_eq!(
+            app.tui.scroll.next_delay(app.tui.core.clock.instant_now()),
+            Some(std::time::Duration::from_millis(20))
+        );
+        app.feed_one(SourceEvent::Tick(40));
+        app.render_silent();
+        assert_eq!(app.transcript_window().scroll_top, top - offset);
+    }
+    assert!(app
+        .tui
+        .scroll
+        .next_delay(app.tui.core.clock.instant_now())
+        .is_none());
+    app.mouse(ScrollUp, (10, 5));
+    app.mouse(ScrollDown, (10, 5));
+    app.feed_one(SourceEvent::Tick(100));
+    app.render_silent();
+    assert_eq!(app.transcript_window().scroll_top, top - 1);
+}
+
+#[test]
+fn wheel_burst_retargets_without_flushing_pending_rows() {
+    use crossterm::event::MouseEventKind::ScrollUp;
+    let mut app = row_document_transcript_app(100, false);
+    app.exec_lua_entry("smelt.settings.wheel = { lines = 5, smooth_ms = 80 }")
+        .unwrap();
+    let top = app.transcript_window().scroll_top;
+    app.mouse(ScrollUp, (10, 5));
+    app.mouse(ScrollUp, (10, 5));
+    assert_eq!(app.transcript_window().scroll_top, top - 2);
+    app.feed_one(SourceEvent::Tick(80));
+    app.render_silent();
+    assert_eq!(app.transcript_window().scroll_top, top - 10);
+}
+
+#[test]
+fn lua_scroll_by_uses_visual_rows_and_yields_to_absolute_navigation() {
+    let mut app = row_document_transcript_app(100, false);
+    let top = app.transcript_window().scroll_top;
+    app.exec_lua_entry("local win = smelt.transcript.win; assert(win:scroll_by(-7) == win)")
+        .unwrap();
+    app.render_silent();
+    assert_eq!(app.transcript_window().scroll_top, top - 7);
+    app.exec_lua_entry("smelt.transcript.win:scroll_by(-9, { duration_ms = 80 })")
+        .unwrap();
+    app.feed_one(SourceEvent::Tick(40));
+    app.render_silent();
+    assert_eq!(app.transcript_window().scroll_top, top - 12);
+    app.exec_lua_entry("smelt.transcript.win:set_scroll('tail')")
+        .unwrap();
+    app.feed_one(SourceEvent::Tick(80));
+    app.render_silent();
+    assert!(app.transcript_window().following_tail);
+}
+
+#[test]
 fn wheel_scroll_in_visual_mode_preserves_cursor_screen_row() {
     let mut app = row_document_transcript_app(100, true);
 
@@ -152,7 +279,7 @@ fn wheel_scroll_in_visual_mode_preserves_cursor_screen_row() {
     // Enter visual mode.
     app.type_char('v');
 
-    // Scroll down with the mouse wheel (coalesced delta is 3 rows per tick).
+    app.fixed_wheel(3);
     use crossterm::event::{MouseEvent, MouseEventKind};
     app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
         kind: MouseEventKind::ScrollDown,
@@ -163,8 +290,6 @@ fn wheel_scroll_in_visual_mode_preserves_cursor_screen_row() {
     app.render_silent();
 
     let row_after = transcript_row_cursor_row(&app);
-    // With the fix the cursor follows the viewport, so it should have
-    // moved down by 3 rows (screen row preserved).
     assert_eq!(
         row_after,
         row_before + 3,

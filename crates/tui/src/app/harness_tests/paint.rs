@@ -531,16 +531,8 @@ fn scrolling_reports_the_move_and_leaves_only_new_rows_as_damage() {
     app.render_silent();
     app.render_silent();
 
-    let view = app
-        .eval_lua::<mlua::Table>("return smelt.transcript.win:rect()")
+    app.exec_lua_entry("smelt.transcript.win:scroll_by(-3)")
         .unwrap();
-    let (x, y): (u16, u16) = (view.get("x").unwrap(), view.get("y").unwrap());
-    app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
-        kind: MouseEventKind::ScrollUp,
-        column: x + 2,
-        row: y + 2,
-        modifiers: KeyModifiers::NONE,
-    })));
     app.render_silent();
 
     let last = app.eval_lua::<mlua::Table>("return _G.__last").unwrap();

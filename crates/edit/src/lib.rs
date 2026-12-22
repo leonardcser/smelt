@@ -1994,28 +1994,24 @@ impl Ui {
             .find_map(|(id, ov)| ov.layout.contains_leaf(focused).then_some(*id))
     }
 
-    /// Pan the wheel-scrollable leaf at `(row, col)` by `delta` visual rows.
-    /// Called from both the coalesced-wheel flush in the host and the
-    /// `MouseEventKind::Scroll{Up,Down}` arm of `dispatch_event` (which fires
-    /// when wheel events bypass coalescing, e.g. an overlay is focused).
-    /// Returns `true` when something was actually panned.
+    /// Pan the wheel-scrollable leaf at `(x, y)` by `delta` visual rows.
     pub fn scroll_at(&mut self, x: u16, y: u16, delta: isize) -> bool {
+        match self.hit_test(x, y) {
+            Some(HitTarget::Window(w) | HitTarget::Scrollbar { owner: w }) => {
+                self.win(w).is_some_and(Window::supports_wheel_scroll) && self.pan_window(w, delta)
+            }
+            _ => false,
+        }
+    }
+
+    /// Pan an already resolved window by signed visual rows.
+    pub fn pan_window(&mut self, w: WinId, delta: isize) -> bool {
         if delta == 0 {
             return false;
         }
-        let target_win = match self.hit_test(x, y) {
-            Some(HitTarget::Window(w)) => Some(w),
-            Some(HitTarget::Scrollbar { owner }) => Some(owner),
-            _ => None,
-        };
-        let Some(w) = target_win else {
-            return false;
-        };
         let leaf_info = self.wins.get(&w).and_then(|win| {
-            win.supports_wheel_scroll().then(|| {
-                win.viewport
-                    .map(|vp| (win.buf, vp.rect.height, vp.content_width))
-            })?
+            win.viewport
+                .map(|vp| (win.buf, vp.rect.height, vp.content_width))
         });
         let Some((buf_id, vp_height, vp_width)) = leaf_info else {
             return false;

@@ -49,6 +49,7 @@ impl TuiApp {
         mut position: DocPosition,
         opts: RevealOptions,
     ) {
+        self.scroll.cancel_window(leaf);
         let Some((buf_id, viewport_rows, viewport_width, is_row_backed)) =
             self.ui.win(leaf).map(|w| {
                 // Retained renderers reveal rows before paint commits the new

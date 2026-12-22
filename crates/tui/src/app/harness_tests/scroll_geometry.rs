@@ -330,6 +330,8 @@ fn wheel_across_window(app: &mut TestApp, kind: MouseEventKind) {
     let start = window_start(app);
     let mut previous = first_visible_record_index(app).expect("initial record");
     for _ in 0..1024 {
+        // A sustained flick must cross a sparse window without skipping records.
+        app.feed_one(SourceEvent::Tick(20));
         wheel_transcript(app, kind);
         app.render_silent();
         let Some(first) = first_visible_record_index(app) else {

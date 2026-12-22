@@ -1457,7 +1457,8 @@ fn wheel_scroll_moves_while_compaction_preview_streams() {
             .map(|(block, start, _)| (block, start as i64 - scroll_top as i64))
             .collect::<Vec<_>>()
     };
-    for step in 0..6 {
+    for (step, distance) in [1, 2, 2, 3, 3, 3].into_iter().enumerate() {
+        app.feed_one(SourceEvent::Tick(20));
         let before = screen_row_of_top_block(&mut app);
         app.feed_one(SourceEvent::Term(Event::Mouse(MouseEvent {
             kind: MouseEventKind::ScrollUp,
@@ -1479,8 +1480,8 @@ fn wheel_scroll_moves_while_compaction_preview_streams() {
             .map(|(_, after)| after - row);
         assert_eq!(
             moved,
-            Some(3),
-            "wheel step {step} moves the content down 3 rows while the preview streams"
+            Some(distance),
+            "wheel step {step} moves the content down {distance} rows while the preview streams"
         );
         assert!(!app.transcript_window().following_tail);
     }

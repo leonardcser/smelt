@@ -7,7 +7,7 @@
 //! Contract:
 //!
 //! - Wheel deltas are local content movement. A wheel tick requests movement by
-//!   a fixed number of content rows from the current visible anchor. Repeated
+//!   the input policy's row delta from the current visible anchor. Repeated
 //!   ticks must not speed up, slow down, or reverse because unloaded extent
 //!   estimates refined while the gesture was in flight.
 //! - Drag autoscroll is the same local content movement as wheel scrolling,

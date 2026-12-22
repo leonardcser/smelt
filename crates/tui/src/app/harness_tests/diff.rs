@@ -2065,6 +2065,8 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
     }
     let sidebar = sidebar(&app);
     let rect = app.ui_probe().win(sidebar).unwrap().viewport.unwrap().rect;
+    // Land inside each section, independent of the wheel's acceleration.
+    app.fixed_wheel(3);
     for (key, counts, wheels) in [('s', [79, 78, 77], 8), ('u', [78, 79, 80], 24)] {
         for _ in 0..wheels {
             wheel_diff(&mut app, sidebar, true);

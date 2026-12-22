@@ -410,14 +410,11 @@ impl TestApp {
             .record_transcript_scroll_intent(label, intent, window_scroll_before);
     }
 
-    pub(crate) fn scroll_at_with_transcript_intent(
-        &mut self,
-        x: u16,
-        y: u16,
-        rows: isize,
-        label: &str,
-    ) -> bool {
-        self.tui.scroll_at_with_transcript_intent(x, y, rows, label)
+    pub(crate) fn fixed_wheel(&mut self, rows: u16) {
+        self.exec_lua_entry(&format!(
+            "smelt.settings.wheel = {{ lines = {rows}, max_lines = {rows} }}"
+        ))
+        .unwrap();
     }
 
     pub(crate) fn execute_document_view_command_for_win(
@@ -437,6 +434,8 @@ impl TestApp {
         width: u16,
         height: u16,
     ) {
+        // The probe checks exact displacement against three rows per input.
+        self.fixed_wheel(3);
         let record_count = record_count.clamp(96, 5000);
         let width = width.clamp(32, 140);
         let height = height.clamp(8, 40);

@@ -55,6 +55,9 @@ impl TuiApp {
             return false;
         }
 
+        if !matches!(ev, Event::Mouse(_)) {
+            self.scroll.cancel();
+        }
         if matches!(ev, Event::FocusGained | Event::FocusLost) {
             let focused = matches!(ev, Event::FocusGained);
             self.set_terminal_focus(focused);

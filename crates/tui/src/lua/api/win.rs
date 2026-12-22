@@ -568,6 +568,34 @@ impl mlua::UserData for LuaWin {
         );
 
         methods.add_function(
+            "scroll_by",
+            |_,
+             (this_ud, rows, opts): (mlua::AnyUserData, i32, Option<mlua::Table>)|
+             -> LuaResult<mlua::AnyUserData> {
+                use crate::app::transcript_scroll::WindowScrollCommand;
+                let window = this_ud.borrow::<LuaWin>()?.id;
+                let duration_ms = if let Some(opts) = opts {
+                    let mut opts = smelt_core::lua::options::LuaOptions::new(opts, "win:scroll_by");
+                    let ms = opts.integer::<u16>("duration_ms")?.unwrap_or_default();
+                    opts.finish()?;
+                    ms
+                } else {
+                    0
+                };
+                crate::lua::with_ui_host(|host| {
+                    host.scroll_window(
+                        window,
+                        WindowScrollCommand::By {
+                            rows: rows as isize,
+                            duration_ms,
+                        },
+                    )
+                })?;
+                Ok(this_ud)
+            },
+        );
+
+        methods.add_function(
             "set_scroll",
             |_, (this_ud, top): (mlua::AnyUserData, ScrollTop)| -> LuaResult<mlua::AnyUserData> {
                 let this = *this_ud.borrow::<LuaWin>()?;
@@ -948,6 +976,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             "set_row_highlights" => fn(specs: mlua::Table) -> LuaWin, "Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.",
             "link_scroll" => fn(others: mlua::Variadic<LuaWin>) -> LuaWin, "Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.",
             "scroll" => fn() -> Option<mlua::Table>, "Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.",
+            "scroll_by" => fn(rows: i32, opts: Option<mlua::Table>) -> LuaWin, "Scroll visual rows (+ down, - up) over `opts.duration_ms` (default 0, instant). Ignores wheel settings. Returns the handle for chaining.",
             "set_scroll" => fn(top: ScrollTop) -> LuaWin, "Scroll so 1-based row `top` is the first visible row, keeping the cursor on the same screen row, and clear the pin-to-tail flag. The literal string `\"tail\"` instead jumps the viewport to the buffer's tail the same way, then enables tail-follow. Returns the handle for chaining.",
             "set_renderer" => fn(renderer: Option<LuaCallback<(LuaWin,), ()>>) -> LuaWin, "Register a retained renderer for this window, or clear it with nil. Closing the window releases the renderer. While mounted, it runs before paint after registration, `invalidate`, a change in resolved content width or window bounds, or a scroll outside the range written by `project_rows`. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.",
             "invalidate" => fn() -> LuaWin, "Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.",
