@@ -217,7 +217,7 @@ async fn check_response_callback_steering(case: ResponseSteeringCase) {
         stream: false,
         visible_retries: false,
         inherited: None,
-        compaction: None,
+        reply: protocol::AskReply::Any,
     };
     let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
     while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
@@ -588,7 +588,7 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
                             stream: false,
                             visible_retries: false,
                             inherited: None,
-                            compaction: None,
+                            reply: protocol::AskReply::Any,
                         });
                     }
                 }
@@ -762,7 +762,7 @@ async fn queued_message_during_streamed_tool_call_is_acknowledged_after_tool_fin
         stream: false,
         visible_retries: false,
         inherited: None,
-        compaction: None,
+        reply: protocol::AskReply::Any,
     });
     tokio::time::timeout(TEST_DEADLINE, async {
         loop {
@@ -1467,7 +1467,7 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         stream: true,
         visible_retries: false,
         inherited: None,
-        compaction: None,
+        reply: protocol::AskReply::Any,
     });
     let (message, error) = tokio::time::timeout(TEST_DEADLINE, async {
         loop {
@@ -1490,6 +1490,81 @@ async fn engine_ask_without_an_answer_reports_an_error() {
         error.message.starts_with("The model returned no answer"),
         "{}",
         error.message
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn text_only_ask_denies_tool_calls_and_answers_in_text() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let mut requests = Vec::new();
+        for body in [primary_turn_sse(), aux_text_sse()] {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            requests.push(read_json_request(&mut sock).await);
+            write_sse_response(&mut sock, &body).await;
+        }
+        requests
+    });
+    let config = EngineConfig::new(PathBuf::from("/tmp"), Arc::new(protocol::clock::RealClock));
+    let mut handle = engine::start(config, Box::new(smelt_kernel::NoTools));
+    while !matches!(handle.recv().await, Some(EngineEvent::Ready)) {}
+    handle.send(UiCommand::EngineAsk {
+        id: 7,
+        system: "side question".into(),
+        messages: vec![Message::user(Content::text("what changed?"))],
+        target: Box::new(ModelTarget {
+            model: "test-model".into(),
+            api_base: format!("http://{addr}"),
+            api_key: "test-key".into(),
+            provider_type: "anthropic-compatible".into(),
+            provider: "anthropic-compatible".into(),
+            config: ModelConfig::default(),
+            agent: None,
+        }),
+        request_config: RequestRuntimeConfig {
+            request_audit: protocol::RequestAuditMode::Off,
+            ..Default::default()
+        },
+        response_format: None,
+        reasoning_effort: ReasoningEffort::Off,
+        fast_mode: false,
+        tools: Vec::new(),
+        mode: protocol::AgentMode::default(),
+        session_id: "sess".into(),
+        stream: true,
+        visible_retries: false,
+        inherited: None,
+        reply: protocol::AskReply::Text,
+    });
+    let mut drafts_rejected = 0;
+    let (message, error) = tokio::time::timeout(TEST_DEADLINE, async {
+        loop {
+            match handle.recv().await {
+                Some(EngineEvent::EngineAskDraftRejected { id: 7 }) => drafts_rejected += 1,
+                Some(EngineEvent::EngineAskResponse {
+                    id: 7,
+                    message,
+                    error,
+                }) => return (message, error),
+                Some(_) => {}
+                None => panic!("engine disconnected"),
+            }
+        }
+    })
+    .await
+    .expect("the ask answers");
+
+    assert!(error.is_none(), "{error:?}");
+    let answer = message.unwrap().content.unwrap();
+    assert_eq!(answer.text_content(), "sub-answer");
+    assert_eq!(drafts_rejected, 1);
+    let requests = server.await.unwrap();
+    let denial = &requests[1]["messages"][2]["content"][0];
+    assert_eq!(denial["type"], "tool_result");
+    assert!(
+        denial.to_string().contains("Tool use is not allowed"),
+        "{denial}"
     );
 }
 
@@ -1551,7 +1626,7 @@ async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() 
         stream: true,
         visible_retries: false,
         inherited: None,
-        compaction: Some(protocol::Compaction {
+        reply: protocol::AskReply::Summary(protocol::Compaction {
             ahead,
             ..Default::default()
         }),

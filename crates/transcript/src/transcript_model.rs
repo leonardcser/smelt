@@ -3439,6 +3439,28 @@ impl BlockHistory {
         Self::from_block_records_with_ids(records)
     }
 
+    /// An empty transcript for blocks that follow a copy of this one. Ids
+    /// identify blocks in the store, so theirs start after the ones here.
+    pub fn following(&self) -> Self {
+        Self {
+            next_id: self.next_id,
+            ..Self::new()
+        }
+    }
+
+    /// The records of the window as store rows.
+    pub fn stored_rows(
+        &self,
+    ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
+        self.block_records_with_ids()
+            .iter()
+            .enumerate()
+            .map(|(index, row)| {
+                transcript_block_row_with_block_idx(index, row.block_id.get(), &row.record)
+            })
+            .collect()
+    }
+
     /// A transcript of `records`, all resident and durable.
     pub fn from_block_records_with_ids(records: Vec<TranscriptBlockRecordWithId>) -> Self {
         let mut history = Self::new();
@@ -6969,6 +6991,24 @@ mod tests {
         assert_eq!(history.window(), vec![callback]);
         assert_eq!(history.persisted_block_count(), 1);
         assert_eq!(history.block_records().len(), 1);
+    }
+
+    #[test]
+    fn following_blocks_reuse_no_stored_id() {
+        let text = |text: &str| Block::Text {
+            content: text.into(),
+        };
+        let mut history = BlockHistory::new();
+        let dropped = history.push(text("dropped"));
+        history.push(text("kept"));
+        history.remove_block(dropped);
+        let mut next = history.following();
+        next.push(text("next"));
+
+        let mut rows = history.stored_rows().unwrap();
+        rows.extend(next.stored_rows().unwrap());
+        let ids: Vec<_> = rows.iter().map(|row| row.block_idx).collect();
+        assert_eq!(ids, [1, 2]);
     }
 
     #[test]

@@ -1449,7 +1449,7 @@ async fn auxiliary_ask(
         stream: true,
         visible_retries: false,
         inherited: None,
-        compaction: None,
+        reply: protocol::AskReply::Any,
     });
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse { id, message, error }) =
@@ -1470,6 +1470,17 @@ async fn side_question(
     root: &Path,
     history: &[HistoryItem],
 ) -> String {
+    let question = protocol::Message::user(Content::text("side question"));
+    side_request(handle, root, history, vec![question]).await
+}
+
+/// Continues `history` with `messages` without touching the session.
+async fn side_request(
+    handle: &mut crate::EngineHandle,
+    root: &Path,
+    history: &[HistoryItem],
+    messages: Vec<protocol::Message>,
+) -> String {
     let UiCommand::StartTurn(payload) = payload(root, 1, Vec::new()) else {
         unreachable!()
     };
@@ -1481,7 +1492,7 @@ async fn side_question(
     handle.send(UiCommand::EngineAsk {
         id: 42,
         system: "side".into(),
-        messages: vec![protocol::Message::user(Content::text("side question"))],
+        messages,
         target: Box::new(payload.model_target),
         request_config: Default::default(),
         response_format: None,
@@ -1493,7 +1504,7 @@ async fn side_question(
         stream: false,
         visible_retries: false,
         inherited: Some(Box::new(inherited)),
-        compaction: None,
+        reply: protocol::AskReply::Any,
     });
     loop {
         if let EngineOutput::Event(EngineEvent::EngineAskResponse {
@@ -1547,6 +1558,32 @@ async fn side_question_forks_native_session_at_last_answer() {
     assert_eq!(
         prompt, "side question",
         "the fork already holds the history"
+    );
+}
+
+#[tokio::test]
+#[serial(claude_code)]
+async fn side_follow_up_adds_the_earlier_exchange_to_the_fork() {
+    let fixture = Fixture::new("text");
+    let mut handle = fixture.handle();
+    let mut history = Vec::new();
+    handle.send(payload(fixture.root.path(), 1, history.clone()));
+    finish(&mut handle, &mut history).await;
+
+    let messages = vec![
+        protocol::Message::user(Content::text("side question")),
+        protocol::Message::assistant(Some(Content::text("side answer")), None, None),
+        protocol::Message::user(Content::text("follow-up")),
+    ];
+    side_request(&mut handle, fixture.root.path(), &history, messages).await;
+    let (argv, prompt) = fixture.side_request();
+    assert!(argv.iter().any(|arg| arg == "--fork-session"));
+    assert!(prompt.contains("User: side question"), "{prompt}");
+    assert!(prompt.contains("side answer"), "{prompt}");
+    assert!(prompt.ends_with("\n\nfollow-up"), "{prompt}");
+    assert!(
+        !prompt.contains("fixture answer"),
+        "the fork already holds the history: {prompt}"
     );
 }
 

@@ -255,6 +255,8 @@ pub(crate) struct TranscriptStreamState {
     parser: StreamParser,
     projection: smelt_view::transcript_buf::TranscriptProjection,
     width: Option<u16>,
+    /// Records before the answer being streamed.
+    answer_start: usize,
     raw_text: String,
     /// Paces the newest glyphs of the buffer, which is one segment.
     reveal: crate::app::stream_reveal::StreamReveal<()>,
@@ -268,6 +270,7 @@ impl LuaTranscriptStream {
             parser: StreamParser::new(),
             projection: smelt_view::transcript_buf::TranscriptProjection::new(),
             width: opts.and_then(|opts| opts.width),
+            answer_start: 0,
             raw_text: String::new(),
             reveal: Default::default(),
         }));
@@ -304,11 +307,43 @@ impl TranscriptStreamState {
     }
 
     fn reset(&mut self) {
+        self.answer_start = 0;
+        self.discard();
+    }
+
+    /// Drop the answer being streamed and keep the blocks before it.
+    fn discard(&mut self) {
         self.reveal.finish_all();
-        self.transcript = Transcript::new();
-        self.projection = smelt_view::transcript_buf::TranscriptProjection::new();
         self.parser.clear();
+        self.transcript.truncate_records(self.answer_start);
         self.raw_text.clear();
+    }
+
+    /// End the current answer and append a user message. The next answer
+    /// streams below it.
+    fn push_user(&mut self, text: String) {
+        self.reveal.finish_all();
+        self.parser
+            .flush_streaming_text(&mut self.transcript.history);
+        self.raw_text.clear();
+        self.transcript.push(smelt_core::Block::User {
+            text,
+            image_labels: Vec::new(),
+            command: false,
+            sent_at_ms: None,
+        });
+        self.answer_start = self.transcript.history.record_count();
+        self.track();
+    }
+
+    /// Type out what arrives from here on. Blocks already shown stay.
+    fn track(&mut self) {
+        let baseline = if self.raw_text.is_empty() && self.answer_start == 0 {
+            crate::app::stream_reveal::Baseline::Empty
+        } else {
+            crate::app::stream_reveal::Baseline::Current
+        };
+        self.reveal.track((), 0, baseline);
     }
 }
 
@@ -326,12 +361,7 @@ impl mlua::UserData for LuaTranscriptStream {
             }
             this.update(|state, host| {
                 if !state.reveal.tracks(&()) {
-                    let baseline = if state.raw_text.is_empty() {
-                        crate::app::stream_reveal::Baseline::Empty
-                    } else {
-                        crate::app::stream_reveal::Baseline::Current
-                    };
-                    state.reveal.track((), 0, baseline);
+                    state.track();
                 }
                 state.reveal.arrive(&(), host.stream_arrival_time());
                 state.raw_text.push_str(&delta);
@@ -345,7 +375,7 @@ impl mlua::UserData for LuaTranscriptStream {
                 if let Some(text) =
                     final_text.filter(|text| !text.is_empty() && *text != state.raw_text)
                 {
-                    state.reset();
+                    state.discard();
                     state
                         .parser
                         .append_streaming_text(&mut state.transcript.history, &text);
@@ -356,6 +386,15 @@ impl mlua::UserData for LuaTranscriptStream {
                 state
                     .parser
                     .flush_streaming_text(&mut state.transcript.history);
+            })
+        });
+        methods.add_method_mut("user", |_, this, text: String| {
+            this.update(|state, _| state.push_user(text))
+        });
+        methods.add_method_mut("discard", |_, this, ()| {
+            this.update(|state, _| {
+                state.discard();
+                state.track();
             })
         });
         methods.add_method_mut("reset", |_, this, ()| this.update(|state, _| state.reset()));
@@ -443,6 +482,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         fields: smelt_core::class_methods! {
             "append" => fn(delta: String) -> (), "Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it.",
             "finish" => fn(final_text: Option<String>) -> (), "Finalize the streaming block. If `final_text` is provided and differs from the streamed text, the final text is rendered instead.",
+            "user" => fn(text: String) -> (), "Finalize the current answer and append a user message, drawn as in the transcript. The next deltas stream into a new answer below it.",
+            "discard" => fn() -> (), "Drop the answer being streamed and keep everything before it.",
             "reset" => fn() -> (), "Clear the stream and the target buffer.",
             "width" => fn(width: Option<u16>) -> Option<u16>, "Read or set the render width in terminal cells.",
         },

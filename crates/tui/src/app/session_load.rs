@@ -1,4 +1,4 @@
-use smelt_session::SessionFork;
+use smelt_session::writer::ClosePolicy;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -193,8 +193,14 @@ impl PreparedSessionLoad {
 enum SessionPreparation {
     Load,
     Refresh(Box<PreparedSessionLoad>),
-    Fork(Box<SessionFork>),
     Archive(Box<super::history_archive::HistoryArchiveRequest>),
+}
+
+/// The session a load's destination was forked from.
+struct ForkSource {
+    id: String,
+    /// The revision of the source document that the fork copied.
+    revision: u64,
 }
 
 struct SessionLoadRequest {
@@ -203,14 +209,32 @@ struct SessionLoadRequest {
     width: u16,
     target_rows: u16,
     preparation: SessionPreparation,
+    forked_from: Option<ForkSource>,
 }
 
 pub struct SessionLoadWorkerResult {
     generation: u64,
     id: String,
     outcome: Result<PreparedSessionLoad, String>,
-    forked_from: Option<String>,
+    forked_from: Option<ForkSource>,
     continuation: Option<String>,
+}
+
+/// The copy `/fork` switches to, or why it was not saved.
+pub struct SessionForkResult {
+    generation: u64,
+    source: ForkSource,
+    outcome: Result<String, String>,
+}
+
+impl std::fmt::Debug for SessionForkResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionForkResult")
+            .field("generation", &self.generation)
+            .field("outcome", &self.outcome)
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for SessionLoadWorkerResult {
@@ -231,7 +255,7 @@ struct SessionAdoption {
     busy: super::BusyToken,
     target_id: String,
     preparation: Option<SessionPreparation>,
-    forked_from: Option<String>,
+    forked_from: Option<ForkSource>,
     stage: SessionAdoptionStage,
 }
 
@@ -293,15 +317,10 @@ impl SessionLoadRuntime {
                 if cancelled() {
                     return;
                 }
-                let mut forked_from = None;
                 let mut continuation = None;
                 let preparation = match request.preparation {
                     SessionPreparation::Load => Ok(None),
                     SessionPreparation::Refresh(prepared) => Ok(Some(prepared)),
-                    SessionPreparation::Fork(fork) => {
-                        forked_from = Some(fork.source_id().to_owned());
-                        fork.create(&request.sessions).map(|()| None)
-                    }
                     SessionPreparation::Archive(archive) => {
                         archive.run(&request.sessions, &cancelled).map(|seed| {
                             continuation = Some(seed);
@@ -332,7 +351,7 @@ impl SessionLoadRuntime {
                         generation,
                         id: request.id,
                         outcome,
-                        forked_from,
+                        forked_from: request.forked_from,
                         continuation,
                     },
                 )));
@@ -343,6 +362,12 @@ impl SessionLoadRuntime {
     fn cancel(&self) {
         self.operations.cancel();
         self.pending.set(false);
+    }
+
+    /// Supersedes any operation with one that has yet to request its load.
+    fn supersede(&self) -> u64 {
+        self.pending.set(true);
+        self.operations.cancel()
     }
 
     pub(super) fn is_pending(&self) -> bool {
@@ -530,39 +555,63 @@ impl super::TuiApp {
     }
 
     pub(crate) fn request_session_load(&mut self, id: &str) {
-        let target_rows = super::transcript::record_tail_target_rows(self.last_height);
-        let request = SessionLoadRequest {
-            sessions: self.core.sessions.clone(),
-            id: id.to_string(),
-            width: self.last_width,
-            target_rows,
-            preparation: SessionPreparation::Load,
-        };
-        match self
-            .session_load
-            .request(self.platform.app_event_sender(), request)
-        {
-            Ok(_) => self.notify(format!("loading session {id}...")),
-            Err(error) => {
-                self.notify_operation_error_sticky(super::NotificationOperation::SessionLoad, error)
-            }
+        if self.start_session_load(id, None) {
+            self.notify(format!("loading session {id}..."));
         }
     }
 
-    pub(super) fn request_session_fork(&mut self, fork: SessionFork) {
+    fn start_session_load(&mut self, id: &str, forked_from: Option<ForkSource>) -> bool {
         let request = SessionLoadRequest {
             sessions: self.core.sessions.clone(),
-            id: fork.id().to_owned(),
+            id: id.to_owned(),
             width: self.last_width,
             target_rows: super::transcript::record_tail_target_rows(self.last_height),
-            preparation: SessionPreparation::Fork(Box::new(fork)),
+            preparation: SessionPreparation::Load,
+            forked_from,
         };
-        match self
+        let started = self
             .session_load
-            .request(self.platform.app_event_sender(), request)
-        {
-            Ok(_) => self.notify("forking session...".into()),
-            Err(error) => self.notify_session_error_sticky(error),
+            .request(self.platform.app_event_sender(), request);
+        if let Err(error) = started {
+            self.session_load.cancel();
+            self.notify_session_load_error(error);
+            return false;
+        }
+        true
+    }
+
+    /// Supersedes a pending load with a fork. The returned callback takes the
+    /// fork's outcome on any thread, then the copy loads.
+    pub(super) fn expect_session_fork(
+        &self,
+    ) -> impl FnOnce(Result<String, String>) + Send + 'static {
+        let generation = self.session_load.supersede();
+        let source = ForkSource {
+            id: self.conversation.session().id.clone(),
+            revision: self.conversation.document_revision(),
+        };
+        let events = self.platform.app_event_sender();
+        move |outcome| {
+            let _ = events.send(super::AppEvent::SessionForked(SessionForkResult {
+                generation,
+                source,
+                outcome,
+            }));
+        }
+    }
+
+    pub(super) fn handle_session_forked(&mut self, fork: SessionForkResult) {
+        if !self.session_load.operations.is_current(fork.generation) {
+            return;
+        }
+        match fork.outcome {
+            Ok(id) => {
+                self.start_session_load(&id, Some(fork.source));
+            }
+            Err(error) => {
+                self.session_load.cancel();
+                self.notify_session_error_sticky(format!("failed to fork session: {error}"));
+            }
         }
     }
 
@@ -571,8 +620,7 @@ impl super::TuiApp {
         archive: super::history_archive::HistoryArchiveRequest,
     ) {
         self.quiesce_session_bound_work();
-        let generation = self.session_load.operations.cancel();
-        self.session_load.pending.set(true);
+        let generation = self.session_load.supersede();
         self.session_load.adoption = Some(SessionAdoption {
             generation,
             source_revision: self.conversation.document_revision(),
@@ -645,9 +693,9 @@ impl super::TuiApp {
                         self.finish_session_replacement();
                         self.adopt_store_backed_session(prepared.finish(), None);
                         self.finish_loaded_transcript();
-                        if let Some(source_id) = forked_from {
+                        if let Some(source) = forked_from {
                             self.publish_history_delta(super::history::HistoryDeltaKind::Forked);
-                            self.notify(format!("forked from {source_id}"));
+                            self.notify(format!("forked from {}", source.id));
                         }
                         if let Some(seed) = continuation {
                             self.session_load.continuation = Some((
@@ -711,10 +759,21 @@ impl super::TuiApp {
         let changed = !matches!(adoption.stage, SessionAdoptionStage::Settling)
             && adoption.source_revision != self.conversation.document_revision();
         let cancelled = !current || changed;
+        // A fork holds the changes a read-only source could not save, up to
+        // the revision it copied.
+        let forked = adoption
+            .forked_from
+            .as_ref()
+            .is_some_and(|source| source.revision == self.conversation.document_revision());
+        let close_policy = if forked && self.session_is_read_only() {
+            ClosePolicy::AllowUnsaved
+        } else {
+            ClosePolicy::RequireDurable
+        };
         let outcome = match &mut adoption.stage {
             SessionAdoptionStage::Settling => {
                 if cancelled {
-                    Ok(None)
+                    Ok(())
                 } else {
                     self.save_session();
                     adoption.source_revision = self.conversation.document_revision();
@@ -729,9 +788,9 @@ impl super::TuiApp {
             }
             SessionAdoptionStage::Flushing { deadline } => {
                 if cancelled {
-                    Ok(None)
+                    Ok(())
                 } else {
-                    match self.conversation.open_mut().poll_settled() {
+                    match self.conversation.open_mut().poll_settled(close_policy) {
                         Some(Ok(())) => {
                             let close = self.conversation.open().begin_close(
                                 self.core.clock.instant_now()
@@ -759,6 +818,7 @@ impl super::TuiApp {
                 if let Some(close) = close {
                     match self.conversation.open_mut().poll_close(
                         close.as_ref(),
+                        close_policy,
                         cancelled,
                         self.core.clock.instant_now(),
                     ) {
@@ -769,7 +829,7 @@ impl super::TuiApp {
                         }
                     }
                 } else {
-                    Ok(None)
+                    Ok(())
                 }
             }
             SessionAdoptionStage::Reloading => {
@@ -777,12 +837,9 @@ impl super::TuiApp {
                     self.session_load.adoption = Some(adoption);
                     return;
                 }
-                Ok(None)
+                Ok(())
             }
         };
-        if let Ok(Some(warning)) = outcome.as_ref() {
-            self.notify_warn(warning.clone());
-        }
         if cancelled || outcome.is_err() {
             adoption.busy.release();
             self.restore_session_writer();
@@ -813,6 +870,7 @@ impl super::TuiApp {
                 .preparation
                 .take()
                 .expect("prepared session destination"),
+            forked_from: None,
         };
         match self
             .session_load

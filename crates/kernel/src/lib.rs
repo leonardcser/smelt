@@ -27,7 +27,7 @@ mod trim;
 mod turn;
 mod usage;
 
-pub use ask::{ask, Ask};
+pub use ask::{ask, text_answer, Ask};
 pub use chain::{CombinedHooks, CombinedPolicies};
 pub use compact::{message_boundary, summarize_messages, SUMMARY_TASK};
 pub use compaction::{compact_history, CompactionContext, CompactionReason};

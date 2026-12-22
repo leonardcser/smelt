@@ -780,7 +780,6 @@ fn bundled_title_ask_on_claude_code_uses_the_latest_haiku() {
 fn bundled_btw_ask_on_claude_code_uses_the_active_model_unless_preferred() {
     for (preferred, expected) in [(None, "opus"), (Some("claude-code/haiku"), "haiku")] {
         let mut app = TestApp::builder().with_vim(false).build();
-        stub_btw_ui(&mut app);
         let mut opus = app.core_probe().config.available_models[0].clone();
         opus.key = "claude-code/opus".into();
         opus.provider_name = "claude-code".into();

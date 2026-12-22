@@ -50,7 +50,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/help`                                                                | Show keybindings (also `F1`)                                                                                 |
 | `/docs`                                                                | Open the smelt documentation in your browser                                                                 |
 | `/tip`                                                                 | Show a discovery tip, even when automatic tips are off                                                       |
-| `/btw <question>`                                                      | Ask a side question; answer streams into a dialog                                                            |
+| `/btw <question>`                                                      | Ask a side question in a dialog; `Tab` follows up, `f` saves it as a new session                             |
 | `/brief [scope] [focus]`                                               | Summarize planned or completed changes compactly                                                             |
 | `/handoff [focus]`                                                     | Write a continuation handoff for another agent                                                               |
 | `/reflect [focus]`                                                     | Step back and rethink recent changes before moving on                                                        |

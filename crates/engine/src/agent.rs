@@ -1,7 +1,8 @@
 use crate::EngineConfig;
+use futures_util::future::BoxFuture;
 use protocol::{
-    Content, EngineEvent, Message, ModelError, ModelTarget, ReasoningEffort, RequestRuntimeConfig,
-    TurnEvent, UiCommand,
+    AskReply, Content, EngineEvent, Message, ModelError, ModelTarget, ReasoningEffort,
+    RequestRuntimeConfig, TurnEvent, UiCommand,
 };
 use smelt_kernel::Tools;
 use smelt_llm::AgentKind;
@@ -134,8 +135,7 @@ pub(crate) struct AskTask {
     pub visible_retries: bool,
     /// The live session history `messages` continue.
     pub inherited: Option<Box<protocol::InheritedHistory>>,
-    /// Summarize the older `messages` instead of answering them.
-    pub compaction: Option<protocol::Compaction>,
+    pub reply: protocol::AskReply,
 }
 
 /// A turn can end while its speculative summary is still useful. The owner
@@ -203,7 +203,7 @@ impl AskTask {
                 stream,
                 visible_retries,
                 inherited,
-                compaction,
+                reply,
             } => Ok(Self {
                 id,
                 system,
@@ -219,7 +219,7 @@ impl AskTask {
                 stream,
                 visible_retries,
                 inherited,
-                compaction,
+                reply,
             }),
             other => Err(Box::new(other)),
         }
@@ -254,7 +254,7 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
 /// Answers `task` with `answerer` and reports the answer as `EngineAskResponse`.
 pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCtx<'_>) {
     let tx = ctx.event_tx.clone();
-    let cancel = if task.compaction.as_ref().is_some_and(|c| c.ahead) {
+    let cancel = if matches!(&task.reply, AskReply::Summary(compaction) if compaction.ahead) {
         ctx.background.start_summary(task.id)
     } else {
         ctx.background.turn.clone()
@@ -320,12 +320,13 @@ impl Answerer {
         tx: &crate::EngineEventSender,
         cancel: &CancellationToken,
     ) -> Result<Option<Message>, ModelError> {
-        let Some(compaction) = task.compaction.take() else {
+        let reply = std::mem::take(&mut task.reply);
+        if reply == AskReply::Any {
             return self.answer(&task, tx, cancel).await.map(Some);
-        };
+        }
         let messages = std::mem::take(&mut task.messages);
         let mut attempts = 0;
-        let summary = smelt_kernel::summarize_messages(&messages, &compaction, |messages| {
+        let answer = |messages| -> BoxFuture<'_, _> {
             if attempts > 0 {
                 let _ = tx.send(EngineEvent::EngineAskDraftRejected { id: task.id });
             }
@@ -335,8 +336,11 @@ impl Answerer {
                 ..task.clone()
             };
             Box::pin(async move { self.answer(&attempt, tx, cancel).await })
-        })
-        .await?;
+        };
+        let AskReply::Summary(compaction) = reply else {
+            return smelt_kernel::text_answer(messages, answer).await.map(Some);
+        };
+        let summary = smelt_kernel::summarize_messages(&messages, &compaction, answer).await?;
         Ok(summary.map(|summary| Message::assistant(Some(Content::text(summary)), None, None)))
     }
 

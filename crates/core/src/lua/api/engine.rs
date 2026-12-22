@@ -196,6 +196,13 @@ pub struct LuaAskSpec {
     /// prefix. Without `messages`, the live model-visible history is
     /// inherited too. `system` must be omitted.
     pub inherit: Option<bool>,
+    /// Send `messages` after the live model-visible history instead of on
+    /// their own. Requires `inherit`.
+    pub with_history: Option<bool>,
+    /// Accept only an answer in text. The request still offers the tools
+    /// `inherit` brings, so it shares the prompt cache; the model's calls are
+    /// denied and the request is retried, as is an empty answer.
+    pub text_only: Option<bool>,
     /// System prompt sent before the conversation. Required unless `inherit`.
     pub system: Option<String>,
     /// Prior turns. When present, this must be a sequence of full
@@ -285,6 +292,26 @@ fn lua_messages(lua: &Lua, table: &mlua::Table) -> Vec<protocol::Message> {
         .collect()
 }
 
+/// Sends `request` with `handlers` waiting for its answer. Returns its id.
+fn send_ask(
+    lua: &Lua,
+    shared: &Arc<LuaShared>,
+    handlers: ask::AskHandlers,
+    system: Option<String>,
+    request: AskRequest,
+) -> LuaResult<u64> {
+    let (id, stream) = ask::register_callbacks(shared, lua, handlers)?;
+    let request = AskRequest {
+        id,
+        stream,
+        ..request
+    };
+    with_session(|session| session.ask(system, request))
+        .and_then(|result| result.map_err(LuaError::external))
+        .inspect_err(|_| ask::remove_callbacks(shared, id))?;
+    Ok(id)
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -365,7 +392,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.live_only_fn(
             "ask",
-            "Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.",
+            "Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.with_history = true` sends `spec.messages` after that history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.",
             &["spec"],
             move |lua, spec: LuaAskSpec| -> LuaResult<u64> {
                 let inherit = spec.inherit.unwrap_or(false);
@@ -383,6 +410,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         ))
                     }
                 };
+                let with_history = spec.with_history.unwrap_or(false);
+                if with_history && !inherit {
+                    return Err(LuaError::external(
+                        "smelt.engine.ask: `with_history` requires `inherit`",
+                    ));
+                }
                 let messages = spec
                     .messages
                     .as_ref()
@@ -398,33 +431,29 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         })
                     })
                     .transpose()?;
-                let (id, stream) = ask::register_callbacks(
-                    &s,
-                    lua,
-                    ask::AskHandlers {
+                let handlers = ask::AskHandlers {
                         response: spec.on_response.map(LuaCallback::into_inner),
                         delta: spec.on_delta.map(LuaCallback::into_inner),
                         rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
                         guard: spec.guard,
-                    },
-                )?;
+                    };
                 let request = AskRequest {
-                    id,
                     messages,
+                    with_history,
                     model: spec.model,
                     question: spec.question,
                     response_format,
                     reasoning_effort,
-                    stream,
                     visible_retries: spec.visible_retries.unwrap_or(false),
+                    reply: if spec.text_only.unwrap_or(false) {
+                        protocol::AskReply::Text
+                    } else {
+                        protocol::AskReply::Any
+                    },
                     ..AskRequest::default()
                 };
-                let dispatch = with_session(|session| session.ask(system, request))
-                    .and_then(|result| result.map_err(LuaError::external));
-                if let Err(error) = dispatch {
-                    ask::remove_callbacks(&s, id);
-                    return Err(LuaError::external(format!("smelt.engine.ask: {error}")));
-                }
+                let id = send_ask(lua, &s, handlers, system, request)
+                    .map_err(|error| LuaError::external(format!("smelt.engine.ask: {error}")))?;
                 Ok(id)
             },
         )?;
@@ -461,31 +490,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 else {
                     return Ok((None, None));
                 };
-                let (id, stream) = ask::register_callbacks(
-                    &s,
-                    lua,
-                    ask::AskHandlers {
+                let handlers = ask::AskHandlers {
                         response: spec.on_response.map(LuaCallback::into_inner),
                         delta: spec.on_delta.map(LuaCallback::into_inner),
                         rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
                         guard: spec.guard,
-                    },
-                )?;
+                    };
                 let request = AskRequest {
-                    id,
                     messages,
                     model: spec.model,
-                    stream,
                     visible_retries: !compaction.ahead,
-                    compaction: Some(compaction),
+                    reply: protocol::AskReply::Summary(compaction),
                     ..AskRequest::default()
                 };
-                let dispatch = with_session(|session| session.ask(None, request))
-                    .and_then(|result| result.map_err(LuaError::external));
-                if let Err(error) = dispatch {
-                    ask::remove_callbacks(&s, id);
-                    return Err(LuaError::external(format!("smelt.engine.compact: {error}")));
-                }
+                let id = send_ask(lua, &s, handlers, None, request)
+                    .map_err(|error| LuaError::external(format!("smelt.engine.compact: {error}")))?;
                 Ok((Some(id), Some(first_kept + 1)))
             },
         )?;

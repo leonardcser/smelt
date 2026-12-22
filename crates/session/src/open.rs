@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::document::{RecordLog, RuntimeSessionMetadata, SessionDocument};
+use super::document::{ForkAddition, RecordLog, RuntimeSessionMetadata, SessionDocument};
 use super::writer::{
     ClosePolicy, PendingPersistenceClose, PersistenceCause, PersistenceFailureClass,
     PersistenceFlushOutcome, PersistenceStatus, SessionSaver,
@@ -45,48 +45,6 @@ pub enum SaveStatus {
     Unchanged,
     DurableEphemeral,
     Submitted,
-}
-
-/// A copy of the durable source plus any local changes it could not save.
-/// Can be passed to a worker without the live document or its writer.
-pub struct SessionFork {
-    source_id: String,
-    target: super::SessionForkTarget,
-    unsaved: Option<super::document::ForkChanges>,
-}
-
-impl SessionFork {
-    pub fn source_id(&self) -> &str {
-        &self.source_id
-    }
-    pub fn id(&self) -> &str {
-        &self.target.id
-    }
-
-    pub fn create(self, sessions: &SessionStorage) -> Result<(), String> {
-        let store = sessions.store();
-        let unsaved = self
-            .unsaved
-            .map(|changes| changes.into_save())
-            .transpose()?;
-        let created_at = self.target.created_at_ms.min(i64::MAX as u64) as i64;
-        store
-            .fork(&self.source_id, &self.target.id, created_at)
-            .map_err(|error| format!("failed to fork session store: {error}"))?;
-        let Some((identity, unsaved)) = unsaved else {
-            return Ok(());
-        };
-        let saved = store
-            .writer(&self.target.id)
-            .and_then(|mut writer| writer.commit(&identity, &unsaved));
-        if let Err(error) = saved {
-            return Err(match store.delete(&self.target.id) {
-                Ok(()) => format!("failed to preserve fork state: {error}"),
-                Err(cleanup) => format!("failed to preserve fork state: {error}; failed to remove incomplete fork: {cleanup}"),
-            });
-        }
-        Ok(())
-    }
 }
 
 /// A session this process has open, and the writer that saves it.
@@ -212,7 +170,8 @@ impl<R: RecordLog> OpenSession<R> {
 
     // Session lifecycle.
 
-    /// Check before releasing the source writer or cancelling ongoing work.
+    /// Whether [`Self::fork`] has something to copy. Check before cancelling
+    /// ongoing work.
     pub fn check_fork(&self) -> Result<(), String> {
         if self.is_ephemeral() {
             return Err("cannot fork an ephemeral session".into());
@@ -223,25 +182,43 @@ impl<R: RecordLog> OpenSession<R> {
         Ok(())
     }
 
-    /// Prepare after settling writes. A read-only session can fork changes
-    /// that its writer could not persist, without modifying the source.
-    pub fn prepare_fork(
+    /// Saves a copy of what this session shows, followed by `addition`, as a
+    /// new session, and keeps this one open. A read-only session can fork
+    /// changes that its writer could not save. `done` gets the new session's
+    /// id on another thread.
+    pub fn fork(
         &self,
         pid: u32,
         metadata: RuntimeSessionMetadata,
-    ) -> Result<SessionFork, String> {
-        self.check_fork()?;
-        let target = self.session().fork_target(pid);
-        let unsaved = if self.has_unflushed_work() {
-            Some(self.document.capture_fork(target.clone(), metadata)?)
-        } else {
-            None
+        addition: ForkAddition,
+        done: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        // An addition is worth a session even before this one has any history.
+        if self.is_ephemeral() || addition.history.is_empty() {
+            self.check_fork()?;
+        }
+        let mut fork = self.document.capture_fork(pid, metadata)?;
+        fork.add(addition);
+        let sessions = self.sessions.clone();
+        let create = move |saved: Result<(), PersistenceCause>| {
+            done(
+                saved
+                    .map_err(|cause| cause.message)
+                    .and_then(|()| fork.create(&sessions)),
+            )
         };
-        Ok(SessionFork {
-            source_id: self.session().id.clone(),
-            target,
-            unsaved,
-        })
+        match self.saver.as_ref().filter(|_| !self.is_read_only()) {
+            // The copy needs the saves submitted before it.
+            Some(saver) => {
+                saver.after_saves(create);
+                Ok(())
+            }
+            None => std::thread::Builder::new()
+                .name("smelt-session-fork".into())
+                .spawn(move || create(Ok(())))
+                .map(|_| ())
+                .map_err(|error| format!("start session fork: {error}")),
+        }
     }
 
     /// Starts a new, unsaved session in place of the current one.
@@ -494,9 +471,13 @@ impl<R: RecordLog> OpenSession<R> {
 
     /// Whether the writer may close without losing changes: `None` while saves
     /// are still pending, then `Ok` once they are durable or why not. Without a
-    /// writer there is nothing to wait for.
-    pub fn poll_settled(&mut self) -> Option<Result<(), String>> {
-        let Some(saver) = self.saver.as_ref() else {
+    /// writer, or when `policy` allows losing them, there is nothing to wait for.
+    pub fn poll_settled(&mut self, policy: ClosePolicy) -> Option<Result<(), String>> {
+        let Some(saver) = self
+            .saver
+            .as_ref()
+            .filter(|_| policy == ClosePolicy::RequireDurable)
+        else {
             return Some(Ok(()));
         };
         let outcome = saver.try_flush()?;
@@ -531,13 +512,14 @@ impl<R: RecordLog> OpenSession<R> {
     pub fn poll_close(
         &mut self,
         pending: &PendingPersistenceClose,
+        policy: ClosePolicy,
         cancelled: bool,
         now: std::time::Instant,
-    ) -> Option<Result<Option<String>, String>> {
+    ) -> Option<Result<(), String>> {
         let saver = self.saver.as_mut().expect("closing writer remains owned");
         let outcome = saver.poll_close(pending, now)?;
         if !cancelled {
-            return Some(self.finish_close(outcome, ClosePolicy::RequireDurable));
+            return Some(self.finish_close(outcome, policy));
         }
         if !saver.is_finished() {
             return Some(Err(
@@ -547,36 +529,29 @@ impl<R: RecordLog> OpenSession<R> {
         self.apply_current_status();
         self.release_stopped_writer();
         self.save_failure = None;
-        Some(Ok(None))
+        Some(Ok(()))
     }
 
-    /// Closes the writer by `deadline`. Returns why changes were lost, if
-    /// `policy` allows losing them.
-    pub fn close_until(
-        &mut self,
-        policy: ClosePolicy,
-        deadline: std::time::Instant,
-    ) -> Result<Option<String>, String> {
-        let Some(saver) = self.saver.as_mut() else {
-            return match (&self.save_failure, policy) {
-                (Some(cause), ClosePolicy::RequireDurable) => Err(cause.message.clone()),
-                (cause, _) => Ok(cause.as_ref().map(|cause| cause.message.clone())),
-            };
+    /// Closes the writer by `deadline`, once every change is durable.
+    pub fn close_until(&mut self, deadline: std::time::Instant) -> Result<(), String> {
+        let Some(saver) = self.saver.as_ref() else {
+            return self
+                .save_failure
+                .as_ref()
+                .map_or(Ok(()), |cause| Err(cause.message.clone()));
         };
-        if policy == ClosePolicy::RequireDurable {
-            // Keep the writer when the close would be refused anyway.
-            let outcome = saver.flush(deadline);
-            self.apply_current_status();
-            if let Some(reason) = self.unsaved_reason(outcome) {
-                return Err(reason);
-            }
+        // Keep the writer when the close would be refused anyway.
+        let outcome = saver.flush(deadline);
+        self.apply_current_status();
+        if let Some(reason) = self.unsaved_reason(outcome) {
+            return Err(reason);
         }
         let outcome = self
             .saver
             .as_mut()
             .expect("writer checked above")
             .close(deadline);
-        self.finish_close(outcome, policy)
+        self.finish_close(outcome, ClosePolicy::RequireDurable)
     }
 
     /// Applies the writer's final status. Unsaved changes fail a close that requires them.
@@ -584,7 +559,7 @@ impl<R: RecordLog> OpenSession<R> {
         &mut self,
         outcome: PersistenceFlushOutcome,
         policy: ClosePolicy,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<(), String> {
         let released = self.saver.as_ref().expect("closing writer").is_finished();
         self.apply_current_status();
         let unsaved = self.unsaved_reason(outcome);
@@ -594,12 +569,12 @@ impl<R: RecordLog> OpenSession<R> {
             }));
         }
         self.release_stopped_writer();
-        if let (Some(message), ClosePolicy::RequireDurable) = (&unsaved, policy) {
+        if let (Some(message), ClosePolicy::RequireDurable) = (unsaved, policy) {
             // The session stays open; the caller gives it a writer again.
-            return Err(message.clone());
+            return Err(message);
         }
         self.save_failure = None;
-        Ok(unsaved)
+        Ok(())
     }
 
     /// Drops a writer that has stopped. Saves it did not confirm are rewritten

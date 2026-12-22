@@ -36,6 +36,8 @@ impl AskContext {
 pub struct AskRequest {
     pub id: u64,
     pub messages: Vec<protocol::Message>,
+    /// Send `messages` after the session history instead of on their own.
+    pub with_history: bool,
     pub model: Option<String>,
     pub question: Option<String>,
     pub response_format: Option<protocol::AskResponseFormat>,
@@ -44,18 +46,18 @@ pub struct AskRequest {
     pub visible_retries: bool,
     /// The live session history `messages` continue.
     pub inherited: Option<protocol::InheritedHistory>,
-    /// Summarize the older `messages` instead of answering them.
-    pub compaction: Option<protocol::Compaction>,
+    pub reply: protocol::AskReply,
 }
 
 impl AskRequest {
-    /// A request without its own messages continues the session history.
+    /// A request without its own messages continues the session history, and
+    /// so does one that asks for it.
     pub fn inherit_history(
         &mut self,
         read: ModelHistoryRead,
         artifact_dir: std::path::PathBuf,
     ) -> Result<(), String> {
-        if self.messages.is_empty() {
+        if self.with_history || self.messages.is_empty() {
             self.inherited = Some(protocol::InheritedHistory {
                 identity: read.identity()?,
                 items: read.read()?.items,
@@ -141,7 +143,7 @@ pub fn prepare_request(
         stream: request.stream,
         visible_retries: request.visible_retries,
         inherited: request.inherited.map(Box::new),
-        compaction: request.compaction,
+        reply: request.reply,
     })
 }
 

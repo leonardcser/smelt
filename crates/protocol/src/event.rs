@@ -80,6 +80,21 @@ impl Compaction {
     }
 }
 
+/// What an auxiliary request accepts as its answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskReply {
+    /// Whatever the model replies, tool calls included.
+    #[default]
+    Any,
+    /// Text: tool calls are denied and the request is retried, as is an empty
+    /// answer.
+    Text,
+    /// A summary of the older messages. Nothing old enough answers with
+    /// neither a message nor an error.
+    Summary(Compaction),
+}
+
 /// The live session history an auxiliary request continues. Agent backends
 /// that keep their own copy of the conversation continue that copy instead of
 /// receiving the history again.
@@ -1183,11 +1198,8 @@ pub enum UiCommand {
         /// The live session history `messages` continue.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         inherited: Option<Box<InheritedHistory>>,
-        /// Summarize the older `messages` instead of answering them. The
-        /// response is the summary; nothing old enough answers with neither
-        /// a message nor an error.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        compaction: Option<Compaction>,
+        #[serde(default)]
+        reply: AskReply,
     },
 
     /// Result of a tool execution (response to `ToolDispatch`).
@@ -1422,7 +1434,7 @@ mod tests {
             stream: true,
             visible_retries: false,
             inherited: None,
-            compaction: None,
+            reply: AskReply::Any,
         };
 
         let decoded: UiCommand =

@@ -1,0 +1,22 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+                               14:37:03
+ how do I render a buffer?
+
+
+
+─ btw ──────────────── test/test-model ─
+
+  what is the difference between
+  source and lines?
+
+
+ buf:source(text) replaces the whole
+ buffer with a single string and
+ reparses; buf:lines(...) overwrites
+ the row array directly without
+
+ ask a follow-up…
+ ○ read   tab follow up  f fork  f1 keys

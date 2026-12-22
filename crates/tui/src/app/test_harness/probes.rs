@@ -245,26 +245,6 @@ impl TestApp {
         self.drive_lua_tasks();
     }
 
-    pub(crate) fn respond_ask_with_tool_call(&mut self, id: u64, call_id: &str, name: &str) {
-        self.tui
-            .dispatch_engine_event(protocol::EngineEvent::EngineAskResponse {
-                id,
-                message: Some(protocol::Message::assistant(
-                    None,
-                    None,
-                    Some(vec![protocol::ToolCall::new(
-                        call_id.into(),
-                        protocol::FunctionCall {
-                            name: name.into(),
-                            arguments: "{}".into(),
-                        },
-                    )]),
-                )),
-                error: None,
-            });
-        self.drive_lua_tasks();
-    }
-
     pub(crate) fn publish_turn_end_for_probe(&mut self) {
         self.tui.core.signals.emit_dyn(
             "turn_end",

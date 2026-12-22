@@ -33,7 +33,7 @@ use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
 use smelt_core::lua::ask::AskRequest;
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
-use smelt_session::writer::ClosePolicy;
+use smelt_session::ForkAddition;
 use smelt_session::{NoRecords, OpenSession, SaveStatus, SessionPersistence};
 use smelt_tools::workspace::{ProcessKind, ProcessOutput, ProcessSpec};
 
@@ -491,29 +491,22 @@ impl Session {
                 self.load(&mut candidate, &id)?;
             }
             Open::Fork => {
-                self.runtime.open.check_fork()?;
                 // Keep ownership of the source until the copy is ready.
                 let deadline = tokio::time::Instant::now() + SAVE_TIMEOUT;
                 self.submit_save(deadline).await?;
-                let wake = self.runtime.open.persistence_wake();
-                loop {
-                    if let Some(result) = self.runtime.open.poll_settled() {
-                        result?;
-                        break;
-                    }
-                    tokio::time::timeout_at(deadline, wake.notified())
-                        .await
-                        .map_err(|_| "session save timed out")?;
-                }
-                let fork = self
-                    .runtime
-                    .open
-                    .prepare_fork(self.core.env.pid(), self.metadata())?;
-                let id = fork.id().to_owned();
-                let sessions = self.core.sessions.clone();
-                tokio::task::spawn_blocking(move || fork.create(&sessions))
+                let (done, forked) = tokio::sync::oneshot::channel();
+                self.runtime.open.fork(
+                    self.core.env.pid(),
+                    self.metadata(),
+                    ForkAddition::default(),
+                    move |result| {
+                        let _ = done.send(result);
+                    },
+                )?;
+                let id = tokio::time::timeout_at(deadline, forked)
                     .await
-                    .map_err(|e| e.to_string())??;
+                    .map_err(|_| "session fork timed out")?
+                    .map_err(|_| "session writer stopped before the fork was saved")??;
                 self.load(&mut candidate, &id)?;
             }
         }
@@ -595,10 +588,7 @@ impl Session {
         }
         let deadline = tokio::time::Instant::now() + SAVE_TIMEOUT;
         self.submit_save(deadline).await?;
-        self.runtime
-            .open
-            .close_until(ClosePolicy::RequireDurable, deadline.into_std())
-            .map(|_| ())
+        self.runtime.open.close_until(deadline.into_std())
     }
 
     async fn submit_save(&mut self, deadline: tokio::time::Instant) -> Result<(), String> {

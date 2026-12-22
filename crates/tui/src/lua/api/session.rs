@@ -772,6 +772,39 @@ pub(super) fn register(
         &[],
         |_, ()| -> LuaResult<()> { crate::lua::with_session_host(|host| host.fork_session()) },
     )?;
+    let fork_sink = shared.core.resume_sink();
+    m.private_live_only_fn(
+        "__start_fork_aside",
+        &["task_id", "messages", "title"],
+        move |lua,
+              (task_id, messages, title): (u64, Option<mlua::Table>, Option<String>)|
+              -> LuaResult<()> {
+            let messages: Vec<protocol::Message> = messages
+                .iter()
+                .flat_map(|messages| messages.sequence_values::<mlua::Value>())
+                .map(|value| {
+                    smelt_core::lua::lua_to_serde(lua, &value?).ok_or_else(|| {
+                        LuaError::external("smelt.session.fork_aside: invalid message")
+                    })
+                })
+                .collect::<LuaResult<_>>()?;
+            let sink = fork_sink.clone();
+            let resolve = move |result: Result<String, String>| {
+                let result = match result {
+                    Ok(id) => serde_json::json!({ "id": id }),
+                    Err(error) => serde_json::json!({ "err": error }),
+                };
+                sink.resolve_json(task_id, result)
+            };
+            let started = crate::lua::with_session_host(|host| {
+                host.fork_session_aside(messages, title, resolve.clone())
+            })?;
+            if let Err(error) = started {
+                resolve(Err(error));
+            }
+            Ok(())
+        },
+    )?;
     m.live_only_fn(
         "reset",
         "Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.",

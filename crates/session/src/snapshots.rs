@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 use super::ContextCheckpointEvent;
 
@@ -34,12 +35,13 @@ fn changed_rows<'a, T: Serialize + 'a>(
     }))
 }
 
-/// Rewindable values keyed by history length, in increasing key order.
+/// Rewindable values keyed by history length, in increasing key order. Clones
+/// share the entries until one of them changes, so a fork is cheap.
 /// Equality and serialization concern only the entries.
 #[derive(Clone, Debug, Serialize)]
 #[serde(transparent)]
 pub struct HistorySnapshots<T> {
-    entries: Vec<(usize, T)>,
+    entries: Arc<Vec<(usize, T)>>,
     #[serde(skip)]
     dirty: DirtyFrom,
 }
@@ -68,40 +70,52 @@ impl<T> HistorySnapshots<T> {
     /// Entries as stored: nothing to save.
     pub fn from_vec(entries: Vec<(usize, T)>) -> Self {
         Self {
-            entries,
+            entries: Arc::new(entries),
             dirty: DirtyFrom::default(),
         }
     }
 
-    pub fn into_vec(self) -> Vec<(usize, T)> {
-        self.entries
+    pub fn into_vec(self) -> Vec<(usize, T)>
+    where
+        T: Clone,
+    {
+        Arc::unwrap_or_clone(self.entries)
     }
 
     pub fn as_slice(&self) -> &[(usize, T)] {
         &self.entries
     }
 
-    pub fn push(&mut self, entry: (usize, T)) {
+    pub fn push(&mut self, entry: (usize, T))
+    where
+        T: Clone,
+    {
         self.dirty.mark(self.entries.len());
-        self.entries.push(entry);
+        Arc::make_mut(&mut self.entries).push(entry);
     }
 
     /// Drops entries keyed after `len`.
-    pub fn truncate_after(&mut self, len: usize) -> bool {
+    pub fn truncate_after(&mut self, len: usize) -> bool
+    where
+        T: Clone,
+    {
         let retained = self.entries.partition_point(|(index, _)| *index <= len);
         if retained == self.entries.len() {
             return false;
         }
-        self.entries.truncate(retained);
+        Arc::make_mut(&mut self.entries).truncate(retained);
         self.dirty.mark(retained);
         true
     }
 
-    pub fn clear(&mut self) -> bool {
+    pub fn clear(&mut self) -> bool
+    where
+        T: Clone,
+    {
         if self.entries.is_empty() {
             return false;
         }
-        self.entries.clear();
+        Arc::make_mut(&mut self.entries).clear();
         self.dirty.mark(0);
         true
     }
@@ -145,17 +159,18 @@ impl<T> HistorySnapshots<T> {
     }
 }
 
-impl<T: PartialEq> HistorySnapshots<T> {
+impl<T: Clone + PartialEq> HistorySnapshots<T> {
     /// Sets the value at `len`, dropping entries after it.
     pub fn upsert_truncating_after(&mut self, len: usize, value: T) -> bool {
         let truncated = self.truncate_after(len);
-        match self.entries.last_mut() {
+        match self.entries.last() {
             Some((index, current)) if *index == len => {
                 if *current == value {
                     return truncated;
                 }
-                *current = value;
-                self.dirty.mark(self.entries.len() - 1);
+                let row = self.entries.len() - 1;
+                Arc::make_mut(&mut self.entries)[row].1 = value;
+                self.dirty.mark(row);
             }
             _ => self.push((len, value)),
         }
@@ -192,11 +207,12 @@ impl<T> From<Vec<(usize, T)>> for HistorySnapshots<T> {
     }
 }
 
-/// Completed context checkpoints in order, keyed by ordinal.
+/// Completed context checkpoints in order, keyed by ordinal. Clones share the
+/// entries like [`HistorySnapshots`].
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(transparent)]
 pub struct CheckpointEvents {
-    entries: Vec<ContextCheckpointEvent>,
+    entries: Arc<Vec<ContextCheckpointEvent>>,
     #[serde(skip)]
     dirty: DirtyFrom,
 }
@@ -211,7 +227,7 @@ impl From<Vec<ContextCheckpointEvent>> for CheckpointEvents {
     /// Events as stored: nothing to save.
     fn from(entries: Vec<ContextCheckpointEvent>) -> Self {
         Self {
-            entries,
+            entries: Arc::new(entries),
             dirty: DirtyFrom::default(),
         }
     }
@@ -234,12 +250,12 @@ impl std::ops::Deref for CheckpointEvents {
 impl CheckpointEvents {
     pub fn push(&mut self, event: ContextCheckpointEvent) {
         self.dirty.mark(self.entries.len());
-        self.entries.push(event);
+        Arc::make_mut(&mut self.entries).push(event);
     }
 
     pub fn clear(&mut self) {
         if !self.entries.is_empty() {
-            self.entries.clear();
+            Arc::make_mut(&mut self.entries).clear();
             self.dirty.mark(0);
         }
     }
@@ -250,7 +266,7 @@ impl CheckpointEvents {
         };
         self.dirty.mark(first_removed);
         let mut row = 0;
-        self.entries.retain(|event| {
+        Arc::make_mut(&mut self.entries).retain(|event| {
             let retained = row < first_removed || (row > first_removed && keep(event));
             row += 1;
             retained
@@ -274,7 +290,7 @@ impl CheckpointEvents {
     }
 
     pub fn into_values(self) -> Vec<ContextCheckpointEvent> {
-        self.entries
+        Arc::unwrap_or_clone(self.entries)
     }
 }
 
@@ -310,6 +326,21 @@ mod tests {
             completed_at_history_len: index + 1,
             created_at_ms: index as u64,
         }
+    }
+
+    #[test]
+    fn clones_share_entries_until_one_changes() {
+        let snapshots = HistorySnapshots::from_vec(vec![(2, 1_u64), (5, 2)]);
+        let mut clone = snapshots.clone();
+        assert!(std::ptr::eq(snapshots.as_slice(), clone.as_slice()));
+        clone.push((9, 3));
+        assert_eq!(snapshots.as_slice(), [(2, 1), (5, 2)]);
+
+        let events = CheckpointEvents::from(vec![event(0)]);
+        let mut clone = events.clone();
+        assert!(std::ptr::eq(&events[..], &clone[..]));
+        clone.push(event(1));
+        assert_eq!(events[..], [event(0)]);
     }
 
     #[test]

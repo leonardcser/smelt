@@ -8,6 +8,7 @@ use smelt_session::document::{DocumentChange, HistoryMutation};
 use smelt_session::{HistoryView, RecordChanges};
 use smelt_session::{Session, SessionDocument};
 use smelt_transcript::content::stream_parser::{StreamParser, ToolStart};
+use smelt_transcript::content::transcript::Transcript;
 use smelt_transcript::transcript_model::{
     Block, BlockId, BlockOrigin, CapturedRecordChanges, CapturedTranscriptBlockRecord, RecordShift,
     ToolOutputRef, ToolStatus, TranscriptBlockRecord,
@@ -154,6 +155,37 @@ fn origin_matches(
         && history.in_memory(index).is_none_or(|item| {
             protocol::transcript_block_kind_matches_history_item(record.block.kind(), item)
         })
+}
+
+/// The end of a conversation, where a fork of it goes on.
+pub(crate) struct ForkPoint {
+    history_len: usize,
+    transcript: Transcript,
+}
+
+impl ForkPoint {
+    pub(crate) fn at_end(document: &Document) -> Self {
+        Self {
+            history_len: document.history_len(),
+            transcript: Transcript::from_block_history(document.records().history().following()),
+        }
+    }
+
+    /// The store rows that show `history` from here on.
+    pub(crate) fn transcript_of(
+        mut self,
+        lua: &smelt_core::lua::LuaRuntime,
+        history: &[HistoryItem],
+    ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, String> {
+        for (offset, item) in history.iter().enumerate() {
+            let index = self.history_len + offset;
+            super::history::push_history_item(&mut self.transcript, lua, index, item);
+        }
+        self.transcript
+            .history
+            .stored_rows()
+            .map_err(|error| error.to_string())
+    }
 }
 
 pub(crate) struct FullSessionDocument {

@@ -122,6 +122,22 @@ fun(): nil
 
 Fork the current session: clone its messages into a new session id and switch to it. Useful for branching off an experiment without losing the original timeline.
 
+## `smelt.session.fork_aside`
+
+```lua
+fun(opts?: { messages?: table[], title?: string }): string?, string?
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+Save a copy of the current session as a new one, and stay in this one.
+`opts.messages`, in the shape `smelt.engine.ask` takes, follow the
+copied conversation; without any history yet, the new session holds
+them alone. `opts.title` replaces the copied title. A running turn goes
+on, and the copy holds the steps it has finished. Must run in a
+yieldable task. Returns the id of the new session once it is saved, or
+`nil, err`, such as in an ephemeral session.
+
 ## `smelt.session.id`
 
 ```lua

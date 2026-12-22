@@ -154,6 +154,25 @@ if smelt.session then
     return result.page, nil
   end
 
+  --- Save a copy of the current session as a new one, and stay in this one.
+  --- `opts.messages`, in the shape `smelt.engine.ask` takes, follow the
+  --- copied conversation; without any history yet, the new session holds
+  --- them alone. `opts.title` replaces the copied title. A running turn goes
+  --- on, and the copy holds the steps it has finished. Must run in a
+  --- yieldable task. Returns the id of the new session once it is saved, or
+  --- `nil, err`, such as in an ephemeral session.
+  ---@see smelt.session.load
+  ---@tier ui_host
+  ---@type fun(opts?: { messages?: table[], title?: string }): string?, string?
+  function smelt.session.fork_aside(opts)
+    require_yieldable("smelt.session.fork_aside")
+    opts = opts or {}
+    local result = smelt.task.external(function(id)
+      internal.session.__start_fork_aside(id, opts.messages, opts.title)
+    end)
+    return result.id, result.err
+  end
+
   --- List saved sessions other than the current one, newest first, reading
   --- the store off the UI thread. Must run in a yieldable task. Rows are
   --- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,

@@ -78,9 +78,12 @@ impl std::fmt::Display for PersistenceCause {
     }
 }
 
+/// What closing a session does with changes the store does not hold.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ClosePolicy {
+    /// Refuses to close.
     RequireDurable,
+    /// Drops them, such as when a fork holds them.
     AllowUnsaved,
 }
 
@@ -158,10 +161,36 @@ impl PersistenceFlushOutcome {
     }
 }
 
+type SavesJob = Box<dyn FnOnce(Result<(), PersistenceCause>) + Send>;
+
+/// Work that waits for the saves submitted before it. It always runs: when the
+/// writer stops without reaching it, dropping it reports why.
+struct AfterSaves {
+    job: Option<SavesJob>,
+    shared: Arc<Shared>,
+}
+
+impl AfterSaves {
+    fn run(mut self, saved: Result<(), PersistenceCause>) {
+        if let Some(job) = self.job.take() {
+            job(saved);
+        }
+    }
+}
+
+impl Drop for AfterSaves {
+    fn drop(&mut self) {
+        if let Some(job) = self.job.take() {
+            job(Err(self.shared.stopped_cause()));
+        }
+    }
+}
+
 enum Command {
     Save(Box<SessionSave>),
     Audit(Box<QueuedAudit>),
     Prompt(String),
+    AfterSaves(AfterSaves),
     #[cfg(any(test, feature = "harness"))]
     Pause(Receiver<()>),
     #[cfg(any(test, feature = "harness"))]
@@ -187,6 +216,14 @@ struct Published {
 }
 
 impl Shared {
+    /// Why the writer thread is gone: the session failed to open, or it stopped.
+    fn stopped_cause(&self) -> PersistenceCause {
+        match self.status().opened {
+            Some(Err(cause)) => cause,
+            _ => PersistenceCause::unavailable("session writer stopped"),
+        }
+    }
+
     fn update(&self, change: impl FnOnce(&mut PersistenceStatus)) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         change(&mut state.status);
@@ -279,7 +316,7 @@ impl SessionSaver {
         let seq = save.seq;
         self.tx
             .send(Command::Save(Box::new(save)))
-            .map_err(|_| self.stopped_cause())?;
+            .map_err(|_| self.shared.stopped_cause())?;
         self.submitted = self.submitted.max(seq);
         Ok(())
     }
@@ -292,6 +329,20 @@ impl SessionSaver {
         true
     }
 
+    /// Runs `job` once every submitted save is handled, on the writer thread
+    /// while it lives. `job` gets the cause when the saves are not durable or
+    /// the writer stopped.
+    pub(crate) fn after_saves(
+        &self,
+        job: impl FnOnce(Result<(), PersistenceCause>) + Send + 'static,
+    ) {
+        // A send that fails drops the job, which reports it.
+        let _ = self.tx.send(Command::AfterSaves(AfterSaves {
+            job: Some(Box::new(job)),
+            shared: Arc::clone(&self.shared),
+        }));
+    }
+
     pub fn append_request_audit(
         &mut self,
         entry: protocol::request_log::RequestLogEntry,
@@ -299,21 +350,13 @@ impl SessionSaver {
     ) -> Result<(), PersistenceCause> {
         self.tx
             .send(Command::Audit(Box::new(QueuedAudit { entry, mode })))
-            .map_err(|_| self.stopped_cause())?;
+            .map_err(|_| self.shared.stopped_cause())?;
         self.ledger_submitted += 1;
         Ok(())
     }
 
     pub fn status(&self) -> PersistenceStatus {
         self.shared.status()
-    }
-
-    /// Why the writer thread is gone: the session failed to open, or it stopped.
-    fn stopped_cause(&self) -> PersistenceCause {
-        match self.shared.status().opened {
-            Some(Err(cause)) => cause,
-            _ => PersistenceCause::unavailable("session writer stopped"),
-        }
     }
 
     /// The status, if it changed since the last call.
@@ -456,6 +499,7 @@ fn run(
                 let _ = store.push_prompt(&text);
                 shared.update(|status| status.ledger_handled += 1);
             }
+            Command::AfterSaves(job) => job.run(actor.saved()),
             #[cfg(any(test, feature = "harness"))]
             Command::Pause(resume) => {
                 let _ = resume.recv();
@@ -480,6 +524,17 @@ struct Actor<'a> {
 }
 
 impl Actor<'_> {
+    /// Whether every handled save is durable, or why not.
+    fn saved(&self) -> Result<(), PersistenceCause> {
+        if !self.failed {
+            return Ok(());
+        }
+        Err(self.shared.status().failure.map_or_else(
+            || PersistenceCause::unavailable("an earlier save failed"),
+            |(_, cause)| cause,
+        ))
+    }
+
     fn save(&mut self, save: SessionSave) {
         if self.failed && !save.resync {
             self.shared.update(|status| status.handled = save.seq);
@@ -583,6 +638,33 @@ mod tests {
 
     fn deadline() -> Instant {
         Instant::now() + Duration::from_secs(5)
+    }
+
+    #[test]
+    fn work_after_saves_runs_even_when_the_writer_stops_before_it() {
+        let root = tempfile::tempdir().unwrap();
+        let store = smelt_store::Store::new(root.path());
+        let mut persistence = spawn(&store);
+        let (tx, rx) = mpsc::channel();
+        let report = |name| {
+            let tx = tx.clone();
+            move |saved: Result<(), _>| tx.send((name, saved.is_ok())).unwrap()
+        };
+
+        let resume = persistence.pause();
+        persistence.after_saves(report("open"));
+        let pending = persistence.begin_close(deadline());
+        persistence.after_saves(report("closing"));
+        resume.send(()).unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(next(), ("open", true));
+        assert_eq!(next(), ("closing", false));
+
+        while persistence.poll_close(&pending, Instant::now()).is_none() {
+            std::thread::yield_now();
+        }
+        persistence.after_saves(report("closed"));
+        assert_eq!(next(), ("closed", false));
     }
 
     #[test]

@@ -5377,11 +5377,7 @@ fn session_storage_store_fork_is_independent_of_archive_bytes() {
         let (app, reader, archive_bytes) = saved_archive_bench_app(checkpoints);
         let source_id = reader.session_id().to_owned();
         let original = reader.state().unwrap();
-        let target = app
-            .tui
-            .conversation
-            .session()
-            .fork_target(app.tui.core.env.pid());
+        let target = app.new_session();
         let release = app.pause_persistence();
         let store = app.tui.core.sessions.store();
         let mut head = None;

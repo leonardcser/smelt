@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+                                                             14:37:03
+ how do I render a buffer?
+
+
+
+
+
+
+
+─ btw ────────────────────────────────────────────── test/test-model ─
+
+  which one is faster?
+
+
+ lines, since nothing is parsed.
+
+
+  by how much?
+
+
+ About 3x for a long buffer.
+
+ ask a follow-up…
+ ○ read                      tab follow up  f fork  esc close  f1 keys

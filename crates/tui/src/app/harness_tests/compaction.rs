@@ -89,7 +89,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
             .find_map(|command| match command {
                 protocol::UiCommand::EngineAsk {
                     id,
-                    compaction: Some(_),
+                    reply: protocol::AskReply::Summary(_),
                     ..
                 } => Some(id),
                 _ => None,
@@ -897,7 +897,7 @@ fn sent_compaction_ids(app: &mut TestApp) -> Vec<u64> {
         .filter_map(|cmd| match cmd {
             protocol::UiCommand::EngineAsk {
                 id,
-                compaction: Some(_),
+                reply: protocol::AskReply::Summary(_),
                 ..
             } => Some(id),
             _ => None,
@@ -2286,7 +2286,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
             .filter_map(|command| match command {
                 protocol::UiCommand::EngineAsk {
                     id,
-                    compaction: Some(_),
+                    reply: protocol::AskReply::Summary(_),
                     ..
                 } => Some(id),
                 _ => None,

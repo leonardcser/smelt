@@ -33,9 +33,17 @@ selected text. Messages queued during compaction run after it finishes.
 
 `/btw <question>` asks something without touching the turn in progress. The
 answer streams into a dialog above the prompt. It is built from the live
-conversation, so the model already knows the context. `Esc` or `q` closes it.
-The side question is text only: it cannot call tools, and neither it nor its
-answer joins the conversation.
+conversation, so the model already knows the context.
+
+- `Tab` moves to the input below the answer, where `Enter` sends a follow-up.
+  Follow-ups see the earlier answers and what the agent has done since.
+- `f` saves the conversation and the side chat as a new session. You stay in
+  this one and the agent keeps working. Open the copy with `/resume`, where the
+  agent can use tools again.
+- `Esc` or `q` closes the dialog and discards the side chat.
+
+Side questions are text only: they cannot call tools, and neither they nor their
+answers join the conversation.
 
 ## Resume a session
 

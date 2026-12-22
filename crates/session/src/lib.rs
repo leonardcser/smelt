@@ -184,12 +184,6 @@ impl Default for ContextCheckpoint {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SessionForkTarget {
-    pub id: String,
-    pub created_at_ms: u64,
-}
-
 /// In-memory conversation state.
 ///
 /// Storage shape is `Vec<HistoryItem>` (the sum-type history that makes
@@ -252,10 +246,11 @@ mod snapshots;
 mod storage;
 pub mod writer;
 pub use document::{
-    HistoryView, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata, SessionDocument,
+    ForkAddition, HistoryView, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata,
+    SessionDocument,
 };
 pub use ephemeral_dir::EphemeralDir;
-pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess, SessionFork};
+pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
 pub use snapshots::{CheckpointEvents, HistorySnapshots};
 pub use storage::*;
 
@@ -958,27 +953,20 @@ impl Session {
         }
     }
 
-    pub fn fork_target(&self, pid: u32) -> SessionForkTarget {
-        let created_at_ms = now_ms();
-        SessionForkTarget {
-            id: new_session_id(created_at_ms, pid),
-            created_at_ms,
-        }
-    }
-
     pub fn fork(&self, pid: u32) -> Self {
-        self.fork_with_history(self.fork_target(pid), self.history.clone())
+        self.fork_with_history(pid, self.history.clone())
     }
 
-    fn fork_with_history(&self, target: SessionForkTarget, history: Vec<HistoryItem>) -> Self {
+    fn fork_with_history(&self, pid: u32, history: Vec<HistoryItem>) -> Self {
+        let created_at_ms = now_ms();
         Self {
-            id: target.id,
+            id: new_session_id(created_at_ms, pid),
             title: self.title.clone(),
             slug: self.slug.clone(),
             first_user_message: self.first_user_message.clone(),
             metadata_snapshots: self.metadata_snapshots.clone(),
-            created_at_ms: target.created_at_ms,
-            updated_at_ms: target.created_at_ms,
+            created_at_ms,
+            updated_at_ms: created_at_ms,
             mode: self.mode.clone(),
             reasoning_effort: self.reasoning_effort.clone(),
             model: self.model.clone(),

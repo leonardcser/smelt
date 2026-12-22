@@ -1,8 +1,9 @@
 //! Compaction: a summary that stands in for a conversation's older messages,
 //! so the conversation fits its model's context window again.
 
+use crate::ask::text_answer;
 use futures_util::future::BoxFuture;
-use protocol::{Compaction, Content, Message, ModelError, ModelErrorKind, Role};
+use protocol::{Compaction, Content, Message, ModelError, Role};
 
 /// What the model is asked to write. Everything before it mirrors the
 /// conversation, so the request shares the conversation's prompt cache.
@@ -13,17 +14,10 @@ const INSTRUCTIONS_PREAMBLE: &str =
 
 const INTENT_PREAMBLE: &str = "Recent user intent anchors, verbatim. These may include completed requests. Use them as evidence for task priority and return/resume instructions, while distinguishing completed work, the current focus, and the overall objective. Do not assume the latest user message replaces the overall objective.";
 
-const TOOL_DENIED: &str = "Tool use is not allowed during compaction. Respond with text only.";
-
 /// Recent user messages quoted to the summarizer, and their byte budgets.
 const INTENT_MESSAGES: usize = 3;
 const INTENT_BUDGET: usize = 12_000;
 const INTENT_MESSAGE_MAX: usize = 6_000;
-
-/// Retries after an empty answer.
-const EMPTY_RETRIES: usize = 2;
-/// Fresh starts after the model calls tools again despite the denial.
-const TOOL_CALL_RESTARTS: usize = 2;
 
 /// Where the messages kept by `keep_recent` begin, or `None` when nothing
 /// before them is worth summarizing: no messages, or only an earlier summary.
@@ -49,9 +43,8 @@ pub(crate) fn plan(exchanges: usize, keep_recent: usize, checkpoint: bool) -> Op
 /// reply; it decides the model, the system prompt and the tools, so a
 /// request carrying the conversation's own shares its prompt cache.
 ///
-/// The model may not call tools. Calls are answered with a denial and the
-/// request is retried, as is an empty answer. `Ok(None)` means nothing was
-/// old enough to summarize.
+/// The summary is a [`text_answer`]. `Ok(None)` means nothing was old enough
+/// to summarize.
 pub async fn summarize_messages<'a>(
     messages: &[Message],
     compaction: &Compaction,
@@ -69,64 +62,11 @@ pub async fn summarize_messages<'a>(
 pub(crate) async fn summarize<'a>(
     messages: &[Message],
     prompt: String,
-    mut answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
+    answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
 ) -> Result<String, ModelError> {
     let mut request = messages.to_vec();
     request.push(Message::user(Content::text(prompt)));
-
-    let mut empty_retries = 0;
-    let mut restarts = 0;
-    let mut denied: Option<Vec<Message>> = None;
-    loop {
-        let reply = match answer(denied.clone().unwrap_or_else(|| request.clone())).await {
-            Err(error) if error.kind == ModelErrorKind::EmptyAnswer => None,
-            Err(error) => return Err(error),
-            Ok(reply) => Some(reply),
-        };
-        let calls = reply
-            .as_ref()
-            .and_then(|reply| reply.tool_calls.as_ref())
-            .filter(|calls| !calls.is_empty());
-        if let (Some(reply), Some(calls)) = (&reply, calls) {
-            if denied.is_none() {
-                let mut retry = request.clone();
-                retry.push(reply.clone());
-                retry.extend(
-                    calls
-                        .iter()
-                        .map(|call| Message::tool(call.id.clone(), TOOL_DENIED, true)),
-                );
-                denied = Some(retry);
-                continue;
-            }
-            if restarts == TOOL_CALL_RESTARTS {
-                return Err(ModelError {
-                    kind: ModelErrorKind::InvalidResponse,
-                    message: "The model kept calling tools instead of summarizing.".into(),
-                });
-            }
-            restarts += 1;
-            denied = None;
-            continue;
-        }
-        let summary = reply
-            .and_then(|reply| reply.content)
-            .map(|content| smelt_text::trim_whitespace(&content.text_content()).to_string())
-            .filter(|summary| !summary.is_empty());
-        match summary {
-            Some(summary) => return Ok(summary),
-            None if empty_retries == EMPTY_RETRIES => {
-                return Err(ModelError {
-                    kind: ModelErrorKind::EmptyAnswer,
-                    message: "The model returned an empty summary.".into(),
-                })
-            }
-            None => {
-                empty_retries += 1;
-                denied = None;
-            }
-        }
-    }
+    text_answer(request, answer).await.map(|reply| text(&reply))
 }
 
 /// Where each exchange of `messages` starts. An assistant message that calls
@@ -246,7 +186,7 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{FunctionCall, ToolCall};
+    use protocol::{FunctionCall, ModelErrorKind, ToolCall};
 
     fn user(text: &str) -> Message {
         Message::user(Content::text(text))
@@ -337,41 +277,6 @@ mod tests {
         assert!(task.starts_with(SUMMARY_TASK.trim_end()));
         assert!(task.contains("<user_message index=\"1\">\nfix the bug\n</user_message>"));
         assert!(task.contains("<user_message index=\"2\">\nnow test it\n</user_message>"));
-    }
-
-    #[tokio::test]
-    async fn compaction_denies_tool_calls_then_starts_over() {
-        let messages = conversation();
-        let mut script = Script::new(vec![
-            Ok(calling("x")),
-            Ok(calling("y")),
-            Ok(assistant("summary")),
-        ]);
-
-        let compacted = script.compact(&messages).await.unwrap().unwrap();
-
-        assert_eq!(compacted, "summary");
-        let [first, denied, restarted] = &script.requests[..] else {
-            panic!("expected three requests");
-        };
-        assert_eq!(denied[..first.len()], first[..]);
-        assert_eq!(denied[first.len()], calling("x"));
-        assert_eq!(
-            denied[first.len() + 1],
-            Message::tool("x".into(), TOOL_DENIED, true)
-        );
-        assert_eq!(restarted, first);
-    }
-
-    #[tokio::test]
-    async fn compaction_retries_empty_answers_then_gives_up() {
-        let empty = || Err(ModelError::empty_answer(None));
-        let mut script = Script::new(vec![empty(), Ok(assistant("  ")), empty()]);
-
-        let error = script.compact(&conversation()).await.unwrap_err();
-
-        assert_eq!(error.kind, ModelErrorKind::EmptyAnswer);
-        assert_eq!(script.requests.len(), 3);
     }
 
     #[tokio::test]

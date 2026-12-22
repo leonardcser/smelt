@@ -1778,6 +1778,248 @@ fn sparse_fork_publishes_a_complete_destination() {
     assert_eq!(reader.history_range(0, 1).unwrap().len(), 1);
 }
 
+/// Opens `/btw` with an answered question.
+fn answered_btw(app: &mut TestApp, question: &str, answer: &str) {
+    app.apply_lua_command(&format!("btw {question}"));
+    app.drive_lua_tasks();
+    let id = app
+        .drain_engine_sends()
+        .into_iter()
+        .find_map(|command| match command {
+            protocol::UiCommand::EngineAsk { id, messages, .. } => messages
+                .last()?
+                .content
+                .as_ref()?
+                .text_content()
+                .ends_with(question)
+                .then_some(id),
+            _ => None,
+        })
+        .expect("/btw asks the engine");
+    app.respond_ask_with_text(id, answer);
+    app.render_to_frame();
+}
+
+/// Runs Lua until a frame shows `text`.
+fn wait_for_text(app: &mut TestApp, text: &str) -> String {
+    let deadline = crate::app::test_harness::wait_deadline();
+    loop {
+        app.settle_lua();
+        let frame = app.render_to_frame().text();
+        if frame.contains(text) {
+            return frame;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{text} never showed: {frame}"
+        );
+        std::thread::yield_now();
+    }
+}
+
+fn session_ids(app: &TestApp) -> Vec<String> {
+    let sessions = app.core_probe().sessions.list_all_sessions().unwrap();
+    sessions.into_iter().map(|session| session.id).collect()
+}
+
+/// Answers a `/btw` question, forks from its dialog and returns the new
+/// session's id.
+fn fork_from_btw(app: &mut TestApp, question: &str, answer: &str) -> String {
+    answered_btw(app, question, answer);
+    app.save_session_and_flush();
+    let before = session_ids(app);
+    assert!(app.render_to_frame().text().contains("f fork"));
+    app.press(KeyCode::Char('f'));
+    wait_for_text(app, "fork saved");
+    let mut added = session_ids(app);
+    added.retain(|id| !before.contains(id));
+    assert_eq!(added.len(), 1);
+    added.remove(0)
+}
+
+#[test]
+fn btw_offers_a_fork_again_only_after_a_failure() {
+    let guard = test_home_guard();
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    app.set_terminal_size(90, 30);
+    app.session_append_history(HistoryItem::user(Content::text("main task")));
+    app.save_session_and_flush();
+    answered_btw(&mut app, "why this way", "because");
+
+    // Presses during a save start no second one.
+    let release = app.pause_persistence();
+    app.press(KeyCode::Char('f'));
+    app.press(KeyCode::Char('f'));
+    app.settle_lua();
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("f fork"), "{frame}");
+    assert!(!frame.contains("fork saved"), "{frame}");
+    release.send(()).unwrap();
+    wait_for_text(&mut app, "fork saved");
+    app.press(KeyCode::Char('f'));
+    app.settle_lua();
+    assert_eq!(session_ids(&app).len(), 2);
+    app.clear_timers();
+    drop(app);
+
+    let mut app = TestApp::builder()
+        .with_ephemeral(true)
+        .build_without_test_home_reset(&guard);
+    app.set_terminal_size(90, 30);
+    answered_btw(&mut app, "why this way", "because");
+    app.press(KeyCode::Char('f'));
+    let frame = wait_for_text(&mut app, "failed to save fork");
+    assert!(frame.contains("f fork"), "{frame}");
+    app.clear_timers();
+}
+
+#[test]
+fn btw_fork_saves_the_chat_after_the_conversation_and_keeps_the_turn() {
+    let guard = test_home_guard();
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    app.set_terminal_size(90, 30);
+    app.start_submitted_turn("main task");
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "unfinished main answer".into(),
+        },
+    )));
+    let source_id = app.session_snapshot().id.clone();
+
+    let fork_id = fork_from_btw(&mut app, "why this way", "because of `x`");
+
+    assert_eq!(app.session_snapshot().id, source_id);
+    assert!(app.agent_running());
+    let source = session_reader(&source_id).state().unwrap();
+    let reader = session_reader(&fork_id);
+    let fork = reader.state().unwrap();
+    assert_eq!(fork.identity.parent_id.as_deref(), Some(source_id.as_str()));
+    assert_eq!(fork.metadata.title.as_deref(), Some("why this way"));
+    let rows = reader
+        .transcript_range(0, fork.head.transcript_record_count.get())
+        .unwrap();
+    let ids: std::collections::HashSet<_> = rows.iter().map(|row| row.block_idx).collect();
+    assert_eq!(ids.len(), rows.len(), "blocks share an id");
+    let shared = source.head.history_len.get();
+    let history = reader
+        .history_range(0, fork.head.history_len.get())
+        .unwrap();
+    assert_eq!(
+        history[..shared as usize],
+        session_reader(&source_id).history_range(0, shared).unwrap()
+    );
+    assert_eq!(
+        protocol::history_to_messages(&history[shared as usize..]),
+        [
+            protocol::Message::user(Content::text("why this way")),
+            protocol::Message::assistant(Some(Content::text("because of `x`")), None, None),
+        ]
+    );
+    app.clear_timers();
+    drop(app);
+
+    let mut resumed = TestApp::builder().build_without_test_home_reset(&guard);
+    resumed.set_terminal_size(90, 30);
+    assert!(resumed.load_session_by_id(&fork_id));
+    let frame = resumed.render_to_frame().text();
+    let row = |text: &str| {
+        frame
+            .lines()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("{text} is missing: {frame}"))
+    };
+    assert!(row("main task") < row("why this way"));
+    assert!(row("why this way") < row("because of x"));
+}
+
+#[test]
+fn btw_fork_of_an_empty_session_saves_the_chat_alone() {
+    let guard = test_home_guard();
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    app.set_terminal_size(90, 30);
+
+    let fork_id = fork_from_btw(&mut app, "what is smelt", "a coding agent");
+
+    let reader = session_reader(&fork_id);
+    let fork = reader.state().unwrap();
+    assert_eq!(fork.identity.parent_id, None);
+    assert_eq!(fork.head.history_len.get(), 2);
+    assert!(app.load_session_by_id(&fork_id));
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("a coding agent"), "{frame}");
+}
+
+#[test]
+fn btw_fork_is_named_after_its_first_answered_question() {
+    let guard = test_home_guard();
+    let mut app = TestApp::builder()
+        .with_vim(false)
+        .build_with_test_home_guard(&guard);
+    app.set_terminal_size(90, 30);
+    app.apply_lua_command("btw never answered");
+    app.drive_lua_tasks();
+    let id = app.pending_ask_id().expect("/btw asks the engine");
+    app.respond_ask_with_error(id, protocol::ModelErrorKind::InvalidResponse);
+    app.render_to_frame();
+    app.press(KeyCode::Tab);
+    app.type_text("why this way");
+    app.press(KeyCode::Enter);
+    let id = app.pending_ask_id().expect("the follow-up asks the engine");
+    app.respond_ask_with_text(id, "because");
+    app.render_to_frame();
+
+    app.press(KeyCode::Char('f'));
+    wait_for_text(&mut app, "fork saved");
+
+    let ids = session_ids(&app);
+    let [fork_id] = &ids[..] else {
+        panic!("expected one fork: {ids:?}");
+    };
+    let fork = session_reader(fork_id).state().unwrap();
+    assert_eq!(fork.metadata.title.as_deref(), Some("why this way"));
+    assert_eq!(fork.head.history_len.get(), 2);
+    app.clear_timers();
+}
+
+#[test]
+fn fork_aside_copies_the_conversation_and_returns_its_id() {
+    let guard = test_home_guard();
+    let mut app = TestApp::builder().build_with_test_home_guard(&guard);
+    let fork = |app: &mut TestApp| -> (String, String) {
+        app.run_lua_result(
+            r#"
+            aside = nil
+            smelt.spawn(function()
+                local id, err = smelt.session.fork_aside()
+                aside = { id or "", err or "" }
+            end)
+            "#,
+        )
+        .unwrap();
+        let deadline = crate::app::test_harness::wait_deadline();
+        while app.eval_lua::<bool>("return aside == nil").unwrap() {
+            assert!(std::time::Instant::now() < deadline, "fork never finished");
+            app.settle_lua();
+            std::thread::yield_now();
+        }
+        app.eval_lua("return aside[1], aside[2]").unwrap()
+    };
+    assert_eq!(fork(&mut app), ("".into(), "nothing to fork".into()));
+
+    app.session_append_history(HistoryItem::user(Content::text("main task")));
+    app.save_session_and_flush();
+    let source_id = app.session_snapshot().id.clone();
+    let (id, err) = fork(&mut app);
+
+    assert_eq!(err, "");
+    assert_eq!(app.session_snapshot().id, source_id);
+    let source = session_reader(&source_id).state().unwrap();
+    let copy = session_reader(&id).state().unwrap();
+    assert_eq!(copy.identity.parent_id, Some(source_id));
+    assert_eq!(copy.metadata.title, source.metadata.title);
+    assert_eq!(copy.head, source.head);
+}
+
 #[test]
 fn branch_switching_resumes_each_branch_at_its_exact_root() {
     let guard = test_home_guard();
@@ -3391,6 +3633,26 @@ fn ownership_loss_moves_session_to_read_only_and_keeps_document_dirty() {
     assert!(resumed.session_is_read_only());
     assert!(resumed.session_document_has_unflushed_work());
     assert!(has_sticky_session_save_failure(&mut resumed, &session_id));
+}
+
+#[test]
+fn changes_a_fork_missed_keep_a_source_that_lost_ownership_open() {
+    let guard = test_home_guard();
+    let session_id = saved_one_row_session(&guard);
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    assert!(app.load_session_by_id(&session_id));
+
+    app.tui.fork_session();
+    app.inject_commit_failure(smelt_store::StoreError::Owned {
+        session_id: String::new(),
+    });
+    app.session_append_history(HistoryItem::user(Content::text("after the fork")));
+    app.save_session_and_flush();
+    assert!(app.session_is_read_only());
+    app.wait_for_session_lifecycle();
+
+    assert_eq!(app.session_snapshot().id, session_id);
+    assert_eq!(app.session_message_count(), 2);
 }
 
 #[test]

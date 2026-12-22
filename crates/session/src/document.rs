@@ -849,28 +849,29 @@ impl<R: RecordLog> SessionDocument<R> {
         }))
     }
 
-    /// Snapshot local changes without taking them from the source. The fork
-    /// worker encodes the metadata, which can include large checkpoint archives.
+    /// Snapshots a fork of what this session shows, without taking changes
+    /// from it. The store has to hold every submitted save before the fork is
+    /// created. The fork worker encodes the metadata, which can include large
+    /// checkpoint archives.
     pub(super) fn capture_fork(
         &self,
-        target: super::SessionForkTarget,
+        pid: u32,
         metadata: RuntimeSessionMetadata,
-    ) -> Result<ForkChanges, String> {
+    ) -> Result<SessionFork, String> {
         let _perf = smelt_perf::perf::begin("session:capture_fork_commit");
-        // An in-flight save could land in the source after the fork copies it.
-        // A resync is fine: it already marks everything after the durable head.
-        if !self.changes.in_flight.is_empty() {
-            return Err("the source session has saves in flight".into());
+        let base = self.changes.captured_head;
+        let mut session = self.session.fork_with_history(pid, Vec::new());
+        if base == smelt_store::StoreHead::default() {
+            session.parent_id = None;
         }
-        let mut session = self.session.fork_with_history(target, Vec::new());
         apply_metadata(&mut session, metadata.into_mutation());
         let suffix = capture_suffix(
             RecordAccess::Peek(&self.records),
             self.history(),
-            self.changes.durable_head,
+            base,
             self.changes.history_dirty_from,
         )?;
-        Ok(ForkChanges { session, suffix })
+        Ok(SessionFork { session, suffix })
     }
 
     /// Applies the store's report that every save through `durable.seq` is durable.
@@ -992,13 +993,87 @@ impl<R: RecordLog> RecordAccess<'_, R> {
     }
 }
 
-pub(super) struct ForkChanges {
+/// What a fork adds to the conversation it copies.
+#[derive(Default)]
+pub struct ForkAddition {
+    /// Replaces the title of the copied session.
+    pub title: Option<String>,
+    pub history: Vec<HistoryItem>,
+    /// The transcript that shows `history`.
+    pub transcript: Vec<smelt_store::StoredTranscriptBlock>,
+}
+
+/// A new session: a copy of its parent, or nothing when the store holds no
+/// parent, plus the changes in `suffix`. Can be passed to a worker without the
+/// live document or its writer.
+pub(super) struct SessionFork {
     session: Session,
     suffix: CapturedSuffix,
 }
 
-impl ForkChanges {
-    pub(super) fn into_save(
+impl SessionFork {
+    /// Appends `addition` to the forked conversation.
+    pub(super) fn add(&mut self, addition: ForkAddition) {
+        let Self { session, suffix } = self;
+        if let Some(title) = addition.title {
+            session.slug = Some(smelt_text::slugify(&title));
+            session.title = Some(title);
+        }
+        if session.first_user_message.is_none() {
+            session.first_user_message = addition.history.iter().find_map(naming_text);
+        }
+        let head = suffix.head;
+        let history_len = head.history_len.get() + addition.history.len() as u64;
+        let record_count = head.transcript_record_count.get() + addition.transcript.len() as u64;
+        suffix
+            .history
+            .get_or_insert_with(|| smelt_store::HistorySuffix {
+                start: head.history_len.get(),
+                items: Vec::new(),
+            })
+            .items
+            .extend(addition.history);
+        suffix.transcript.get_or_insert_default().ops.extend(
+            smelt_store::TranscriptRecordChanges::replace_from(
+                head.transcript_record_count.get(),
+                addition.transcript,
+            )
+            .ops,
+        );
+        suffix.head = smelt_store::StoreHead {
+            history_len: smelt_store::HistoryLen::new(history_len),
+            transcript_record_count: smelt_store::TranscriptRecordCount::new(record_count),
+        };
+    }
+
+    /// Stores the new session and returns its id.
+    pub(super) fn create(self, sessions: &super::SessionStorage) -> Result<String, String> {
+        let store = sessions.store();
+        let id = self.session.id.clone();
+        let parent = self.session.parent_id.clone();
+        let created_at = self.session.created_at_ms.min(i64::MAX as u64) as i64;
+        let (identity, commit) = self.into_save()?;
+        if let Some(parent) = &parent {
+            store
+                .fork(parent, &id, created_at)
+                .map_err(|error| format!("failed to fork session store: {error}"))?;
+        }
+        let saved = store
+            .writer(&id)
+            .and_then(|mut writer| writer.commit(&identity, &commit));
+        let Err(error) = saved else {
+            return Ok(id);
+        };
+        let error = format!("failed to preserve fork state: {error}");
+        if parent.is_some() {
+            store.delete(&id).map_err(|cleanup| {
+                format!("{error}; failed to remove incomplete fork: {cleanup}")
+            })?;
+        }
+        Err(error)
+    }
+
+    fn into_save(
         self,
     ) -> Result<(smelt_store::SessionIdentity, smelt_store::SessionCommit), String> {
         let Self { session, suffix } = self;
@@ -1333,29 +1408,36 @@ fn truncate(
     }
 }
 
-/// Appends `item`. The first user message names the session: what the user
-/// typed, or the command they ran.
+/// The text of a user message that names its session: what the user typed, or
+/// the command they ran.
+fn naming_text(item: &HistoryItem) -> Option<std::sync::Arc<str>> {
+    let HistoryItem::User {
+        content,
+        display,
+        command,
+        ..
+    } = item
+    else {
+        return None;
+    };
+    Some(match display {
+        Some(display) if *command => display.as_str().into(),
+        _ => content.text_content().as_ref().into(),
+    })
+}
+
+/// Appends `item`. The first user message names the session.
 fn append(
     session: &mut Session,
     live_session: Option<&mut LiveSession>,
     item: HistoryItem,
 ) -> usize {
     if session.first_user_message.is_none() {
-        if let HistoryItem::User {
-            content,
-            display,
-            command,
-            ..
-        } = &item
-        {
-            let name = match display {
-                Some(display) if *command => display.clone(),
-                _ => content.text_content().into_owned(),
-            };
+        if let Some(name) = naming_text(&item) {
             let idx = live_session
                 .as_deref()
                 .map_or(session.history.len(), LiveSession::history_len);
-            session.first_user_message = Some(name.into());
+            session.first_user_message = Some(name);
             session.snapshot_metadata_at(idx + 1);
         }
     }

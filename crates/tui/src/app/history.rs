@@ -1,3 +1,4 @@
+use crate::app::session_document::ForkPoint;
 use crate::app::{NotificationOperation, TuiApp};
 use smelt_core::{Block, KeptHistoryItem, ToolOutput, ToolState, ToolStatus};
 use smelt_transcript::content::transcript::Transcript;
@@ -508,13 +509,7 @@ fn append_session_history(
         insert_checkpoint_markers(transcript, &mut checkpoint_markers, idx, |range| {
             kept_history_items(kept_history_slice(&session.history, range), lua)
         });
-        match item {
-            HistoryItem::User { .. } => push_user_block(transcript, lua, idx, item),
-            HistoryItem::Summary { summary, .. } => push_summary_block(transcript, idx, summary),
-            HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, idx, turn),
-            HistoryItem::Note(note) => push_note_block(transcript, lua, idx, note),
-            HistoryItem::System { .. } => {}
-        }
+        push_history_item(transcript, lua, idx, item);
     }
     insert_checkpoint_markers(
         transcript,
@@ -534,20 +529,9 @@ pub(crate) fn project_session_transcript_records(
     session: &smelt_session::Session,
 ) -> Result<Vec<smelt_store::StoredTranscriptBlock>, smelt_store::StoreError> {
     let lua = crate::lua::LuaRuntime::new();
-    let transcript = build_transcript_from_session(&lua, session);
-    transcript
+    build_transcript_from_session(&lua, session)
         .history
-        .block_records_with_ids()
-        .iter()
-        .enumerate()
-        .map(|(record_idx, record)| {
-            smelt_transcript::transcript_model::transcript_block_row_with_block_idx(
-                record_idx,
-                record.block_id.get(),
-                &record.record,
-            )
-        })
-        .collect()
+        .stored_rows()
 }
 
 pub(crate) fn load_transcript_tail_from_sqlite(
@@ -763,6 +747,22 @@ pub(crate) fn delivery_block(note: &protocol::HistoryNote) -> Option<Block> {
         event: note.delivery_event().cloned().unwrap_or_default(),
         body: note.delivery_body().map(Into::into),
     })
+}
+
+/// Appends the blocks that show `item`, the history item at `index`.
+pub(super) fn push_history_item(
+    transcript: &mut Transcript,
+    lua: &smelt_core::lua::LuaRuntime,
+    index: usize,
+    item: &HistoryItem,
+) {
+    match item {
+        HistoryItem::User { .. } => push_user_block(transcript, lua, index, item),
+        HistoryItem::Summary { summary, .. } => push_summary_block(transcript, index, summary),
+        HistoryItem::Assistant(turn) => push_assistant_blocks(transcript, lua, index, turn),
+        HistoryItem::Note(note) => push_note_block(transcript, lua, index, note),
+        HistoryItem::System { .. } => {}
+    }
 }
 
 fn push_summary_block(transcript: &mut Transcript, index: usize, summary: &str) {
@@ -1782,11 +1782,6 @@ impl TuiApp {
         self.apply_rewindable_session_state(turn_meta);
     }
 
-    fn cancel_session_bound_work(&mut self) {
-        self.cancel_pending_session_load();
-        self.quiesce_session_bound_work();
-    }
-
     pub(super) fn quiesce_session_bound_work(&mut self) {
         self.cancel_pending_rewind();
         self.cancel_live_search(false);
@@ -1800,21 +1795,29 @@ impl TuiApp {
         self.lua.cancel_session_tasks();
     }
 
-    fn begin_session_replacement(&mut self, policy: smelt_session::writer::ClosePolicy) -> bool {
-        if self.session_load.has_handoff() {
-            self.cancel_pending_session_load();
+    /// Stops the work bound to this session. Refused while a load is taking
+    /// over the writer.
+    fn stop_session_bound_work(&mut self) -> bool {
+        let handoff = self.session_load.has_handoff();
+        self.cancel_pending_session_load();
+        if handoff {
             self.notify_error(
                 "session writer handoff is still in progress; retry after it finishes".into(),
             );
             return false;
         }
-        self.cancel_session_bound_work();
-        if policy == smelt_session::writer::ClosePolicy::RequireDurable {
-            self.save_session();
+        self.quiesce_session_bound_work();
+        true
+    }
+
+    fn begin_session_replacement(&mut self) -> bool {
+        if !self.stop_session_bound_work() {
+            return false;
         }
+        self.save_session();
         let deadline =
             std::time::Instant::now() + smelt_session::writer::INTERACTIVE_PERSISTENCE_DEADLINE;
-        if !self.close_session_persistence_until(policy, deadline) {
+        if !self.close_session_persistence_until(deadline) {
             return false;
         }
         self.finish_session_replacement();
@@ -1828,29 +1831,50 @@ impl TuiApp {
         self.stop_shell_jobs();
     }
 
+    /// Fork this session and switch to the copy once it is saved. Stops the
+    /// running turn first, so the copy holds its partial answer.
     pub(crate) fn fork_session(&mut self) {
         if let Err(error) = self.conversation.open().check_fork() {
             self.notify_error(error);
             return;
         }
-        let source_is_read_only = self.session_is_read_only();
-        let close_policy = if source_is_read_only {
-            smelt_session::writer::ClosePolicy::AllowUnsaved
-        } else {
-            smelt_session::writer::ClosePolicy::RequireDurable
-        };
-        if !self.begin_session_replacement(close_policy) {
+        if !self.stop_session_bound_work() {
             return;
         }
-
-        match self
-            .conversation
-            .open()
-            .prepare_fork(self.core.env.pid(), self.runtime_session_metadata())
-        {
-            Ok(fork) => self.request_session_fork(fork),
-            Err(err) => self.notify_session_error_sticky(format!("failed to prepare fork: {err}")),
+        let done = self.expect_session_fork();
+        match self.fork_session_aside(Vec::new(), None, done) {
+            Ok(()) => self.notify("forking session...".into()),
+            Err(error) => {
+                self.cancel_pending_session_load();
+                self.notify_session_error_sticky(format!("failed to fork session: {error}"));
+            }
         }
+    }
+
+    /// Save a copy of this session followed by `messages` as a new one, and
+    /// stay in this one. The running turn goes on. `done` gets the new
+    /// session's id on another thread.
+    pub(crate) fn fork_session_aside(
+        &mut self,
+        messages: Vec<protocol::Message>,
+        title: Option<String>,
+        done: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        self.save_session();
+        let end = ForkPoint::at_end(self.conversation.open().document());
+        let lua = self.lua.execution();
+        let history = protocol::history_from_messages(messages);
+        let transcript = crate::lua::scope_app(self, || end.transcript_of(&lua, &history))?;
+        self.conversation.open().fork(
+            self.core.env.pid(),
+            self.runtime_session_metadata(),
+            smelt_session::ForkAddition {
+                title,
+                history,
+                transcript,
+            },
+            done,
+        )
     }
 
     pub(crate) fn reset_session(&mut self) {
@@ -1861,7 +1885,7 @@ impl TuiApp {
         if !self.conversation.is_active() {
             smelt_harness::session::TurnControl::Cancel.apply(self);
         }
-        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement() {
             return;
         }
         self.core.reset_session_access();
@@ -1969,20 +1993,8 @@ impl TuiApp {
             else {
                 break;
             };
-            crate::lua::scope_app(self, || match &item {
-                HistoryItem::User { .. } => {
-                    push_user_block(&mut transcript, &lua, history_index, &item)
-                }
-                HistoryItem::Assistant(turn) => {
-                    push_assistant_blocks(&mut transcript, &lua, history_index, turn)
-                }
-                HistoryItem::Summary { summary, .. } => {
-                    push_summary_block(&mut transcript, history_index, summary)
-                }
-                HistoryItem::Note(note) => {
-                    push_note_block(&mut transcript, &lua, history_index, note)
-                }
-                HistoryItem::System { .. } => {}
+            crate::lua::scope_app(self, || {
+                push_history_item(&mut transcript, &lua, history_index, &item)
             });
         }
         insert_checkpoint_markers(
@@ -2025,7 +2037,7 @@ impl TuiApp {
         // Loading a session is a hard boundary for engine and Lua work tied to
         // the previous session.
         let old_id = self.conversation.session().id.clone();
-        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement() {
             return;
         }
         self.conversation.clear_live_session();
@@ -2096,7 +2108,7 @@ impl TuiApp {
         document: crate::app::session_document::StoreBackedSessionDocument,
         writer: Option<smelt_store::SessionWriter>,
     ) -> bool {
-        if !self.begin_session_replacement(smelt_session::writer::ClosePolicy::RequireDurable) {
+        if !self.begin_session_replacement() {
             return false;
         }
         self.adopt_store_backed_session(document, writer);
@@ -2432,18 +2444,10 @@ impl TuiApp {
         outcome
     }
 
-    fn close_session_persistence_until(
-        &mut self,
-        policy: smelt_session::writer::ClosePolicy,
-        deadline: std::time::Instant,
-    ) -> bool {
+    fn close_session_persistence_until(&mut self, deadline: std::time::Instant) -> bool {
         let session_id = self.conversation.session().id.clone();
-        match self.conversation.open_mut().close_until(policy, deadline) {
-            Ok(Some(warning)) => {
-                self.notify_warn(warning);
-                true
-            }
-            Ok(None) => true,
+        match self.conversation.open_mut().close_until(deadline) {
+            Ok(()) => true,
             Err(message) => {
                 self.notify_session_save_failure(&session_id, &message);
                 self.restore_session_writer();
@@ -2464,10 +2468,7 @@ impl TuiApp {
         self.save_session();
         let deadline =
             std::time::Instant::now() + smelt_session::writer::DEFAULT_PERSISTENCE_DEADLINE;
-        if self.close_session_persistence_until(
-            smelt_session::writer::ClosePolicy::RequireDurable,
-            deadline,
-        ) {
+        if self.close_session_persistence_until(deadline) {
             Ok(())
         } else {
             Err("session persistence did not close at the current generation".into())
@@ -5050,7 +5051,7 @@ mod checkpoint_tests {
         add_background_process(&mut app).await;
         assert_eq!(app.tui.core.jobs.running_count(), 1);
 
-        app.tui.fork_session();
+        app.fork_session();
 
         assert_eq!(app.tui.core.jobs.running_count(), 0);
         assert!(app.tui.core.jobs.list().is_empty());
@@ -5073,7 +5074,7 @@ mod checkpoint_tests {
         )
         .expect("start session-bound Lua task");
 
-        app.tui.fork_session();
+        app.fork_session();
 
         let now = app.tui.core.clock.instant_now() + std::time::Duration::from_secs(20);
         let lua = app.tui.lua.execution();

@@ -471,6 +471,40 @@ app_story!(btw_dialog_with_answer, |ctx| {
         error: None,
     });
     ctx.assert_snapshot();
+    ctx.set_viewport(40, 18);
+    ctx.settle_frame();
+    ctx.assert_snapshot_named("narrow");
+});
+
+app_story!(btw_dialog_follow_up, |ctx| {
+    use crossterm::event::{KeyCode, KeyModifiers};
+    ctx.set_viewport(70, 24);
+    ctx.use_test_model();
+    ctx.push_user_turn("how do I render a buffer?");
+    ctx.push_assistant_text("Call `buf:lines(...)` or set `buf:source(text)`.");
+    ctx.run_command("btw which one is faster?");
+    let answer = |ctx: &mut AppStoryCtx, text: &str| {
+        let id = ctx.pending_ask_id().expect("/btw registered ask callback");
+        ctx.engine(EngineEvent::EngineAskResponse {
+            id,
+            message: Some(protocol::Message::assistant(
+                Some(protocol::Content::text(text)),
+                None,
+                None,
+            )),
+            error: None,
+        });
+    };
+    answer(ctx, "`lines`, since nothing is parsed.");
+    ctx.press_key(KeyCode::Tab, KeyModifiers::NONE);
+    for ch in "by how much?".chars() {
+        ctx.press_key(KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    ctx.assert_snapshot_named("typed");
+    ctx.press_key(KeyCode::Enter, KeyModifiers::NONE);
+    ctx.assert_snapshot_named("sent");
+    answer(ctx, "About 3x for a long buffer.");
+    ctx.assert_snapshot_named("answered");
 });
 
 app_story!(btw_dialog_streaming_answer, |ctx| {

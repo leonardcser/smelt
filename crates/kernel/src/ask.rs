@@ -4,11 +4,19 @@ use crate::errors::classify_provider_error;
 use crate::services::{Events, Hooks, RequestAttempt, RequestPurpose};
 use crate::settings::TurnSettings;
 use crate::usage::usage_event;
-use protocol::{AskResponseFormat, Message, ModelError, TurnEvent};
+use futures_util::future::BoxFuture;
+use protocol::{AskResponseFormat, Message, ModelError, ModelErrorKind, TurnEvent};
 use smelt_llm::{
     CancellationToken, ChatOptions, ChatRequestOptions, Provider, ProviderClient,
     ProviderStreamEvent, RequestAttemptInfo, ResponseFormat, ToolDefinition,
 };
+
+const TOOL_DENIED: &str = "Tool use is not allowed here. Respond with text only.";
+
+/// Retries after an empty answer.
+const EMPTY_RETRIES: usize = 2;
+/// Fresh starts after the model calls tools again despite the denial.
+const TOOL_CALL_RESTARTS: usize = 2;
 
 /// A request outside the conversation.
 pub struct Ask {
@@ -55,6 +63,67 @@ pub async fn ask(
 ) -> Result<Message, ModelError> {
     ask.execute(client, cancel, events, hooks, &Default::default())
         .await
+}
+
+/// Gets an answer in text to a request that offers tools only to share the
+/// conversation's prompt cache. `answer` sends one request and returns the
+/// model's reply. Tool calls are answered with a denial and the request is
+/// retried, as is an empty answer.
+pub async fn text_answer<'a>(
+    request: Vec<Message>,
+    mut answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
+) -> Result<Message, ModelError> {
+    let mut empty_retries = 0;
+    let mut restarts = 0;
+    let mut denied: Option<Vec<Message>> = None;
+    loop {
+        let reply = match answer(denied.clone().unwrap_or_else(|| request.clone())).await {
+            Err(error) if error.kind == ModelErrorKind::EmptyAnswer => None,
+            Err(error) => return Err(error),
+            Ok(reply) => Some(reply),
+        };
+        let calls = reply
+            .as_ref()
+            .and_then(|reply| reply.tool_calls.as_ref())
+            .filter(|calls| !calls.is_empty());
+        if let (Some(reply), Some(calls)) = (&reply, calls) {
+            if denied.is_none() {
+                let mut retry = request.clone();
+                retry.push(reply.clone());
+                retry.extend(
+                    calls
+                        .iter()
+                        .map(|call| Message::tool(call.id.clone(), TOOL_DENIED, true)),
+                );
+                denied = Some(retry);
+                continue;
+            }
+            if restarts == TOOL_CALL_RESTARTS {
+                return Err(ModelError {
+                    kind: ModelErrorKind::InvalidResponse,
+                    message: "The model kept calling tools instead of answering.".into(),
+                });
+            }
+            restarts += 1;
+            denied = None;
+            continue;
+        }
+        match reply.filter(has_text) {
+            Some(reply) => return Ok(reply),
+            None if empty_retries == EMPTY_RETRIES => return Err(ModelError::empty_answer(None)),
+            None => {
+                empty_retries += 1;
+                denied = None;
+            }
+        }
+    }
+}
+
+fn has_text(message: &Message) -> bool {
+    message
+        .content
+        .as_ref()
+        .is_some_and(|content| !content.text_content().trim().is_empty())
 }
 
 impl Ask {
@@ -171,5 +240,76 @@ impl Ask {
                 message: error.to_string().replace('\n', " "),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use protocol::{Content, FunctionCall, ToolCall};
+
+    fn text(text: &str) -> Message {
+        Message::assistant(Some(Content::text(text)), None, None)
+    }
+
+    fn calling(id: &str) -> Message {
+        let function = FunctionCall {
+            name: "read".into(),
+            arguments: "{}".into(),
+        };
+        Message::assistant(None, None, Some(vec![ToolCall::new(id.into(), function)]))
+    }
+
+    /// Answers one question with `replies` in order. Returns the outcome and
+    /// each request.
+    async fn run(
+        replies: Vec<Result<Message, ModelError>>,
+    ) -> (Result<Message, ModelError>, Vec<Vec<Message>>) {
+        let mut replies = replies.into_iter();
+        let mut requests = Vec::new();
+        let outcome = text_answer(vec![Message::user(Content::text("why"))], |request| {
+            requests.push(request);
+            Box::pin(std::future::ready(replies.next().unwrap()))
+        })
+        .await;
+        (outcome, requests)
+    }
+
+    #[tokio::test]
+    async fn tool_calls_are_denied_then_the_request_starts_over() {
+        let (outcome, requests) = run(vec![
+            Ok(calling("x")),
+            Ok(calling("y")),
+            Ok(text("because")),
+        ])
+        .await;
+
+        assert_eq!(outcome, Ok(text("because")));
+        let [first, denied, restarted] = &requests[..] else {
+            panic!("expected three requests");
+        };
+        assert_eq!(denied[..first.len()], first[..]);
+        assert_eq!(
+            denied[first.len()..],
+            [calling("x"), Message::tool("x".into(), TOOL_DENIED, true)]
+        );
+        assert_eq!(restarted, first);
+    }
+
+    #[tokio::test]
+    async fn endless_tool_calls_fail_the_request() {
+        let (outcome, requests) = run((0..6).map(|_| Ok(calling("x"))).collect()).await;
+
+        assert_eq!(outcome.unwrap_err().kind, ModelErrorKind::InvalidResponse);
+        assert_eq!(requests.len(), 6);
+    }
+
+    #[tokio::test]
+    async fn empty_answers_are_retried_before_giving_up() {
+        let empty = || Err(ModelError::empty_answer(None));
+        let (outcome, requests) = run(vec![empty(), Ok(text("  ")), empty()]).await;
+
+        assert_eq!(outcome.unwrap_err().kind, ModelErrorKind::EmptyAnswer);
+        assert_eq!(requests.len(), 3);
     }
 }

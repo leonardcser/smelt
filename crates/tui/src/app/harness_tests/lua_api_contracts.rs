@@ -505,9 +505,32 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(response:remove() == true, "response hook remove")
             assert(not pcall(function() smelt.engine.ask({ system = "" }) end), "ask validates system")
             assert(not pcall(function() smelt.engine.ask({ inherit = true, system = "x" }) end), "inherit replaces system")
+            assert(not pcall(function() smelt.engine.ask({ system = "x", with_history = true }) end), "history needs inherit")
         "#,
     )
     .expect("lua picker/permissions/notify/engine/ui contracts");
+}
+
+#[test]
+fn inherited_ask_sends_history_with_messages_only_when_asked() {
+    let mut app = TestApp::builder().build();
+    app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("live")));
+    let mut ask = |fields: &str| -> Vec<String> {
+        app.run_lua_result(&format!("smelt.engine.ask({{ inherit = true, {fields} }})"))
+            .unwrap();
+        let (_, messages) = ask_messages(app.drain_engine_sends()).remove(0);
+        messages
+            .iter()
+            .map(|message| {
+                let content = message.content.as_ref().unwrap();
+                content.text_content().into_owned()
+            })
+            .collect()
+    };
+    let own = r#"messages = { { role = "user", content = "own" } }"#;
+    assert_eq!(ask(r#"question = "own""#), ["live", "own"]);
+    assert_eq!(ask(own), ["own"]);
+    assert_eq!(ask(&format!("{own}, with_history = true")), ["live", "own"]);
 }
 
 #[test]

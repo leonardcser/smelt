@@ -2325,7 +2325,7 @@ mod tests {
     }
 
     #[test]
-    fn fork_fails_promptly_when_current_persistence_is_busy() {
+    fn fork_waits_for_busy_persistence_without_blocking_the_ui() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.session_append_history(protocol::HistoryItem::note(protocol::HistoryNote::context(
             "durable fork baseline",
@@ -2351,7 +2351,7 @@ mod tests {
         assert_eq!(
             app.tui.conversation.session().id,
             original_id,
-            "failed fork keeps the current session"
+            "a fork that is not saved keeps the current session"
         );
         assert_eq!(
             app.tui
@@ -2361,14 +2361,36 @@ mod tests {
                 .ids_with_prefix("", u32::MAX)
                 .expect("list sessions after fork"),
             session_ids_before,
-            "failed fork does not publish a partial destination"
+            "a waiting fork does not publish a partial destination"
         );
         assert!(
             elapsed < std::time::Duration::from_secs(1),
             "fork waited {elapsed:?} for busy session persistence"
         );
         release.send(()).expect("resume persistence actor");
-        app.flush_persist();
+        app.wait_for_session_lifecycle();
+        assert_ne!(app.session_id(), original_id);
+        assert_eq!(stored_history(&session_reader(&app)).len(), 2);
+    }
+
+    #[test]
+    fn fork_that_cannot_be_saved_keeps_the_session_writable() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.session_append_history(protocol::HistoryItem::note(protocol::HistoryNote::context(
+            "durable fork baseline",
+        )));
+        app.tui.save_session_and_flush();
+        let original_id = app.session_id();
+        app.session_append_history(protocol::HistoryItem::note(protocol::HistoryNote::context(
+            "unsaved before fork",
+        )));
+        app.inject_commit_failure(smelt_store::StoreError::Cancelled);
+
+        app.fork_session();
+
+        assert_eq!(app.session_id(), original_id);
+        assert!(!app.session_is_read_only());
+        app.tui.save_session_and_flush();
         assert_eq!(stored_history(&session_reader(&app)).len(), 2);
     }
 

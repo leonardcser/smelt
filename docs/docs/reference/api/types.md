@@ -529,6 +529,8 @@ Spec for `smelt.engine.ask`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `inherit` | `boolean` |  | Inherit the current session's assembled system prompt, active tool list and reasoning effort, sharing the main turn's prompt-cache prefix. Without `messages`, the live model-visible history is inherited too. `system` must be omitted. |
+| `with_history` | `boolean` |  | Send `messages` after the live model-visible history instead of on their own. Requires `inherit`. |
+| `text_only` | `boolean` |  | Accept only an answer in text. The request still offers the tools `inherit` brings, so it shares the prompt cache; the model's calls are denied and the request is retried, as is an empty answer. |
 | `system` | `string` |  | System prompt sent before the conversation. Required unless `inherit`. |
 | `messages` | `table` |  | Prior turns. When present, this must be a sequence of full `protocol::Message`-shaped rows such as `{ role, content?, reasoning_content?, reasoning_details?, tool_calls?, tool_call_id?, is_error?, tool_metadata?, attachments? }`. Content may be text or multipart content. |
 | `question` | `string` |  | Single-shot question appended as a final user message after `messages`. |
@@ -1934,6 +1936,8 @@ Transcript-shaped streaming renderer for plugin-owned buffers. Append model text
 | --- | --- | --- | --- |
 | `append` | `fun(delta: string): nil` | yes | Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it. |
 | `finish` | `fun(final_text: string?): nil` | yes | Finalize the streaming block. If `final_text` is provided and differs from the streamed text, the final text is rendered instead. |
+| `user` | `fun(text: string): nil` | yes | Finalize the current answer and append a user message, drawn as in the transcript. The next deltas stream into a new answer below it. |
+| `discard` | `fun(): nil` | yes | Drop the answer being streamed and keep everything before it. |
 | `reset` | `fun(): nil` | yes | Clear the stream and the target buffer. |
 | `width` | `fun(width: integer?): integer?` | yes | Read or set the render width in terminal cells. |
 

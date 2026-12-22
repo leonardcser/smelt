@@ -16,11 +16,11 @@ expression: frame.text()
 
 
 
-
-
-
 ─ btw ────────────────────────────────────────────── test/test-model ─
- show me a tiny rust example
+
+  show me a tiny rust example
+
 
  .
- ○ read                                             esc close  f1 keys
+ ask a follow-up…
+ ○ read                              tab follow up  esc close  f1 keys

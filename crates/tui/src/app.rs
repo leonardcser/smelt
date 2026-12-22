@@ -372,6 +372,7 @@ pub enum AppEvent {
     TranscriptWindowLoaded(Box<crate::app::transcript_record_loader::TranscriptWindowLoadResult>),
     TurnInputPrepared(Box<crate::app::agent::TurnInputPrepared>),
     SessionLoadCompleted(Box<crate::app::session_load::SessionLoadWorkerResult>),
+    SessionForked(crate::app::session_load::SessionForkResult),
     OwnershipRecoveryReady,
     RewindPrepared(Box<crate::app::history::RewindWorkerResult>),
     SessionPreviewCompleted(crate::app::session_preview::SessionPreviewWorkerResult),
@@ -2466,6 +2467,7 @@ impl TuiApp {
             AppEvent::SessionLoadCompleted(result) => {
                 self.handle_session_load_worker_result(*result)
             }
+            AppEvent::SessionForked(result) => self.handle_session_forked(result),
             AppEvent::OwnershipRecoveryReady => self.poll_ownership_recovery(),
             AppEvent::RewindPrepared(result) => self.handle_rewind_worker_result(*result),
             AppEvent::SessionPreviewCompleted(result) => {

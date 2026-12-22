@@ -72,7 +72,7 @@ fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
     matches!(
         command,
         protocol::UiCommand::EngineAsk {
-            compaction: Some(_),
+            reply: protocol::AskReply::Summary(_),
             ..
         }
     )
@@ -138,34 +138,6 @@ fn engine_ask_ids(cmds: Vec<protocol::UiCommand>) -> Vec<u64> {
             _ => None,
         })
         .collect()
-}
-
-fn respond_pending_ask_with_tool_call(app: &mut TestApp, call_id: &str, name: &str) {
-    let id = app.pending_ask_id().expect("pending ask id");
-    app.respond_ask_with_tool_call(id, call_id, name);
-}
-
-fn stub_btw_ui(app: &mut TestApp) {
-    app.exec_lua_entry(
-        r#"
-            smelt.buf.new = function()
-              return {
-                set_source = function() end,
-                set_lines = function() end,
-              }
-            end
-            smelt.transcript.stream = function()
-              return {
-                append = function() end,
-                finish = function() end,
-                reset = function() end,
-              }
-            end
-            smelt.ui.text = function() return {} end
-            smelt.dialog.new = function() return { wait = function() end } end
-            "#,
-    )
-    .expect("stub /btw ui");
 }
 
 fn picker_buffer_lines(app: &TestApp, leaf: WinId) -> Vec<String> {

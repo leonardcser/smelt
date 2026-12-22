@@ -70,6 +70,18 @@ session.deliver = nil
 ---@type fun(): nil
 session.fork = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Save a copy of the current session as a new one, and stay in this one.
+--- `opts.messages`, in the shape `smelt.engine.ask` takes, follow the
+--- copied conversation; without any history yet, the new session holds
+--- them alone. `opts.title` replaces the copied title. A running turn goes
+--- on, and the copy holds the steps it has finished. Must run in a
+--- yieldable task. Returns the id of the new session once it is saved, or
+--- `nil, err`, such as in an ephemeral session.
+---@see smelt.engine.ask
+---@type fun(opts?: { messages?: table[], title?: string }): string?, string?
+session.fork_aside = nil
+
 --- Stable session id used by canonical storage and provider cache routing.
 ---@type fun(): string
 session.id = nil

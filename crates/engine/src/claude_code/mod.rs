@@ -2434,24 +2434,33 @@ impl AuxiliaryAnswer {
 }
 
 /// The prompt of an auxiliary request. A fork already holds the inherited
-/// history, and a process that cannot fork gets it as a readable transcript,
-/// like a native session that cannot resume it.
+/// history. What the process lacks, that history or the request's earlier
+/// messages, comes first as a readable transcript, like for a native session
+/// that cannot resume.
 fn auxiliary_prompt(task: &agent::AskTask, fork: Option<&session::ForkPoint>) -> String {
     let Some(inherited) = &task.inherited else {
         return json!({"messages":task.messages}).to_string();
     };
-    let request = match task.messages.as_slice() {
-        [message] if message.role == protocol::Role::User => message
-            .content
-            .as_ref()
-            .map(|content| content.text_content().into_owned())
-            .unwrap_or_default(),
-        messages => json!({"messages":messages}).to_string(),
+    let (request, earlier) = match task.messages.split_last() {
+        Some((message, earlier)) if message.role == protocol::Role::User => (
+            message
+                .content
+                .as_ref()
+                .map(|content| content.text_content().into_owned())
+                .unwrap_or_default(),
+            earlier,
+        ),
+        _ => (json!({"messages":task.messages}).to_string(), [].as_slice()),
     };
-    if fork.is_some() || inherited.items.is_empty() {
+    let mut history = match fork {
+        Some(_) => Vec::new(),
+        None => inherited.items.clone(),
+    };
+    history.extend(protocol::history_from_messages(earlier.to_vec()));
+    if history.is_empty() {
         return request;
     }
-    format!("{}\n\n{request}", imported_history(&inherited.items))
+    format!("{}\n\n{request}", imported_history(&history))
 }
 
 async fn auxiliary(

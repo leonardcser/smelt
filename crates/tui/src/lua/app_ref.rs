@@ -1758,6 +1758,15 @@ impl SessionLuaHost<'_> {
         self.app.fork_session();
     }
 
+    pub(crate) fn fork_session_aside(
+        &mut self,
+        messages: Vec<protocol::Message>,
+        title: Option<String>,
+        done: impl FnOnce(Result<String, String>) + Send + 'static,
+    ) -> Result<(), String> {
+        self.app.fork_session_aside(messages, title, done)
+    }
+
     pub(crate) fn reset_session(&mut self) {
         self.app.reset_session();
     }

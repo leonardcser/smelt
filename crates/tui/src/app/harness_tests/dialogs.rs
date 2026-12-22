@@ -4068,7 +4068,6 @@ fn cmdline_unicode_editing_uses_byte_safe_cursor() {
 #[test]
 fn btw_command_preserves_model_history_prefix_and_appends_question() {
     let mut app = TestApp::builder().build();
-    stub_btw_ui(&mut app);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u2")));
@@ -4341,49 +4340,109 @@ fn btw_dialog_streams_before_a_busy_engine_queue_reaches_the_final_response() {
 }
 
 #[test]
-fn btw_command_denies_tool_calls_then_retries_same_request_shape() {
-    let mut app = TestApp::builder().build();
-    stub_btw_ui(&mut app);
+fn btw_follow_up_continues_the_answered_questions() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(70, 30);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    let expected_prefix = protocol::history_to_messages(&app.model_history());
+    app.apply_lua_command("btw first side question");
+    app.drive_lua_tasks();
+    let sends = app.drain_engine_sends();
+    assert!(sends.iter().any(|send| matches!(
+        send,
+        protocol::UiCommand::EngineAsk {
+            reply: protocol::AskReply::Text,
+            ..
+        }
+    )));
+    let first = ask_messages(sends).remove(0).1;
 
-    {
-        app.apply_lua_command("btw quick summary");
-        app.drive_lua_tasks();
+    // A question typed while an answer is pending waits in the input.
+    app.render_to_frame();
+    app.press(KeyCode::Tab);
+    app.type_text("then what");
+    app.press(KeyCode::Enter);
+    assert!(ask_messages(app.drain_engine_sends()).is_empty());
+
+    respond_pending_ask_with_text(&mut app, "first side answer");
+    app.press(KeyCode::Enter);
+    let second = ask_messages(app.drain_engine_sends()).remove(0).1;
+    assert_eq!(second[..first.len()], first);
+    let texts: Vec<_> = second[first.len()..]
+        .iter()
+        .map(|message| (message.role, message.content.clone().unwrap()))
+        .collect();
+    assert_eq!(texts.len(), 2, "{texts:?}");
+    assert_eq!(texts[0].0, protocol::Role::Assistant);
+    assert_eq!(texts[0].1.text_content(), "first side answer");
+    assert_eq!(texts[1].0, protocol::Role::User);
+    assert!(texts[1].1.text_content().ends_with("Question: then what"));
+
+    // A failed answer leaves the finished ones on screen.
+    let id = app.pending_ask_id().expect("follow-up is pending");
+    app.feed_one(SourceEvent::engine(protocol::EngineEvent::EngineAskDelta {
+        id,
+        delta: "half an answer".into(),
+    }));
+    app.clock.advance(crate::app::stream_reveal::MAX_SPREAD);
+    assert!(app.render_to_frame().text().contains("half an answer"));
+    app.respond_ask_with_error(id, protocol::ModelErrorKind::InvalidResponse);
+    let frame = app.render_to_frame().text();
+    for text in [
+        "first side question",
+        "first side answer",
+        "then what",
+        "error (",
+    ] {
+        assert!(frame.contains(text), "{text} is missing: {frame}");
     }
-
-    let first = ask_messages(app.drain_engine_sends());
-    assert_eq!(first.len(), 1);
-    let first_messages = first[0].1.clone();
-
-    respond_pending_ask_with_tool_call(&mut app, "call-1", "grep");
-
-    let second = ask_messages(app.drain_engine_sends());
-    assert_eq!(second.len(), 1);
-    let second_messages = &second[0].1;
-    assert_eq!(
-        &second_messages[..first_messages.len()],
-        first_messages.as_slice(),
-        "/btw tool denial retry must keep the same request prefix"
-    );
-    assert_eq!(
-        &second_messages[..expected_prefix.len()],
-        expected_prefix.as_slice(),
-        "/btw tool denial retry must keep the same inherited conversation prefix"
-    );
-    assert_eq!(
-        second_messages[first_messages.len()].role,
-        protocol::Role::Assistant
-    );
-    assert_eq!(
-        second_messages[first_messages.len() + 1].role,
-        protocol::Role::Tool
-    );
-    assert!(second_messages[first_messages.len() + 1].is_error);
-
-    respond_pending_ask_with_text(&mut app, "done");
+    assert!(!frame.contains("half an answer"), "{frame}");
     app.clear_timers();
+    app.assert_invariants();
+}
+
+#[test]
+fn btw_dialog_shows_a_request_that_cannot_be_sent_and_takes_another() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.set_terminal_size(70, 30);
+    let active = app.core_probe().config.available_models[0].clone();
+    let mut side = active.clone();
+    side.key = "side/model".into();
+    side.provider_name = "side".into();
+    app.set_available_models(vec![active.clone()]);
+    app.apply_model(&active.key, false);
+    app.run_lua_result(r#"smelt.model.preferred = function() return "side/model" end"#)
+        .unwrap();
+    let send_follow_up = |app: &mut TestApp, text: &str| {
+        app.press(KeyCode::Tab);
+        app.type_text(text);
+        app.press(KeyCode::Enter);
+        app.drive_lua_tasks();
+        app.render_to_frame().text()
+    };
+
+    app.apply_lua_command("btw first question");
+    app.drive_lua_tasks();
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("first question"), "{frame}");
+    assert!(frame.contains("side/model"), "{frame}");
+    assert!(
+        frame.contains("unknown model or provider: side/model"),
+        "{frame}"
+    );
+    assert!(!frame.contains("traceback"), "{frame}");
+
+    let frame = send_follow_up(&mut app, "second question");
+    assert!(frame.contains("error"), "{frame}");
+
+    app.set_available_models(vec![active, side]);
+    let frame = send_follow_up(&mut app, "third question");
+    assert!(!frame.contains("error"), "{frame}");
+    respond_pending_ask_with_text(&mut app, "third answer");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("third answer"), "{frame}");
+    app.clear_timers();
+    app.assert_invariants();
 }
 
 #[test]
