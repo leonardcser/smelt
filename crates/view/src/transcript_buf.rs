@@ -6006,7 +6006,7 @@ pub mod tests {
         let rows = projection.build_rows(&lua, &mut transcript.history, 80, &theme);
 
         assert!(rows.iter().any(|line| line.trim_end() == "* explore ×6"));
-        assert!(rows.iter().any(|line| line == "  … 1 above"));
+        assert!(rows.iter().any(|line| line == "  … 1 hidden"));
         assert!(!rows.iter().any(|line| line == "  read_file file-1.rs"));
         for i in 2..=6 {
             assert!(

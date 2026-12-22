@@ -230,6 +230,8 @@ smelt.settings.transcript = {
   [Header sources](../extend/transcript.md#header-sources).
 - Two or more bash calls in a row group as `execute`: each call shows its
   comment, then its command.
+- A folded group lists five calls: the latest three, then earlier ones that
+  failed, then the most recent others. `… N hidden` counts the rest.
 - In the `condensed` preset, a collapsed bash call shows its description in place
   of the command. Unfold it to see the command.
 - Output caps never hide a single row: they show the row instead of a marker.

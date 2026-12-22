@@ -10,6 +10,8 @@ local M = {
 }
 local BUILTIN_GROUP_PRIORITY = -100
 local GROUP_LIST_MAX = 5
+-- The latest calls that a folded group lists whether or not others failed.
+local GROUP_LATEST = 3
 
 local function failure_suffix(errors, denied)
   local parts = {}
@@ -84,18 +86,36 @@ function M.render_tool_preview(child, ctx)
   return header.preview(child, ctx, tool_group_label)
 end
 
+-- The calls a folded group lists, in order: the latest, then earlier ones from
+-- the end, failed ones first.
+local function listed_calls(tools)
+  if #tools <= GROUP_LIST_MAX then return tools end
+  local earlier, listed, room = #tools - GROUP_LATEST, {}, GROUP_LIST_MAX - GROUP_LATEST
+  for i = earlier + 1, #tools do listed[i] = true end
+  for _, failed in ipairs({ true, false }) do
+    for i = earlier, 1, -1 do
+      if room == 0 then break end
+      if defaults.child_failed(tools[i]) == failed then listed[i], room = true, room - 1 end
+    end
+  end
+  local calls = {}
+  for i, tool in ipairs(tools) do
+    if listed[i] then calls[#calls + 1] = tool end
+  end
+  return calls
+end
+
 function M.render_group_preview(group, ctx)
   local tools = group.tools
   if #tools == 0 then return layout.empty() end
-  local items = {}
-  local start = math.max(1, #tools - GROUP_LIST_MAX + 1)
-  if start > 1 then
-    items[1] = layout.line({ { text = "… " .. tostring(start - 1) .. " above", style = { dim = true }, selectable = false } })
+  local items, calls = {}, listed_calls(tools)
+  if #calls < #tools then
+    items[1] = layout.line({ { text = "… " .. (#tools - #calls) .. " hidden", style = { dim = true }, selectable = false } })
   end
   local gutter = "  "
   local preview_ctx = setmetatable({ width = math.max(0, ctx.width - #gutter), group = group }, { __index = ctx })
-  for i = start, #tools do
-    items[#items + 1] = header.compose("tool_preview", tools[i], preview_ctx, tool_group_label)
+  for _, call in ipairs(calls) do
+    items[#items + 1] = header.compose("tool_preview", call, preview_ctx, tool_group_label)
   end
   return layout.gutter(layout.vbox(items), { text = gutter })
 end
