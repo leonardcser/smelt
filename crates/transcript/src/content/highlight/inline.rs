@@ -351,12 +351,6 @@ fn fit_column_widths(
     Some(widths)
 }
 
-/// Apply the dim "table border" style. No bg - borders ride on whatever bg the
-/// surrounding block uses (transcript / box / code-block).
-fn enter_border_style(out: &mut LineBuilder) {
-    out.set_dim();
-}
-
 fn render_row_prefix(out: &mut LineBuilder, bctx: Option<&super::super::BoxContext>, indent: &str) {
     if let Some(b) = bctx {
         b.print_left(out);
@@ -386,7 +380,7 @@ fn render_border(
     r: &str,
 ) -> u16 {
     render_row_prefix(out, bctx, indent);
-    enter_border_style(out);
+    out.push_dim();
     out.print_gutter(l);
     let mut line_cols = 1;
     for (c, width) in widths.iter().enumerate() {
@@ -400,7 +394,7 @@ fn render_border(
     }
     out.print_gutter(r);
     line_cols += 1;
-    out.reset_style();
+    out.pop_style();
     render_row_suffix(out, bctx, line_cols);
     1
 }
@@ -435,9 +429,9 @@ fn render_table_row(
 
     for vline in 0..height {
         render_row_prefix(out, bctx, indent);
-        enter_border_style(out);
+        out.push_dim();
         out.print_gutter("┃");
-        out.reset_style();
+        out.pop_style();
         let mut line_cols = 1;
         for (c, width) in widths.iter().enumerate() {
             let spans: &[InlineSpan] = wrapped
@@ -460,9 +454,9 @@ fn render_table_row(
                 out.print_gutter(&" ".repeat(right_pad));
             }
             out.print_gutter(" ");
-            enter_border_style(out);
+            out.push_dim();
             out.print_gutter("┃");
-            out.reset_style();
+            out.pop_style();
             line_cols += width + 3; // " content pad ┃"
         }
         render_row_suffix(out, bctx, line_cols);

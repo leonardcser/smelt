@@ -1615,19 +1615,11 @@ fn render_markdown_docs_from_state<'a>(
                         let code_block = parse_code_block(&code_lines, lang);
                         let rows = measure_code_block(&code_block, width);
                         if clip.intersects(state.rows, rows) {
-                            let inherited_style = out.current_style();
-                            let mut buf = smelt_buffer::buffer::Buffer::new(
-                                smelt_buffer::buffer::BufId(0),
-                                smelt_buffer::buffer::BufCreateOpts::default(),
-                            );
                             let start = clip.start.saturating_sub(state.rows).min(rows);
                             let end = clip.end.saturating_sub(state.rows).min(rows);
-                            let outcome = {
-                                let mut col =
-                                    LineBuilder::new(&mut buf, out.theme(), width.max(1) as u16);
-                                col.push(None, inherited_style);
+                            let (buf, _, ()) = out.nested(width as u16, |col| {
                                 render_code_block_range(
-                                    &mut col,
+                                    col,
                                     &code_block,
                                     width,
                                     dim,
@@ -1635,11 +1627,7 @@ fn render_markdown_docs_from_state<'a>(
                                     true,
                                     start..end,
                                 );
-                                col.finish()
-                            };
-                            if outcome.was_wrapped {
-                                out.mark_wrapped();
-                            }
+                            });
                             emit_temp_rows(
                                 out,
                                 &buf,
@@ -1711,18 +1699,10 @@ fn render_markdown_docs_from_state<'a>(
                             &mut prepare,
                         ));
                         if clip.intersects(state.rows, table_rows) {
-                            let inherited_style = out.current_style();
-                            let mut buf = smelt_buffer::buffer::Buffer::new(
-                                smelt_buffer::buffer::BufId(0),
-                                smelt_buffer::buffer::BufCreateOpts::default(),
-                            );
-                            let outcome = {
-                                let mut col =
-                                    LineBuilder::new(&mut buf, out.theme(), width.max(1) as u16);
-                                col.push(None, inherited_style);
+                            let (buf, _, ()) = out.nested(width as u16, |col| {
                                 let start = col.line_count();
                                 render_markdown_table_with_prepare(
-                                    &mut col,
+                                    col,
                                     rows,
                                     alignments,
                                     width,
@@ -1735,11 +1715,7 @@ fn render_markdown_docs_from_state<'a>(
                                 let source = block.source.slice(range.clone());
                                 let source = source.trim_end_matches(['\r', '\n']);
                                 col.stamp_copy_group(start, source);
-                                col.finish()
-                            };
-                            if outcome.was_wrapped {
-                                out.mark_wrapped();
-                            }
+                            });
                             emit_temp_rows(out, &buf, width, state.rows, table_rows, clip, None);
                         }
                         state.rows = state.rows.saturating_add(table_rows);

@@ -127,7 +127,7 @@ app_story!(compacted_block_states, |ctx| {
 app_story!(compacted_block_kept_states, |ctx| {
     // Expanded, the marker repeats what the model still sees verbatim after
     // the summary, rendered like the original transcript entries.
-    ctx.set_viewport(60, 18);
+    ctx.set_viewport(60, 20);
     ctx.push_compacted_kept(
         COMPACTED_SUMMARY,
         vec![
@@ -150,6 +150,16 @@ app_story!(compacted_block_kept_states, |ctx| {
                         &protocol::ToolOutcome::new("first\nsecond\nthird".into(), false, None),
                     ),
                 )),
+            },
+            KeptHistoryItem::Tool {
+                name: "bash".into(),
+                summary: StyledLines(vec![vec![protocol::StyledSpan {
+                    text: "cargo test --lib".into(),
+                    syntax: Some("bash".into()),
+                    ..Default::default()
+                }]]),
+                status: ToolStatus::Ok,
+                presentation: None,
             },
         ],
     );

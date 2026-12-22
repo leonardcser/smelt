@@ -57,16 +57,12 @@ pub(super) fn render_ir_panel(
     let child_panel_end = child_panel_start.saturating_add(child_rows);
     let requested_child_start = row_start.max(child_panel_start);
     let requested_child_end = end.min(child_panel_end);
-    let inherited_style = out.current_style();
     let child_render = (requested_child_start < requested_child_end).then(|| {
         let child_row_start = requested_child_start.saturating_sub(child_panel_start);
         let child_row_count = requested_child_end.saturating_sub(requested_child_start);
-        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-        let outcome = {
-            let mut col = LineBuilder::new(&mut buf, out.theme(), child_width);
-            col.push(None, inherited_style);
+        let (buf, outcome, _) = out.nested(child_width, |col| {
             render_layout_ir_range_measured(
-                &mut col,
+                col,
                 child,
                 child_width,
                 child_row_start,
@@ -75,23 +71,17 @@ pub(super) fn render_ir_panel(
                 history,
                 inline_options,
                 child_measurement,
-            );
-            col.finish()
-        };
+            )
+        });
         (buf, outcome, child_row_start)
     });
-    if child_render
-        .as_ref()
-        .is_some_and(|(_, outcome, _)| outcome.was_wrapped)
-    {
-        out.mark_wrapped();
-    }
     let mut rows = 0u16;
 
     for panel_row in row_start..end {
         if let Some(gutter) = gutter {
             out.print_gutter(&gutter.text);
         }
+        out.save_style();
         out.apply_span_style(&spec.style);
         if !pad_text.is_empty() {
             out.print_with_meta(&pad_text, pad_meta.clone());
@@ -112,7 +102,7 @@ pub(super) fn render_ir_panel(
             }
         }
         out.fill_line_bg(panel_bg);
-        out.reset_style();
+        out.pop_style();
         out.newline();
         rows = rows.saturating_add(1);
     }

@@ -197,6 +197,45 @@ impl<'a> LineBuilder<'a> {
         builder
     }
 
+    /// Render into a fresh buffer `width` columns wide, starting from the
+    /// current style. Returns the buffer with what `render` returned.
+    pub fn nested<R>(
+        &mut self,
+        width: u16,
+        render: impl FnOnce(&mut LineBuilder<'_>) -> R,
+    ) -> (Buffer, Outcome, R) {
+        use crate::buffer::{BufCreateOpts, BufId};
+        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
+        let nested = LineBuilder::new(&mut buf, self.theme, width.max(1));
+        let (outcome, result) = Self::run_nested(self.current_style(), nested, render);
+        self.was_wrapped |= outcome.was_wrapped;
+        (buf, outcome, result)
+    }
+
+    /// Like [`LineBuilder::nested`], replacing the rows of `buf` to reuse
+    /// their allocations.
+    pub fn nested_replacing(
+        &mut self,
+        buf: &mut Buffer,
+        width: u16,
+        render: impl FnOnce(&mut LineBuilder<'_>),
+    ) -> Outcome {
+        let nested = LineBuilder::replacing(buf, self.theme, width);
+        let (outcome, ()) = Self::run_nested(self.current_style(), nested, render);
+        self.was_wrapped |= outcome.was_wrapped;
+        outcome
+    }
+
+    fn run_nested<R>(
+        style: Style,
+        mut nested: LineBuilder<'_>,
+        render: impl FnOnce(&mut LineBuilder<'_>) -> R,
+    ) -> (Outcome, R) {
+        nested.push(None, style);
+        let result = render(&mut nested);
+        (nested.finish(), result)
+    }
+
     /// Commit logical rows that the host window soft-wraps by its own
     /// `wrap` setting, for styled text nobody has laid out at a width.
     pub fn logical_rows(mut self) -> Self {
@@ -556,9 +595,13 @@ impl<'a> LineBuilder<'a> {
         }
     }
 
-    pub fn reset_style(&mut self) {
+    /// Run `render` with no style, then restore the current one.
+    pub fn unstyled(&mut self, render: impl FnOnce(&mut Self)) {
+        self.save_style();
         self.cur_group = None;
         self.cur_style = Style::default();
+        render(self);
+        self.pop_style();
     }
 
     pub fn set_fg(&mut self, c: Color) {
@@ -1465,11 +1508,13 @@ mod tests {
         assert!(lb.cur_style.dim);
         lb.set_crossedout();
         assert!(lb.cur_style.crossedout);
-        lb.reset_style();
-        lb.set_dim_italic();
-        assert!(lb.cur_style.dim);
-        assert!(lb.cur_style.italic);
-        assert!(!lb.cur_style.bold);
+        lb.unstyled(|lb| {
+            lb.set_dim_italic();
+            assert!(lb.cur_style.dim);
+            assert!(lb.cur_style.italic);
+            assert!(!lb.cur_style.bold);
+        });
+        assert!(lb.cur_style.bold);
     }
 
     #[test]
@@ -1516,9 +1561,9 @@ mod tests {
     fn set_hl_assigns_group_for_subsequent_prints() {
         let block = test_util::render_test(80, |out| {
             let g = intern("MyGroup");
-            out.set_hl(g);
+            out.push_hl(g);
             out.print("x");
-            out.reset_style();
+            out.pop_style();
             out.newline();
         });
         // The group passes through as a highlight on the span.
@@ -1545,9 +1590,9 @@ mod tests {
         let (src_buf, _) = render_into_fresh(80, &theme, |out| {
             out.print("line one");
             out.newline();
-            out.set_hl(intern("MyGroup"));
+            out.push_hl(intern("MyGroup"));
             out.print("line two");
-            out.reset_style();
+            out.pop_style();
             out.newline();
         });
         let block = test_util::render_test(80, |out| {

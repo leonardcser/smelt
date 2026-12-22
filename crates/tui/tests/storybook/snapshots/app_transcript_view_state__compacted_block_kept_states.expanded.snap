@@ -14,6 +14,8 @@ Reading the session loader first.
 
 * read_file crates/core/src/session.rs
   3 lines
+
+* bash cargo test --lib
 ───────────────────────────────────────────────────────────
   tip  ctrl+enter / ctrl+q  steer the current response wi…
 ────────────────────────────────────────────────────────────

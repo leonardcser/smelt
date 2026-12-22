@@ -1041,6 +1041,7 @@ fn print_syntax_spans(
 ) -> usize {
     let col =
         smelt_buffer::cell_width::joined_text_width(spans.iter().map(|span| span.text.as_str()));
+    out.save_style();
     for span in spans {
         if span.text.is_empty() {
             continue;
@@ -1056,7 +1057,7 @@ fn print_syntax_spans(
         out.set_fg(span.meta.fg);
         out.print(&span.text);
     }
-    out.reset_style();
+    out.pop_style();
     col
 }
 
@@ -1194,6 +1195,7 @@ fn print_retained_line(
         let end = rows.end.min(line.len().div_ceil(width).max(1));
         for row in rows.start..end {
             prefix(out, row);
+            out.save_style();
             if let Some(bg) = bg {
                 out.set_bg(bg);
             }
@@ -1209,7 +1211,7 @@ fn print_retained_line(
                 out.print(smelt_buffer::text::slice(line, cursor..next));
                 cursor = next;
             }
-            out.reset_style();
+            out.pop_style();
             if let Some(bg) = bg.filter(|_| end - start < width) {
                 out.fill_line_bg(bg);
             }
@@ -1656,8 +1658,10 @@ pub fn print_retained_code_block_edge(
         } else {
             out.mark_soft_wrap_continuation();
         }
+        out.save_style();
         out.set_bg(bg);
         print_file_text(out, &text);
+        out.pop_style();
         out.fill_line_bg(bg);
         out.newline();
     };
@@ -1719,8 +1723,10 @@ pub fn print_retained_code_block(
                 range.row_offset..row_end,
                 |row| {
                     emit_retained_code_row_start(out, &copy_line, visual_row);
+                    out.save_style();
                     out.set_bg(bg);
                     row.visit_text(|text| print_file_text(out, text));
+                    out.pop_style();
                     out.fill_line_bg(bg);
                     out.newline();
                     emitted = emitted.saturating_add(1);
@@ -1756,8 +1762,10 @@ pub fn print_retained_code_block(
                 range.row_offset..row_end,
                 |row| {
                     emit_retained_code_row_start(out, &copy_line, visual_row);
+                    out.save_style();
                     out.set_bg(bg);
                     row.visit_text(|text| print_file_text(out, text));
+                    out.pop_style();
                     out.fill_line_bg(bg);
                     out.newline();
                     emitted = emitted.saturating_add(1);
@@ -1925,9 +1933,9 @@ pub fn print_diff_ir_with_width(
                 } else if prefix_cells > 0 {
                     out.print(&blank_prefix);
                 }
-                out.set_fg(Color::DarkGrey);
+                out.push_fg(Color::DarkGrey);
                 out.print("⋮");
-                out.reset_style();
+                out.pop_style();
                 out.newline();
                 emitted = emitted.saturating_add(1);
                 seen_rows = seen_rows.saturating_add(1);
@@ -1996,6 +2004,7 @@ pub fn print_diff_ir_with_width(
                     // pad, so the strip reads as a single change-band. Indent
                     // and pad cells stay non-selectable; `pad_row_to_layout_width`
                     // emits the trailing spaces with the active bg.
+                    out.save_style();
                     if let Some(bgv) = bg {
                         out.set_bg(bgv);
                     }
@@ -2007,25 +2016,22 @@ pub fn print_diff_ir_with_width(
                         // bg is None when the theme doesn't define
                         // `SmeltDiffAddBg` / `SmeltDiffDeleteBg`; in that
                         // case skip the row-fill but still emit the sign.
-                        if let Some(bgv) = bg {
-                            out.set_bg(bgv);
-                        }
                         if vi == 0 {
-                            out.set_fg(color);
+                            out.push_fg(color);
                             out.print(&format!("{} ", ch));
+                            out.pop_style();
                         } else {
                             out.print("  ");
                         }
                         print_syntax_spans(out, vrow, bg, inline_bg);
-                        if let Some(bgv) = bg {
-                            out.set_bg(bgv);
+                        if bg.is_some() {
                             out.pad_row_to_layout_width(pad_meta.clone());
                         }
-                        out.reset_style();
                     } else {
                         out.print("  ");
                         print_syntax_spans(out, vrow, None, None);
                     }
+                    out.pop_style();
                     out.newline();
                     emitted = emitted.saturating_add(1);
                     seen_rows = seen_rows.saturating_add(1);
@@ -2239,7 +2245,6 @@ fn paint_diff_line(
     out.set_source_line(source_line);
     let spans = syntax_spans_for_line_with_highlights(text, syntax, plain, highlights);
     print_syntax_spans(out, &spans, bg, inline_bg);
-    out.reset_style();
     out.newline();
 }
 

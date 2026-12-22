@@ -956,17 +956,7 @@ fn render_with_gutter(
     style_overlay: Option<(bool, bool)>,
     render: impl FnOnce(&mut LineBuilder),
 ) -> u16 {
-    let inherited_style = out.current_style();
-    let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-    let outcome = {
-        let mut col = LineBuilder::new(&mut buf, out.theme(), width.max(1));
-        col.push(None, inherited_style);
-        render(&mut col);
-        col.finish()
-    };
-    if outcome.was_wrapped {
-        out.mark_wrapped();
-    }
+    let (buf, outcome, ()) = out.nested(width, render);
     let rows = outcome.line_count.min(u16::MAX as usize) as u16;
     for row in 0..rows {
         print_row_gutter(out, gutter);
@@ -2334,20 +2324,7 @@ fn render_via_temp(
     styled_gutter: Option<(bool, bool)>,
     render: impl FnOnce(&mut LineBuilder) -> u16,
 ) -> u16 {
-    let inherited_style = out.current_style();
-    let mut buf = smelt_buffer::buffer::Buffer::new(
-        smelt_buffer::buffer::BufId(0),
-        smelt_buffer::buffer::BufCreateOpts::default(),
-    );
-    let outcome = {
-        let mut col = LineBuilder::new(&mut buf, out.theme(), width.max(1));
-        col.push(None, inherited_style);
-        render(&mut col);
-        col.finish()
-    };
-    if outcome.was_wrapped {
-        out.mark_wrapped();
-    }
+    let (buf, outcome, _) = out.nested(width, render);
     let total = outcome.line_count;
     let end = row_start.saturating_add(row_count).min(total);
     let mut rows = 0u16;
@@ -2370,10 +2347,7 @@ fn print_row_gutter(out: &mut LineBuilder, gutter: &GutterSpec) {
     if gutter.styled {
         out.print_gutter(&gutter.text);
     } else {
-        out.save_style();
-        out.reset_style();
-        out.print_gutter(&gutter.text);
-        out.pop_style();
+        out.unstyled(|out| out.print_gutter(&gutter.text));
     }
 }
 
@@ -2771,16 +2745,9 @@ fn render_ir_row_prefix(
 
     let prefix_width = row_prefix_width(spec);
     let child_width = child_width_after_gutter(width, prefix_width);
-    let inherited_style = out.current_style();
-    let mut buf = smelt_buffer::buffer::Buffer::new(
-        smelt_buffer::buffer::BufId(0),
-        smelt_buffer::buffer::BufCreateOpts::default(),
-    );
-    let outcome = {
-        let mut col = LineBuilder::new(&mut buf, out.theme(), child_width);
-        col.push(None, inherited_style);
+    let (buf, outcome, _) = out.nested(child_width, |col| {
         render_layout_ir_range_measured(
-            &mut col,
+            col,
             child,
             child_width,
             row_start,
@@ -2789,12 +2756,8 @@ fn render_ir_row_prefix(
             history,
             inline_options,
             child_measurement,
-        );
-        col.finish()
-    };
-    if outcome.was_wrapped {
-        out.mark_wrapped();
-    }
+        )
+    });
 
     let total = outcome.line_count;
     let first_prefix = StyledLine::new(&spec.first);
@@ -3903,9 +3866,6 @@ fn render_retained_content_edge(
 }
 
 fn replay_bounded_edge_buffer(out: &mut LineBuilder, buf: &Buffer, outcome: Outcome, width: u16) {
-    if outcome.was_wrapped {
-        out.mark_wrapped();
-    }
     for row in 0..outcome.line_count {
         apply_temp_decoration(out, buf, row, true);
         let row = u16::try_from(row).expect("bounded edge exceeds the temporary buffer");
@@ -3916,9 +3876,8 @@ fn replay_bounded_edge_buffer(out: &mut LineBuilder, buf: &Buffer, outcome: Outc
 
 #[allow(clippy::too_many_arguments)]
 fn render_bounded_layout_edge_to_buffer(
+    out: &mut LineBuilder,
     layout: &LayoutIr,
-    theme: &Theme,
-    inherited_style: smelt_buffer::style::Style,
     width: u16,
     max_rows: usize,
     tail: bool,
@@ -3929,20 +3888,10 @@ fn render_bounded_layout_edge_to_buffer(
     Outcome,
     smelt_transcript::transcript_content::ContentTextWindow,
 )> {
-    let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-    let mut col = LineBuilder::new(&mut buf, theme, width.max(1));
-    col.push(None, inherited_style);
-    let window = render_bounded_layout_edge_inner(
-        &mut col,
-        layout,
-        width,
-        max_rows,
-        tail,
-        inline_options,
-        depth,
-    )?;
-    let outcome = col.finish();
-    Some((buf, outcome, window))
+    let (buf, outcome, window) = out.nested(width, |col| {
+        render_bounded_layout_edge_inner(col, layout, width, max_rows, tail, inline_options, depth)
+    });
+    Some((buf, outcome, window?))
 }
 
 fn render_panel_edge_row(
@@ -3953,6 +3902,7 @@ fn render_panel_edge_row(
     panel_bg: smelt_buffer::style::Color,
     padding: u16,
 ) {
+    out.save_style();
     out.apply_span_style(panel_style);
     if padding > 0 {
         out.print_with_meta(&" ".repeat(usize::from(padding)), SpanMeta::unselectable());
@@ -3963,7 +3913,7 @@ fn render_panel_edge_row(
         emit_buffer_row_clipped(buf, row, child_width, out, None);
     }
     out.fill_line_bg(panel_bg);
-    out.reset_style();
+    out.pop_style();
     out.newline();
 }
 
@@ -4047,7 +3997,6 @@ fn render_bounded_layout_edge_inner(
                     }
                 }
             } else {
-                let inherited_style = out.current_style();
                 let mut remaining = window.row_count;
                 let mut rendered = Vec::new();
                 for child in items.iter().rev() {
@@ -4055,9 +4004,8 @@ fn render_bounded_layout_edge_inner(
                         break;
                     }
                     let (buf, outcome, child_window) = render_bounded_layout_edge_to_buffer(
+                        out,
                         child,
-                        out.theme(),
-                        inherited_style,
                         width,
                         remaining,
                         true,
@@ -4079,18 +4027,14 @@ fn render_bounded_layout_edge_inner(
             let gutter_width = display_width_u16(&spec.text);
             let child_width = child_width_after_gutter(width, gutter_width);
             let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                out,
                 child,
-                out.theme(),
-                out.current_style(),
                 child_width,
                 window.row_count,
                 tail,
                 inline_options,
                 depth.saturating_add(1),
             )?;
-            if outcome.was_wrapped {
-                out.mark_wrapped();
-            }
             for row in 0..outcome.line_count {
                 print_row_gutter(out, spec);
                 apply_temp_decoration(out, &buf, row, true);
@@ -4103,18 +4047,14 @@ fn render_bounded_layout_edge_inner(
             let prefix_width = row_prefix_width(spec);
             let child_width = child_width_after_gutter(width, prefix_width);
             let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                out,
                 child,
-                out.theme(),
-                out.current_style(),
                 child_width,
                 window.row_count,
                 tail,
                 inline_options,
                 depth.saturating_add(1),
             )?;
-            if outcome.was_wrapped {
-                out.mark_wrapped();
-            }
             let starts_at_head = !tail || !window.truncated;
             for row in 0..outcome.line_count {
                 let prefix = if starts_at_head && row == 0 {
@@ -4176,18 +4116,14 @@ fn render_bounded_layout_edge_inner(
             }
             if child_limit > 0 {
                 let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                    out,
                     child,
-                    out.theme(),
-                    out.current_style(),
                     child_width,
                     child_limit,
                     tail,
                     inline_options,
                     depth.saturating_add(1),
                 )?;
-                if outcome.was_wrapped {
-                    out.mark_wrapped();
-                }
                 for row in 0..outcome.line_count {
                     render_panel_edge_row(
                         out,
@@ -4231,12 +4167,9 @@ fn render_bounded_layout_edge_inner(
         BlockLayout::Cap { child, spec } => {
             let child_depth = depth.saturating_add(1);
             let cap = measure_cap(child, spec, width, inline_options, child_depth)?;
-            let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-            let outcome = {
-                let mut col = LineBuilder::new(&mut buf, out.theme(), width.max(1));
-                col.push(None, out.current_style());
+            let (buf, outcome, rendered) = out.nested(width, |col| {
                 render_bounded_layout_cap(
-                    &mut col,
+                    col,
                     child,
                     spec,
                     width,
@@ -4246,12 +4179,9 @@ fn render_bounded_layout_edge_inner(
                     inline_options,
                     cap,
                     child_depth,
-                )?;
-                col.finish()
-            };
-            if outcome.was_wrapped {
-                out.mark_wrapped();
-            }
+                )
+            });
+            rendered?;
             let start = if tail {
                 outcome.line_count.saturating_sub(window.row_count)
             } else {
@@ -4269,7 +4199,6 @@ fn render_bounded_layout_edge_inner(
         }
         BlockLayout::Hbox(items) => {
             let widths = solve_ir_hbox_widths(items, width);
-            let inherited_style = out.current_style();
             let mut columns = Vec::with_capacity(items.len());
             for (item, child_width) in items.iter().zip(widths.iter().copied()) {
                 if child_width == 0 {
@@ -4277,30 +4206,24 @@ fn render_bounded_layout_edge_inner(
                     continue;
                 }
                 let (buf, outcome, _) = render_bounded_layout_edge_to_buffer(
+                    out,
                     &item.layout,
-                    out.theme(),
-                    inherited_style,
                     child_width,
                     window.row_count,
                     tail,
                     inline_options,
                     depth.saturating_add(1),
                 )?;
-                if outcome.was_wrapped {
-                    out.mark_wrapped();
-                }
                 columns.push(Some((buf, outcome)));
             }
 
             let copy_owner = items.iter().position(|item| item.copy_owner).unwrap_or(0);
             let bottom_align = tail && window.truncated;
+            let mut highlights = Vec::new();
             for row in 0..window.row_count {
                 for (index, (column, child_width)) in
                     columns.iter().zip(widths.iter().copied()).enumerate()
                 {
-                    if child_width == 0 {
-                        continue;
-                    }
                     let Some((buf, outcome)) = column else {
                         continue;
                     };
@@ -4309,17 +4232,10 @@ fn render_bounded_layout_edge_inner(
                     } else {
                         (row < outcome.line_count).then_some(row)
                     };
-                    let emitted = if let Some(child_row) = child_row {
-                        if index == copy_owner {
-                            apply_temp_decoration(out, buf, child_row, false);
-                        }
-                        let child_row = u16::try_from(child_row)
-                            .expect("bounded hbox exceeds the temporary buffer");
-                        emit_buffer_row_clipped(buf, child_row, child_width, out, None)
-                    } else {
-                        0
-                    };
-                    print_hbox_padding(out, child_width.saturating_sub(emitted));
+                    if let Some(child_row) = child_row.filter(|_| index == copy_owner) {
+                        apply_temp_decoration(out, buf, child_row, false);
+                    }
+                    emit_hbox_cell(out, buf, child_row, child_width, &mut highlights);
                 }
                 out.newline();
             }
@@ -4363,17 +4279,14 @@ fn render_bounded_layout_cap(
         return Some(u16::try_from(window.row_count).expect("capped output is terminal-bounded"));
     }
     let count = || CapCount::new(child, spec, width, kept, exact_child_rows);
-    let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-    let outcome = {
-        let mut col = LineBuilder::new(&mut buf, out.theme(), width);
-        col.push(None, out.current_style());
+    let (buf, outcome, rendered) = out.nested(width, |col| {
         match spec.keep {
             CapKeep::Head { marker } => {
                 if marker_visible && marker == Some(CapMarker::Above) {
-                    render_cap_marker(&mut col, count(), "above", None);
+                    render_cap_marker(col, count(), "above", None);
                 }
                 render_bounded_layout_edge_inner(
-                    &mut col,
+                    col,
                     child,
                     width,
                     kept,
@@ -4382,15 +4295,15 @@ fn render_bounded_layout_cap(
                     depth,
                 )?;
                 if marker_visible && marker == Some(CapMarker::Below) {
-                    render_cap_marker(&mut col, count(), "below", None);
+                    render_cap_marker(col, count(), "below", None);
                 }
             }
             CapKeep::Tail { marker } => {
                 if marker_visible && marker == Some(CapMarker::Above) {
-                    render_cap_marker(&mut col, count(), "above", None);
+                    render_cap_marker(col, count(), "above", None);
                 }
                 render_bounded_layout_edge_inner(
-                    &mut col,
+                    col,
                     child,
                     width,
                     kept,
@@ -4399,7 +4312,7 @@ fn render_bounded_layout_cap(
                     depth,
                 )?;
                 if marker_visible && marker == Some(CapMarker::Below) {
-                    render_cap_marker(&mut col, count(), "below", None);
+                    render_cap_marker(col, count(), "below", None);
                 }
             }
             CapKeep::HeadTail { head, marker } => {
@@ -4407,7 +4320,7 @@ fn render_bounded_layout_cap(
                     let head_rows = usize::from(head).min(kept);
                     let tail_rows = kept.saturating_sub(head_rows);
                     render_bounded_layout_edge_inner(
-                        &mut col,
+                        col,
                         child,
                         width,
                         head_rows,
@@ -4416,10 +4329,10 @@ fn render_bounded_layout_cap(
                         depth,
                     )?;
                     if marker_visible && marker {
-                        render_cap_marker(&mut col, count(), "omitted", None);
+                        render_cap_marker(col, count(), "omitted", None);
                     }
                     render_bounded_layout_edge_inner(
-                        &mut col,
+                        col,
                         child,
                         width,
                         tail_rows,
@@ -4429,7 +4342,7 @@ fn render_bounded_layout_cap(
                     )?;
                 } else {
                     render_bounded_layout_edge_inner(
-                        &mut col,
+                        col,
                         child,
                         width,
                         kept,
@@ -4440,11 +4353,9 @@ fn render_bounded_layout_cap(
                 }
             }
         }
-        col.finish()
-    };
-    if outcome.was_wrapped {
-        out.mark_wrapped();
-    }
+        Some(())
+    });
+    rendered?;
     let end = row_start.saturating_add(row_count).min(outcome.line_count);
     let mut written = 0u16;
     for row in row_start..end {
@@ -4819,43 +4730,56 @@ mod tests {
                 ..Default::default()
             },
         );
-        let layout = BlockLayout::Hbox(vec![
-            HboxItem {
-                constraint: Constraint::Fill(1),
-                layout: retained_text_layout("x"),
-                copy_owner: false,
-            },
-            HboxItem {
-                constraint: Constraint::Fill(1),
-                layout: BlockLayout::Panel {
-                    child: Box::new(retained_text_layout("ab")),
-                    spec: PanelSpec {
-                        style: protocol::SpanStyle::group("Bubble"),
-                        padding: 0,
-                    },
+        let hbox = |plain: String| {
+            BlockLayout::Hbox(vec![
+                HboxItem {
+                    constraint: Constraint::Fill(1),
+                    layout: retained_text_layout(plain),
+                    copy_owner: false,
                 },
-                copy_owner: true,
-            },
-        ]);
-        let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
-        {
-            let mut out = LineBuilder::new(&mut buf, &theme, 8);
-            render_layout_ir_into(&mut out, &layout, 8);
-            out.finish();
-        }
-
-        let mut spans = Vec::new();
-        buf.highlights_at_into(0, &mut spans);
-        let bg_at = |col: u16| {
-            spans
-                .iter()
-                .rev()
-                .find(|s| s.col_start <= col && col < s.col_end)
-                .and_then(|s| theme.resolve(s.hl).bg)
+                HboxItem {
+                    constraint: Constraint::Fill(1),
+                    layout: BlockLayout::Panel {
+                        child: Box::new(retained_text_layout("ab")),
+                        spec: PanelSpec {
+                            style: protocol::SpanStyle::group("Bubble"),
+                            padding: 0,
+                        },
+                    },
+                    copy_owner: true,
+                },
+            ])
         };
-        assert_eq!(buf.lines()[0], "x   ab  ");
-        assert_eq!(bg_at(1), None, "the plain column stays unfilled");
-        assert!((4..8).all(|col| bg_at(col) == Some(bg)), "{spans:?}");
+        // A child too large to measure exactly takes the bounded renderer.
+        let capped = BlockLayout::Cap {
+            child: Box::new(hbox("x\n".repeat(70_001))),
+            spec: CapSpec {
+                rows: 1,
+                keep: CapKeep::Head { marker: None },
+                total_rows: None,
+            },
+        };
+        for layout in [hbox("x".into()), capped] {
+            let mut buf = Buffer::new(BufId(0), BufCreateOpts::default());
+            {
+                let mut out = LineBuilder::new(&mut buf, &theme, 8);
+                render_layout_ir_into(&mut out, &layout, 8);
+                out.finish();
+            }
+
+            let mut spans = Vec::new();
+            buf.highlights_at_into(0, &mut spans);
+            let bg_at = |col: u16| {
+                spans
+                    .iter()
+                    .rev()
+                    .find(|s| s.col_start <= col && col < s.col_end)
+                    .and_then(|s| theme.resolve(s.hl).bg)
+            };
+            assert_eq!(buf.lines()[0], "x   ab  ");
+            assert_eq!(bg_at(1), None, "the plain column stays unfilled");
+            assert!((4..8).all(|col| bg_at(col) == Some(bg)), "{spans:?}");
+        }
     }
 
     #[test]
@@ -5446,6 +5370,140 @@ mod tests {
 
         assert!(render_lines(&layout, 16).len() > 2);
         assert_eq!(copy_rendered_text(&layout, 16), source);
+    }
+
+    #[test]
+    fn surrounding_style_covers_every_block_and_the_text_after_it() {
+        let runs = |text: &str, syntax: Option<&str>| {
+            BlockLayout::Leaf(LayoutLeaf::Runs(RunsSpec {
+                lines: protocol::StyledLines(vec![vec![protocol::StyledSpan {
+                    text: text.into(),
+                    syntax: syntax.map(Into::into),
+                    ..Default::default()
+                }]]),
+                style: protocol::SpanStyle::default(),
+                continuation_indent: 0,
+                max_rows: None,
+                tail: Vec::new(),
+                note: Vec::new(),
+                syntax_highlights: Default::default(),
+            }))
+        };
+        let content = |text: String, render| {
+            BlockLayout::Leaf(IrLeaf::Content(RetainedContentSpec {
+                content: smelt_transcript::transcript_content::TranscriptContent::from(text),
+                render,
+            }))
+        };
+        let markdown = |text: &str| {
+            content(
+                text.into(),
+                ContentRenderSpec::Markdown {
+                    dim: false,
+                    italic: false,
+                    inline: false,
+                },
+            )
+        };
+        let code = |text: String| {
+            content(
+                text,
+                ContentRenderSpec::Code {
+                    lang: "rust".into(),
+                    cache: Default::default(),
+                },
+            )
+        };
+        let cases = [
+            (
+                "hbox",
+                BlockLayout::Hbox(vec![
+                    HboxItem {
+                        constraint: Constraint::Fill(1),
+                        layout: runs("echo hi", Some("bash")),
+                        copy_owner: true,
+                    },
+                    HboxItem {
+                        constraint: Constraint::Fit,
+                        layout: runs("2s", None),
+                        copy_owner: false,
+                    },
+                ]),
+            ),
+            ("panel", panel_layout(runs("one", None), 1)),
+            ("table", markdown("| a | b |\n|---|---|\n| one | two |")),
+            ("fence", markdown("```rust\nlet a = 1;\n```")),
+            ("code", code("let a = 1;\nlet b = \"é\";".into())),
+            ("long code line", code("x".repeat(70_000))),
+            (
+                "file",
+                content(
+                    "let a = 1;".into(),
+                    ContentRenderSpec::File {
+                        path: "a.rs".into(),
+                        lang: None,
+                        cache: Default::default(),
+                    },
+                ),
+            ),
+            (
+                "diff",
+                BlockLayout::Leaf(IrLeaf::SourceView(
+                    smelt_transcript::content::block_layout::SourceViewIr::Diff(
+                        smelt_transcript::content::highlight::build_diff_ir_ext(
+                            "same\nold\n",
+                            "same\nnew\n",
+                            "a.rs",
+                            "",
+                            None,
+                        ),
+                    ),
+                )),
+            ),
+        ];
+
+        let theme = Theme::default();
+        let dimmed = |child| BlockLayout::Style {
+            child: Box::new(child),
+            spec: protocol::SpanStyle {
+                dim: true,
+                italic: true,
+                ..Default::default()
+            },
+        };
+        let style_at = |buffer: &Buffer, row: usize, col: usize| {
+            buffer
+                .highlights_at(row)
+                .into_iter()
+                .find(|span| {
+                    (usize::from(span.col_start)..usize::from(span.col_end)).contains(&col)
+                })
+                .map(|span| theme.resolve(span.hl))
+                .unwrap_or_default()
+        };
+        let plain = style_at(&render_buffer(&dimmed(runs("after", None)), 40), 0, 0);
+        let mut failures = Vec::new();
+        for (name, block) in cases {
+            let layout = dimmed(BlockLayout::Vbox(vec![block, runs("after", None)]));
+            let buffer = render_buffer(&layout, 40);
+            let (after, rows) = buffer.lines().split_last().expect("text after the block");
+            assert_eq!(after, "after", "{name}");
+            let unstyled = rows.iter().enumerate().find(|(row, line)| {
+                line.chars()
+                    .enumerate()
+                    .filter(|(_, c)| *c != ' ')
+                    .map(|(col, _)| style_at(&buffer, *row, col))
+                    .any(|style| !style.dim || !style.italic)
+            });
+            if let Some((_, line)) = unstyled {
+                failures.push(format!("{name}: not dim italic: {line:?}"));
+            }
+            let after = style_at(&buffer, rows.len(), 0);
+            if after != plain {
+                failures.push(format!("{name}: text after it has {after:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     #[test]

@@ -151,7 +151,29 @@ fn recycle_hbox_scratch(mut scratch: HboxScratch) {
     });
 }
 
-pub(super) fn print_hbox_padding(out: &mut LineBuilder<'_>, mut cells: u16) {
+/// Emits one row of a column's buffer, or a blank when `row` is `None`, padded
+/// to `width`. A row filled to its width, a panel's, fills its own column.
+pub(super) fn emit_hbox_cell(
+    out: &mut LineBuilder<'_>,
+    buf: &Buffer,
+    row: Option<usize>,
+    width: u16,
+    highlights: &mut Vec<Span>,
+) {
+    let fill = row.and_then(|row| buf.decoration_at(row).fill_bg);
+    let emitted = row.map_or(0, |row| {
+        let row = u16::try_from(row).expect("hbox output row is terminal-bounded");
+        emit_buffer_row_clipped_with_scratch(buf, row, width, out, None, fill, highlights)
+    });
+    out.unstyled(|out| {
+        if let Some(bg) = fill {
+            out.set_bg(bg);
+        }
+        print_hbox_padding(out, width.saturating_sub(emitted));
+    });
+}
+
+fn print_hbox_padding(out: &mut LineBuilder<'_>, mut cells: u16) {
     while cells > 0 {
         let chunk = usize::from(cells).min(HBOX_PADDING.len());
         out.print_with_meta(
@@ -234,25 +256,22 @@ pub(super) fn render_ir_hbox(
                     _ => "render:layout:hbox:other",
                 });
                 let buffer = &mut scratch.buffers[idx];
-                let mut column = LineBuilder::replacing(buffer, out.theme(), col_width);
-                render_layout_ir_range_measured(
-                    &mut column,
-                    &item.layout,
-                    col_width,
-                    row_start,
-                    render_count,
-                    None,
-                    history,
-                    inline_options,
-                    measured_children.map_or(RenderMeasurement::Complete, |children| {
-                        RenderMeasurement::Measured(&children[idx])
-                    }),
-                );
-                column.finish()
+                out.nested_replacing(buffer, col_width, |column| {
+                    render_layout_ir_range_measured(
+                        column,
+                        &item.layout,
+                        col_width,
+                        row_start,
+                        render_count,
+                        None,
+                        history,
+                        inline_options,
+                        measured_children.map_or(RenderMeasurement::Complete, |children| {
+                            RenderMeasurement::Measured(&children[idx])
+                        }),
+                    );
+                })
             };
-            if outcome.was_wrapped {
-                out.mark_wrapped();
-            }
             scratch.outcomes.push(outcome);
         }
     }
@@ -261,7 +280,6 @@ pub(super) fn render_ir_hbox(
         let _perf = smelt_perf::perf::begin("render:layout:hbox:compose_rows");
         let copy_owner = items.iter().position(|item| item.copy_owner).unwrap_or(0);
         for row in 0..render_count.min(usize::from(u16::MAX)) {
-            let buffer_row = u16::try_from(row).expect("hbox output row is terminal-bounded");
             if let Some(gutter) = gutter {
                 out.print_gutter(&gutter.text);
             }
@@ -274,26 +292,13 @@ pub(super) fn render_ir_hbox(
                 if idx == copy_owner && row < outcome.line_count {
                     apply_temp_decoration(out, &scratch.buffers[idx], row, false);
                 }
-                // A row filled to its width, a panel's, fills its own column.
-                let fill = (row < outcome.line_count)
-                    .then(|| scratch.buffers[idx].decoration_at(row).fill_bg)
-                    .flatten();
-                let emitted = emit_buffer_row_clipped_with_scratch(
-                    &scratch.buffers[idx],
-                    buffer_row,
-                    col_width,
+                emit_hbox_cell(
                     out,
-                    None,
-                    fill,
+                    &scratch.buffers[idx],
+                    (row < outcome.line_count).then_some(row),
+                    col_width,
                     &mut scratch.highlights,
                 );
-                out.save_style();
-                out.reset_style();
-                if let Some(bg) = fill {
-                    out.set_bg(bg);
-                }
-                print_hbox_padding(out, col_width.saturating_sub(emitted));
-                out.pop_style();
             }
             out.newline();
         }
