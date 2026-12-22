@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 use crate::error::{Result, StoreError};
@@ -32,6 +33,9 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
     restrict_permissions(path)?;
     conn.busy_timeout(store.busy_timeout)?;
     conn.set_prepared_statement_cache_capacity(64);
+    // Plans do not depend on bound values, so binding new ones never prepares
+    // a cached statement again.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     match schema_of(&conn)? {
         (APPLICATION_ID, SCHEMA_VERSION) => {}
         (0, 0) => {
