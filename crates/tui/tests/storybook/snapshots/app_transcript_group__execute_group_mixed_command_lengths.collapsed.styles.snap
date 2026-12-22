@@ -1,0 +1,53 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.styles_text()
+---
+dim: 120 12
+  0   0   1 fg=AnsiValue(77)
+  0   1   8 attrs=dim
+  0  10   2 attrs=dim
+  0 101  18 attrs=dim
+  1   2   4 attrs=dim
+  1   7   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  1   9   3 fg=Rgb { r: 253, g: 151, b: 31 }
+  1  12   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  14  14 fg=Rgb { r: 230, g: 219, b: 116 }
+  1  28  21 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  49   7 fg=Rgb { r: 253, g: 151, b: 31 }
+  1  56   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  58   7 fg=Rgb { r: 230, g: 219, b: 116 }
+  1  65   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  67   1 fg=Rgb { r: 249, g: 38, b: 114 }
+  1  68   1 attrs=dim
+  1  70  39 attrs=dim|italic
+  2   2   4 attrs=dim
+  2   7  20 fg=Rgb { r: 255, g: 255, b: 255 }
+  2  27  13 attrs=dim|italic
+  3   2   4 attrs=dim
+  3   7  13 fg=Rgb { r: 255, g: 255, b: 255 }
+  3  20  16 fg=Rgb { r: 253, g: 151, b: 31 }
+  3  36   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  3  38   6 fg=Rgb { r: 253, g: 151, b: 31 }
+  3  44   6 fg=Rgb { r: 255, g: 255, b: 255 }
+  3  50  10 fg=Rgb { r: 253, g: 151, b: 31 }
+  3  60   1 attrs=dim
+  3  70  25 attrs=dim|italic
+  4   2   4 attrs=dim
+  4   7  10 fg=Rgb { r: 255, g: 255, b: 255 }
+  4  17  17 fg=Rgb { r: 253, g: 151, b: 31 }
+  4  34   1 fg=Rgb { r: 249, g: 38, b: 114 }
+  4  35   3 fg=Rgb { r: 255, g: 255, b: 255 }
+  4  38   3 fg=Rgb { r: 253, g: 151, b: 31 }
+  4  41   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  4  43  19 fg=Rgb { r: 230, g: 219, b: 116 }
+  4  62   1 attrs=dim
+  4  70  26 attrs=dim|italic
+  8   0   1 fg=AnsiValue(237)
+  8   2   1 fg=Rgb { r: 46, g: 39, b: 31 } attrs=bold
+  8   4   1 fg=Rgb { r: 150, g: 150, b: 150 } attrs=bold
+  8   6 114 fg=AnsiValue(237)
+  9   1   1 fg=Black bg=White
+ 10   0 120 fg=AnsiValue(237)
+ 11   0   8 fg=AnsiValue(244) bg=AnsiValue(234)
+ 11   8 104 bg=AnsiValue(233)
+ 11 112   8 fg=AnsiValue(244) bg=AnsiValue(233)

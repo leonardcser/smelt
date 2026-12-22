@@ -1,0 +1,16 @@
+---
+source: crates/tui/tests/storybook/app_ctx.rs
+expression: frame.text()
+---
+* execute ×4                                                                                                   14:37:03
+  bash rg -n 'annotation_col' runtime crates docs --glob '!*.snap' |…   # Find every use of the shared column
+  bash git push origin main  # Push main
+  bash cargo install --locked --path . --bin smelt --profile…           # Install release build
+  bash git status --short --branch; rg -n 'check config|config…         # Check config overrides
+
+
+
+─ ● … ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ○ read                                                                                                         1:1 100%

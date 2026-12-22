@@ -186,6 +186,36 @@ app_story!(execute_tool_group_states, |ctx| {
     ctx.assert_snapshot_named("expanded");
 });
 
+app_story!(execute_group_mixed_command_lengths, |ctx| {
+    ctx.set_viewport(120, 12);
+    for (command, description) in [
+        (
+            "rg -n 'annotation_col' runtime crates docs --glob '!*.snap' | sort | uniq -c | tail -120",
+            "Find every use of the shared column",
+        ),
+        ("git push origin main", "Push main"),
+        (
+            "cargo install --locked --path . --bin smelt --profile release-fast --force && smelt --version",
+            "Install release build",
+        ),
+        (
+            "git status --short --branch; rg -n 'check config|config check|--lua|--headless' docs src",
+            "Check config overrides",
+        ),
+    ] {
+        ctx.tool_call(
+            "bash",
+            &[
+                ("command", json!(command)),
+                ("description", json!(description)),
+            ],
+            "done",
+            Some(40),
+        );
+    }
+    ctx.assert_snapshot_named("collapsed");
+});
+
 app_story!(custom_tool_header_sources, |ctx| {
     ctx.set_viewport(64, 20);
     for cmd in ["git status", "git diff"] {

@@ -180,6 +180,10 @@ local function prefix(node, spans)
   })
 end
 
+-- Rows that would need more padding than this to reach the shared annotation
+-- column keep their annotation right after the summary.
+local MAX_ANNOTATION_GAP = 16
+
 local function content(block, ctx, max_rows, preview_label)
   local row = { prefix = {}, tail = {}, annotation = {}, right = {} }
   collect(row, block, ctx, preview_label)
@@ -195,9 +199,11 @@ local function content(block, ctx, max_rows, preview_label)
   if preview_label and #row.annotation > 0 then
     local room = ctx.width - width(row.prefix) - width(row.right)
     local target = ctx.annotation_col and ctx.annotation_col - width(row.prefix)
-    if room - width(row.tail) < 16 then
+    local tail = width(row.tail)
+    if room - tail < 16 then
       row.annotation = {}
-    elseif target and target > width(row.tail) + 1 and room - target >= 14 then
+    elseif target and target > tail + 1 and room - target >= 14
+      and target - width(row.lines[1]) - tail <= MAX_ANNOTATION_GAP then
       cols = target
     end
   end
@@ -237,17 +243,16 @@ function M.render(block, ctx)
 end
 
 -- Pick a common target from bounded first lines, without invoking renderers
--- for other children. Avoid large gaps when short and long commands mix.
+-- for other children.
 function M.annotation_column(tools, first, cols)
   local cap = math.floor(cols * 0.6) - 2
-  local widest, narrowest = 0, math.huge
+  local widest = 0
   for i = first, #tools do
     local child = tools[i]
     local text = (child.summary_text or ""):match("^[^\n]*")
-    local cells = math.min(cap, smelt.text.width((child.name or "tool") .. " " .. text))
-    widest, narrowest = math.max(widest, cells), math.min(narrowest, cells)
+    widest = math.max(widest, smelt.text.width((child.name or "tool") .. " " .. text))
   end
-  if widest - narrowest <= 16 then return widest end
+  return math.min(cap, widest)
 end
 
 function M.preview(child, ctx, label)
