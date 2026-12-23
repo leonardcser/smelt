@@ -1,0 +1,24 @@
+{
+  "_about": "`home/a` is denied and `home/a/b` inside it is `ask`. The closest rule lets `full` read `b`, but the sandbox hid it with the rest of `a`.",
+  "_fix": "Carve every path the access may read out of the hidden ones, not just `allow` and `read` paths.",
+  "rules": [
+    {
+      "pattern": {
+        "Path": 10
+      },
+      "rule": "Deny",
+      "mode": false
+    },
+    {
+      "pattern": {
+        "Path": 11
+      },
+      "rule": "Ask",
+      "mode": false
+    }
+  ],
+  "approvals": [],
+  "directories": [],
+  "artifacts": null,
+  "credentials": null
+}

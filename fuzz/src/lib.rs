@@ -114,6 +114,7 @@ targets! {
     mermaid,
     notebook,
     parsers,
+    path_rules,
     provider_body,
     provider_stream,
     smelt_loop,

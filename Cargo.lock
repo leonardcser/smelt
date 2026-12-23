@@ -2667,6 +2667,7 @@ dependencies = [
  "smelt-llm",
  "smelt-mermaid",
  "smelt-protocol",
+ "smelt-sandbox",
  "smelt-store",
  "smelt-style",
  "smelt-term",

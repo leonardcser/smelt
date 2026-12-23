@@ -49,6 +49,7 @@ vt100 = "0.18.1"
 smelt-tools = { workspace = true }
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
 smelt-test-support = { workspace = true }
+smelt-sandbox = { workspace = true }
 
 [[bin]]
 name = "smelt_loop"
@@ -74,6 +75,13 @@ bench = false
 [[bin]]
 name = "attached_ops"
 path = "fuzz_targets/attached_ops.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "path_rules"
+path = "fuzz_targets/path_rules.rs"
 test = false
 doc = false
 bench = false

@@ -1,0 +1,22 @@
+{
+  "_about": "The workspace's `a` needs approval and the user approved reading it. A `write` command could also change it, because the workspace around it is writable.",
+  "_fix": "Keep an `ask` path read-only until it is approved at `write`.",
+  "rules": [
+    {
+      "pattern": {
+        "Path": 1
+      },
+      "rule": "Ask",
+      "mode": false
+    }
+  ],
+  "approvals": [
+    [
+      1,
+      "Read"
+    ]
+  ],
+  "directories": [],
+  "artifacts": null,
+  "credentials": null
+}

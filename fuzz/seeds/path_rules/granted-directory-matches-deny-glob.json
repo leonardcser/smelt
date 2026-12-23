@@ -1,0 +1,22 @@
+{
+  "_about": "The granted directory `home/a/b` matches the `deny` glob `**/b`. Commands could read it, because the search for matches only looked inside it.",
+  "_fix": "Test the searched directory itself against the globs too.",
+  "rules": [
+    {
+      "pattern": {
+        "Glob": 1
+      },
+      "rule": "Deny",
+      "mode": false
+    }
+  ],
+  "approvals": [],
+  "directories": [
+    [
+      11,
+      false
+    ]
+  ],
+  "artifacts": null,
+  "credentials": null
+}

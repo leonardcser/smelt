@@ -13,6 +13,7 @@ pub mod lua_loop;
 pub mod mermaid;
 pub mod notebook;
 pub mod parsers;
+pub mod path_rules;
 pub mod provider_body;
 pub mod provider_stream;
 pub mod smelt_loop;
