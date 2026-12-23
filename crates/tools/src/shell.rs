@@ -81,8 +81,8 @@ impl HereDoc {
 }
 
 /// Split a shell line at `;`, `&`, `&&`, `||`, `|`, `|&` and newlines,
-/// outside quotes and here-document bodies. Redirections such as `2>&1` and
-/// `&>` stay in the command. This is a guard against commands that would
+/// outside quotes, comments and here-document bodies. Redirections such as
+/// `2>&1` and `&>` stay in the command. This is a guard against commands that would
 /// hang, not a parser.
 fn split(line: &str) -> Vec<Segment> {
     let mut segments = Vec::new();
@@ -118,6 +118,10 @@ fn split(line: &str) -> Vec<Segment> {
             '\\' => {
                 current.push(ch);
                 current.extend(chars.next());
+                continue;
+            }
+            '#' if current.is_empty() || current.ends_with(char::is_whitespace) => {
+                while chars.next_if(|ch| *ch != '\n').is_some() {}
                 continue;
             }
             '<' if chars.next_if_eq(&'<').is_some() => {
@@ -235,6 +239,13 @@ mod tests {
         assert!(check_background_operator("cat <<-END\n\ta & b\n\tEND\nsleep 9 &").is_some());
         assert!(check_background_operator("cat <<< 'a' & echo").is_some());
         assert!(check_background_operator("echo $((1 << 2))\nsleep 9 &").is_some());
+    }
+
+    #[test]
+    fn comments_are_not_shell_syntax() {
+        let script = "# don't stop & wait\nmake # build & test; vim\necho a#b $#";
+        assert_eq!(commands(script), ["make", "echo a#b $#"]);
+        assert!(check_background_operator("# it's slow\nsleep 9 &").is_some());
     }
 
     #[test]
