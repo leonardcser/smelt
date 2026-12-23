@@ -306,11 +306,8 @@ pub struct LuaShared {
     /// Every callback-list surface, grouped under one struct so registration
     /// and cleanup use one shared pattern.
     pub hooks: Hooks,
-    /// Active filesystem watchers registered through `smelt.fs.watch`. The
-    /// notify-backed `WatcherEntry` keeps the OS subscription alive; dropping
-    /// the entry tears it down. `next_watcher_id` mints fresh ids.
-    pub watchers: Mutex<HashMap<u64, crate::lua::watchers::WatcherEntry>>,
-    pub next_watcher_id: AtomicU64,
+    /// Filesystem subscriptions registered through `smelt.fs.watch`.
+    pub watchers: Mutex<crate::lua::watchers::Watchers>,
     /// Child processes started through `smelt.process.spawn`. Dropping an
     /// entry kills its process. `next_child_id` mints fresh ids.
     pub children: Mutex<HashMap<u64, crate::lua::children::ChildEntry>>,
@@ -566,8 +563,7 @@ impl LuaShared {
             cli_command_specs: Mutex::new(Vec::new()),
             cli_command: Mutex::new(None),
             hooks: Hooks::default(),
-            watchers: Mutex::new(HashMap::new()),
-            next_watcher_id: AtomicU64::new(1),
+            watchers: Default::default(),
             children: Mutex::new(HashMap::new()),
             next_child_id: AtomicU64::new(1),
             live: Arc::new(AtomicBool::new(true)),
@@ -985,14 +981,7 @@ impl LuaShared {
     /// Start the filesystem watchers this generation declared while it
     /// loaded. A failure leaves it not live.
     pub fn start_watchers(&self) -> Result<(), String> {
-        let mut watchers = self
-            .watchers
-            .lock()
-            .map_err(|_| "filesystem watcher registry unavailable".to_string())?;
-        for watcher in watchers.values_mut() {
-            watcher.activate()?;
-        }
-        Ok(())
+        lock(&self.watchers).start()
     }
 
     /// Make this generation live: lift the candidate gate and apply the

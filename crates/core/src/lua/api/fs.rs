@@ -4,15 +4,12 @@ use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::options::validate_keys;
 use crate::lua::shared::lock;
-use crate::lua::watchers::WatcherEntry;
 use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
 use mlua::prelude::*;
-use notify::RecursiveMode;
 use smelt_tools::file_rules::RootedRules;
 use smelt_tools::workspace::{DirEntry, EntryKind, GlobLimits, Workspace, WriteCondition};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -121,30 +118,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     .as_ref()
                     .and_then(|t| t.get::<Option<bool>>("recursive").ok().flatten())
                     .unwrap_or(true);
-                let mode = if recursive {
-                    RecursiveMode::Recursive
-                } else {
-                    RecursiveMode::NonRecursive
-                };
                 let name = opts
                     .as_ref()
                     .and_then(|t| t.get::<Option<String>>("name").ok().flatten())
                     .map(Into::into);
-                let id = s.next_watcher_id.fetch_add(1, Ordering::Relaxed);
-                let entry = match WatcherEntry::new(
-                    s.resolve_project_path(path),
-                    mode,
-                    name,
-                    s.resume_sink(),
-                    s.is_live(),
-                ) {
-                    Ok(entry) => entry,
-                    Err(error) => return Ok((None, Some(error))),
-                };
-                if let Ok(mut map) = s.watchers.lock() {
-                    map.insert(id, entry);
-                }
-                Ok((Some(id), None))
+                let path = s.resolve_project_path(path);
+                let added =
+                    lock(&s.watchers).add(path, recursive, name, s.resume_sink(), s.is_live());
+                Ok(match added {
+                    Ok(id) => (Some(id), None),
+                    Err(error) => (None, Some(error)),
+                })
             },
         )?;
     }
@@ -155,9 +139,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__watch_arm",
             &["watcher_id", "task_id"],
             move |_, (watcher_id, task_id): (u64, u64)| -> LuaResult<()> {
-                let events = lock(&s.watchers)
-                    .get(&watcher_id)
-                    .map(|entry| entry.events.clone());
+                let events = lock(&s.watchers).events(watcher_id);
                 match events {
                     Some(events) => events.arm(task_id),
                     None => s
@@ -175,10 +157,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__watch_stop",
             &["watcher_id"],
             move |_, watcher_id: u64| -> LuaResult<()> {
-                let entry = lock(&s.watchers).remove(&watcher_id);
-                if let Some(entry) = entry {
-                    entry.events.close();
-                }
+                lock(&s.watchers).remove(watcher_id);
                 Ok(())
             },
         )?;

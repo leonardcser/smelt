@@ -2835,6 +2835,51 @@ async fn fs_watch_with_a_name_reports_only_that_entry() {
     assert!(!seen(&rt, "other"));
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn fs_watches_of_one_directory_stay_separate() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let nested = dir.path().join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    let rt = fresh();
+    rt.lua.globals().set("WATCH_DIR", dir.path()).unwrap();
+    rt.lua
+        .load(
+            r#"
+            SEEN = {}
+            local function watch(key, opts)
+                return smelt.fs.watch(WATCH_DIR, function(event)
+                    for _, path in ipairs(event.paths) do
+                        SEEN[key .. ":" .. path:match("[^/\\\\]+$")] = true
+                    end
+                end, opts)
+            end
+            DEEP = watch("deep", { recursive = true })
+            watch("flat", { recursive = false })
+            "#,
+        )
+        .exec()
+        .expect("watch setup");
+    let seen = |rt: &LuaRuntime, key: &str| {
+        let names: mlua::Table = get_global(rt, "SEEN");
+        names.contains_key(key).unwrap()
+    };
+
+    std::fs::write(nested.join("inner"), "one").unwrap();
+    std::fs::write(dir.path().join("outer"), "two").unwrap();
+    assert!(
+        pump_until_async(&rt, 2000, |rt| {
+            seen(rt, "deep:inner") && seen(rt, "deep:outer") && seen(rt, "flat:outer")
+        })
+        .await
+    );
+    assert!(!seen(&rt, "flat:inner"));
+
+    rt.lua.load("DEEP:remove()").exec().unwrap();
+    std::fs::write(dir.path().join("later"), "three").unwrap();
+    assert!(pump_until_async(&rt, 2000, |rt| seen(rt, "flat:later")).await);
+    assert!(!seen(&rt, "deep:later"));
+}
+
 // -- smelt.state --------------------------------------------------------
 
 #[test]

@@ -3,71 +3,197 @@
 //! `shared.rs` doesn't need to depend on `crate::lua::api::*`.
 
 use crate::lua::event_stream::EventStream;
+use crate::lua::shared::lock;
 use notify::{Config, RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
-/// Lives in `LuaShared::watchers`. Candidate entries retain only desired
-/// subscription values until generation commit. Dropping an active entry tears
-/// down its OS subscription.
-pub struct WatcherEntry {
-    pub events: EventStream<serde_json::Value>,
-    path: PathBuf,
-    mode: RecursiveMode,
-    /// Report only events for entries with this name.
-    name: Option<OsString>,
-    watcher: Option<RecommendedWatcher>,
+type Events = EventStream<serde_json::Value>;
+
+/// The filesystem subscriptions of one Lua generation. They share one OS
+/// watcher: Linux allows each user only 128 by default, and many sessions run
+/// at once. A generation that is not live yet only records what it wants.
+#[derive(Default)]
+pub struct Watchers {
+    last_id: u64,
+    subscriptions: Arc<Mutex<BTreeMap<u64, Subscription>>>,
+    os: Option<RecommendedWatcher>,
 }
 
-impl WatcherEntry {
-    pub fn new(
-        path: PathBuf,
-        mode: RecursiveMode,
-        name: Option<OsString>,
-        sink: crate::lua::LuaResumeSink,
-        active: bool,
-    ) -> Result<Self, String> {
-        let mut entry = Self {
-            events: EventStream::new(sink),
-            path,
-            mode,
-            name,
-            watcher: None,
-        };
-        if active {
-            entry.activate()?;
-        }
-        Ok(entry)
+struct Subscription {
+    path: PathBuf,
+    /// `path` as backends that resolve links report it.
+    resolved: Option<PathBuf>,
+    recursive: bool,
+    /// Report only events for entries with this name.
+    name: Option<OsString>,
+    events: Events,
+}
+
+impl Subscription {
+    fn covers(&self, path: &Path) -> bool {
+        std::iter::once(&self.path)
+            .chain(&self.resolved)
+            .any(|root| {
+                path == root
+                    || path.parent() == Some(root)
+                    || (self.recursive && path.starts_with(root))
+            })
     }
 
-    pub fn activate(&mut self) -> Result<(), String> {
-        if self.watcher.is_some() {
+    fn wants(&self, event: &notify::Event) -> bool {
+        // A backend that lost track of changes reports no path.
+        if event.paths.is_empty() {
+            return self.name.is_none();
+        }
+        event.paths.iter().any(|path| {
+            self.covers(path)
+                && self
+                    .name
+                    .as_deref()
+                    .is_none_or(|name| path.file_name() == Some(name))
+        })
+    }
+}
+
+impl Watchers {
+    /// Subscribes to changes at `path`, at once if the generation is `live`
+    /// and otherwise from [`Self::start`] on.
+    pub fn add(
+        &mut self,
+        path: PathBuf,
+        recursive: bool,
+        name: Option<OsString>,
+        sink: crate::lua::LuaResumeSink,
+        live: bool,
+    ) -> Result<u64, String> {
+        self.last_id += 1;
+        let id = self.last_id;
+        let subscription = Subscription {
+            resolved: path.canonicalize().ok().filter(|real| *real != path),
+            path: path.clone(),
+            recursive,
+            name,
+            events: EventStream::new(sink),
+        };
+        lock(&self.subscriptions).insert(id, subscription);
+        if live {
+            if let Err(error) = self.watch(&path) {
+                self.remove(id);
+                return Err(error);
+            }
+        }
+        Ok(id)
+    }
+
+    /// Starts the subscriptions recorded so far. The generation runs without
+    /// them when the user has no OS watcher left, which other programs also
+    /// use up.
+    pub fn start(&mut self) -> Result<(), String> {
+        let paths: BTreeSet<_> = lock(&self.subscriptions)
+            .values()
+            .map(|subscription| subscription.path.clone())
+            .collect();
+        if paths.is_empty() {
             return Ok(());
         }
-        let events = self.events.clone();
-        let name = self.name.clone();
-        let mut watcher = RecommendedWatcher::new(
-            move |result: notify::Result<notify::Event>| {
-                let Ok(event) = result else { return };
-                let named = name.as_deref().is_none_or(|name| {
-                    event
-                        .paths
-                        .iter()
-                        .any(|path| path.file_name() == Some(name))
-                });
-                if named && !is_read_only_access(&event.kind) {
-                    events.push(event_to_json(&event));
-                }
-            },
-            Config::default(),
-        )
-        .map_err(|error| error.to_string())?;
-        watcher
-            .watch(&self.path, self.mode)
-            .map_err(|error| error.to_string())?;
-        self.watcher = Some(watcher);
-        Ok(())
+        if let Err(error) = self.os() {
+            protocol::log::entry(
+                protocol::log::Level::Warn,
+                "lua.fs_watch_unavailable",
+                &serde_json::json!({ "error": error }),
+            );
+            return Ok(());
+        }
+        paths.iter().try_for_each(|path| self.watch(path))
     }
+
+    pub fn events(&self, id: u64) -> Option<Events> {
+        lock(&self.subscriptions)
+            .get(&id)
+            .map(|subscription| subscription.events.clone())
+    }
+
+    pub fn remove(&mut self, id: u64) {
+        let Some(removed) = lock(&self.subscriptions).remove(&id) else {
+            return;
+        };
+        removed.events.close();
+        let (unused, path_unused) = {
+            let subscriptions = lock(&self.subscriptions);
+            (
+                subscriptions.is_empty(),
+                !subscriptions
+                    .values()
+                    .any(|other| other.path == removed.path),
+            )
+        };
+        if unused {
+            self.os = None;
+        } else if let Some(os) = self.os.as_mut().filter(|_| path_unused) {
+            // Fails if the path is gone, which ended its watch.
+            let _ = os.unwatch(&removed.path);
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.os = None;
+        lock(&self.subscriptions).clear();
+    }
+
+    pub fn len(&self) -> usize {
+        lock(&self.subscriptions).len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Watches `path` as deep as any subscription to it needs. The lock on
+    /// the subscriptions is not held meanwhile: the OS watcher finishes
+    /// delivering an event before it takes the request.
+    fn watch(&mut self, path: &Path) -> Result<(), String> {
+        let recursive = lock(&self.subscriptions)
+            .values()
+            .any(|subscription| subscription.recursive && subscription.path == path);
+        let mode = if recursive {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        self.os()?
+            .watch(path, mode)
+            .map_err(|error| error.to_string())
+    }
+
+    fn os(&mut self) -> Result<&mut RecommendedWatcher, String> {
+        if self.os.is_none() {
+            self.os = Some(os_watcher(Arc::clone(&self.subscriptions))?);
+        }
+        Ok(self.os.as_mut().expect("the watcher was just created"))
+    }
+}
+
+fn os_watcher(
+    subscriptions: Arc<Mutex<BTreeMap<u64, Subscription>>>,
+) -> Result<RecommendedWatcher, String> {
+    RecommendedWatcher::new(
+        move |result: notify::Result<notify::Event>| {
+            let Ok(event) = result else { return };
+            if is_read_only_access(&event.kind) {
+                return;
+            }
+            for subscription in lock(&subscriptions).values() {
+                if subscription.wants(&event) {
+                    subscription.events.push(event_to_json(&event));
+                }
+            }
+        },
+        Config::default(),
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// Opens and reads change nothing, and a handler that reads the watched files
