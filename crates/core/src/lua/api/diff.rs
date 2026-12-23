@@ -555,7 +555,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             view.set_wake(parse_shared.waker().as_wake());
             Ok(LuaDiff(view, None))
         })?;
-    let git = LuaMod::public(lua, smelt, "git", "Asynchronous Git repository facts, history, read-only revision comparisons, explicit file or range staging, and discarding unstaged changes. `git.repo(opts?)` reads the branch, upstream, remotes and default branch. `git.history(opts?)` loads bounded commit pages and `git.stats(opts)` their line totals. `git.diff({revision, base?})` compares a commit to its first parent or a branch to its merge base; historical snapshots cannot be staged. `git.diff(opts?)` without a revision yields separate unstaged (index to worktree, including untracked files) and staged (HEAD to index) patches, with the branch, its upstream and ahead/behind counts from the same `git status`; its file tree lists the unpushed and unpulled commits. Unborn repositories use the empty tree for HEAD. `git.index(diff, sel, action)` updates the real index entries of the files or hunks `sel` picks within one section, and `git.discard(diff, sel)` throws away their unstaged worktree changes. File changes return `true` or `nil, error` and leave every snapshot unchanged: load a fresh one with `git.diff` when the view should show them.", Tier::Host)?;
+    let git = LuaMod::public(lua, smelt, "git", "Read Git repositories, and stage or discard changes. Calls are asynchronous.\n\
+     \n\
+     - `git.repo` reads the branch, upstream, remotes and default branch.\n\
+     - `git.history` loads pages of commits, and `git.stats` their line totals.\n\
+     - `git.diff` compares the index and the working tree, or with `revision` a commit or branch with its base.\n\
+     - `git.index` stages or unstages files and hunks of a diff, and `git.discard` throws their unstaged changes away.\n\
+     \n\
+     Changes return `true` or `nil, error`. A diff does not update itself: load a new one after a change.", Tier::Host)?;
     crate::git::repo::Repo::lua_type();
     Snapshot::lua_type();
     review::Commit::lua_type();

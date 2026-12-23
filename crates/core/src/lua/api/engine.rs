@@ -310,7 +310,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "engine",
-        "LLM engine state, auxiliary asks, and request and response hooks. Turn control (`cancel`, `submit_command`) is UiHost-only.",
+        "LLM engine state, auxiliary asks, and request and response hooks. Turn control (`cancel`, `submit_command`) needs the terminal UI.",
         Tier::Host,
     )?;
     m.fn_(

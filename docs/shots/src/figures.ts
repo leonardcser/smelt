@@ -9,8 +9,7 @@ const docs = path.resolve(import.meta.dir, "../..");
 const FIGURE = /<figure(\s+)class="term(?: term--keys)?"(?:(\s+)style="--cols: \d+; --rows: \d+")?(\s+[^>]*?data-replay="([^"]+)")/g;
 
 export async function syncFigures() {
-  const pages = [...new Glob("docs/**/*.md").scanSync(docs), "overrides/home.html"];
-  for (const page of pages) {
+  for (const page of new Glob("docs/**/*.md").scanSync(docs)) {
     const file = path.join(docs, page);
     const text = await Bun.file(file).text();
     const replays = new Map<string, { cols: number; rows: number; frames: { k?: unknown[] }[] }>();

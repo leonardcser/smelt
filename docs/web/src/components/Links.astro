@@ -1,0 +1,23 @@
+---
+// The site's main links, in the header and in the menu of narrow screens.
+import { links } from "../site";
+
+const here = Astro.url.pathname;
+const pages = [
+  { name: "Docs", href: links.docs, on: /^\/[^/]+\/(?!gallery\/)./.test(here) || here === "/why-smelt/" },
+  { name: "Plugins", href: links.plugins, on: /^\/[^/]+\/gallery\//.test(here) },
+  { name: "Benchmarks", href: links.benchmarks, on: here === links.benchmarks },
+];
+---
+
+{pages.map(({ name, href, on }) => (
+  <a href={href} aria-current={on ? "true" : undefined}>
+    {name}
+  </a>
+))}
+
+<style>
+  a {
+    padding: 0.4rem 0.7rem;
+  }
+</style>

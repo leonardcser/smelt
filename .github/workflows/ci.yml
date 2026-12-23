@@ -80,7 +80,7 @@ jobs:
             docs/docs/extend/bundled-plugins.md \
             runtime/lua/smelt/_meta \
             runtime/skills/customize/SKILL.md \
-            docs/zensical.toml \
+            docs/nav.toml \
             || (echo "::error::Generated Lua documentation is out of date. Run 'cargo xtask gen-lua-docs' and commit." && exit 1)
 
   test:

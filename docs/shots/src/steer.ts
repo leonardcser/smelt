@@ -1,5 +1,5 @@
 // Plays the built-in snake from what is on screen, for recordings: finds the board under the
-// `┌ snake` title, reads the snake (green) and the food (red) out of its half blocks, and picks
+// line with the score, reads the snake (green) and the food (red) out of its half blocks, and picks
 // the move toward the food that leaves the snake room to keep going.
 
 const W = 32;
@@ -7,10 +7,13 @@ const H = 32;
 type Rgb = [number, number, number];
 type Cell = { ch: string; fg?: Rgb; bg?: Rgb };
 
+// The board starts below the space in front of the title.
+const TITLE = / snake .*best \d/;
+
 const isSnake = ([r, g, b]: Rgb) => g > r + 20 && g > b + 20;
 const isFood = ([r, g]: Rgb) => r > 200 && g < 120;
 
-export type Board = { snake: Set<number>; food?: number };
+export type Board = { snake: Set<number>; head?: number; food?: number };
 
 const key = (x: number, y: number) => y * W + x;
 
@@ -30,7 +33,11 @@ function cells(line: string): Cell[] {
       if (p[i] === 0) fg = bg = undefined;
       else if (p[i] === 39) fg = undefined;
       else if (p[i] === 49) bg = undefined;
-      else if ((p[i] === 38 || p[i] === 48) && p[i + 1] === 5) i += 2;
+      else if ((p[i] === 38 || p[i] === 48) && p[i + 1] === 5) {
+        if (p[i] === 38) fg = undefined;
+        else bg = undefined;
+        i += 2;
+      }
       else if ((p[i] === 38 || p[i] === 48) && p[i + 1] === 2) {
         const rgb: Rgb = [p[i + 2], p[i + 3], p[i + 4]];
         if (p[i] === 38) fg = rgb;
@@ -44,26 +51,26 @@ function cells(line: string): Cell[] {
 
 export function readBoard(ansi: string): Board | null {
   const lines = ansi.split("\n").map(cells);
-  const top = lines.findIndex((l) => l.map((c) => c.ch).join("").includes("┌ snake"));
+  const text = lines.map((line) => line.map((c) => c.ch).join(""));
+  const top = text.findIndex((line) => TITLE.test(line));
   if (top < 0) return null;
-  const left = lines[top].findIndex((c) => c.ch === "┌");
+  const left = text[top].search(TITLE);
   const board: Board = { snake: new Set() };
+  // The snake fades toward its tail, so the brightest cell is the head.
+  let brightest = 0;
   for (let row = 0; row < H / 2; row++) {
     const line = lines[top + 1 + row] ?? [];
-    // The left border, nearest the title's column in case wide glyphs shifted this line.
-    let edge = -1;
-    line.forEach((c, i) => {
-      if (c.ch === "│" && (edge < 0 || Math.abs(i - left) < Math.abs(edge - left))) edge = i;
-    });
     for (let x = 0; x < W; x++) {
-      const c = line[edge + 1 + x];
+      const c = line[left + x];
       if (!c) continue;
       const halves = [c.ch === "▀" ? c.fg : undefined, c.ch === "▀" ? c.bg : undefined];
       halves.forEach((color, half) => {
         const k = key(x, row * 2 + half);
         if (!color) return;
-        if (isSnake(color)) board.snake.add(k);
-        else if (isFood(color)) board.food = k;
+        if (isSnake(color)) {
+          board.snake.add(k);
+          if (color[1] > brightest) [board.head, brightest] = [k, color[1]];
+        } else if (isFood(color)) board.food = k;
       });
     }
   }

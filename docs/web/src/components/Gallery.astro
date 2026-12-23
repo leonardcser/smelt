@@ -1,0 +1,114 @@
+---
+// The plugins of a version as cards. Pointing at one plays its recording.
+import { gallery, pluginPage, recording } from "../docs/gallery";
+import { inline } from "../docs/markdown";
+import type { Version } from "../docs/versions";
+
+interface Props {
+  version: Version;
+}
+const { version } = Astro.props;
+const { sections, items } = gallery(version);
+---
+
+<div class="gallery" data-gallery data-stills={recording(version, "stills")}>
+  <input type="search" placeholder={`Search ${items.length} plugins`} aria-label="Search plugins" autocomplete="off" />
+  {sections.map(({ name, blurb }) => (
+    <section>
+      <h2>{name}</h2>
+      <p class="quiet">{blurb}</p>
+      <ul>
+        {items
+          .filter((plugin) => plugin.category === name)
+          .map((plugin) => (
+            <li data-words={`${plugin.title} ${plugin.summary} ${plugin.command ?? ""} ${name}`.toLowerCase()}>
+              <a class="plugin" id={plugin.slug} href={pluginPage(version, plugin)}>
+                <span class="thumb" aria-hidden="true">
+                  <figure class="term" data-card data-slug={plugin.slug} data-replay={recording(version, plugin.slug)}>
+                    <pre class="term__screen" />
+                  </figure>
+                </span>
+                <strong>{plugin.title}</strong>
+                <span class="quiet" set:html={inline(plugin.summary)} />
+              </a>
+            </li>
+          ))}
+      </ul>
+    </section>
+  ))}
+  <p class="none" hidden role="status">
+    No plugin matches.
+  </p>
+</div>
+
+<script>
+  import { setUpGallery } from "../scripts/gallery";
+  for (const gallery of document.querySelectorAll<HTMLElement>("[data-gallery]")) setUpGallery(gallery);
+</script>
+
+<style>
+  .gallery {
+    margin-top: 1.75rem;
+  }
+  input {
+    width: min(100%, 24rem);
+    padding: 0.6rem 0.9rem;
+    border: 1px solid var(--rule);
+    border-radius: 0;
+    background: var(--paper);
+  }
+  section {
+    margin-top: 2.5rem;
+  }
+  h2 {
+    margin: 0 0 0.25rem;
+  }
+  .gallery ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+    gap: 1.75rem 1.25rem;
+    margin-top: 1.25rem;
+    padding: 0;
+    list-style: none;
+  }
+  .gallery li {
+    margin: 0;
+  }
+  [hidden] {
+    display: none;
+  }
+  a {
+    display: flex;
+    flex-direction: column;
+    line-height: 1.4;
+  }
+  /* Recordings differ in size. Each sits in the frame of a 60x26 terminal. */
+  .thumb {
+    display: flex;
+    align-items: center;
+    aspect-ratio: 60 / 56.33;
+    margin-bottom: 0.7rem;
+    overflow: hidden;
+    pointer-events: none;
+    background: var(--term-bg);
+    outline: 1px solid var(--rule);
+    outline-offset: -1px;
+  }
+  .thumb figure {
+    width: 100%;
+    margin: 0;
+  }
+  strong {
+    font-weight: 500;
+  }
+  a:is(:hover, :focus-visible) strong {
+    text-decoration: underline 2px;
+    text-underline-offset: 0.25em;
+  }
+  a > .quiet {
+    font-size: 0.95rem;
+  }
+  .none {
+    margin-top: 2rem;
+  }
+</style>

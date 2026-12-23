@@ -79,7 +79,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "prompt",
-        "The main editable input surface: win handle, text get/set, and cursor control. UiHost-only.",
+        "The main editable input surface: win handle, text get/set, and cursor control.",
         Tier::UiHost,
     )?;
     m.fn_(

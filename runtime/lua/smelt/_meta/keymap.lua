@@ -31,7 +31,7 @@ keymap.leader = nil
 ---@type fun(opts: smelt.keymap.ScopeOpts?): table
 keymap.list = nil
 
---- Return the mode keys look bindings up in now: `"n"`, `"i"`, `"v"` or `"t"`. It is `"t"` while keys go to a program, else the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
+--- Return the mode keys look bindings up in now: `"n"`, `"i"`, `"v"` or `"t"`. It is `"t"` while typing into a program, else the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
 ---@type fun(): string
 keymap.mode = nil
 
@@ -55,7 +55,13 @@ keymap.scope = nil
 ---@type fun(): table
 keymap.scopes = nil
 
---- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|"t"|""` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `""` leaves out: the program gets every key that is not bound in `"t"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
+--- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of an action of that scope.
+---
+--- - `mode` is `"n"`, `"i"`, `"v"` or `""` for all three. Without Vim, text inputs are in Insert mode and everything else in Normal mode.
+--- - `"t"` is while typing into a program (see `smelt.program`). It gets every key that is not bound there.
+--- - A function gets a table with the binding's `scope`. Return `false` to pass the key on, to the scope's default and then the outer scopes.
+---
+--- The same scope, mode and chord again replaces the binding. Returns a `Reg` whose `:remove()` drops it.
 ---@type fun(mode: string, chord: string, target: any, opts: smelt.keymap.SetOpts?): smelt.Reg
 keymap.set = nil
 

@@ -326,11 +326,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "buf",
-        "Buffer handle constructor. `smelt.buf.new(opts?)` returns a `Buf` userdata. \
-`opts.name` opts the buffer into hot-reload survival - repeat calls with the same name \
-return the same handle, redeclared by the new opts. Anonymous buffers are freed when the last window showing them closes, \
-and on `/reload`. \
-UiHost-only - buffers are terminal-screen backing stores that windows render into.",
+        "Buffers hold the text that windows show. A buffer with a `name` stays across reloads. One without is freed when its last window closes, and on `/reload`.",
         Tier::UiHost,
     )?;
 

@@ -16,6 +16,9 @@ rumdl fmt
 # regenerate Lua API stubs and reference docs (commit the result)
 cargo xtask gen-lua-docs
 
+# website: homepage and docs (see docs/web/README.md)
+cd docs/web && bun install && bun run dev
+
 # docs terminal replays and the README demo GIF (see docs/shots/README.md)
 cd docs/shots && bun install && bun run all
 ```

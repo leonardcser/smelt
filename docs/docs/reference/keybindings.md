@@ -1,13 +1,13 @@
 ---
 title: "Keybindings reference"
-description: "Every smelt key binding: input, modes, vim mode, transcript, command line, completer, dialogs and Esc chords, plus how to rebind them."
+description: "Every smelt key binding: input, modes, vim mode, transcript, command line, completer, dialogs and every action you can rebind."
 ---
 
 # Keybindings
 
 Every default key, by where it works. To change them, see
-[Custom keybindings](#custom-keybindings). If a modified `Enter` or a `Cmd` key
-does nothing, see [Terminal setup](#terminal-setup).
+[Keymaps](../customize/keymaps.md). If a modified `Enter` or a `Cmd` key does nothing, see
+[Terminal setup](#terminal-setup).
 
 ## Input
 
@@ -41,21 +41,15 @@ How queueing and steering work while the agent responds is in
 
 ### Prompt
 
-- `Ctrl+C` clears the input, cancels the agent, or quits, depending on context.
-  A second press right after a clear does nothing, so a double tap never quits
-  or cancels by accident. Undo brings the cleared input back.
-- `Ctrl+S` stashes your input and gives you a blank prompt. `Ctrl+S` again
-  restores it, with its own undo history. Restoring into a prompt that is not
-  empty puts the stashed text above it. In vim visual mode, it stashes only the
-  selection.
-- After each turn the agent may suggest your next message as dim ghost text.
-  `Tab` accepts it, `Esc` dismisses it and typing hides it. Turn it off with
-  `smelt.settings.show_prediction = false`.
+- After `Ctrl+C` clears the input, undo brings it back. A second press right after does
+  nothing, so a double tap never quits.
+- `Ctrl+S` puts your input aside, and `Ctrl+S` again brings it back.
+- After a turn, dim text may suggest your next message. `Tab` accepts it and typing
+  hides it. Turn it off with `smelt.settings.show_prediction = false`.
 - A long prompt scrolls inside its own box. Use the mouse wheel, `PgUp` and
   `PgDn`, or `Alt+<` and `Alt+>`.
-- Drag the prompt's top bar up for more room or down for less, and double-click
-  it to go back to automatic sizing. Dialogs docked above the prompt resize the
-  same way, so you can read a long `write_file` confirm before you approve.
+- Drag the top bar of the prompt or of a dialog to resize it. Double-click it to go back
+  to the automatic size.
 
 ### Cursor
 
@@ -92,13 +86,10 @@ How queueing and steering work while the agent responds is in
 | `Alt+_` / `Cmd+Shift+Z`                       | Redo                           |
 | `Ctrl+X Ctrl+E`                               | Edit the prompt full screen    |
 
-When `smelt.settings.system_clipboard` is enabled (the default), `Ctrl+Y` and
-the vim `p` / `P` commands share the system clipboard with the internal kill
-ring: yanking pushes to both, and pasting prefers external clipboard text if it
-changed since the last yank. Disable the setting when OSC 52 clipboard writes
-are unreliable; bracketed terminal paste still works.
+Killed and yanked text also goes to the system clipboard, and `Ctrl+Y` pastes what you
+copied elsewhere. Turn that off with `smelt.settings.system_clipboard = false`.
 
-### Selection (non-vim)
+### Selection
 
 | Key                                                                           | Action                  |
 | ----------------------------------------------------------------------------- | ----------------------- |
@@ -109,44 +100,30 @@ are unreliable; bracketed terminal paste still works.
 | `Cmd+C`                                                                       | Copy selection          |
 | `Cmd+X`                                                                       | Cut selection           |
 
-Drag with the mouse in the prompt or transcript to select text. Releasing the
-drag copies the selection to the clipboard. While dragging the status bar shows
-a temporary `VISUAL` indicator.
+With the mouse, drag to select and copy. Double-click selects a word or a table cell, and
+triple-click a line or a whole table.
 
-A code block, block quote or heading copied on its own copies its text, without
-its fences, `>` or `#`. Selected together with the text around it, it copies as
-Markdown. Blank rows at the edges of a selection are left out.
-
-Double-click selects a word in normal text or a table cell in rendered Markdown
-tables. Triple-click selects a line in normal text or the whole rendered table
-block when the click lands inside a table.
+A code block, quote or heading on its own copies without its fences, `>` or `#`. With
+text around it, it copies as Markdown.
 
 !!! note
 
-    `Cmd` keybindings depend on terminal support. Some terminals intercept
-    `Cmd` combinations for their own features (tabs, scrollback). If a `Cmd`
-    binding doesn't work, check your terminal's settings.
-
-## Modes
-
-smelt has four agent modes: `read`, `plan`, `write`, and `yolo`. Each allows
-tool calls up to its own [access level](permissions.md#modes). The active mode is shown in the status bar. Cycle with
-`Shift+Tab`. Bindings can be scoped to a specific mode through the Lua API
-(`smelt.keymap.set`); see the
-[Themes and keymaps](../customize/appearance.md#keymaps).
+    Some terminals keep `Cmd` keys for themselves. If one does nothing, check your
+    terminal's settings.
 
 ## Vim mode
 
-Set `smelt.settings.vim = true` in config to enable vim mode. If you already live in
-Vim, this keeps your muscle memory intact: navigate the transcript, edit the
-prompt, and select text with the same chords you use in your editor. Supports
-insert, normal, and visual modes.
+Vim keys in the prompt and the transcript, with insert, normal and visual mode:
+
+```lua
+smelt.settings.vim = true
+```
 
 <figure class="term term--keys" style="--cols: 110; --rows: 28" data-replay="../../assets/replays/vim.json" aria-label="Editing a prompt with vim motions, visual mode and undo" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
-In normal mode, several emacs-style keys take on their vim meanings:
+These keys change their meaning in normal mode:
 
-| Key       | Vim normal                     | Insert / non-vim      |
+| Key       | Normal mode                    | Insert mode           |
 | --------- | ------------------------------ | --------------------- |
 | `Ctrl+U`  | Half-page up                   | Kill to start of line |
 | `Ctrl+D`  | Half-page down                 | Delete forward        |
@@ -204,21 +181,17 @@ In normal mode, several emacs-style keys take on their vim meanings:
     - **Surround:** `ys`, `ds` and `cs`.
     - **Images:** `gf` on an image label views the image full screen.
 
-Not supported yet: macros (`q`, `@`), marks in the prompt, `=`, replace mode (`R`
-in normal mode), and blockwise visual (`Ctrl+V`).
-A prompt visual selection scopes submit, steer and stash (`Ctrl+S`) to the
-selection.
+In visual mode, sending, steering and stashing act on the selection only. Yanks go to the
+system clipboard, and `p` pastes from it.
 
-Yank / paste are mirrored with the system clipboard: `y` / `yy` / `d` / `x` push
-to the clipboard, and `p` / `P` read from it. If the clipboard was updated
-externally since your last yank, `p` pastes the external text (charwise);
-otherwise vim's linewise flag from `yy` is preserved.
+Not supported: macros (`q`, `@`), marks in the prompt, `=`, replace mode (`R`) and
+blockwise visual (`Ctrl+V`).
 
 ## Transcript
 
-Focus the transcript with `Ctrl+W` then `h` / `j` / `k` / `l` / `p` / `w` (any
-direction toggles). It shares the prompt's movement and selection keys. Editing
-keys do nothing there.
+`Ctrl+W` then `k` moves to the transcript, and `Ctrl+W` then `j` back. `Alt+Up` and
+`Alt+Shift+Up` work from the prompt too. The prompt's
+movement and selection keys work here too.
 
 | Key                               | Action                                                                                        |
 | --------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -226,29 +199,16 @@ keys do nothing there.
 | `Enter`                           | Fold or unfold the block (vim: `za` `zo` `zc` `zR` `zM`), or view the image under the cursor  |
 | `O`                               | Open the block's full output: a tool's result, an agent's report or a background job's output |
 | `Ctrl+click` (vim: `gf`)          | Open the link, email address, file path or image under the pointer                            |
-| `[` / `]` plus a kind             | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call    |
+| `[` / `]` plus a kind (vim)       | Previous / next block: `[[` any, `[u` user message, `[a` assistant message, `[t` tool call    |
 | `Alt+Up` / `Alt+Down`             | Previous / next block                                                                         |
 | `Alt+Shift+Up` / `Alt+Shift+Down` | Previous / next user message                                                                  |
 | `/` / `?`                         | Search forward / backward. `n` and `N` repeat                                                 |
 | `Ctrl+O` / `Tab`                  | Go back / forward through jumps                                                               |
 
-Opening works in any block, such as messages, tool titles and bash commands. A
-path opens if the file exists, and a `:line:col` suffix jumps there.
-
-`Ctrl+End` jumps the transcript to the bottom and keeps it there as new output
-arrives, from the prompt or the transcript, without moving focus. Vim users who
-prefer a leader chord can add one:
-
-```lua
-smelt.keymap.set("n", "<leader>G", function() smelt.transcript.follow_tail() end)
-```
-
-Block jumps take counts and work with operators and visual mode (`3]u`,
-`y]u`). The cursor lands at the start of the block's text and stays put when no
-block lies that way. Add kinds with `smelt.transcript.block_kind`.
-
-Searches are literal text. Wrap a word in `\<` and `\>` (what `*` and `#` search
-for) to match it only as a whole word. `/nohl` clears the highlights.
+- A path opens at its `:line:col`, if the file exists.
+- In vim, block jumps take counts and work with operators, such as `3]u` and `y]u`.
+- Searches match the text as you type it. `\<word\>` matches whole words only, and
+  `/nohl` clears the highlights.
 
 ??? note "Vim mode in the transcript"
 
@@ -277,10 +237,8 @@ for) to match it only as a whole word. `/nohl` clears the highlights.
 
 ## Command line (`:`)
 
-Vim-style cmdline (`:q`, `:wq`, etc.) completes registered commands like nvim's
-wildmenu. `Tab` fills in the best match and lists the others, best first. Each
-step shows the selected match in the cmdline, and stepping past either end
-returns to the text you typed. A single match completes without a list.
+In vim normal mode or in the transcript, `:` runs any command. `Tab` completes it and
+lists the other matches.
 
 | Key                                                 | Action                                    |
 | --------------------------------------------------- | ----------------------------------------- |
@@ -297,9 +255,9 @@ returns to the text you typed. A single match completes without a list.
 | `Ctrl+A` / `Home`                                   | Beginning                                 |
 | `Ctrl+E` / `End`                                    | End                                       |
 
-## Completer (slash / file pickers)
+## Completions
 
-The completer pops up when typing `/` (commands) or `@` (file references).
+The list that opens when you type `/` for commands or `@` for files.
 
 | Key                       | Action          |
 | ------------------------- | --------------- |
@@ -309,34 +267,10 @@ The completer pops up when typing `/` (commands) or `@` (file references).
 | `↓` / `Ctrl+J` / `Ctrl+N` | Next            |
 | `Esc` / `Ctrl+C`          | Cancel          |
 
-## Dialogs and overlays
+## Keys by scope
 
-Dialogs, overlays and their panes belong to *keymap scopes*. A scope names a
-part of the UI, declares its actions and binds default keys to them. Keys look
-up the scopes around focus innermost first, then global bindings. A scope can
-extend another one and inherit its keys: the read-only dialogs extend
-`dialog`, so `ctrl+o` expands any of them. Every list is in the `list` scope,
-and the filter input of a picker in `list.nav`, so one binding moves them
-all.
-
-Rebind or disable any default from your config. Your bindings win over the
-defaults whatever the load order:
-
-```lua
--- Delete sessions in /resume with ctrl+x only, keeping alt+d for the window manager.
-smelt.keymap.unset("", "<M-d>", { scope = "resume" })
-
--- Close every read-only dialog with x as well as q.
-smelt.keymap.set("n", "x", "close", { scope = "dialog.view" })
-
--- Run any Lua in a scope; return false to let the key fall through.
-smelt.keymap.set("n", "S", function() smelt.cmd.run("stats") end, { scope = "diff" })
-```
-
-Modes follow the focused surface, for scoped and global bindings alike: with
-Vim on, its Vim mode; otherwise a text input is in Insert and any other pane
-in Normal, so Normal-mode letters never fire while you type. `F1` lists the keys of the scopes around
-focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
+A scope is a part of the UI with its own keys and actions, such as `diff`. Use these names to
+[change a key](../customize/keymaps.md). In smelt, `F1` shows the keys of where you are.
 
 <!-- rumdl-disable -->
 <!-- KEYMAP_SCOPES_BEGIN -->
@@ -772,10 +706,10 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
-    | `ctrl+right` | insert | `` | Accept the next part of the suggestion |
-    | `esc` | all | `` | Dismiss notice |
-    | `esc` | insert | `` | Dismiss the suggestion |
-    | `tab` | insert | `` | Accept the suggestion |
+    | `ctrl+right` | insert | - | Accept the next part of the suggestion |
+    | `esc` | all | - | Dismiss notice |
+    | `esc` | insert | - | Dismiss the suggestion |
+    | `tab` | insert | - | Accept the suggestion |
     | `ctrl+x ctrl+e` | insert | `edit_in_editor` | Edit the prompt full screen |
     | `ctrl+j` | normal | `history_next` | Recall the next prompt |
     | `ctrl+j` | visual | `history_next` | Recall the next prompt |
@@ -880,8 +814,8 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 
     | Key | Mode | Action | Description |
     | --- | ---- | ------ | ----------- |
-    | `enter` | all | `` | view the image under the cursor |
-    | `esc` | all | `` | Dismiss notice |
+    | `enter` | all | - | view the image under the cursor |
+    | `esc` | all | - | Dismiss notice |
     | - | - | `fold_all` | Fold every block |
     | - | - | `fold_close` | Fold the block under the cursor |
     | - | - | `fold_open` | Unfold the block under the cursor |
@@ -962,45 +896,22 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
 <!-- KEYMAP_SCOPES_END -->
 <!-- rumdl-enable -->
 
-## Esc chords
-
-Bindings that start with `Esc` are treated as a chord: press `Esc`, then the
-next key within the chord window to complete it. Define your own chords (any
-length) with `smelt.keymap.set`; see the
-[Themes and keymaps](../customize/appearance.md#keymaps).
-
-The built-in `Esc Esc` does the first that applies: dismiss the notification,
-unqueue messages, jump to the latest output, cancel active work, or rewind.
-
-## Custom keybindings
-
-Bind any chord from Lua with `smelt.keymap.set(mode, chord, handler)`. Modes are
-`"n"`, `"i"`, `"v"`, `"t"` while typing into a
-[program](../extend/ui.md#programs-in-windows), or `""` (every mode but `"t"`). Examples ship with the distribution.
-See [`mode_keybinds.lua`](https://github.com/leonardcser/smelt/blob/main/docs/lua-examples/mode_keybinds.lua) and
-[`esc_chord.lua`](https://github.com/leonardcser/smelt/blob/main/runtime/lua/smelt/plugins/esc_chord.lua) for working patterns.
-
 ## Terminal setup
 
-Some terminals and multiplexers need a little configuration for modified `Enter`
-keys and `Cmd` bindings.
+For `Shift+Enter`, `Ctrl+Enter` and `Cmd` keys, some terminals need extra settings.
 
-Ghostty:
+=== "Ghostty"
 
-```conf
-keybind = shift+enter=csi:13;2u
-keybind = ctrl+enter=csi:13;5u
-keybind = cmd+z=csi:122;9u
-keybind = cmd+shift+z=csi:122;10u
-```
+    ```conf
+    keybind = shift+enter=csi:13;2u
+    keybind = ctrl+enter=csi:13;5u
+    keybind = cmd+z=csi:122;9u
+    keybind = cmd+shift+z=csi:122;10u
+    ```
 
-The `cmd+z` bindings send CSI-u sequences that keep the `Cmd` and `Shift`
-modifiers. Without them, terminals may send `Esc z`, which smelt cannot tell
-apart from `Alt+Z`.
+=== "tmux"
 
-tmux:
-
-```tmux
-set -s extended-keys always
-set -s extended-keys-format csi-u
-```
+    ```tmux
+    set -s extended-keys always
+    set -s extended-keys-format csi-u
+    ```

@@ -1,8 +1,11 @@
 // Scripted OpenAI-compatible chat server so the static screenshots never depend on a real provider.
-import { PROJECT } from "./paths";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { CACHE, PROJECT } from "./paths";
 
 export const MODEL = "gpt-6-luna";
 
+/** A piece of an answer as the provider streams it, or `{ wait }`: nothing for that many ms. */
 type Chunk = Record<string, unknown>;
 
 const chunk = (delta: Chunk, finish: string | null = null, extra: Chunk = {}): Chunk => ({
@@ -128,8 +131,48 @@ function busyTurn(results: number): Chunk[] {
   return text("Fixed: 10% off a $50 lamp is now $45, and a percent over 100 is held at 100. All 5 tests pass.");
 }
 
+/** How long a model takes before it answers, where that is to be seen. */
+const THINK_MS = 600;
+
+/** A tool call that arrives as a model writes it: some words, then the arguments a line at a time. */
+function written(say: string, name: string, args: Record<string, unknown>): Chunk[] {
+  const lines = JSON.stringify(args).split(/(?<=\\n)/);
+  const part = (fields: Chunk) => chunk({ tool_calls: [{ index: 0, ...fields }] });
+  return [
+    { wait: THINK_MS },
+    chunk({ role: "assistant", content: "" }),
+    ...(say.match(/\S+\s*/g) ?? []).map((word) => chunk({ content: word })),
+    part({ id: `call_shots_${callIds++}`, type: "function", function: { name, arguments: "" } }),
+    ...lines.map((line) => part({ function: { arguments: line } })),
+    chunk({}, "tool_calls", { usage: usage(40) }),
+  ];
+}
+
+/** The homepage's: smelt changes itself as its customize skill says to. It writes the plugin or the
+ * setting into its config, then reloads. */
+function customize(user: string, step: number): Chunk[] | null {
+  const config = path.join(CACHE, "home/.config/smelt");
+  const load = (say: string, line: string) =>
+    written(say, "bash", { command: `echo '${line}' >> ~/.config/smelt/init.lua`, description: "Add it to your config" });
+  const done = (say: string) => [{ wait: THINK_MS }, ...text(say)];
+  const plugin = (name: string, say: string, end: string) => {
+    const content = readFileSync(path.join(import.meta.dir, "../gallery", `${name}.lua`), "utf8");
+    const file = { file_path: `${config}/lua/${name}.lua`, content };
+    return [written(say, "write_file", file), load("", `require("${name}")`), written("", "smelt_reload", {}), done(end)][step];
+  };
+  if (/windows 95/i.test(user)) return plugin("win95", "I'll write that as a plugin: a theme, a title bar, a menu and a taskbar.", "Done. The menu and the close button work.");
+  if (/changed in a sidebar/i.test(user)) return plugin("sidebar", "I'll write that as a plugin.", "Done. Enter opens a file as a diff.");
+  if (/less of each tool call/i.test(user))
+    return [
+      load("There is a setting for that.", `smelt.settings.transcript.preset = "condensed"`),
+      written("", "smelt_reload", {}),
+      done("Done. Tool calls are now one line each."),
+    ][step];
+  return null;
+}
+
 /** The gallery's exchanges, a step for each tool result since the user's message: the lamp fix reads
- * the pricing, fixes the divisor, runs the tests and reports; the crate question looks up two crates;
+ * the pricing, fixes the divisor, runs the tests and reports; the cents question asks another model;
  * a thanks gets a word back. */
 function gallery(user: string, step: number): Chunk[] | null {
   if (/^\W*thanks!\W*$/i.test(user)) return text("Anytime.");
@@ -152,18 +195,14 @@ function gallery(user: string, step: number): Chunk[] | null {
         "A percent over 100% is capped at 100%, so a price never goes below zero.",
     );
   if (/what does apply_discount do\?/i.test(user)) return text("Takes a price in cents and a percent, and returns the price after the discount.");
-  if (/money math/i.test(user)) {
-    if (step === 0) return calls("", [{ name: "crate_info", args: { name: "rust_decimal" } }, { name: "crate_info", args: { name: "bigdecimal" } }]);
-    return text("Use `rust_decimal`: fixed precision, fast, and made for money. `bigdecimal` is for arbitrary precision.");
+  if (/percent over 100 as 100/i.test(user)) {
+    if (step === 0) return calls("", [{ name: "read_file", args: { file_path: `${PROJECT}/src/pricing.rs` } }]);
+    if (step > 1) return text("Done. A percent over 100 now counts as 100.");
+    return written("", "edit_file", { file_path: `${PROJECT}/src/pricing.rs`, old_string: "    price_cents -", new_string: "    let percent = percent.min(100);\n    price_cents -" });
   }
-  if (/plan a test for 0% off/i.test(user)) {
-    const plan = (...status: string[]) => ({
-      items: ["Read how apply_discount rounds", "Write a test for 0% off", "Run the tests"].map((text, i) => ({ text, status: status[i] })),
-    });
-    if (step === 0) return calls("", [{ name: "todo", args: plan("active", "todo", "todo") }]);
-    if (step === 1) return calls("", [{ name: "todo", args: plan("done", "active", "todo") }]);
-    if (step === 2) return calls("", [{ name: "todo", args: plan("done", "done", "active") }]);
-    return text("All three done: 0% off leaves the price as it was.");
+  if (/tests fail after your change/i.test(user)) {
+    if (step > 0) return text("Fixed. It divided by 10, not 100.");
+    return written("10% off takes the whole price. That bug was there before.", "edit_file", { file_path: `${PROJECT}/src/pricing.rs`, old_string: "percent / 10\n", new_string: "percent / 100\n" });
   }
   if (/what does this chart show\?/i.test(user)) {
     return text("10% off takes the whole $50: `apply_discount` divides by `10`, not `100`.");
@@ -199,7 +238,8 @@ function reply(messages: Message[]): Chunk[] {
   const system = asText(messages.find((m) => m.role === "system")?.content);
 
   if (/title/i.test(system) && messages.length <= 3) return text("Fix failing cart tests");
-  const scripted = gallery(user, messages.slice(lastUser + 1).filter((m) => m.role === "tool").length);
+  const step = messages.slice(lastUser + 1).filter((m) => m.role === "tool").length;
+  const scripted = customize(user, step) ?? gallery(user, step);
   if (scripted) return scripted;
   if (/discount\.rs/i.test(user)) {
     return calls("I'll move the discount rules into their own file.", [
@@ -225,6 +265,14 @@ function reply(messages: Message[]): Chunk[] {
   );
 }
 
+type Delta = { choices: { delta: { content?: string } }[] };
+
+/** The words of `chunks` as one answer, for a request that does not stream. */
+const whole = (chunks: Chunk[]) => {
+  const content = chunks.map((c) => (c as Delta).choices?.[0].delta.content ?? "").join("");
+  return { id: "chatcmpl-shots", object: "chat.completion", created: 0, model: MODEL, choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }], usage: usage(40) };
+};
+
 /** Starts the server on an ephemeral port. `wordDelayMs` paces streaming for animated captures. */
 export function startMock(wordDelayMs: number) {
   return Bun.serve({
@@ -232,12 +280,17 @@ export function startMock(wordDelayMs: number) {
     hostname: "127.0.0.1",
     async fetch(req) {
       if (req.method === "GET") return Response.json({ data: [{ id: MODEL }] });
-      const body = (await req.json().catch(() => ({}))) as { messages?: Message[] };
+      const body = (await req.json().catch(() => ({}))) as { messages?: Message[]; stream?: boolean };
       const chunks = reply(body.messages ?? []);
+      if (!body.stream) return Response.json(whole(chunks));
       const enc = new TextEncoder();
       const stream = new ReadableStream({
         async start(controller) {
           for (const c of chunks) {
+            if (typeof c.wait === "number") {
+              await Bun.sleep(c.wait);
+              continue;
+            }
             controller.enqueue(enc.encode(`data: ${JSON.stringify(c)}\n\n`));
             if (wordDelayMs) await Bun.sleep(wordDelayMs);
           }

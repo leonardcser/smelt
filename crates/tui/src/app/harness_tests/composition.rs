@@ -1572,17 +1572,17 @@ fn win95_close_button_requests_quit() {
             app.set_terminal_size(width, 20);
             let frame = app.render_to_frame().text();
             assert!(
-                frame.lines().next().unwrap().ends_with("[_][□][×]"),
+                frame.lines().next().unwrap().contains(" _   □   ×"),
                 "{frame}"
             );
 
-            click(&mut app, MouseButton::Left, width - 4);
-            assert!(!app.state().pending_quit, "maximize must not quit");
             click(&mut app, MouseButton::Left, width - 7);
+            assert!(!app.state().pending_quit, "maximize must not quit");
+            click(&mut app, MouseButton::Left, width - 11);
             assert!(!app.state().pending_quit, "minimize must not quit");
-            click(&mut app, MouseButton::Right, width - 2);
+            click(&mut app, MouseButton::Right, width - 3);
             assert!(!app.state().pending_quit, "right click must not quit");
-            click(&mut app, MouseButton::Left, width - 3 + offset);
+            click(&mut app, MouseButton::Left, width - 4 + offset);
             assert!(app.state().pending_quit, "close button must quit");
             app.assert_invariants();
         }

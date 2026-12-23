@@ -361,7 +361,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register a tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Registering an existing name replaces that tool, built-in or not, until the returned `Reg` is removed.",
+            "Register a tool. See [`smelt.tools.ToolDef`](tools.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Registering an existing name replaces that tool, built-in or not, until the returned `Reg` is removed.",
             &["def"],
             move |lua, source: ToolDefTable| -> LuaResult<LuaReg> {
                 let tool = registered_tool(lua, source)?;

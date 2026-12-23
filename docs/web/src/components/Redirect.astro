@@ -1,0 +1,15 @@
+---
+// Sends browsers and search engines from an old address to the one that replaced it.
+import { SITE } from "../site";
+
+const { to } = Astro.props;
+---
+
+<!doctype html>
+<meta charset="utf-8" />
+<title>smelt</title>
+<link rel="canonical" href={new URL(to, SITE).href} />
+<meta http-equiv="refresh" content={`0; url=${to}`} />
+<script is:inline define:vars={{ to }}>
+  location.replace(to + location.search + location.hash);
+</script>

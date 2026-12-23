@@ -1,0 +1,24 @@
+---
+// Addresses that moved. Before the docs had versions their pages were at the
+// root, and each version held a copy of what now is outside them.
+import type { GetStaticPaths } from "astro";
+import Redirect from "../components/Redirect.astro";
+import { address, files, slug, SITE_PAGES } from "../docs/pages";
+import { home, versions } from "../docs/versions";
+
+export const getStaticPaths = (() => {
+  const outside = Object.keys(SITE_PAGES);
+  const moved: [string, string][] = [
+    ...[...files(home)].map((file): [string, string] => [slug(file), address(home, file)]),
+    ...outside.map((file): [string, string] => [slug(file), SITE_PAGES[file]]),
+    ...versions.flatMap(({ name }) =>
+      outside.map((file): [string, string] => [`${name}/${slug(file)}`, SITE_PAGES[file]]),
+    ),
+  ];
+  return moved.filter(([from]) => from).map(([from, to]) => ({ params: { old: from.slice(0, -1) }, props: { to } }));
+}) satisfies GetStaticPaths;
+
+const { to } = Astro.props;
+---
+
+<Redirect {to} />

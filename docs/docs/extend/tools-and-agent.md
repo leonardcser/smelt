@@ -1,15 +1,17 @@
 ---
 title: "Tools and provider hooks"
-description: "Register agent tools, configure language servers and rewrite provider responses from Lua."
+description: "Give the smelt coding agent new tools, change the built-in ones and rewrite model responses from Lua."
 ---
 
 # Tools and provider hooks
 
-## Custom tools
+Give the agent new tools, change the built-in ones, or see each response before the
+agent acts on it.
 
-`smelt.tools.register({ name, execute, ... })` gives the agent a new tool. Only
-`name` and `execute` are required; the other fields of `smelt.tools.ToolDef`
-control access, summaries and per-mode behavior.
+## Add a tool
+
+Only `name` and `execute` are required.
+[`ToolDef`](../reference/api/tools.md#smelttoolstooldef) lists every field.
 
 ```lua
 smelt.tools.register({
@@ -30,35 +32,34 @@ smelt.tools.register({
 })
 ```
 
-`access` tells the [permission policy](../reference/permissions.md) what a call
-may change: `"read"`, `"write"` (the default), `"full"`, or a function
-`access(args, mode)`. A tool should also declare `paths(args, prepared)`, the paths a call
-reads (for a `"read"` tool) or changes, so smelt can check them against the
-[path rules](../reference/permissions.md#path-rules). A `"write"` call without
-`paths`, or with a path outside the workspace and `"allow"` paths, counts as
-`"full"`:
+`execute` returns a string, or `{ content, is_error }`. It may wait, so it can open a
+[dialog](dialogs.md), run a process or call an MCP tool with `smelt.tools.call("name", args)`.
+See [Tasks and I/O](async.md).
+
+[Transcript rendering](transcript.md#tool-display) changes how its calls look.
+
+## Say what a tool may touch
+
+`access` tells the [permission policy](../reference/permissions.md) what a call may
+do: `"read"`, `"write"` (the default) or `"full"`, or a function `access(args, mode)`.
+`paths` lists the files it reads or changes, so smelt can check them against the
+[path rules](../reference/permissions.md#path-rules):
 
 ```lua
   access = "write",
   paths = function(args) return { args.path } end,
 ```
 
-`execute` returns a string (success) or `{ content, is_error }`. It runs in a
-coroutine, so it can open a [dialog](ui.md#dialogs), call an MCP tool with
-`smelt.tools.call("name", args)`, or wait for another task. See
-[Tasks and I/O](async.md) for waiting and cancellation.
+A `"write"` tool without `paths`, or with a path outside the workspace, needs full
+access.
 
-The commands a call starts with `smelt.process` run in the call's
-[sandbox](../reference/permissions.md#the-sandbox), and `smelt.fs.glob`
-leaves out the files the call may not read. Pass
-`sandbox = false` to `smelt.process.run` for a trusted helper that must run
-unconfined.
+Commands a call starts with `smelt.process` run in its
+[sandbox](../reference/permissions.md#the-sandbox). For a helper you trust, pass
+`sandbox = false` to `smelt.process.run`.
 
-Registering a name that exists replaces that tool, built-in or not. Call
-`:remove()` on the `Reg` that `register` returns to bring the earlier one back.
+## Change a built-in tool
 
-To change a tool instead of replacing it, start from its definition.
-`smelt.tools.get(name)` returns a copy:
+`smelt.tools.get(name)` returns a copy of a tool. Change it and register it again:
 
 ```lua
 local read = smelt.tools.get("read_file")
@@ -71,62 +72,16 @@ end
 smelt.tools.register(read)
 ```
 
-A call that takes too long can be cancelled with a
-[`watchdog`](../reference/api/types.md#smelttoolswatchdog).
+To replace one entirely, register your own with the same name. `:remove()` on what `register`
+returns brings the earlier one back. To cancel calls that take too long, add a
+[`watchdog`](../reference/api/tools.md#smelttoolswatchdog).
 
-The tools under
-[`runtime/lua/smelt/tools/`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/tools)
-show the conventions for parameters, `summary`, `access`, `paths` and
-`preflight`.
+[smelt's own tools](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/tools)
+are good examples.
 
-Tool execution and display are independent. See [Transcript rendering](transcript.md)
-to change a tool's title or body, compose block renderers, or group related calls.
+## See or change responses
 
-## Language-server tools
-
-The opt-in `smelt.plugins.lsp` plugin gives the agent navigation, diagnostics and
-rename tools backed by standard stdio language servers. The server executables
-must already be on `PATH`.
-
-```lua
-local lsp = require("smelt.plugins.lsp")
-
-lsp.setup({
-  servers = {
-    rust = {
-      cmd = { "rust-analyzer" },
-      extensions = { "rs" },
-      language_id = "rust",
-      root_markers = { "Cargo.toml", ".git" },
-    },
-  },
-})
-```
-
-Each key under `servers` is a label of your choosing.
-
-| Field                    | Description                                                      |
-| ------------------------ | ---------------------------------------------------------------- |
-| `cmd`                    | Executable and arguments (required)                              |
-| `extensions`             | File extensions handled, without dots                            |
-| `language_id`            | LSP language id sent for opened documents                        |
-| `root_markers`           | Files or directories searched upward to find the project root    |
-| `init_timeout_ms`        | Initialize timeout (default `120000`)                            |
-| `request_timeout_ms`     | Per-request timeout (default `30000`)                            |
-| `startup_wait_ms`        | Wait for a starting server or fresh diagnostics (default `5000`) |
-| `initialization_options` | JSON value sent in the initialize request                        |
-| `settings`               | JSON workspace configuration sent after initialization           |
-
-The plugin adds `language_server_status`, `outline`, `find_symbol`,
-`inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`,
-`diagnostics`, `preview_rename` and `rename_symbol`. Servers start lazily per
-file and project root. Read-only tools are allowed by default. `rename_symbol` checks every file in the
-proposed edit before writing. In Write mode, renames within allowed paths run
-without prompting. A single denied path blocks the entire rename.
-
-## Response hooks
-
-Observe or rewrite assembled assistant responses:
+A response hook gets each complete response, and can return another one:
 
 ```lua
 smelt.engine.on_response(function(message)
@@ -134,10 +89,8 @@ smelt.engine.on_response(function(message)
 end)
 ```
 
-Hooks run in registration order; each sees the previous replacement. The final
-message determines visible output, history and tool execution. Removing all
-tool calls makes it a terminal response. If it contains neither text nor calls,
-smelt retries up to the empty-response limit, then reports an error.
+The message you return is what is shown, saved and acted on. Without its tool calls,
+the turn ends. Several hooks run in the order they were registered.
 
-To observe tokens without rewriting, subscribe to `stream_delta`. See the
-[engine reference](../reference/api/engine.md) for hook options.
+To only follow the text as it arrives, listen to the `stream_delta` event. The
+[engine reference](../reference/api/engine.md) has the options.

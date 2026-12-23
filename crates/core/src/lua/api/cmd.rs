@@ -136,7 +136,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. Registering an existing name covers that command until the returned `Reg` is removed.",
+            "Register a slash command, run as `handler(ctx)`. Raise an error to report failure.\n\
+             \n\
+             - Names must not be empty or contain a slash, whitespace or NUL.\n\
+             - `opts.spec` parses the arguments as `smelt <name>` does. A mistake shows as an error and the handler does not run.\n\
+             - Only a person in the TUI can run a command by default. Set `headless` to allow it in headless sessions and `control` to let controllers run it. Permission changes may suspend a controlled handler until they are approved.\n\
+             \n\
+             An existing name is covered until the returned `Reg` is removed.",
             &["name", "handler", "opts"],
             move |lua,
                   (name, handler, opts): (

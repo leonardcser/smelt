@@ -1,0 +1,26 @@
+---
+// smelt's logo. Its letters take the color of the text around it.
+import svg from "../../../docs/logo-dark.svg?raw";
+
+const { width = 58 } = Astro.props;
+const pixels = svg
+  .slice(svg.indexOf(">") + 1, svg.lastIndexOf("</svg>"))
+  .replaceAll('fill="#fff6ef"', 'fill="currentColor"')
+  .replaceAll('fill="#9b8880"', 'fill="currentColor" opacity=".5"');
+---
+
+<svg
+  viewBox="0 0 20 12.1"
+  width={width}
+  height={(width * 12.1) / 20}
+  shape-rendering="crispEdges"
+  role="img"
+  aria-label="smelt"
+  set:html={pixels}
+/>
+
+<style>
+  svg {
+    display: block;
+  }
+</style>

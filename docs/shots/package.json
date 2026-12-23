@@ -9,7 +9,8 @@
     "gallery": "bun src/gallery.ts"
   },
   "dependencies": {
-    "@fontsource/geist": "^5.3.0",
+    "@fontsource-variable/funnel-display": "^5.3.1",
+    "@fontsource-variable/funnel-sans": "^5.3.1",
     "jetbrains-mono": "^1.0.6",
     "playwright-core": "^1.64.1"
   },

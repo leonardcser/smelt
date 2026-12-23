@@ -1,0 +1,10 @@
+.astro
+.versions
+bun.lock
+dist
+node_modules
+public
+src/icons
+src/scripts/replay.js
+src/styles/fonts.css
+src/home/sessions/

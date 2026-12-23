@@ -239,7 +239,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let rules_context = Arc::clone(shared);
     files.fn_(
         "rules",
-        "Set which files searches list, and return all rules. `rules` maps a pattern to `\"skip\"`, `\"show\"` (even if Git ignores it) or `false` to remove a rule, and merges into the rules already set, starting with the bundled ones. `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A trailing `/` matches folders only; `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something. Applies to `smelt.files.search` and `smelt.files.grep`, which `/files`, `/search`, `@` and the directory pickers use, but not to `--git` searches or exact paths. Does not limit what may be read: see `smelt.permissions.paths`.",
+        "Set which files searches list, and return all rules. Each call adds to the rules already set.\n\
+         \n\
+         | Rule | Description |\n\
+         | --- | --- |\n\
+         | `\"skip\"` | Leave the file or folder out. |\n\
+         | `\"show\"` | List it, even if Git ignores it. |\n\
+         | `false` | Remove a rule. |\n\
+         \n\
+         `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A `/` at the end matches folders only, and `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something.\n\
+         \n\
+         The rules apply to `smelt.files.search` and `smelt.files.grep`, and so to `/files`, `/search` and `@`. They do not limit what may be read: see `smelt.permissions.paths`.",
         &["rules?", "opts?"],
         move |_, (edits, opts): (Option<BTreeMap<String, LuaFileRuleEdit>>, Option<LuaRulesOpts>)| -> LuaResult<BTreeMap<String, LuaFileRule>> {
             let agent = opts.and_then(|opts| opts.agent).unwrap_or(false);

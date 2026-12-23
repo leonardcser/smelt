@@ -121,7 +121,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "input",
-        "Single-line input handle constructor. `smelt.input.new(opts)` returns an `Input` userdata that owns a buffer/window pair wired to shared line-input editing semantics.",
+        "Text inputs of one line, with the same editing keys as the prompt.",
         Tier::UiHost,
     )?;
 

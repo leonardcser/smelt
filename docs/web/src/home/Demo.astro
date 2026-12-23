@@ -1,0 +1,16 @@
+---
+// smelt at work, first thing on the page.
+import { join } from "node:path";
+import recording from "../../../docs/assets/replays/demo.json?url";
+import { room } from "../docs/recording";
+import { demo } from "./copy";
+import Player from "./Player.astro";
+
+const size = room(join(process.cwd(), "../docs/assets/replays/demo.json"));
+---
+
+<!-- What the player waits for, in one go instead of one after the other. -->
+<link rel="preload" as="fetch" href={recording} crossorigin fetchpriority="low" />
+<div data-session>
+  <Player {recording} {size} says={demo} />
+</div>

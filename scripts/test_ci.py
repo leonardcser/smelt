@@ -52,7 +52,7 @@ class Selection(unittest.TestCase):
             )["args"]
         )
         self.assertTrue(self.select("crates/term/README.md")["doctests"])
-        self.assertTrue(self.select("docs/zensical.toml")["lua_docs"])
+        self.assertTrue(self.select("docs/nav.toml")["lua_docs"])
         self.assertIn("smelt-tui", self.select("docs/shots/gallery/demo.lua")["args"])
         self.assertTrue(self.select("runtime/skills/brief/SKILL.md")["linux"])
         self.assertTrue(self.select("fuzz/src/lib.rs")["fuzz"])

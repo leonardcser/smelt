@@ -5,77 +5,47 @@ description: "Fix common smelt problems: no provider or model, config changes no
 
 # Troubleshooting
 
-Start with `/messages` inside the TUI. It collects configuration, provider,
-background task, and plugin diagnostics that may have disappeared from the main
-transcript. For startup failures, run smelt from a terminal and inspect stderr.
+Start with `/messages`: it lists every error and warning of the session.
 
 ## No provider or model is available
 
-Run `smelt auth` to inspect OAuth-backed providers, or verify the provider block
-in `~/.config/smelt/init.lua` and the environment variable named by
-`api_key_env`.
-
-```bash
-smelt auth
-smelt --model provider/model
-```
-
-Use a qualified `provider/model` name when two providers expose the same model.
-Managed Codex, Copilot, and Kimi Code catalogs load from cache and refresh in the
-background, so a newly authenticated model can appear without restarting. If a
-requested model remains unavailable, `/messages` and `smelt.model.status()`
-show sanitized refresh state without credential values.
-
-Claude Code's models appear when the `claude` executable is on `PATH`, or
-`SMELT_CLAUDE_CODE_EXECUTABLE` names it. smelt reuses the list from the last
-Claude Code session and asks for it again after Claude Code is updated. Until it
-has a list, the picker offers the `sonnet`, `opus` and `haiku` aliases.
+- **Subscription:** run `smelt auth` to see if you are signed in.
+- **API key:** check the provider in `init.lua`, and that the variable it names in
+  `api_key_env` is set.
+- **Claude Code:** `claude` must be on the `PATH`, or set `SMELT_CLAUDE_CODE_EXECUTABLE`
+  to it.
+- **Same model at two providers:** use the full name, `provider/model`.
 
 ## Config changes do not load
 
-Run `/reload` or press `F5`, then open `/messages`. If any file has an error, the
-previous working configuration stays active.
+Press `F5`, then look at `/messages`. After an error, the last working config stays.
 
-Project-local `.smelt/` content also requires trust. Run `/trust` after reviewing
-it. Any edit changes its content hash and requires trust again, and until then a
-reload skips all of `.smelt/`. Automatic reload watches Lua config by default,
-but prompt inputs such as `AGENTS.md`, `SKILL.md`, and a `--system-prompt` file
-reload only with `/reload` or `F5`.
+- **`AGENTS.md` and skills** only reload with `F5` or `/reload`, not on save.
+- **A project's `.smelt/`** needs [`/trust`](../customize/index.md#project-config) again after
+  any change.
+- **After an error at startup**, restart once it is fixed, so startup handlers run.
+- **`builtins/`** in the [data directory](../reference/storage.md) is a copy. Changes there
+  have no effect.
 
-If your config failed when smelt started, smelt runs only the bundled runtime
-until a reload succeeds. Startup-only handlers, such as those for the launch
-`ready` event, do not run again after the fix. Restart smelt to run them.
+See also the [load order](../customize/index.md#load-order).
 
-For plugin development, verify the
-[load order and early-phase restrictions](../customize/index.md#load-order). Do not
-edit the mirrored `builtins/` tree in the
-[data directory](../reference/storage.md); an upgrade
-replaces it.
+## Shift+Enter or Cmd keys do not work
 
-## Modified Enter or Command keys do not work
+Your terminal may not send them. See [Terminal setup](../reference/keybindings.md#terminal-setup)
+for Ghostty and tmux. `Ctrl+J` always inserts a newline, and `Ctrl+Q` always steers.
 
-Some terminals do not distinguish `Shift+Enter`, `Ctrl+Enter`, or Command-key
-chords unless CSI-u extended keys are enabled. Use the
-[terminal setup examples](../reference/keybindings.md#terminal-setup) for Ghostty
-and tmux. `Ctrl+Q` is an alternative steering chord when `Ctrl+Enter` is not
-available.
+## The clipboard does not work
 
-## Clipboard integration is unreliable
-
-smelt uses terminal clipboard integration for kill/yank operations and direct
-copy commands. If OSC 52 writes are blocked or visibly corrupt the terminal,
-disable synchronization while retaining bracketed paste:
+If copying does nothing or prints odd characters, your terminal blocks clipboard writes.
+Turn off the sync. Pasting with your terminal still works:
 
 ```lua
 smelt.settings.system_clipboard = false
 ```
 
-`/copy` and `/yank` still report an error when no system clipboard backend is
-available. Terminal-level `Cmd+V` paste support depends on your terminal.
-
 ## Images or math show as blocks or text
 
-smelt uses Kitty graphics only when it detects support.
+They need a terminal with Kitty graphics, such as Ghostty or kitty.
 
 - **tmux:** add `set -g allow-passthrough all` to your tmux config.
 - **SSH:** the remote `TERM` is often `xterm-256color`. With Ghostty, set
@@ -90,46 +60,27 @@ Set `kitty_graphics = "off"` if graphics draw incorrectly.
 
 ## A shell command is taking too long
 
-Press `Ctrl+G` to stop following the agent's foreground `bash` jobs while the
-same supervised jobs keep running. `/ps` shows their bounded output and lets you
-stop them. Press `Esc Esc` instead when you want to cancel active agent work.
-
-The `bash` tool also keeps a command running in the background after its timeout
-by default. It rejects shell `&` because smelt must retain ownership of the
-containment boundary to capture output and terminate the entire process tree.
+Press `Ctrl+G` to move it to the [background](parallel.md#run-commands-in-the-background), so the
+agent goes on without it. To cancel the agent's work instead, press `Esc Esc`.
 
 ## Language-server tools are missing or stale
 
-The semantic code tools come from the opt-in `smelt.plugins.lsp` plugin. Confirm
-that it is required from `init.lua`, its server executable is on `PATH`, and the
-file extension matches a configured server. Ask the agent to call
-`language_server_status` with the affected file to inspect root selection,
-startup state, timeouts, and captured stderr.
+They come from an [opt-in plugin](../extend/bundled-plugins.md#language-servers). Check
+that `init.lua` requires it, that the server is on the `PATH`, and that it is set up for
+the file's extension. Then ask the agent to call `language_server_status` for that file.
 
-Language servers start lazily. Results can be temporarily incomplete while a
-server indexes a large workspace. See the
-[LSP plugin setup](../extend/tools-and-agent.md#language-server-tools).
+A server starts when it is first needed, and takes a while to index a large project.
 
 ## A saved session looks damaged
 
-First run the read-only health check:
+Check the database, and copy it before you change anything by hand:
 
 ```bash
 smelt session doctor
-smelt session doctor <SESSION> --json
-```
-
-Copy the session database before you change anything by hand:
-
-```bash
 smelt session backup ./sessions-backup.db
 ```
 
-See [Session maintenance](../reference/cli.md#session-maintenance).
-
 ## Headless tools are denied
 
-Headless mode cannot ask, so every call the mode would ask about is denied. Use
-`--mode write` to edit and run commands in the workspace sandbox, `--mode yolo`
-for full autonomy, or extend `permissions.check` in `init.lua` to allow
-specific calls. See [Headless permissions](headless.md#permissions).
+Nobody can answer, so what would ask is denied. Use `--mode write` or `--mode yolo`. See
+[Headless permissions](headless.md#permissions).

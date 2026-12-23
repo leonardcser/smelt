@@ -5,64 +5,31 @@ description: "Configure the smelt coding agent in Lua: your init.lua, project co
 
 # Configure
 
-Edit [`init.lua`](#your-config) to change settings, providers and keybindings.
-Changes reload on save.
-
-<div class="grid cards" markdown>
-
--   :lucide-book-open: **[Recipes](recipes.md)**
-
-    Ready setups for a local model, an API key, vim keys and more.
-
--   :lucide-cpu: **[Providers and models](providers.md)**
-
-    Register providers, choose models and reasoning.
-
--   :lucide-settings: **[Settings](settings.md)**
-
-    Every setting you can put in `init.lua`.
-
--   :lucide-palette: **[Themes and keymaps](appearance.md)**
-
-    Bundled themes, your own colors, file icons and keys.
-
--   :lucide-square-slash: **[Custom commands](commands.md)**
-
-    Slash commands in Markdown or Lua.
-
--   :lucide-sparkles: **[Skills, MCP and instructions](agent.md)**
-
-    `AGENTS.md`, skills and MCP servers.
-
-</div>
+smelt is configured in Lua. Edit `init.lua` to change settings, providers, themes and keys.
+Changes apply when you save.
 
 ## Your config
 
 - **Linux and macOS:** `~/.config/smelt/init.lua`
 - **Windows:** `%APPDATA%\smelt\init.lua`
 
-If set, `$XDG_CONFIG_HOME` overrides the default config directory.
-The setup wizard creates `init.lua` if it doesn't exist.
-
 ```lua
 -- ~/.config/smelt/init.lua
 smelt.settings.vim = true
-smelt.settings.defaults.mode = "write"
-smelt.settings.remember.mode = false
+smelt.theme.apply("catppuccin-mocha")
 ```
 
-Or ask smelt for the change in a session, such as "turn on vim keys" or "show less
-of each turn". The built-in `customize` skill edits these files for you. To add
-tools or respond to events, see [Plugins](../extend/index.md).
+!!! tip "Just ask smelt"
 
-`init.lua` is the only file that runs on its own. Put larger pieces of config in
-`lua/` and load them with `require`:
+    Say what you want changed. The built-in `customize` skill knows how.
 
-```
+Split a larger config into files in `lua/`, and load them with `require`:
+
+```tree
 ~/.config/smelt/
-  early.lua      optional: runs before the command line is parsed
+  early.lua      runs before the command line is read (optional)
   init.lua       your config
-  lua/           modules: require("statusline") loads lua/statusline.lua
+  lua/           modules: `require("statusline")` loads `lua/statusline.lua`
   commands/      markdown slash commands
   skills/        skills
   AGENTS.md      instructions for every session
@@ -70,54 +37,44 @@ tools or respond to events, see [Plugins](../extend/index.md).
 
 ### Other configs
 
-Three flags change which config a session loads:
-
-| Flag              | What loads                                                                                               |
+| Flag              | Description                                                                                              |
 | ----------------- | -------------------------------------------------------------------------------------------------------- |
 | `--config <dir>`  | That directory in place of `~/.config/smelt`, with all of the files above. Use it for separate profiles. |
 | `--config <file>` | Only that Lua file. No `early.lua`, `lua/`, commands, skills or `AGENTS.md` from a config directory.     |
 | `--clean`         | No user config and no project `.smelt/` config: only the built-ins.                                      |
 
-`--lua <code>` runs a Lua snippet after all config, so it wins over every
-file. Repeat it to run several:
+`--lua <code>` runs Lua after all config, so it wins over every file:
 
-```sh
+```bash
 smelt --lua 'smelt.settings.vim = false'
 smelt --clean --lua 'require("smelt.plugins.goal")'
 ```
 
-A restart keeps all of these flags.
-
 ## Project config
 
-Put shared settings, commands and keymaps in `.smelt/` at the repository root.
-Project config runs as code with your privileges. Review it before running
-`/trust` in the project.
+Put settings, commands and keymaps for one repository in `.smelt/` at its root. It can hold
+`early.lua`, `init.lua`, `lua/`, `commands/` and `runtime/`. See the
+[recipe](recipes.md#set-rules-for-one-repository).
 
-Changes to project Lua files or Markdown commands invalidate trust. The next
-reload skips the project config until you review the changes and run `/trust`
-again. See [Set rules for one repository](recipes.md#set-rules-for-one-repository).
+This is code that runs as you, outside the sandbox. So smelt only loads it after you read it
+and run `/trust` there. Any change needs `/trust` again.
 
 ## Reloading
 
-- **Lua:** Save the file. If a turn is running, changes apply when it ends.
-  Set `smelt.settings.auto_reload = false` to disable automatic reloads.
-- **Other files:** Run `/reload` or press `F5` to also reload `AGENTS.md`,
-  skills, MCP server declarations and `--system-prompt` files.
+- **Lua** reloads when you save, or when the running turn ends. Turn that off with
+  `smelt.settings.auto_reload = false`.
+- **Everything else**, such as `AGENTS.md`, skills and MCP servers, reloads with `/reload`
+  or `F5`.
 
-Reloading preserves the conversation. Removing an override restores the
-underlying setting. Changing tools or the system prompt can cause a prompt
-cache miss on the next request.
-
-If a reload fails, the previous config stays active. At startup, smelt falls
-back to built-in defaults. Check `/messages`, fix the file and reload.
-Restart to reapply startup flags and hooks. See [Troubleshooting](../guide/troubleshooting.md#config-changes-do-not-load).
+The conversation stays. If a file has an error, the last working config stays too, and
+`/messages` shows the error. See
+[Troubleshooting](../guide/troubleshooting.md#config-changes-do-not-load).
 
 ## Load order
 
-smelt loads these files in order. Every file is optional.
+Every file is optional. Later ones win.
 
-| Order | File               | Purpose                                                                                                     |
+| Order | File               | Description                                                                                                 |
 | ----- | ------------------ | ----------------------------------------------------------------------------------------------------------- |
 | 1     | `early.lua`        | Declare CLI flags or disable bundled modules. See [Early config](#early-config).                            |
 | 2     | `.smelt/early.lua` | Project-scoped early config. Requires trust.                                                                |
@@ -128,8 +85,8 @@ smelt loads these files in order. Every file is optional.
 
 ## Early config
 
-`early.lua` runs before the command line is parsed. It is the only place to add
-your own CLI flags or to stop bundled tools and plugins from loading:
+Only `early.lua` can add your own CLI flags, or stop bundled tools and plugins from
+loading:
 
 ```lua
 -- ~/.config/smelt/early.lua
@@ -144,5 +101,42 @@ if smelt.cli.get("ci") then
 end
 ```
 
-Only `smelt.cli`, `smelt.builtins`, `smelt.provider` and `smelt.phase` are
-available in early config.
+It can only use `smelt.cli`, `smelt.builtins`, `smelt.provider` and `smelt.phase`.
+
+## Next steps
+
+<div class="grid cards" markdown>
+
+-   :lucide-settings: **[Settings](settings.md)**
+
+    Every setting you can put in `init.lua`.
+
+-   :lucide-cpu: **[Providers and models](providers.md)**
+
+    Local models, API keys, Claude Code and ACP agents.
+
+-   :lucide-palette: **[Themes and icons](appearance.md)**
+
+    Bundled themes, your own colors and file icons.
+
+-   :lucide-command: **[Keymaps](keymaps.md)**
+
+    Rebind keys and add your own.
+
+-   :lucide-square-slash: **[Custom commands](commands.md)**
+
+    Slash commands from a Markdown file.
+
+-   :lucide-sparkles: **[Instructions, skills and MCP](agent.md)**
+
+    `AGENTS.md`, skills and MCP servers.
+
+-   :lucide-book-open: **[Recipes](recipes.md)**
+
+    Ready setups to copy.
+
+-   :lucide-blocks: **[Plugins](../extend/index.md)**
+
+    New tools, commands and views in Lua.
+
+</div>

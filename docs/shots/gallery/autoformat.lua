@@ -1,5 +1,4 @@
--- Formats every file the agent edits, the moment the edit lands: a hook on finished tool calls runs
--- the project's formatter on the file and says so.
+-- Formats every file the agent edits, as soon as it is edited. Add your own formatters to the list.
 local FORMATTERS = {
   rs = { "rustfmt", { "--edition", "2021" } },
   py = { "ruff", { "format" } },

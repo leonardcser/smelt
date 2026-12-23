@@ -1,4 +1,4 @@
--- A Commodore 64: light blue on blue inside a light blue border, BASIC up top, READY. below.
+-- A Commodore 64, down to the border and READY.
 local BLUE, LIGHT = { 64, 49, 141 }, { 134, 122, 222 }
 local spec = smelt.theme.spec("base16")
 for _, s in pairs(spec.groups) do

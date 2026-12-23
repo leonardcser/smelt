@@ -57,7 +57,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "vim",
-        "Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search. UiHost-only.",
+        "Vim state: the mode of the focused vim-enabled surface and the highlights of `/` and `?` search.",
         Tier::UiHost,
     )?;
     m.declaration_fn(

@@ -1,26 +1,25 @@
 ---
 title: "Permissions"
-description: "How smelt decides what the coding agent may do without asking: access levels, modes, path rules, session approvals, the OS sandbox, and project trust."
+description: "How smelt decides what the coding agent may do without asking: access levels, modes, path rules, session approvals and the OS sandbox."
 ---
 
 # Permissions
 
 Every tool call needs an **access level**. Each
-[mode](../guide/prompts.md#choose-how-much-the-agent-may-do) runs calls up
-to its own level and asks (or denies) above it. [Path rules](#path-rules) say
-where calls may go.
+[mode](../guide/prompts.md#choose-how-much-the-agent-may-do) runs calls up to its own
+level, and asks or denies above it. [Path rules](#path-rules) say where calls may go,
+and the [sandbox](#the-sandbox) holds commands to it.
 
 ## Access levels
 
 | Access  | Allows                                                        |
 | ------- | ------------------------------------------------------------- |
-| `read`  | Reads.                                                        |
+| `read`  | Reads                                                         |
 | `write` | Writes in the workspace, and commands in the write sandbox.   |
-| `full`  | Writes anywhere, and commands without a sandbox.              |
+| `full`  | Writes anywhere, and commands without a sandbox               |
 
-The **workspace** is the project root and, in a Git repository, its worktrees
-and Git directory. Symlinks are resolved, so a link cannot point a write
-outside it.
+The **workspace** is the project root and, in a Git repository, its worktrees and Git
+directory. A symlink cannot lead out of it.
 
 ## Modes
 
@@ -31,7 +30,10 @@ outside it.
 | `write` | `read`, `write`     | asks       | the write sandbox                         |
 | `yolo`  | everything          | never asks | no sandbox, unless a `"deny"` rule exists |
 
-Register your own mode:
+In [headless mode](../guide/headless.md#permissions) nobody can answer, so what would ask is
+denied.
+
+To add your own mode:
 
 ```lua
 smelt.mode.register({
@@ -54,13 +56,8 @@ A path rule applies the same way in every mode:
 | `"ask"`   | needs `full` | needs `full`          |
 | `"deny"`  | never        | never, even at `full` |
 
-`"read"` overrides an inherited rule. It can expose one file in an `"ask"`
-directory or protect a file in a writable workspace. It does not hide secrets:
-any sandboxed command can read the file. At `full` access it can also write it.
-
-The workspace, the temp directories and saved plans default to `"allow"`.
-smelt's own logins (`auth/` in the [state directory](storage.md)) are always
-`"ask"`. In yolo mode only `"deny"` has an effect.
+Use `"read"` to open one file in an `"ask"` directory, or to protect one in the
+workspace. In yolo mode only `"deny"` has an effect.
 
 ```lua
 -- every mode
@@ -76,51 +73,44 @@ smelt.permissions.paths({ ["~/.ssh"] = "deny" }, { modes = { "yolo" } })
 smelt.permissions.rule("~/.ssh/id_ed25519", "yolo")   --> "deny"
 ```
 
-Each call merges into the existing rules. `~` is home, relative paths start at
-the project, and `*`, `?` and `**` make a glob (`**/x` matches anywhere). The
-rule for the closest ancestor wins, so `["~/.ssh/known_hosts"] = "read"`
-works inside `["~/.ssh"] = "ask"`. At the same depth a mode rule wins, then
-the longer pattern. `smelt.permissions.rule(path, mode?)` takes a mode name or a
-mode such as `call.mode`, and defaults to the current mode.
+Each call adds to the existing rules. Relative paths start at the project, and `*`, `?`
+and `**` work (`**/x` matches anywhere). The rule for the closest folder wins, so
+`["~/.ssh/known_hosts"] = "read"` works inside `["~/.ssh"] = "ask"`. At the same depth,
+a rule for the mode wins, then the longer pattern.
 
-Defaults (in the built-in `smelt/permissions.lua`):
+### Default rules
 
-- `"allow"`: build caches (XDG cache, Cargo, rustup, Go, npm, bun, pnpm, Yarn,
-  Gradle, Maven), so sandboxed builds work.
-- `"read"`: `~/.ssh/known_hosts` and `~/.ssh/config`. If SSH needs a public
-  key to select an agent identity, add `['~/.ssh/id_ed25519.pub'] = "read"`
-  to your path rules. Leave the private key protected.
-- `"ask"`: credentials. `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.aws`,
-  `~/.azure`, gcloud, `gh`, `~/.kube`, `~/.git-credentials`, `~/.netrc`,
-  Cargo and PyPI tokens, `~/Library/Keychains`, the Claude Code and Codex
-  logins, and `.env` files (except `.env.example`, `.env.sample` and
-  `.env.template`).
+| Rule      | Paths                                                                                                                                                                                                                                                                                                          |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"allow"` | The workspace, temp directories, saved plans and build caches: XDG cache, Cargo, rustup, Go, npm, bun, pnpm, Yarn, Gradle, Maven                                                                                                                                                                               |
+| `"read"`  | `~/.ssh/known_hosts` and `~/.ssh/config`                                                                                                                                                                                                                                                                       |
+| `"ask"`   | Credentials: `~/.ssh`, `~/.gnupg`, `~/.password-store`, `~/.aws`, `~/.azure`, gcloud, `gh`, `~/.kube`, `~/.git-credentials`, `~/.netrc`, Cargo and PyPI tokens, `~/Library/Keychains`, the logins of Claude Code, Codex and smelt, and `.env` files (except `.env.example`, `.env.sample` and `.env.template`) |
+
+You cannot change the rule for smelt's own logins, in `auth/` of the
+[state directory](storage.md).
 
 ### SSH-signed commits in write mode
 
-If Git already signs with SSH, it can use your SSH agent without reading a
-key file under `~/.ssh`. In your terminal, use `ssh-add -l` to check that the
-signing identity is loaded. Then configure Git with the **public key text**
-(substitute your signing key's `.pub` file):
+Git can sign through your SSH agent, without reading the key file:
 
-```bash
-git config --local user.signingkey "key::$(cat ~/.ssh/id_ed25519.pub)"
-```
+1. Check that `ssh-add -l` lists your signing key.
+2. Give Git the text of the **public** key. Use `--global` for all repositories:
 
-Use `--global` instead of `--local` to make this key the default for all your
-repositories on this machine.
+   ```bash
+   git config --local user.signingkey "key::$(cat ~/.ssh/id_ed25519.pub)"
+   ```
 
-Start smelt from that terminal so it inherits `SSH_AUTH_SOCK`. The socket
-must be accessible in the sandbox, for example in your user runtime directory
-rather than under `~/.ssh`. Git asks the agent to sign without reading the
-private key. Other processes with access to that agent can request signatures too.
+3. Start smelt from the same terminal, so it gets `SSH_AUTH_SOCK`. The socket must not
+   be under `~/.ssh`.
+
+If SSH needs the public key file to pick an identity, add
+`["~/.ssh/id_ed25519.pub"] = "read"` to your path rules.
 
 ## The permission prompt
 
-The dialog shows the tool call and a preview when available, such as a diff
-for edits. Warnings flag commands that run without a sandbox and writes outside
-the project. While you type or use another view, smelt shows `waiting for you`
-instead of opening the dialog.
+The dialog shows the call, with a diff for edits. It warns about commands without a
+sandbox and writes outside the project. While you type or use another view, it waits
+and smelt shows `waiting for you`.
 
 | Option                              | Effect                                                    |
 | ----------------------------------- | --------------------------------------------------------- |
@@ -129,11 +119,11 @@ instead of opening the dialog.
 | **allow `<tool>` for this session** | Run this tool up to this call's access.                   |
 | **allow `<path>` for this session** | Run calls beneath this path up to this call's access.     |
 
-The path is the one named by the `"ask"` rule or, otherwise, the file's directory.
-Approvals expire on `/clear`, `/new` or exit.
+The path is the one of the `"ask"` rule, or else the file's directory. Approvals last
+until `/new` or exit.
 
-Press `Tab` to enter a reason for the model. Typing selects **deny**. To send
-the text with an approval instead, press `Esc` and choose an allow option.
+Press `Tab` to add a note for the model. Typing selects **deny**: to send the note with
+an approval, press `Esc` and choose an allow option.
 
 To manage session approvals from Lua:
 
@@ -147,59 +137,36 @@ smelt.permissions.clear()                                     -- forget every ap
 
 ## The sandbox
 
-The commands a tool call starts run in an OS sandbox: bubblewrap (`bwrap`) on
-Linux, Seatbelt on macOS. Every child process inherits it. The sandbox has the
-call's access, or the mode's when that is more. So `bash` runs at the mode's
-access unless the model asks for more with its `access` argument. A sandboxed
-command:
+Commands run in a sandbox of the operating system: bubblewrap (`bwrap`) on Linux and
+Seatbelt on macOS. It has the mode's access, unless the model asks for more. So Read
+mode can run `git log` or a linter without asking, and a build asks for `write` first.
 
-- may write the temp directories, and at `write` also the workspace,
-  `"allow"` paths and approved directories;
-- cannot read or write the paths its access may not read (`"ask"` paths below
-  `full`, `"deny"` paths always). `"read"` paths stay read-only below `full`.
-  The sandbox applies glob restrictions to existing matches in the project,
-  except in folders git ignores or when the project is your home directory;
-- does not get smelt's keys: each provider's `api_key_env`, the
-  `brave_search_api_key_env` setting and `SMELT_*_TOKENS`. Other variables
-  stay.
+A command in the sandbox:
 
-So read mode can run `git log` or a linter without asking, and a build asks
-for `write` first. A permission error tells the model which access to ask
-for. `grep` and `glob` skip what the call may not read.
+- can write the temp directories and, at `write`, the workspace, `"allow"` paths and
+  directories you approved;
+- cannot read `"ask"` and `"deny"` paths. Rules with `*` cover the files in the project
+  when the command starts, except in folders Git ignores or when the project is your
+  home directory;
+- does not get smelt's API keys. Other variables stay.
 
-Without a sandbox (Windows, Linux without `bwrap` or user namespaces, or
-inside another macOS sandbox), commands run unconfined, so every `bash` call is
-`full`: it asks outside yolo mode, and cannot run while a `"deny"` rule exists.
-`smelt.sandbox.status()` returns `{ available, backend?, reason? }`.
+Without a sandbox, every `bash` call needs `full`: it asks outside yolo mode, and cannot
+run while a `"deny"` rule exists. That is the case on Windows, on Linux without `bwrap`
+or user namespaces, and inside another macOS sandbox. `smelt.sandbox.status()` tells
+which.
 
 !!! warning "A convenience, not a security boundary"
 
-    The sandbox stops mistakes, not a determined model. It confines files
-    only. A sandboxed command can still use the network, the SSH agent and
-    other environment variables, or ask an unconfined process (`systemd-run`,
-    tmux, Docker) to run something. Claude Code's native `Bash`, MCP servers
-    and LSP servers run outside it. For untrusted prompts, models, repos or
-    MCP servers, run smelt in a container or VM.
+    The sandbox stops mistakes, not a determined model. A command can still use the
+    network and the SSH agent, or have another process (`systemd-run`, tmux, Docker)
+    run something. Claude Code's own `Bash`, MCP servers and language servers run
+    outside it. For untrusted prompts, models, repos or MCP servers, run smelt in a
+    container or VM.
 
-## Customizing the policy
+## Customize the policy
 
-Every call goes through `smelt.permissions.check(call)`, with
-`call = { tool, origin, native_tool, args, access, mode, paths }`:
-
-- `origin`: who runs the tool, `"smelt"`, `"mcp"`, `"claude-code"` or
-  `"acp"`;
-- `native_tool`: the agent's own name for the tool, set only for agent calls:
-  Claude Code's tool (`"Bash"`) or an ACP agent's tool kind (`"execute"`). A
-  native call that maps to a smelt tool has that tool's `tool` and `args`
-  (`Bash` and `execute` are `bash`);
-- `paths`: `{ path, intent, access }` for each declared path, with `path`
-  absolute.
-
-It returns `"allow"`, `"ask"` or `"deny"`.
-Calls that touch a `"deny"` path never reach it. The default allows a call
-when its access is within the mode, or the user approved the tool, or every
-path above the mode is beneath an approved directory; otherwise it returns
-`mode.above`. Extend it in `init.lua`:
+`smelt.permissions.check(call)` decides every call that touches no `"deny"` path, and
+returns `"allow"`, `"ask"` or `"deny"`. Extend it in `init.lua`:
 
 ```lua
 smelt.extend("permissions.check", "my.policy", function(next, call)
@@ -213,21 +180,15 @@ smelt.extend("permissions.check", "my.policy", function(next, call)
 end)
 ```
 
-## Tool declarations
+| Field            | Description                                                                           |
+| ---------------- | ------------------------------------------------------------------------------------- |
+| `tool`, `args`   | The tool and its arguments. Claude Code's `Bash` counts as `bash`.                    |
+| `access`, `mode` | The access it needs, and the current mode                                             |
+| `paths`          | `{ path, intent, access }` for each path it reads or changes                          |
+| `origin`         | Who runs it: `"smelt"`, `"mcp"`, `"claude-code"` or `"acp"`                           |
+| `native_tool`    | The agent's own name for it, such as `"Bash"` in Claude Code or `"execute"` over ACP  |
 
-Tools registered with `smelt.tools.register` declare:
-
-- `access`: `"read"`, `"write"` (default) or `"full"`, or
-  `access(args, mode)`;
-- `paths(args, prepared)`: the paths the call reads (a `read` tool) or changes.
-  `prepared` is the invocation's `prepare` result, or `nil` if unavailable.
-
-A call needs the most access of its paths (`call.paths[i].access`). `"allow"`
-paths need `read` to read and `write` to write, `"read"` and unruled paths need `full`
-to write, and `"ask"` paths need `full` for both. Writing a session artifact,
-such as a plan, needs only `read`. A `write` tool without `paths` is `full`.
-The commands a tool starts run in the call's [sandbox](#the-sandbox). See
-[Tools](../extend/tools-and-agent.md).
+## Access of each tool
 
 | Built-in tools                                                             | Access                                |
 | -------------------------------------------------------------------------- | ------------------------------------- |
@@ -235,24 +196,10 @@ The commands a tool starts run in the call's [sandbox](#the-sandbox). See
 | `web_fetch`, `web_search`, `load_skill`, `ask_user_question`               | `read`                                |
 | `edit_file`, `write_file`, `edit_notebook`, `switch_cwd`, `enter_worktree` | `write`, `full` outside the workspace |
 | `stop_process`, `smelt_reload`                                             | `write`                               |
-| `bash`                                                                     | See [The Sandbox](#the-sandbox)       |
+| `bash`                                                                     | The mode's, or what the model asks    |
 
-MCP tools are `read` with `readOnlyHint`, else `full`. Claude Code native
-tools use the declaration of the smelt tool they map to (`Write` →
-`write_file`). Native `Bash` is `full`. Other native tools are `read` when they
-only read or change the Claude Code session, such as `ToolSearch`, and `full`
-when they act on their own or reach outside the machine, such as `Agent`.
-Unknown native tools are `full`.
-
-## Headless mode
-
-[One-shot runs](../guide/headless.md#permissions) deny calls that need
-confirmation. With `--headless --control`, you can [set up an approver](../guide/control.md#permission-decisions).
-Use `--mode write` for sandboxed workspace changes or `--mode yolo` for full autonomy.
-
-## Project trust
-
-`.smelt/` (`early.lua`, `init.lua`, `lua/`, `commands/`, `runtime/`) loads only after
-you run `/trust` in the project root. It records a SHA-256 hash of `.smelt/`
-in `trust.json` in the [state directory](storage.md); editing a trusted file
-needs `/trust` again. See [`smelt.trust`](api/trust.md).
+- MCP tools are `read` when the server marks them `readOnlyHint`, or else `full`.
+- Claude Code's tools count as the smelt tool they match, such as `Write` as
+  `write_file`. `Bash` is `full`. Others are `read` if they only touch its own session,
+  such as `ToolSearch`, or else `full`.
+- Your own tools [say what they touch](../extend/tools-and-agent.md#say-what-a-tool-may-touch).

@@ -1,0 +1,220 @@
+---
+// A page of the docs: the menu, the text, and what is on the page.
+import "../styles/term.css";
+import "../styles/docs.css";
+import { ArrowLeft, ArrowRight } from "@lucide/svelte";
+import Contents from "../components/Contents.astro";
+import Sidebar from "../components/Sidebar.astro";
+import type { Heading } from "../docs/markdown";
+import { address, canonical, counterpart, flat, menu, type Page } from "../docs/pages";
+import { home, type Version } from "../docs/versions";
+import { REPO } from "../site";
+import Base from "./Base.astro";
+
+interface Props {
+  version: Version;
+  /** Which page's place in the menu this has. */
+  file: string;
+  page: Pick<Page, "title" | "description">;
+  headings?: Heading[];
+  /** The page's own address when it is not in the menu. */
+  path?: string;
+  /** The Markdown behind the page, and the Git ref it is at. */
+  source?: { file: string; ref: string };
+  /** Room for a page without contents. */
+  wide?: boolean;
+}
+const { version, file, page, headings = [], path, source, wide } = Astro.props;
+const order = flat(menu(version));
+const at = path ? -1 : order.findIndex((entry) => entry.file === file);
+const previous = at > 0 ? order[at - 1] : undefined;
+const next = at >= 0 ? order[at + 1] : undefined;
+// Search puts the guides first, then the reference, then what is about one plugin or release.
+const weight = file.startsWith("changelog/")
+  ? "0.2"
+  : file.startsWith("gallery/")
+    ? "0.4"
+    : file.startsWith("reference/api/")
+      ? "0.6"
+      : undefined;
+const latest = version === home;
+const raw = REPO.replace("github.com", "raw.githubusercontent.com");
+---
+
+<Base
+  title={page.title}
+  description={page.description || undefined}
+  canonical={path ?? canonical(version, file)}
+  version={version.name}
+  docs
+>
+  <div class:list={["docs", { wide }]}>
+    <Sidebar {version} {file} />
+    <main id="main" tabindex="-1">
+      {!latest && (
+        <p class="which" data-pagefind-ignore>
+          {version.ref === "main" ? "These docs describe the next release." : `These docs describe ${version.label}.`}{" "}
+          <a class="link" href={counterpart(home, file)}>
+            See the latest release
+          </a>
+        </p>
+      )}
+      <article class="prose" data-pagefind-body data-pagefind-weight={weight}>
+        <slot />
+      </article>
+      {(previous || next) && (
+        <nav class="turn menu" aria-label="Previous and next page">
+          {previous && (
+            <a href={address(version, previous.file)}>
+              <ArrowLeft size={16} aria-hidden="true" />
+              {previous.title}
+            </a>
+          )}
+          {next && (
+            <a class="next" href={address(version, next.file)}>
+              {next.title}
+              <ArrowRight size={16} aria-hidden="true" />
+            </a>
+          )}
+        </nav>
+      )}
+    </main>
+    {!wide && (
+      <aside class="side">
+        <Contents {headings} title={headings[0]?.text ?? ""} />
+        {source && (
+          <p class="source menu">
+            <button type="button" data-copy-page={`${raw}/${source.ref}/docs/docs/${source.file}`}>
+              Copy page as Markdown
+            </button>
+            {source.ref === "main" || latest ? (
+              <a href={`${REPO}/edit/main/docs/docs/${source.file}`}>Edit this page</a>
+            ) : null}
+          </p>
+        )}
+      </aside>
+    )}
+  </div>
+</Base>
+
+<script>
+  import "../scripts/docs";
+</script>
+
+<style>
+  :global(.in-docs) {
+    --width: 88rem;
+    font-size: 1.0625rem;
+  }
+  :global(.in-docs > header) {
+    border-bottom: 1px solid var(--rule);
+  }
+  .docs {
+    display: grid;
+    grid-template-columns: 17rem minmax(0, 1fr) 15rem;
+    width: min(100% - 2.5rem, var(--width));
+    margin-inline: auto;
+  }
+  .docs.wide {
+    grid-template-columns: 17rem minmax(0, 1fr);
+  }
+  main {
+    width: min(100% - 6rem, 48rem);
+    margin-inline: auto;
+    padding-block: 2.5rem 5rem;
+  }
+  .wide main {
+    width: calc(100% - 3rem);
+    margin-inline-end: 0;
+  }
+  .which {
+    margin-bottom: 1.5rem;
+    padding: 0.6rem 1rem;
+    font-size: 0.95rem;
+    background: var(--field);
+  }
+  .turn {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.5rem 2rem;
+    margin-top: 4rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--rule);
+  }
+  .turn a {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding-block: 0.3rem;
+  }
+  .next {
+    margin-left: auto;
+  }
+  .side {
+    position: sticky;
+    top: var(--bar);
+    align-self: start;
+    max-height: calc(100dvh - var(--bar));
+    padding-block: 2.75rem 2rem;
+    overflow-y: auto;
+    scrollbar-width: none;
+    font-size: 0.9rem;
+  }
+  .source {
+    display: grid;
+    justify-items: start;
+    gap: 0.35rem;
+    margin-top: 1.5rem;
+  }
+  .source :is(a, button) {
+    padding: 0.22rem 0;
+    border: 0;
+    color: var(--quiet);
+    background: none;
+  }
+  .source :is(a, button):hover {
+    color: var(--ink);
+  }
+  @media (max-width: 78rem) {
+    .docs {
+      grid-template-columns: 16rem minmax(0, 1fr);
+    }
+    main {
+      width: min(100% - 3rem, 48rem);
+      padding-bottom: 2rem;
+    }
+    .wide main {
+      padding-bottom: 5rem;
+    }
+    .side {
+      position: static;
+      grid-column: 2;
+      max-height: none;
+      overflow: visible;
+      width: min(100% - 3rem, 48rem);
+      margin-inline: auto;
+      padding-block: 0 4rem;
+    }
+    .side > :global(nav) {
+      display: none;
+    }
+    .source {
+      margin-top: 0;
+    }
+  }
+  @media (max-width: 60rem) {
+    .docs,
+    .docs.wide {
+      display: block;
+    }
+    main,
+    .wide main,
+    .side {
+      width: auto;
+    }
+    main {
+      padding-top: 1.5rem;
+    }
+  }
+</style>

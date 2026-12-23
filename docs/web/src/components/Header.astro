@@ -1,0 +1,117 @@
+---
+import github from "@fortawesome/fontawesome-free/svgs/brands/github.svg?raw";
+import { Menu, Moon, Search, Sun } from "@lucide/svelte";
+import { links } from "../site";
+import Links from "./Links.astro";
+import Logo from "./Logo.astro";
+---
+
+<header>
+  <div class="wrap">
+    <a href="/" aria-label="smelt home">
+      <Logo />
+    </a>
+    <nav aria-label="Main">
+      <span class="links menu">
+        <Links />
+      </span>
+      <span class="tools">
+        <button type="button" class="square" data-search aria-label="Search" title="Search (/)">
+          <Search size={18} />
+        </button>
+        <a class="square" href={links.github} aria-label="GitHub" title="GitHub">
+          <i class="icon" aria-hidden="true" set:html={github} />
+        </a>
+        <button
+          type="button"
+          class="square"
+          data-theme
+          aria-label="Switch between light and dark"
+          title="Light or dark"
+        >
+          <span class="on-dark">
+            <Sun size={18} />
+          </span>
+          <span class="on-light">
+            <Moon size={18} />
+          </span>
+        </button>
+        <button type="button" class="square opens" popovertarget="menu" aria-label="Menu" title="Menu">
+          <Menu size={20} />
+        </button>
+      </span>
+    </nav>
+  </div>
+</header>
+
+<script>
+  import { flip, follow } from "../scripts/theme";
+  document.querySelector("[data-theme]")!.addEventListener("click", flip);
+  follow();
+</script>
+
+<style>
+  header {
+    position: sticky;
+    z-index: 2;
+    top: 0;
+    background: var(--paper);
+  }
+  .wrap,
+  nav,
+  .links,
+  .tools {
+    display: flex;
+    align-items: center;
+  }
+  .wrap {
+    justify-content: space-between;
+    height: var(--bar);
+  }
+  nav {
+    gap: 0.9rem;
+    font-size: 0.95rem;
+  }
+  .tools {
+    margin-inline-end: -0.55rem;
+  }
+  .square {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    padding: 0;
+    border: 0;
+    font-size: 0.95rem;
+    background: none;
+  }
+  .square:hover {
+    background: var(--fill);
+  }
+  .on-dark,
+  .on-light {
+    display: none;
+  }
+  :global([data-scheme="dark"]) .on-dark,
+  :global([data-scheme="light"]) .on-light {
+    display: grid;
+  }
+  .opens {
+    display: none;
+  }
+  @media (max-width: 44rem) {
+    .links {
+      display: none;
+    }
+    .opens {
+      display: grid;
+    }
+  }
+  /* Where the docs hide their sidebar. */
+  @media (max-width: 60rem) {
+    :global(.in-docs) .opens {
+      display: grid;
+    }
+  }
+</style>

@@ -59,6 +59,14 @@ another thread a head start. To test cancellation or ordering, hold the worker
 with a gate and assert what happens before releasing it. Use the app clock for
 app deadlines; use real time only as a watchdog for work that never completes.
 
+## Website
+
+After a change to `docs/web` or `docs/docs`, run in `docs/web`:
+
+```bash
+bun run lint && bun run build && bun run links
+```
+
 ## Performance
 
 Keep deterministic resource bounds in normal tests. Keep distinct timing workloads

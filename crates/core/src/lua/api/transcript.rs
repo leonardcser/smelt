@@ -15,7 +15,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "transcript",
-        "Transcript display policy and rendered transcript inspection. Host-tier renderer hooks are layered with UiHost read APIs when a TUI is active.",
+        "Change how the transcript looks, and read what it shows. Reading needs the terminal UI.",
         Tier::Host,
     )?;
     record_module_doc(

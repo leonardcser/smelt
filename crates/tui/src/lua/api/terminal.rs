@@ -170,7 +170,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "terminal",
-        "Terminal integration helpers. UiHost-only.",
+        "Terminal integration helpers.",
         Tier::UiHost,
     )?;
 

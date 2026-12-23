@@ -80,7 +80,7 @@ Lower is better in every column.
 | omp         |           665 MiB |   132 ms |            1.6 s |
 | opencode    |           683 MiB |   249 ms |           960 ms |
 
-See the [benchmark methodology](https://smeltagent.dev/guide/benchmarks/)
+See the [benchmark methodology](https://smeltagent.dev/benchmarks/)
 and [full results](https://leonardcser.github.io/harness-lab/resources/).
 
 ## License

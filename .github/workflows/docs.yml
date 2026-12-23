@@ -51,16 +51,30 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
         with:
-          # build_versions.py builds main plus every available release tag.
+          # The site holds the docs of main and of every release tag it finds.
           fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
         with:
-          python-version: "3.x"
+          bun-version: "1.5.0"
 
-      - name: Install zensical
-        run: pip install zensical==0.0.50
+      - name: Install packages
+        working-directory: docs/web
+        run: bun install --frozen-lockfile
+
+      - name: Check formatting and types
+        if: github.event_name == 'pull_request'
+        working-directory: docs/web
+        run: bun run lint
+
+      - name: Build the site
+        working-directory: docs/web
+        run: bun run build
+
+      - name: Check links
+        working-directory: docs/web
+        run: bun run links
 
       - name: List published releases for the update feed
         if: github.event_name != 'pull_request'
@@ -71,14 +85,14 @@ jobs:
             --json tagName --jq '.[].tagName' > "$RUNNER_TEMP/published-tags"
           echo "SMELT_PUBLISHED_TAGS=$RUNNER_TEMP/published-tags" >> "$GITHUB_ENV"
 
-      - name: Build docs
-        run: python3 docs/build_versions.py
+      - name: Write the update feed
+        run: python3 scripts/changelog.py feed docs/web/dist/releases.json
 
       - name: Upload pages artifact
         if: github.event_name != 'pull_request'
         uses: actions/upload-pages-artifact@v5
         with:
-          path: docs/site
+          path: docs/web/dist
 
   deploy:
     name: Deploy

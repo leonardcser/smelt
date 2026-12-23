@@ -158,7 +158,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "program",
-        "Programs that run in a window, such as an editor, a shell or `lazygit`. UiHost-only.",
+        "Programs that run in a window, such as an editor, a shell or `lazygit`.",
         Tier::UiHost,
     )?;
     record_class(LuaClassDecl {
@@ -184,7 +184,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.declaration_fn(
             "new",
-            "Run `argv`, such as `{ \"nvim\", \"notes.md\" }`, in a new window, and return its `Program` handle. Mount `program:win()` in a layout: the program starts at the size it is first shown at. It gets every key that is not bound in Terminal mode (`\"t\"`), as in keymap scope `program`. A program cannot start while the config loads; there, `new` only returns the window that `opts.name` kept across a reload, and raises without one. While the program of that window runs, `new` returns it and ignores `argv`. Use `smelt.program.open` for a ready-made view.",
+            "Run `argv`, such as `{ \"nvim\", \"notes.md\" }`, in a new window, and return its `Program` handle. Use `smelt.program.open` for a ready-made view.\n\
+             \n\
+             - Mount `program:win()` in a layout. The program starts at the size it is first shown at.\n\
+             - It gets every key that is not bound in Terminal mode (`\"t\"`), as in keymap scope `program`.\n\
+             - While the program of the window `opts.name` runs, `new` returns it and ignores `argv`.\n\
+             - No program can start while the config loads. There, `new` returns the window that `opts.name` kept across a reload, and raises without one.",
             &["argv", "opts"],
             move |_, (argv, opts): (Vec<String>, Option<LuaProgramOpts>)| {
                 open(&shared, argv, opts.unwrap_or_default())

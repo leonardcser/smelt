@@ -1,5 +1,4 @@
--- Your messages and every tool call on a panel: a band of background with a row of padding above
--- and below, each kind of tool in a color of its own. Answers stay plain text between them.
+-- Every message and tool call on a panel, with a color for each kind of tool.
 local transcript, L = smelt.transcript, smelt.layout
 smelt.extend("transcript.tool_header", "my.tool_header", function(_, block, ctx)
   return transcript.render_part("tool_header_content", block, ctx)

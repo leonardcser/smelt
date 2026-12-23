@@ -1,38 +1,30 @@
 ---
-title: "Skills, MCP servers and AGENTS.md"
+title: "AGENTS.md, skills and MCP servers"
 description: "Shape what the smelt coding agent knows and can reach: AGENTS.md instructions, skills and MCP servers, with little or no Lua."
 ---
 
-# Skills, MCP and instructions
+# Instructions, skills and MCP
 
-Three ways to shape what the agent knows and what it can reach, none of which
-need Lua beyond a line or two.
+What the agent always knows, what it looks up when needed, and the servers it can use.
 
-## Instructions (AGENTS.md)
+## Instructions
 
-Put an `AGENTS.md` in your project (the current directory or the nearest parent that has one), or in `~/.config/smelt/AGENTS.md` for
-instructions that apply everywhere. Its contents are appended to the system
-prompt for every conversation in that directory.
+Write conventions, commands and anything else the agent should always know in Markdown:
 
-Use it for conventions, coding standards and anything the agent should always
-know. Because it lives in the repo, a new teammate's agent picks up the same
-rules. Disable it with `--no-system-prompt`.
+| File                        | Applies to                                                                     |
+| --------------------------- | ------------------------------------------------------------------------------ |
+| `AGENTS.md`                 | The project. smelt reads the one in the current directory or nearest above it. |
+| `AGENTS.local.md`           | The project, on your machine. Put it next to `AGENTS.md` and ignore it in Git. |
+| `~/.config/smelt/AGENTS.md` | Every project                                                                  |
 
-For instructions only for your machine, put an `AGENTS.local.md` next to the
-project's `AGENTS.md` and add it to `.gitignore` or `.git/info/exclude`. smelt
-reads it after `AGENTS.md`. Git does not copy ignored files into new
-worktrees, so in a linked worktree without its own `AGENTS.local.md`, smelt
-reads the one from the same folder of the main worktree.
+A Git worktree without its own `AGENTS.local.md` uses the one of the main checkout.
 
 ## Skills
 
-Skills are on-demand knowledge packs the agent loads with the `load_skill` tool.
-Only the skills relevant to a task are pulled in, which keeps the system prompt
-small.
+A skill is a set of instructions the agent loads only when a task needs it. It is a
+directory with a `SKILL.md`, and any files that go with it:
 
-Each skill is a directory with a `SKILL.md`:
-
-```
+```tree
 skills/
   frontend-design/
     SKILL.md
@@ -51,7 +43,7 @@ description: Create production-grade frontend interfaces
 Detailed instructions for the agent...
 ```
 
-smelt scans these locations; later entries override earlier ones:
+smelt looks in these places. For the same name, the last one wins:
 
 1. `~/.config/smelt/skills/*/SKILL.md`
 2. `~/.claude/skills/*/SKILL.md`
@@ -60,14 +52,12 @@ smelt scans these locations; later entries override earlier ones:
 5. `.claude/skills/*/SKILL.md`
 6. `.agents/skills/*/SKILL.md`
 
-Run `/skills` to see what is loaded and where it came from.
+`/skills` shows what is loaded, and from where.
 
 ## MCP servers
 
-Connect external tool servers over the
-[Model Context Protocol](https://modelcontextprotocol.io). If a server exists
-for Postgres, Slack or your internal API, the agent can use it without any
-plugin code. Each server runs as a child process.
+Give the agent the tools of any [Model Context Protocol](https://modelcontextprotocol.io)
+server, such as one for Postgres or Slack:
 
 ```lua
 smelt.mcp.register("filesystem", {
@@ -87,9 +77,6 @@ smelt.mcp.register("filesystem", {
 | `timeout_ms`  | Connect and tool-call timeout in milliseconds (default `30000`) |
 | `enabled`     | Set `false` to skip connecting on startup (default `true`)      |
 
-MCP tools appear to the agent as `servername_toolname` (for example
-`filesystem_read_file`). A tool the server marks `readOnlyHint` counts as a read;
-any other has full access and asks outside yolo mode. To change that, wrap
-`smelt.permissions.check` (see [Permissions](../reference/permissions.md#customizing-the-policy)).
-Run `/mcp` to see server state and tool names, or use `smelt.mcp.list()` and
-`smelt.mcp.status(name)` from Lua.
+`/mcp` shows the servers and their tools, which are named `server_tool`, such as
+`filesystem_read_file`. A tool the server marks as read-only runs without asking. Any
+other asks, unless you [change the policy](../reference/permissions.md#customize-the-policy).

@@ -14,7 +14,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "work",
         "Push background work-state tokens. Tokens drive the prompt \
 top-bar indicator and the reactive `work_*` signals; plugins observe \
-state by subscribing to those signals. UiHost-only.",
+state by subscribing to those signals.",
         Tier::UiHost,
     )?;
     m.live_only_fn(

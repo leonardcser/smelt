@@ -8,11 +8,12 @@
 //   bun src/gallery.ts rain pong   # record only these, then rewrite the posters and the cards
 //   bun src/gallery.ts --index     # only rewrite the posters and the cards
 //
-// SHOTS_SLOT=<n> gives a run its own home, project and tmux session, so several record at once.
+// SHOTS_SLOT=<n> gives a run its own home, project and tmux server, so several record at once.
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { syncFigures } from "./figures";
+import { isLight, pack, plain, type Replay, screen } from "./replay";
 import { run, type RunOptions, type Step } from "./session";
 
 const repo = path.resolve(import.meta.dir, "../../..");
@@ -23,14 +24,12 @@ const index = path.join(repo, "docs/docs/assets/gallery.json");
 const COLS = 60;
 const ROWS = 26;
 const RECORD_EVERY_MS = 100;
-/** The last screen of a recording, before it loops. */
-const HOLD_MS = 1000;
 
 const LAMP = "10% off a $50 lamp makes the lamp free. fix it";
 // The prompt bar once a turn is done; a working indicator of a plugin's own may leave out the dot.
 const DONE = /─ (● )?done/;
 
-type Category = "Everyday" | "Agent tools" | "Make it yours" | "Showcase";
+type Category = "Everyday" | "Looks" | "Fun";
 
 interface Plugin {
   slug: string;
@@ -56,6 +55,8 @@ interface Plugin {
   poster?: number | RegExp;
   /** Asks this instead of the lamp fix. */
   ask?: string;
+  /** The screen the exchange is over on, when a plugin goes on after the turn. */
+  until?: RegExp;
   /** Runs the whole exchange this many times, for an effect `cmd` sets off by clearing it away. The
    * lamp is fixed once, so these `ask` something else. */
   again?: number;
@@ -65,13 +66,10 @@ interface Plugin {
 }
 
 const SECTIONS: { name: Category; blurb: string }[] = [
-  { name: "Everyday", blurb: "Small tools worth keeping installed." },
-  { name: "Agent tools", blurb: "New tools the agent can call, drawn in the transcript the way you choose." },
-  { name: "Make it yours", blurb: "Restyle smelt: the theme, the transcript, the prompt and the whole screen." },
-  { name: "Showcase", blurb: "What the engine can do: effects that know where the text is, a screen turned over that still takes clicks, a beam that follows the mouse, a screen that dissolves into the next, and a game beside the agent." },
+  { name: "Everyday", blurb: "Small tools worth keeping." },
+  { name: "Looks", blurb: "Change the theme, the chat, the prompt or the whole screen." },
+  { name: "Fun", blurb: "Not useful at all." },
 ];
-
-const FEATURED = ["scratch", "lualine", "xray", "todo", "bubbles", "win95", "weather", "snake"];
 
 /** Notes typed into the scratch buffer, closed, and opened again to find them kept. */
 const SCRATCH: Step[] = [
@@ -90,39 +88,27 @@ const SCRATCH: Step[] = [
 
 /** Every plugin, by section, in the order the gallery shows them. */
 const PLUGINS: Plugin[] = [
-  { slug: "scratch", category: "Everyday", poster: 1, cmd: "scratch", then: { steps: SCRATCH } },
-  { slug: "sidebar", category: "Everyday", title: "File explorer", cmd: "sidebar", poster: 0.4, then: { steps: [
-    { pause: 900 }, { key: "Enter" }, { pause: 1100 }, { key: "Down" }, { key: "Down" },
-    { pause: 700 }, { key: "Enter" }, { pause: 3100 }, { key: "Escape" }, { pause: 900 },
+  { slug: "sidebar", category: "Everyday", title: "Changed files", ask: "the lamp discount is wrong, fix it and clamp the percent", poster: 0.6, live: true, then: { steps: [
+    { pause: 1500 }, { type: "/sidebar" }, { key: "Enter" }, { pause: 700 }, { key: "Down" }, { pause: 350 }, { key: "Down" }, { pause: 700 }, { key: "Enter" }, { pause: 1200 }, { key: "Enter" }, { pause: 2500 },
   ] } },
-  { slug: "dashboard", category: "Everyday", title: "Usage dashboard", cmd: "usage", poster: /By provider/g },
-  { slug: "follow", category: "Everyday", title: "Follow edits", live: true, cmd: "follow", poster: 1 },
+  { slug: "autotest", category: "Everyday", title: "Auto-test", live: true, ask: "count a percent over 100 as 100", until: /cargo test -q passed/, then: { steps: [{ pause: 3000 }] } },
   { slug: "autoformat", category: "Everyday", title: "Auto-format" },
-  { slug: "lualine", category: "Everyday", file: "docs/shots/plugins/lualine.lua", summary: "A lualine-style statusline with the mode, working directory, branch and changed-file counts." },
-  { slug: "xray", category: "Everyday", title: "X-ray", poster: 0.95, then: { steps: [{ pause: 500 }, { hover: 4000 }, { glide: { to: /price_cents/, hold: 3500 } }] } },
-  { slug: "focus", category: "Everyday", poster: 0.44, then: "hover" },
+  { slug: "scratch", category: "Everyday", title: "Scratch notes", poster: 1, cmd: "scratch", then: { steps: SCRATCH } },
+  { slug: "lualine", category: "Everyday" },
   { slug: "away", category: "Everyday", poster: 0.57, then: "blur" },
-  { slug: "nightshift", category: "Everyday", title: "Night shift", live: true, cmd: "nightshift on" },
-  { slug: "colorblind", category: "Everyday", live: true, cmd: "colorblind deutan" },
 
-  { slug: "todo", category: "Agent tools", title: "Plan", live: true, ask: "plan a test for 0% off" },
-  { slug: "crates", category: "Agent tools", title: "Crate lookup", file: "docs/shots/plugins/crates.lua", live: true, ask: "which decimal crate should I use for our money math?", summary: "A new tool for the agent: the latest version, downloads and description of a crate, from crates.io." },
+  { slug: "win95", category: "Looks", title: "Windows 95", live: true },
+  { slug: "c64", category: "Looks", title: "Commodore 64", live: true },
+  { slug: "bubbles", category: "Looks", poster: 1 },
+  { slug: "timeline", category: "Looks" },
+  { slug: "panels", category: "Looks" },
+  { slug: "mono", category: "Looks", poster: 1, cmd: "mono amber" },
+  { slug: "shell-prompt", category: "Looks", title: "Shell prompt", done: /● done/, live: true },
 
-  { slug: "light", category: "Make it yours" },
-  { slug: "mono", category: "Make it yours", poster: 1, cmd: "mono amber" },
-  { slug: "panels", category: "Make it yours" },
-  { slug: "timeline", category: "Make it yours" },
-  { slug: "bubbles", category: "Make it yours" },
-  { slug: "shell-prompt", category: "Make it yours", title: "Shell prompt", done: /● done/, live: true },
-  { slug: "win95", category: "Make it yours", title: "Windows 95", live: true },
-  { slug: "c64", category: "Make it yours", title: "Commodore 64", live: true },
-
-  { slug: "weather", category: "Showcase", poster: 0.71, cmd: "weather rain", then: { steps: ["snow", "autumn", "spring"].flatMap((kind): Step[] => [{ pause: 4500 }, { type: `/weather ${kind}`, instant: true }, { pause: 300 }, { key: "Enter" }]).concat([{ pause: 4500 }]) } },
-  { slug: "flip", category: "Showcase", poster: 0.25, cmd: "flip", repeat: 4 },
-  { slug: "flashlight", category: "Showcase", poster: 0.71, cmd: "flashlight", then: "hover" },
-  { slug: "dissolve", category: "Showcase", poster: 0.33, cmd: "clear", again: 2, ask: "what does apply_discount do?" },
-  { slug: "freshink", category: "Showcase", poster: 0.3, ask: "how does the discount math work?", title: "Fresh ink", live: true },
-  { slug: "snake", category: "Showcase", poster: 0.6, file: "runtime/lua/smelt/plugins/snake.lua", bundled: true, cmd: "snake", then: { steer: 9000 }, summary: "Snake in a floating window while the agent works. Steer with hjkl or the arrows." },
+  { slug: "weather", category: "Fun", poster: 0.71, cmd: "weather rain", then: { steps: ["snow", "autumn", "spring"].flatMap((kind): Step[] => [{ pause: 4500 }, { type: `/weather ${kind}`, instant: true }, { pause: 300 }, { key: "Enter" }]).concat([{ pause: 4500 }]) } },
+  { slug: "snake", category: "Fun", poster: 0.6, file: "runtime/lua/smelt/plugins/snake.lua", bundled: true, cmd: "snake", then: { steer: 9000 }, summary: "Snake in a floating window while the agent works. Steer with hjkl or the arrows." },
+  { slug: "flip", category: "Fun", poster: 0.25, cmd: "flip", repeat: 4 },
+  { slug: "flashlight", category: "Fun", poster: 0.71, cmd: "flashlight", then: "hover" },
 ];
 
 const sourceOf = (p: Plugin) => p.file ?? `docs/shots/gallery/${p.slug}.lua`;
@@ -147,7 +133,7 @@ function steps(p: Plugin): Step[] {
     : [];
   const done = p.done ?? DONE;
   const exchange: Step[] = p.ask
-    ? [...say(p.ask), { until: done }]
+    ? [...say(p.ask), { until: p.until ?? done }]
     : [...say(LAMP), { until: done }, { pause: 900 }, ...say("thanks!"), { until: /Anytime\./ }];
   const then: Step[] =
     p.then === "hover"
@@ -167,12 +153,6 @@ function steps(p: Plugin): Step[] {
   ];
 }
 
-type Line = string | null;
-/** A frame's changed lines, and `p`, the mouse pointer's cell, when it moved. */
-type Replay = { cols: number; rows: number; scheme?: "light"; frames: { ms: number; l: Line[]; p?: [number, number] }[] };
-
-const plain = (ansi: string) => ansi.replace(/\x1b\[[0-9;:]*m/g, "");
-
 async function record(p: Plugin): Promise<Replay> {
   const source = readFileSync(path.join(repo, sourceOf(p)), "utf8");
   const plugins: Record<string, string> = p.bundled ? {} : { [p.slug]: source };
@@ -184,61 +164,7 @@ async function record(p: Plugin): Promise<Replay> {
   // A live one opens on smelt's first screen; the rest once the lamp is fixed.
   const first = p.live ? frames.findIndex((f) => plain(f.ansi).trim() !== "") : frames.findIndex((f) => (p.done ?? DONE).test(plain(f.ansi)));
   const kept = frames.slice(Math.max(0, first));
-  const replay: Replay = { cols: COLS, rows: ROWS, frames: [] };
-  let prev: string[] = [];
-  let shown = "";
-  /** The pointer's cell at `at`, once the mouse has moved. */
-  const pointerAt = (at: number) => pointer.findLast((e) => e.at <= at);
-  for (const [i, f] of kept.entries()) {
-    const ms = i + 1 < kept.length ? kept[i + 1].at - f.at : HOLD_MS;
-    const at = pointerAt(f.at);
-    const cell = at ? `${at.x},${at.y}` : "";
-    if (i && f.ansi === kept[i - 1].ansi && cell === shown) {
-      replay.frames.at(-1)!.ms += ms;
-      continue;
-    }
-    const lines = f.ansi.replace(/\n$/, "").split("\n");
-    replay.frames.push({ ms, l: lines.map((line, j) => (line === prev[j] ? null : line)), ...(at && cell !== shown ? { p: [at.x, at.y] } : {}) });
-    prev = lines;
-    shown = cell;
-  }
-  return replay;
-}
-
-/** The whole screen at frame `at`, each frame holding only the lines that changed. */
-function screen(r: Replay, at: number): string[] {
-  const lines: string[] = [];
-  for (const f of r.frames.slice(0, at + 1)) {
-    lines.length = Math.min(lines.length, f.l.length);
-    f.l.forEach((l, i) => {
-      if (l !== null) lines[i] = l;
-    });
-  }
-  return Array.from({ length: r.rows }, (_, i) => lines[i] ?? "");
-}
-
-/** Whether most of a screen's cells sit on a light background, as a light theme paints them on a
- * dark terminal. A cell with no background of its own is the terminal's, which is dark. */
-function isLight(lines: string[]): boolean {
-  let light = 0, cells = 0;
-  for (const line of lines) {
-    let bright = false;
-    for (const [, params, text] of line.matchAll(/(?:\x1b\[([0-9;:]*)m)?([^\x1b]*)/g)) {
-      if (params !== undefined) {
-        const rgb = params.match(/(?:^|;)48;2;(\d+);(\d+);(\d+)/);
-        if (rgb) {
-          const [r, g, b] = rgb.slice(1).map(Number);
-          bright = 0.2126 * r + 0.7152 * g + 0.0722 * b > 140;
-        } else if (/(?:^|;)(0|49)?$|(?:^|;)(0|49);|(?:^|;)48;5;/.test(params)) {
-          bright = false;
-        }
-      }
-      const n = [...text].length;
-      cells += n;
-      if (bright) light += n;
-    }
-  }
-  return light * 2 > cells;
+  return pack(kept, { cols: COLS, rows: ROWS, pointer });
 }
 
 /** The frame `p.poster` of the way into the recording, or else the one showing the most text, so a
@@ -321,7 +247,7 @@ async function writeIndex() {
     if (f !== "stills.json" && !PLUGINS.some((p) => `${p.slug}.json` === f)) await rm(path.join(out, f));
   }
   await Bun.write(path.join(out, "stills.json"), JSON.stringify(stills));
-  await Bun.write(index, `${JSON.stringify({ featured: FEATURED, sections: SECTIONS, items }, null, 1)}\n`);
+  await Bun.write(index, `${JSON.stringify({ sections: SECTIONS, items }, null, 1)}\n`);
   console.log(`gallery.json: ${items.length} plugins`);
 }
 

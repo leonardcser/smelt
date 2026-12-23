@@ -2,8 +2,8 @@
 """Generate the smelt SVG logo assets.
 
 The logo is the wordmark with one extracted fire frame above it. This script is
-the only Python logo generator; it writes the docs/homepage light and dark
-variants, the default nav logo alias, and the favicon (the outlined S mark).
+the only Python logo generator; it writes the light and dark variants and the
+site's favicon (the outlined S mark).
 """
 
 from __future__ import annotations
@@ -119,17 +119,14 @@ def main() -> None:
 
     (out_dir / "logo-light.svg").write_text(light)
     (out_dir / "logo-dark.svg").write_text(dark)
-    # The docs nav has one logo path; use the dark wordmark so it remains
-    # visible on the orange header.
-    (out_dir / "logo.svg").write_text(dark)
-    (out_dir / "favicon.svg").write_text(favicon)
+    icon = repo_root / "docs" / "web" / "public" / "favicon.svg"
+    icon.write_text(favicon)
 
     print(
         "wrote "
         f"{out_dir / 'logo-light.svg'}, "
         f"{out_dir / 'logo-dark.svg'}, "
-        f"{out_dir / 'logo.svg'}, "
-        f"{out_dir / 'favicon.svg'}"
+        f"{icon}"
     )
 
 

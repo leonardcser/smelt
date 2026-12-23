@@ -1,6 +1,4 @@
--- The transcript as a messenger: your messages in blue bubbles on the right, smelt's answers in
--- gray ones on the left, each as wide as its text. Everything else, tool calls included, shows as
--- it always does.
+-- The chat as a messenger: you in blue on the right, smelt in gray on the left.
 local transcript, L = smelt.transcript, smelt.layout
 local function mix(a, b, k)
   return { a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k }

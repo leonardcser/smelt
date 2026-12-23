@@ -1,0 +1,95 @@
+---
+// One plugin: a recording of it, what it does and its source.
+import type { GetStaticPaths } from "astro";
+import { code, gallery, pluginPage, recording, recordingRoom, type Plugin } from "../../../docs/gallery";
+import { codeBlock, inline } from "../../../docs/markdown";
+import { files } from "../../../docs/pages";
+import { home, versions, type Version } from "../../../docs/versions";
+import Docs from "../../../layouts/Docs.astro";
+import { REPO } from "../../../site";
+
+export const getStaticPaths = (() =>
+  versions.flatMap((version) => {
+    // Without a page that lists them, a version has no gallery.
+    if (!files(version).has("gallery/index.md")) return [];
+    return gallery(version).items.map((plugin) => ({
+      params: { version: version.name, plugin: plugin.slug },
+      props: { version, plugin },
+    }));
+  })) satisfies GetStaticPaths;
+
+interface Props {
+  version: Version;
+  plugin: Plugin;
+}
+const { version, plugin } = Astro.props;
+const newest = gallery(home).items.some(({ slug }) => slug === plugin.slug) ? home : version;
+const source = code(version, plugin);
+const name = plugin.source.split("/").at(-1)!;
+const module = name.replace(/\.lua$/, "");
+---
+
+<Docs
+  {version}
+  file="gallery/index.md"
+  path={pluginPage(newest, plugin)}
+  page={{ title: `${plugin.title} plugin`, description: plugin.summary }}
+  wide
+>
+  <p>
+    <a href="../">All plugins</a>
+  </p>
+  <h1>{plugin.title}</h1>
+  <div class="plugin">
+    <figure
+      {...recordingRoom(version, plugin.slug)}
+      data-replay={recording(version, plugin.slug)}
+      aria-label={`${plugin.title} running in smelt`}
+    >
+      <pre class="term__screen" aria-hidden="true"></pre>
+    </figure>
+    <div class="about">
+      <p set:html={inline(plugin.summary)} />
+      {plugin.detail && <p set:html={inline(plugin.detail)} />}
+      {plugin.command && (
+        <p>
+          Run it with <code>{plugin.command}</code>.
+        </p>
+      )}
+      {plugin.bundled ? (
+        <p>It ships with smelt.</p>
+      ) : (
+        <p>
+          Save it to <code>~/.config/smelt/lua/{name}</code> and add <code>require("{module}")</code> to{" "}
+          <code>init.lua</code>.
+        </p>
+      )}
+      <p>
+        <a href={`${REPO}/blob/${version.ref}/${plugin.source}`}>See {name} on GitHub</a>
+      </p>
+    </div>
+  </div>
+  {source && <Fragment set:html={codeBlock(source, "lua")} />}
+</Docs>
+
+<style>
+  .plugin {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+    gap: 2.5rem;
+    align-items: start;
+    margin-bottom: 2.5rem;
+  }
+  .plugin figure.term {
+    margin: 0;
+    outline: 1px solid var(--rule);
+  }
+  .about p + p {
+    margin-top: 0.8rem;
+  }
+  @media (max-width: 70rem) {
+    .plugin {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

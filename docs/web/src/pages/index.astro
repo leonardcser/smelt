@@ -1,0 +1,113 @@
+---
+// The homepage. One thing at a time, held apart by space.
+import Blocks from "../benchmarks/Blocks.svelte";
+import Growth from "../benchmarks/Growth.svelte";
+import Actions from "../home/Actions.svelte";
+import Demo from "../home/Demo.astro";
+import Footer from "../home/Footer.svelte";
+import Install from "../home/Install.svelte";
+import Models from "../home/Models.svelte";
+import Sdk from "../home/Sdk.svelte";
+import Section from "../home/Section.svelte";
+import Shown from "../home/Shown.astro";
+import Statusline from "../home/Statusline.svelte";
+import { light, lua, move, moves, requests, scale, sdk, what } from "../home/copy";
+import Base from "../layouts/Base.astro";
+import { links } from "../site";
+---
+
+<Base title={what.title}>
+  <main id="main" tabindex="-1">
+    <section class="wrap hero" data-slug="hello" data-mode="read">
+      <h1>{what.title}</h1>
+      <p>{what.text}</p>
+      <Actions />
+      <Install client:load />
+    </section>
+    <section class="wrap demo" data-slug="fix-the-cart" data-mode="write">
+      <Demo />
+    </section>
+    <section class="strip">
+      <div class="wrap">
+        <Models />
+      </div>
+    </section>
+    <section class="wrap figure" data-slug="stay-light" data-mode="read">
+      <Section {...light} href={links.benchmarks} />
+      <Blocks />
+    </section>
+    <section class="wrap figure" data-slug="keep-going" data-mode="read">
+      <Section {...scale} href={`${links.benchmarks}#method`} />
+      <Growth client:visible />
+    </section>
+    <section class="wrap figure" data-slug="move-around" data-mode="read">
+      <Shown {...move} href={links.keys} label="Ways to move through the conversation" takes={moves} />
+    </section>
+    <section class="wrap figure" data-slug="make-it-yours" data-mode="write">
+      <Shown {...lua} href={links.plugins} label="Requests to smelt" takes={requests} />
+    </section>
+    <section class="wrap split" data-slug="build-on-it" data-mode="plan">
+      <Section {...sdk} href={links.sdk} />
+      <Sdk />
+    </section>
+  </main>
+  <div class="end">
+    <div class="wrap">
+      <Footer client:visible />
+    </div>
+  </div>
+  <Statusline client:idle />
+</Base>
+
+<style>
+  .hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    gap: 1.75rem;
+    padding-block: clamp(2.5rem, 6vw, 4.5rem) 3rem;
+    text-align: center;
+  }
+  .hero > p:first-of-type {
+    max-width: 38rem;
+    margin-top: -0.75rem;
+    font-size: 1.2rem;
+  }
+  .demo {
+    padding-bottom: 3.5rem;
+  }
+  .strip {
+    border-block: 1px solid var(--rule);
+  }
+  .end {
+    border-top: 1px solid var(--rule);
+  }
+  .strip :global(.models) {
+    justify-content: space-between;
+    padding-block: 1.5rem;
+    font-size: 1rem;
+  }
+  .figure,
+  .split {
+    padding-block: clamp(3.5rem, 7vw, 5.5rem);
+  }
+  .figure {
+    display: grid;
+    gap: 2.5rem;
+  }
+  .split {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: 1.75rem 3rem;
+  }
+  @media (max-width: 62rem) {
+    .strip :global(.models) {
+      justify-content: center;
+    }
+  }
+  @media (max-width: 54rem) {
+    .split {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

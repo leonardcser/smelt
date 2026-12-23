@@ -144,132 +144,58 @@ fn smoke(path: &Path) -> Result<(), String> {
 }
 
 #[test]
-fn dashboard_groups_the_same_model_by_configured_provider() {
-    let mut app = TestApp::builder().with_vim(false).build();
-    app.set_terminal_size(132, 40);
-    app.start_turn(1);
-    for (provider, tokens) in [("first", 300), ("second", 100)] {
-        app.feed_one(SourceEvent::engine(protocol::EngineEvent::Turn(
-            protocol::TurnEvent::TokenUsage(protocol::RequestUsage {
-                provider: provider.into(),
-                model: "shared".into(),
-                usage: protocol::TokenUsage {
-                    prompt_tokens: Some(tokens),
-                    cache_read_tokens: Some(25),
-                    ..Default::default()
-                },
-                tokens_per_sec: None,
-                cost_usd: Some(0.25),
-                background: provider == "second",
-            }),
-        )));
-    }
-    app.finish_turn();
-    let session_id = app.session_snapshot().id.clone();
-    let reader = app.core_probe().sessions.store().public_reader().unwrap();
-    let recorded = reader.query_row(
-        "SELECT timestamp_ms FROM usage WHERE session_id = ? AND provider = 'second' AND background = 1",
-        [session_id], |r| r.get::<_, i64>(0),
-    ).unwrap();
-    // The harness Lua clock starts at zero. Anchor the chart to the recorded calls.
-    app.run_lua_result(&format!(
-        "smelt.time.now_ms = function() return {recorded} end"
-    ))
+fn sidebar_folds_folders_opens_the_diff_and_returns_to_the_prompt() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(110, 26);
+    app.run_lua_result(
+        r#"
+        local patch = 'diff --git a/src/lamp.lua b/src/lamp.lua\n@@ -1 +1 @@\n-old line\n+new line\n'
+        smelt.git.diff = function() return { root = '.', diff = smelt.diff.parse(patch) } end
+        "#,
+    )
     .unwrap();
-    app.run_lua_result(&std::fs::read_to_string(gallery_dir().join("dashboard.lua")).unwrap())
-        .unwrap();
-    for (command, labels) in [
-        (
-            "/usage",
-            &["2 calls", "first", "75%", "second", "25%"] as &[&str],
-        ),
-        (
-            "/stats",
-            &[
-                "input              400",
-                "per call",
-                "last 24 hours",
-                "$0.500",
-                "cached              50",
-                "█",
-            ],
-        ),
-    ] {
-        app.type_text(command);
-        app.press(KeyCode::Enter);
-        app.drive_lua_tasks();
-        let frame = app.render_to_frame().text();
-        for label in labels {
-            assert!(
-                frame.contains(label),
-                "{command}: {label}\n{frame}\n{:?}",
-                error_messages(&app)
-            );
-        }
-        app.press(KeyCode::Esc);
-    }
-    app.assert_invariants();
-}
-
-#[test]
-fn sidebar_browses_previews_and_releases_the_split() {
-    let dir = tempfile::tempdir().unwrap();
-    let src = dir.path().join("src");
-    std::fs::create_dir(&src).unwrap();
-    std::fs::write(src.join("example.lua"), "print('preview content')").unwrap();
-    let mut app = TestApp::builder().with_cwd(dir.path()).build();
-    app.set_terminal_size(96, 24);
     app.run_lua_result(&std::fs::read_to_string(gallery_dir().join("sidebar.lua")).unwrap())
         .unwrap();
+    app.start_turn(1);
+    let edit = app.tool_started("edit", "bash", HashMap::new());
+    app.tool_finished(
+        edit,
+        "edit",
+        protocol::ToolOutcome::new("done".into(), false, None),
+        Some(1),
+    );
+    app.finish_turn();
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(
-        frame.contains("src/"),
+        frame.contains("src") && frame.contains("lamp.lua"),
         "{frame}\n{:?}",
         error_messages(&app)
     );
+
     app.run_lua_result("smelt.cmd.run('sidebar')").unwrap();
-    app.render_silent();
-    app.press(KeyCode::Enter);
-    let frame = app.render_to_frame().text();
-    assert!(
-        frame.contains("example.lua"),
-        "{frame}\n{:?}",
-        error_messages(&app)
-    );
-    app.set_terminal_size(110, 26);
     app.render_silent();
     let list = app.ui_probe().focus();
+    assert_ne!(list, Some(crate::app::PROMPT_WIN));
+    app.press(KeyCode::Down);
     app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
-    assert!(
-        frame.contains("preview content"),
-        "{frame}\n{:?}",
-        error_messages(&app)
-    );
-    app.press(KeyCode::Esc);
-    app.render_silent();
-    assert_eq!(app.ui_probe().focus(), list);
-    app.press(KeyCode::Backspace);
+    assert!(!frame.contains("lamp.lua"), "{frame}");
+    app.press(KeyCode::Enter);
+    app.press(KeyCode::Down);
+    app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
-    assert!(
-        frame.contains("src/"),
-        "{frame}\n{:?}",
-        error_messages(&app)
-    );
+    assert!(frame.contains("new line"), "{frame}");
     app.press(KeyCode::Char('q'));
-    assert!(!app.render_to_frame().text().contains("src/"));
-    assert_eq!(
-        app.ui_probe()
-            .split_rect(crate::app::PROMPT_WIN)
-            .unwrap()
-            .width,
-        110
-    );
-    assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
+    app.drive_lua_tasks();
+    app.render_silent();
+
+    app.focus_prompt();
     app.run_lua_result("smelt.cmd.run('sidebar')").unwrap();
     app.render_silent();
-    app.press(KeyCode::Enter);
-    assert!(app.render_to_frame().text().contains("example.lua"));
+    assert_eq!(app.ui_probe().focus(), list);
     app.press(KeyCode::Esc);
     assert_eq!(app.ui_probe().focus(), Some(crate::app::PROMPT_WIN));
     assert!(

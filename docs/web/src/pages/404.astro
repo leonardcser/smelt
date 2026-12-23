@@ -1,0 +1,28 @@
+---
+import Base from "../layouts/Base.astro";
+import { links } from "../site";
+---
+
+<Base title="Page not found" hidden>
+  <main id="main" class="wrap" tabindex="-1">
+    <h1>Page not found</h1>
+    <p>The address may be old or mistyped. Search the docs, or start from here:</p>
+    <p class="actions">
+      <a class="button primary" href={links.docs}>
+        Read the docs
+      </a>
+      <button class="button" type="button" data-search>
+        Search
+      </button>
+    </p>
+  </main>
+</Base>
+
+<style>
+  main {
+    display: grid;
+    align-content: center;
+    gap: 1.25rem;
+    min-height: 70dvh;
+  }
+</style>

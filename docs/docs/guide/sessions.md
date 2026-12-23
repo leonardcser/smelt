@@ -5,8 +5,7 @@ description: "Steer the smelt coding agent mid-task, ask side questions, resume 
 
 # Sessions and long tasks
 
-Talk to the agent while it works, come back to a session days later, and keep a
-long task going without starting over.
+Steer the agent while it works, come back to a session later, and keep long tasks going.
 
 ## Steer while it works
 
@@ -26,9 +25,6 @@ You don't have to wait for a response to finish. Keep typing:
 
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../../assets/replays/queue.json" aria-label="Queueing two messages while the agent works, then promoting the queue" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
-In vim visual mode, these keys act on the selection, so `Enter` sends only the
-selected text. Messages queued during compaction run after it finishes.
-
 ## Ask a side question
 
 `/btw <question>` asks something without touching the turn in progress. The
@@ -47,104 +43,92 @@ answers join the conversation.
 
 ## Resume a session
 
-Every conversation is saved after each turn, so you can leave and come back days
-later without explaining the codebase again.
+Every conversation is saved after each turn.
 
 ```bash
 smelt --resume              # open the session picker
 smelt --resume <SESSION_ID> # resume a specific session
 ```
 
-Inside smelt, `/resume` does the same. The picker lists this project's sessions,
-including those from its worktrees, each tagged with the worktree it ran in.
-`Ctrl-W` switches to every project. Type to search, with the best match next
-to the input. Titles and locations come first. Try `resume picker`, `rp`, or
-`resumepicker` for a worktree named `resume-picker`. A full session slug works
-too.
+Inside smelt, `/resume` does the same. It lists the sessions of this project and its
+worktrees, and `Ctrl+W` shows those of every project. Type to search titles and
+worktrees. From three characters on, it also searches what was said.
 
-From three characters on, the picker also searches saved conversations for the
-literal phrase. Matches in your messages rank above matches only in replies or
-summaries. The preview opens at the latest match, or at the end if only the
-name matched. Clear the filter to return to the chronological fork tree.
-
-Other session tools:
+More for sessions:
 
 - `/fork` copies the conversation into a new session, so you can try another
   approach without losing the first.
-- `/session` shows the id, paths, worktree, model, context usage, costs and
-  compactions. Press `c` to copy the id or `y` to copy everything.
-- `smelt --ephemeral` starts a throwaway session that is deleted on exit and
-  never shows up in resume lists.
-
-For health checks, backups and cleanup, see
-[Session maintenance](../reference/cli.md#session-maintenance).
+- `/session` shows its id, paths, model, context and costs. Press `c` to copy the id.
+- `smelt --ephemeral` starts a session that is not saved.
+- [`smelt session`](../reference/cli.md#smelt-session) checks and backs up all sessions.
 
 ## Rewind to an earlier turn
 
-When a conversation takes a wrong turn, press `Esc Esc` while idle, or run
-`/rewind`. Pick one of your messages and the conversation rolls back to just
-before it, with that message back in the prompt to edit and send again. Text you
-had in the prompt stays, below the message.
+Press `Esc Esc` while idle, or run `/rewind`, and pick one of your messages. The
+conversation goes back to just before it, with the message in the prompt to edit and send
+again. Your files stay as they are.
 
 <figure class="term term--keys" style="--cols: 110; --rows: 30" data-replay="../../assets/replays/rewind.json" aria-label="Pressing Esc Esc, picking an earlier turn and getting its message back in the prompt" markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>
 
-Rewind stops the background tasks the removed turns wait for and keeps servers
-running. With Claude Code, it stops all of them.
+Background commands the removed turns wait for are stopped, and servers keep running. With
+Claude Code, all of them stop.
 
 ## Long conversations
 
-smelt compacts automatically. When a request would use more than 80% of the
-model's context window, it summarizes older messages and keeps recent turns. The
-transcript stays intact, and the prompt bar shows how full the window is. A `?`
-means the number is from another model and refreshes after the next response.
-`/context` shows how the window is used: system prompt, tools, skills and
-history.
+When the model's context window is 80% full, smelt summarizes the older messages for it.
+You still see the whole conversation. The prompt bar shows how full the window is.
 
-Use `/compact` to compact now and choose what the summary keeps:
+Compact now, and say what the summary should keep:
 
 ```
 /compact keep details about the auth refactor
 ```
 
-If compaction cannot fit the model's context, smelt offers to keep the session,
-retry, or archive the history and continue in a fresh session. The model stays
-the same, and the old session remains available.
+`Esc Esc` cancels it. Change when it happens with
+[`auto_compact`](../customize/settings.md#auto_compact), [`compact_threshold`](../customize/settings.md#compact_threshold) and
+[`compact_keep_recent_groups`](../customize/settings.md#compact_keep_recent_groups).
 
-Press `Esc Esc` to cancel foreground compaction. Tune the automatic behavior with the
-`auto_compact`, `compact_threshold` and `compact_keep_recent_groups`
-[settings](../customize/settings.md).
-
-To reduce waiting, let smelt learn when to start summarizing in the background.
-This is off by default and may use more tokens.
+To wait less, let smelt start the summary early, in the background. This may use more
+tokens:
 
 ```lua
 smelt.settings.compact_ahead = true
 ```
 
-At the threshold, smelt uses a ready summary and keeps every message added
-since it started. If the summary is still running, the agent can keep working
-until halfway between the threshold and the full window (90% by default).
-Without a head start, smelt waits at the threshold as usual.
+### What fills the context
 
-Background summaries survive turn cancellation and serve the next turn.
-A rewind, session change or reload discards them.
+`/context` draws the context window as a grid in which every square is an equal
+share. It costs no request and adds nothing to the conversation.
+
+| Legend       | What it contains                                                                             |
+| ------------ | -------------------------------------------------------------------------------------------- |
+| System       | smelt's own rules, or your `--system-prompt`                                                 |
+| Skills       | Names and short descriptions of the available skills                                         |
+| Instructions | The global `AGENTS.md` and the nearest project `AGENTS.md` and `AGENTS.local.md`             |
+| Plugins      | Instructions added by plugins                                                                |
+| Tools        | Names, descriptions and schemas of the tools                                                 |
+| History      | Messages, tool results, loaded skills and compaction summaries                               |
+| Free         | Space left                                                                                   |
+
+Numbers marked `~` are estimates: bytes divided by four. Your provider may count
+differently. Agents with their own context, such as Claude Code, show `partial`.
 
 ## Goals and auto-continue
 
-To keep smelt working on a task across turns, enable goals in
+A goal keeps the agent working over several turns until the task is done. It is opt-in, in
 [`init.lua`](../customize/index.md#your-config):
 
 ```lua
 require("smelt.plugins.goal")
 ```
 
-Start a goal with `/goal`:
+Then give it one:
 
 ```
 /goal implement the approved migration and validate every package
 ```
 
-| Command                             | Effect                                                      |
+| Command                             | Description                                                 |
 | ----------------------------------- | ----------------------------------------------------------- |
 | `/goal` or `/goal status`           | Show the objective, state, progress and auto-continue state |
 | `/goal progress <label>`            | Set the progress label in the goal bar                      |
@@ -156,45 +140,22 @@ Start a goal with `/goal`:
 | `/goal clear` (or `cancel`, `stop`) | Remove the goal without completing it                       |
 | `/goal auto on\|off`                | Turn idle auto-continue on or off                           |
 
-New goals queue behind the current turn. Pausing or clearing a goal takes
-effect immediately without interrupting that turn. Queued messages always
-run before auto-continue. See [`auto_continue`](../customize/settings.md)
-for the session-wide policy.
+Your queued messages always go first. To continue without a goal, or never, change the
+[`auto_continue`](../customize/settings.md#auto_continue) setting.
 
 ## Quota and rate limits
 
-smelt keeps queued messages and retries the interrupted turn when quota
-returns, even without an active goal. Press `Enter` on an empty prompt to
-retry now or `Esc Esc` to stop retrying.
-
-Automatic retries stop when `auto_continue` is `"off"`, a goal is paused or
-blocked, or the goal that started the turn is complete or cleared.
+When you run into a limit, smelt continues the turn once the quota is back. Press `Enter`
+on an empty prompt to retry now, or `Esc Esc` to stop. With `auto_continue = "off"`, it
+does not retry.
 
 ## Get notified when a turn ends
 
-`/notify` sends a desktop notification when the next turn finishes. Use
-`/notify on` or `off` for the session, `/notify clear` to return to your
-default, and `/notify status` to check. To make it the default:
+`/notify` sends a desktop notification when the next turn ends, and `/notify on` after
+every turn of the session. To always get them:
 
 ```lua
 smelt.settings.notifications = {
   turn_end = true,
 }
-```
-
-Delivery depends on your terminal and operating system.
-
-## Search and copy the conversation
-
-Focus the transcript with `Ctrl+W` then `k`, and press `/` to search forward or
-`?` to search backward. `n` and `N` move between matches, `Ctrl+C` returns to
-the prompt, and `/nohl` clears the highlights.
-[Transcript keys](../reference/keybindings.md#transcript) lists the rest.
-
-`/copy` (or `/yank`) copies the latest message to the clipboard. Pass a count, a
-role filter or headers for more:
-
-```
-/copy --role assistant 2
-/copy --headers 1
 ```

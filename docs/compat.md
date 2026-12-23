@@ -32,3 +32,9 @@ The text that introduces a compaction summary in model history tells the model
 to continue the task. Summaries saved before still start with the earlier
 prefix, so it is recognized too. Remove it one minor release after the new
 prefix ships.
+
+## `zensical-nav`
+
+The website reads the menu of its docs from `docs/nav.toml`. Releases up to
+`0.11` keep theirs in `docs/zensical.toml`. Remove that fallback once the
+website no longer publishes their docs.

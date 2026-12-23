@@ -73,7 +73,7 @@ pub(super) fn register(
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
     let prompt = LuaMod::extend(lua, smelt.get("prompt")?, "smelt.prompt", Tier::UiHost);
-    let m = prompt.sub("history", "Prompt history entries and search. UiHost-only.")?;
+    let m = prompt.sub("history", "Prompt history entries and search.")?;
     m.declaration_fn(
         "entries",
         "Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.",

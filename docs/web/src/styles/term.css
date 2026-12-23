@@ -1,0 +1,78 @@
+/* The frame around a recording. replay.js sets --cell, --row, --half and --stroke. */
+figure.term {
+  position: relative;
+  container-type: inline-size;
+  margin: 0;
+  text-align: left;
+}
+.term__window {
+  position: relative;
+  overflow: hidden;
+  background: var(--term-bg);
+  color: var(--term-fg);
+}
+.term__screen {
+  transform-origin: 0 0;
+  transition: transform 0.7s cubic-bezier(0.4, 0, 0.2, 1);
+  height: calc(var(--rows) * round(100cqw / var(--cols) * 13 / 6, 1px));
+  margin: 0;
+  overflow: hidden;
+  font-family: var(--mono);
+  font-size: 15px;
+  font-variant-ligatures: none;
+  white-space: pre;
+  color: var(--term-fg);
+  background: var(--term-bg);
+}
+.term__screen > div {
+  height: var(--row);
+  line-height: var(--row);
+}
+.term__screen span {
+  display: inline-block;
+  height: var(--row);
+  vertical-align: top;
+}
+.term__screen .c {
+  overflow: hidden;
+  text-align: center;
+}
+.term__screen .n {
+  font-size: var(--cell);
+}
+.term__screen .x {
+  overflow: hidden;
+  -webkit-text-fill-color: transparent;
+}
+.term__pointer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+}
+.term__pointer[hidden],
+.term__keys:empty {
+  display: none;
+}
+/* Keys pressed in the recording, over the corner of the window. */
+.term__keys {
+  position: absolute;
+  right: 0.75rem;
+  bottom: 0.75rem;
+  display: flex;
+  gap: 0.3rem;
+  pointer-events: none;
+}
+.term__keys kbd {
+  padding: 0.3rem 0.55rem;
+  font: 600 0.8rem/1 var(--mono);
+  color: var(--paper);
+  background: var(--ink);
+}
+/* Wide recordings keep a readable size on a phone and scroll sideways. */
+.term-scroll {
+  overflow-x: auto;
+}
+.term-scroll > .term--wide {
+  min-width: var(--least, 46rem);
+}

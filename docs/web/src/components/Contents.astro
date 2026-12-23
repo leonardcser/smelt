@@ -1,0 +1,75 @@
+---
+// What is on the page, marking the section being read.
+import type { Heading } from "../docs/markdown";
+
+interface Props {
+  headings: Heading[];
+  /** The page's title. API pages repeat it in front of every heading. */
+  title: string;
+}
+const { title } = Astro.props;
+const headings = Astro.props.headings.filter(({ depth }) => depth === 2 || depth === 3);
+---
+
+{headings.length > 1 && (
+  <nav class="menu" aria-label="On this page" data-contents>
+    <p>On this page</p>
+    <ul>
+      {headings.map(({ depth, id, text }) => (
+        <li class={depth === 3 ? "deep" : undefined}>
+          <a href={`#${id}`}>{text.startsWith(`${title}.`) ? text.slice(title.length + 1) : text}</a>
+        </li>
+      ))}
+    </ul>
+  </nav>
+)}
+
+<script>
+  const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-contents] a")];
+  const targets = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1)))!);
+  let frame = 0;
+  function mark() {
+    const line = innerHeight / 3;
+    const end = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
+    const at = end ? targets.length - 1 : targets.findLastIndex((target) => target.getBoundingClientRect().top < line);
+    links.forEach((link, i) => {
+      if (i !== at) return link.removeAttribute("aria-current");
+      if (link.hasAttribute("aria-current")) return;
+      link.setAttribute("aria-current", "true");
+      const box = link.closest<HTMLElement>("[data-contents]")!.parentElement!;
+      const top = link.offsetTop - box.clientHeight / 2;
+      if (box.scrollHeight > box.clientHeight) box.scrollTop = top;
+    });
+  }
+  if (links.length) {
+    addEventListener(
+      "scroll",
+      () => {
+        cancelAnimationFrame(frame);
+        frame = requestAnimationFrame(mark);
+      },
+      { passive: true },
+    );
+    mark();
+  }
+</script>
+
+<style>
+  p {
+    margin-bottom: 0.5rem;
+    font-weight: 500;
+  }
+  a {
+    display: block;
+    padding-block: 0.22rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+    color: var(--quiet);
+  }
+  .deep a {
+    padding-left: 0.9rem;
+  }
+  a:is(:hover, [aria-current]) {
+    color: var(--ink);
+  }
+</style>

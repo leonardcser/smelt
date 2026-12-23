@@ -1,5 +1,5 @@
--- Notes that outlive the session. `/scratch` or <leader>bs opens them full screen in smelt's editor,
--- saved to scratch.md in your state directory as you type. `/scratch ideas` opens a note of its own.
+-- Notes that outlive the session. /scratch opens them in smelt's editor and saves as you type.
+-- /scratch ideas opens a separate note.
 local editor = require("smelt.editor")
 
 local function open(ctx)

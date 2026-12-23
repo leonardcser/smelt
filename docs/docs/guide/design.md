@@ -10,7 +10,11 @@ description: "How smelt handles long transcripts, live Lua plugins, Vim motions,
 smelt ships as one Rust binary. It updates the transcript incrementally, so
 new output doesn't require processing the entire session again. You can still
 search and scroll through earlier turns after [compaction](sessions.md#long-conversations).
-See [benchmarks](benchmarks.md) for startup, memory and CPU measurements.
+See [benchmarks](/benchmarks/) for startup, memory and CPU measurements.
+
+```blocks New output leaves earlier turns alone
+Turn 1: kept | Turn 2: kept | Turn 3: kept | !Turn 4: worked on now
+```
 
 ## Lua plugins that reload live
 
@@ -18,8 +22,11 @@ The [bundled plugins](../extend/bundled-plugins.md) use the same public API as
 yours. Replace a command, add a mode or change the transcript layout and save
 the file to apply it to your running session.
 
-Plugins run with your privileges, outside the sandbox. Review
-[project config](../customize/index.md#project-config) before running `/trust`.
+```blocks Your plugins can do what the bundled ones do
+!Your plugins: a theme, a tool, a new mode | Bundled plugins: `/diff`, plan mode, notifications
+Lua API: commands, tools, modes, windows, events
+Rust core: models, sessions, sandbox, drawing
+```
 
 ## A terminal renderer of our own
 

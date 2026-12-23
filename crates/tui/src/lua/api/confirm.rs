@@ -17,7 +17,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "confirm",
-        "Confirm dialog primitives - preview dispatch and choice resolution. UiHost-only.",
+        "Confirm dialog primitives - preview dispatch and choice resolution.",
         Tier::UiHost,
     )?;
 

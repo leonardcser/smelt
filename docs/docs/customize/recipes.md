@@ -1,117 +1,15 @@
 ---
 title: "Recipes"
-description: "Short, copy-paste smelt configs for common goals: a local model, API keys, vim with file icons, a cautious or hands-off agent, helper models and per-project policy."
+description: "Copy-paste smelt configs for common goals: a cautious or hands-off agent, a quieter interface, a shorter transcript and rules for one repository."
 ---
 
 # Recipes
 
-Add these snippets to [`init.lua`](index.md#your-config). If two recipes set
-the same option, the last assignment wins.
-
-## Use a local model
-
-Run smelt against a model on your own machine through any OpenAI-compatible
-server. Change the model name to one you have pulled (`ollama list`).
-
-=== "Ollama"
-
-    ```lua
-    smelt.provider.register("ollama", {
-      type = "openai-compatible",
-      api_base = "http://localhost:11434/v1",
-      models = { "qwen3.6:27b" },
-    })
-
-    smelt.settings.defaults = { model = "ollama/qwen3.6:27b" }
-    smelt.settings.show_cost = false
-    ```
-
-=== "llama.cpp, vLLM, SGLang"
-
-    ```lua
-    smelt.provider.register("local", {
-      type = "openai-compatible",
-      api_base = "http://localhost:8080/v1",
-      models = {
-        {
-          name = "my-model",
-          -- Tell smelt the context size so compaction triggers at the right time.
-          context_window = 32768,
-          -- Only if the model takes images.
-          input_modalities = { "text", "image" },
-        },
-      },
-    })
-
-    smelt.settings.defaults = { model = "local/my-model" }
-    smelt.settings.show_cost = false
-    ```
-
-## Use an API key
-
-The key stays in your environment; the config only names the variable.
-
-=== "OpenAI"
-
-    ```lua
-    smelt.provider.register("openai", {
-      type = "openai",
-      api_base = "https://api.openai.com/v1",
-      api_key_env = "OPENAI_API_KEY",
-      models = { "gpt-5.5" },
-    })
-    ```
-
-=== "Anthropic"
-
-    ```lua
-    smelt.provider.register("anthropic", {
-      type = "anthropic",
-      api_base = "https://api.anthropic.com/v1",
-      api_key_env = "ANTHROPIC_API_KEY",
-      models = { "claude-sonnet-5-5" },
-    })
-    ```
-
-Then export the key in your shell profile:
-
-```bash
-export OPENAI_API_KEY=...
-```
-
-Using a ChatGPT, GitHub Copilot or Kimi Code subscription instead? Run
-`smelt auth` and pick the provider. It needs no config.
-
-## Use vim keys and file icons
-
-Vi keybindings in the prompt, and a file-type icon before every path in the
-conversation that points at a real file. Icons need a
-[Nerd Font](https://www.nerdfonts.com/) in your terminal.
-
-```lua
-smelt.settings.vim = true
-smelt.settings.file_icons = true
-```
-
-To show the next keys of a chord over the transcript as you type it:
-
-```lua
-require("smelt.plugins.which_key")
-```
-
-## Pick a theme
-
-```lua
-smelt.theme.apply("catppuccin-mocha")
-```
-
-`/theme` in smelt lists every bundled name and previews it. To recolor one thing,
-such as the accent, see [Themes and keymaps](appearance.md).
+Copy these into [`init.lua`](index.md#your-config).
 
 ## Run with extra caution
 
-Start every session in Plan mode. Deny full access outside Yolo mode,
-even if you would normally approve it.
+Start in Plan mode, and deny full access outside Yolo mode without asking.
 
 ```lua
 smelt.settings.defaults = { mode = "plan" }
@@ -123,14 +21,13 @@ smelt.extend("permissions.check", "my.policy", function(next, call)
 end)
 ```
 
-On a machine with no sandbox (see `smelt.sandbox.status()`), every `bash` call
-counts as `full`, so this denies all shell commands outside yolo mode.
+Without a [sandbox](../reference/permissions.md#the-sandbox), this denies every shell
+command.
 
 ## Let the agent work on its own
 
-Start in Write mode, grant access to a second project and send a notification
-when each turn ends. The example asks before running commands containing the
-literal text `git push`. This is a reminder, not a network restriction.
+Start in Write mode, open a second project, get a notification when a turn ends, and
+still be asked before a `git push`:
 
 ```lua
 smelt.settings.defaults = { mode = "write" }
@@ -146,7 +43,7 @@ end)
 
 ## Quiet the interface
 
-Turn off the status-bar counters, the tips and the ghost-text predictions.
+Hide the counters, tips and suggested messages.
 
 ```lua
 smelt.settings.show_tps = false
@@ -183,9 +80,7 @@ For one group per run of any tools, use a single group with
 
 ## Set rules for one repository
 
-Put repo-specific settings in `.smelt/init.lua` inside the project so a fresh
-clone carries them. smelt loads it only after you run `/trust` from the project
-root.
+Put them in `.smelt/init.lua` in the project, and run `/trust` there.
 
 ```lua
 -- .smelt/init.lua
@@ -199,9 +94,4 @@ smelt.extend("permissions.check", "my.policy", function(next, call)
 end)
 ```
 
-For instructions the agent should always follow in a project, such as build
-commands and conventions, use an `AGENTS.md` instead. See
-[Skills, MCP and instructions](agent.md).
-
-For more options, see the [configuration guides](index.md) or ask the agent to
-customize your setup.
+For conventions the agent should follow, use an [`AGENTS.md`](agent.md#instructions).

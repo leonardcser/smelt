@@ -224,7 +224,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "paint",
-        "Register Lua callbacks against custom paint regions. UiHost-only.",
+        "Register Lua callbacks against custom paint regions.",
         Tier::UiHost,
     )?;
     crate::lua::paint::register_paint_slice_docs();

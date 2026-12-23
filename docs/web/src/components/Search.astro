@@ -1,0 +1,80 @@
+---
+// The search box. It loads nothing until someone opens it.
+const { version } = Astro.props;
+---
+
+<dialog id="search" aria-label="Search the docs" data-index={`/${version}/pagefind/pagefind.js`}>
+  <input
+    type="search"
+    placeholder="Search the docs"
+    aria-label="Search the docs"
+    autocomplete="off"
+    spellcheck="false"
+  />
+  <p class="quiet" role="status"></p>
+  <ol></ol>
+</dialog>
+
+<script>
+  import { setUpSearch } from "../scripts/search";
+  setUpSearch(document.querySelector<HTMLDialogElement>("#search")!);
+</script>
+
+<style>
+  dialog {
+    width: min(42rem, 100% - 2rem);
+    max-height: min(38rem, 100dvh - 8rem);
+    margin-top: 5rem;
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    background: var(--paper);
+  }
+  dialog::backdrop {
+    background: rgb(0 0 0 / 0.5);
+  }
+  input {
+    position: sticky;
+    top: 0;
+    display: block;
+    width: 100%;
+    padding: 1rem 1.25rem;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    border-radius: 0;
+    outline: none;
+    background: var(--paper);
+  }
+  p {
+    padding: 1rem 1.25rem;
+    font-size: 0.95rem;
+  }
+  p:empty {
+    display: none;
+  }
+  ol :global(a) {
+    display: block;
+    padding: 0.7rem 1.25rem;
+  }
+  ol :global(a:is(:hover, :focus-visible)) {
+    outline: none;
+    background: var(--field);
+  }
+  ol :global(b) {
+    font-weight: 500;
+  }
+  ol :global(small) {
+    display: block;
+    overflow: hidden;
+    font-size: 0.875rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--quiet);
+  }
+  ol :global(mark) {
+    color: var(--accent);
+    background: none;
+  }
+</style>

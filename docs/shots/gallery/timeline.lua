@@ -1,4 +1,4 @@
--- The transcript as a timeline: a rail down the left, a node on it for each message and tool.
+-- The chat as a timeline, with a dot for every message and tool call.
 local transcript, L = smelt.transcript, smelt.layout
 -- The timeline node replaces the tool marker, not its label or timings.
 smelt.extend("transcript.tool_header", "my.tool_header", function(_, block, ctx)

@@ -95,7 +95,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "dialog",
-        "Docked and centered dialogs. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes; `dialog:wait()` yields for its result. A docked dialog replaces the composer block. Optional viewers can also appear in screen slots. UiHost-only.",
+        "Docked and centered dialogs. `smelt.dialog.new(spec)` opens one from panels of windows or `smelt.ui` nodes; `dialog:wait()` yields for its result. A docked dialog replaces the composer block. Optional viewers can also appear in screen slots.",
         Tier::UiHost,
     )?;
     module.private_fn(

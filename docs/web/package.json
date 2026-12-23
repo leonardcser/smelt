@@ -1,0 +1,40 @@
+{
+  "name": "smelt-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "astro check && svelte-check --tsconfig ./tsconfig.json",
+    "links": "bun scripts/links.ts",
+    "lint": "prettier --check . && bun run check",
+    "format": "prettier --write ."
+  },
+  "dependencies": {
+    "@astrojs/svelte": "^9.1.7",
+    "@fontsource-variable/funnel-display": "^5.3.1",
+    "@fontsource-variable/funnel-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fortawesome/fontawesome-free": "^7.3.1",
+    "@lucide/svelte": "^1.95.0",
+    "astro": "^7.5.3",
+    "markdown-it": "^15.2.0",
+    "pagefind": "^1.6.0",
+    "shiki": "^4.8.2",
+    "simple-icons": "^16.41.0",
+    "smol-toml": "^1.9.1",
+    "svelte": "^5.63.0",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "@types/markdown-it": "^14.2.0",
+    "@types/node": "^26.6.12",
+    "prettier": "^3.10.3",
+    "prettier-plugin-astro": "^1.1.2",
+    "prettier-plugin-svelte": "^4.2.0",
+    "svelte-check": "^4.8.2",
+    "typescript": "6"
+  }
+}

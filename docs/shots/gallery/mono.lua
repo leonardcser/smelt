@@ -1,5 +1,4 @@
--- /mono <green|amber>: a monochrome screen. Every color in the theme becomes a shade of phosphor,
--- by how bright it is; green to start with.
+-- An old green or amber screen. /mono green and /mono amber switch between them.
 local TINTS = {
   green = { dark = { 4, 16, 8 }, lit = { 80, 255, 120 } },
   amber = { dark = { 20, 10, 2 }, lit = { 255, 176, 40 } },

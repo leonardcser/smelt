@@ -1,5 +1,4 @@
--- Away: when the terminal loses focus, smelt fades to a dim gray, the way a dimmed window shows it is
--- in the background, and its colors come back as soon as you return.
+-- Fades smelt to gray while you are in another window. The colors come back when you do.
 local fx = require("smelt.fx")
 
 local OUT, BACK = 0.9, 0.25

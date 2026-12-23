@@ -1,0 +1,121 @@
+---
+import Agent from "../benchmarks/Agent.svelte";
+import Growth from "../benchmarks/Growth.svelte";
+import Ranked from "../benchmarks/Ranked.svelte";
+import { agents, idle, memory, run, size, start, startup, work, type Id } from "../benchmarks/agents";
+import Base from "../layouts/Base.astro";
+import { NAME } from "../site";
+
+const measures = [startup, start, memory, idle, work, size];
+const names = Object.values(agents).map(({ name }) => name);
+---
+
+<Base
+  title="Benchmarks vs Claude Code, Codex and opencode"
+  description={`Startup time, memory, CPU and install size of ${names.join(", ")} on the same scripted coding work.`}
+>
+  <main id="main" tabindex="-1" data-pagefind-body>
+    <div class="wrap intro">
+      <h1>Benchmarks</h1>
+      <p>
+        {NAME} and six other coding agents on the same scripted work, from {run.dates}. Lower is better.
+      </p>
+    </div>
+    <section class="band">
+      <div class="wrap">
+        <Growth client:visible />
+      </div>
+    </section>
+    <section class="wrap measures">
+      {measures.map((measure) => (
+        <div>
+          <h2>{measure.title}</h2>
+          <Ranked {measure} />
+        </div>
+      ))}
+      <p class="quiet">Bars show the median of three runs, lines the range.</p>
+    </section>
+    <section class="band">
+      <div class="wrap method">
+        <h2 id="method">How it was measured</h2>
+        <div>
+          <p>
+            A scripted model gives every agent the same work and checks each tool result. The agents run for real, each
+            alone in a container with 2 CPUs and 4 GiB, and the host measures the container from outside. All runs use
+            one Linux host.
+          </p>
+          <p>
+            Session disk use, CPU by streaming speed, the full method and the code to rerun it are on
+            <a class="link" href="https://leonardcser.github.io/harness-lab/resources/">
+              Harness Lab
+            </a>
+            .
+          </p>
+          <ul>
+            {(Object.entries(run.versions) as [Id, string][]).map(([id, version]) => (
+              <li>
+                <Agent {id} />
+                <span class="quiet">{version}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+</Base>
+
+<style>
+  .intro {
+    padding-block: clamp(2.5rem, 6vw, 4rem) 3rem;
+  }
+  .intro p {
+    max-width: 44rem;
+    margin-top: 0.75rem;
+  }
+  .band {
+    border-top: 1px solid var(--rule);
+  }
+  .band > .wrap {
+    padding-block: 3rem;
+  }
+  .measures {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3rem 4rem;
+    padding-block: 1rem 3rem;
+  }
+  .measures h2 {
+    margin-bottom: 0.9rem;
+    font-size: 1.15rem;
+  }
+  .measures > p {
+    grid-column: 1 / -1;
+    font-size: 1rem;
+  }
+  .method {
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: 1.5rem 3rem;
+  }
+  .method p + p {
+    margin-top: 1rem;
+  }
+  ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr));
+    gap: 0.4rem 2rem;
+    margin-top: 1.5rem;
+    font-size: 1rem;
+  }
+  li {
+    display: flex;
+    justify-content: space-between;
+  }
+  @media (max-width: 54rem) {
+    .measures,
+    .method {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

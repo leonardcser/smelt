@@ -73,7 +73,7 @@ layout.refresh = nil
 ---@type fun(child: smelt.layout.Node, opts: smelt.layout.RowPrefixOpts): smelt.layout.Node
 layout.row_prefix = nil
 
---- Styled text that wraps.
+--- Styled text that wraps. `lines` is a string or a list of lines, each a string or a list of `smelt.Span`.
 ---@type fun(lines: string|(string|smelt.Span[])[], opts: smelt.layout.RunsOpts?): smelt.layout.Node
 layout.runs = nil
 

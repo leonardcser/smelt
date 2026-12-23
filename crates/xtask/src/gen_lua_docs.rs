@@ -3,8 +3,8 @@
 //!     (consumed by lua-language-server for IDE completion)
 //!   - Markdown reference pages to `docs/docs/reference/api/<module>.md`
 //!     plus an `index.md` overview (rendered by the docs site)
-//!   - A zensical nav block between `# >>> LUA API NAV` and
-//!     `# <<< LUA API NAV` markers in `docs/zensical.toml`, so adding
+//!   - A menu block between `# >>> LUA API NAV` and
+//!     `# <<< LUA API NAV` markers in `docs/nav.toml`, so adding
 //!     a new module surfaces in the docs site without manual edits.
 //!
 //! Outputs combine `LuaFnMeta` entries pushed by `LuaMod::fn_` with LuaCATS
@@ -24,26 +24,29 @@ use std::path::Path;
 use tui::lua::LuaRuntime;
 
 /// Set of LuaCATS type names declared via `#[derive(LuaOpts)]` /
-/// `#[derive(LuaAlias)]`. Used by the markdown emitter to turn typed
-/// references in function signatures into anchor links into `types.md`.
+/// `#[derive(LuaAlias)]`, each with the page that documents it. Used by the
+/// markdown emitter to turn typed references into links to that page.
 struct TypeIndex {
-    known: BTreeSet<String>,
+    pages: BTreeMap<String, String>,
 }
 
 impl TypeIndex {
-    fn new(classes: &[LuaClassDecl], aliases: &[LuaAliasDecl]) -> Self {
-        let mut known = BTreeSet::new();
-        for c in classes {
-            known.insert(c.name.to_string());
-        }
-        for a in aliases {
-            known.insert(a.name.to_string());
-        }
-        Self { known }
+    fn new(classes: &[LuaClassDecl], aliases: &[LuaAliasDecl], modules: &BTreeSet<&str>) -> Self {
+        let names = classes.iter().map(|c| c.name);
+        let pages = names
+            .chain(aliases.iter().map(|a| a.name))
+            .map(|name| (name.to_string(), type_page(name, modules)))
+            .collect();
+        Self { pages }
+    }
+
+    fn url(&self, name: &str) -> String {
+        let anchor = name.to_ascii_lowercase().replace('.', "");
+        format!("{}.md#{anchor}", self.pages[name])
     }
 
     /// Find typed references in a signature and return them as
-    /// markdown links (`[name](types.md#anchor)`), de-duplicated and
+    /// markdown links (`[name](win.md#anchor)`), de-duplicated and
     /// in declaration order. Used to render a "Types: …" hint line
     /// under each function in the per-module markdown pages, since the
     /// signature itself sits in a code block where markdown links
@@ -59,7 +62,7 @@ impl TypeIndex {
                 continue;
             }
             let mut hit: Option<&str> = None;
-            for name in &self.known {
+            for name in self.pages.keys() {
                 let n = name.as_bytes();
                 if i + n.len() > bytes.len() {
                     continue;
@@ -76,8 +79,7 @@ impl TypeIndex {
                 }
             }
             if let Some(name) = hit {
-                let anchor = name.to_ascii_lowercase().replace('.', "");
-                let link = format!("[`{name}`](types.md#{anchor})");
+                let link = format!("[`{name}`]({})", self.url(name));
                 if !out.contains(&link) {
                     out.push(link);
                 }
@@ -89,20 +91,14 @@ impl TypeIndex {
         out
     }
 
-    fn anchor(&self, name: &str) -> String {
-        let _ = self;
-        name.to_ascii_lowercase().replace('.', "")
-    }
-
     fn linkify_type(&self, ty: &str) -> String {
-        // The Type column in the types.md table contains a single LuaCATS
+        // The Type column of a class table contains a single LuaCATS
         // type expression (e.g. `smelt.buf.VirtTextPos`, `integer`,
         // `smelt.buf.ExtmarkOpts?`). Strip the optional `?` suffix and
         // any trailing `[]` for matching.
         let stripped = ty.trim_end_matches('?').trim_end_matches("[]");
-        if self.known.contains(stripped) {
-            let anchor = self.anchor(stripped);
-            format!("[{ty}](types.md#{anchor})")
+        if self.pages.contains_key(stripped) {
+            format!("[{ty}]({})", self.url(stripped))
         } else {
             format!("`{}`", ty.replace('|', "\\|"))
         }
@@ -181,7 +177,7 @@ fn run_inner() -> std::io::Result<()> {
     let root = crate::repo_root();
     let stubs_dir = root.join("runtime/lua/smelt/_meta");
     let md_dir = root.join("docs/docs/reference/api");
-    let zensical = root.join("docs/zensical.toml");
+    let nav = root.join("docs/nav.toml");
     std::fs::write(
         root.join("crates/core/src/lua/ui_only_api.txt"),
         ui_only.join("\n") + "\n",
@@ -217,7 +213,6 @@ fn run_inner() -> std::io::Result<()> {
     aliases.sort_by(|a, b| a.name.cmp(b.name));
 
     let modules = modules_snapshot();
-    let type_index = TypeIndex::new(&classes, &aliases);
     let mod_docs: BTreeMap<&str, (&str, Option<Tier>)> = modules
         .iter()
         .filter(|module| module.visibility.is_user_facing())
@@ -238,6 +233,7 @@ fn run_inner() -> std::io::Result<()> {
             && (by_mod.get(module).is_some_and(|fns| !fns.is_empty())
                 || mod_docs.get(module).is_some_and(|(doc, _)| !doc.is_empty()))
     });
+    let type_index = TypeIndex::new(&classes, &aliases, &all_modules);
     for module in &all_modules {
         let fns = by_mod.get(module).map(Vec::as_slice).unwrap_or_default();
         let Some((mod_doc, declared_tier)) = mod_docs.get(module).copied() else {
@@ -257,10 +253,13 @@ fn run_inner() -> std::io::Result<()> {
             stubs_dir.join(format!("{file_stem}.lua")),
             render_stub(module, fns, mod_doc, tier),
         )?;
-        std::fs::write(
-            md_dir.join(format!("{file_stem}.md")),
-            render_markdown(module, fns, &type_index, mod_doc, tier),
-        )?;
+        let mut page = render_markdown(module, fns, &type_index, mod_doc, tier);
+        let types = render_types(&file_stem, &classes, &aliases, &type_index);
+        if !types.is_empty() {
+            page.push_str("## Types\n\n");
+            page.push_str(&types);
+        }
+        std::fs::write(md_dir.join(format!("{file_stem}.md")), page)?;
     }
 
     clean_stale_files(&stubs_dir, "lua", &expected_stems)?;
@@ -272,20 +271,14 @@ fn run_inner() -> std::io::Result<()> {
     )?;
     std::fs::write(
         md_dir.join("types.md"),
-        render_types_markdown(&classes, &aliases, &type_index),
+        render_shared_types(&classes, &aliases, &type_index),
     )?;
 
     std::fs::write(
         md_dir.join("index.md"),
-        render_index(
-            &all_modules,
-            &by_mod,
-            &mod_docs,
-            classes.len(),
-            aliases.len(),
-        ),
+        render_index(&all_modules, &by_mod, &mod_docs),
     )?;
-    let nav_status = sync_zensical_nav(&zensical, &all_modules)?;
+    let nav_status = sync_nav(&nav, &all_modules)?;
     let public_status = sync_public_docs(&root)?;
 
     let total_fns: usize = by_mod.values().map(|v| v.len()).sum();
@@ -298,7 +291,7 @@ fn run_inner() -> std::io::Result<()> {
     );
     println!("  {}", stubs_dir.display());
     println!("  {} (+ index.md, types.md)", md_dir.display());
-    println!("zensical.toml nav: {nav_status}");
+    println!("nav.toml: {nav_status}");
     println!("public settings reference: {}", public_status.0);
     println!("public plugin inventory: {}", public_status.1);
     Ok(())
@@ -312,6 +305,18 @@ fn module_file_stem(module: &str) -> String {
     }
 }
 
+/// The page of the innermost namespace `name` belongs to, or the shared one.
+fn type_page(name: &str, modules: &BTreeSet<&str>) -> String {
+    let mut owner = name;
+    while let Some((parent, _)) = owner.rsplit_once('.') {
+        if parent != "smelt" && modules.contains(parent) {
+            return module_file_stem(parent);
+        }
+        owner = parent;
+    }
+    "types".into()
+}
+
 fn local_name(module: &str) -> String {
     module
         .trim_start_matches("smelt.")
@@ -321,6 +326,49 @@ fn local_name(module: &str) -> String {
 
 fn clean_sig(sig: &str) -> String {
     sig.replace("self: any, ", "").replace("self: any", "")
+}
+
+/// A signature as the reader calls it: `smelt.win.new(buf)` for a function,
+/// `smelt.statusline: smelt.bar.Bar` for a value. A call too wide for the page
+/// has one parameter per line.
+fn call_sig(name: &str, sig: &str) -> String {
+    let sig = clean_sig(sig);
+    let Some(rest) = sig.strip_prefix("fun").filter(|rest| rest.starts_with('(')) else {
+        return format!("{name}: {sig}");
+    };
+    if name.len() + rest.len() <= MAX_SIG_WIDTH {
+        return format!("{name}{rest}");
+    }
+    let (params, returns) = split_params(rest);
+    if params.is_empty() {
+        return format!("{name}{rest}");
+    }
+    format!("{name}(\n  {}\n{returns}", params.join(",\n  "))
+}
+
+/// Split `(a: x, b: y): z` into its parameters and what follows them, `): z`.
+fn split_params(call: &str) -> (Vec<&str>, &str) {
+    let mut params = Vec::new();
+    let mut depth = 0;
+    let mut start = 1;
+    for (i, c) in call.char_indices() {
+        match c {
+            '(' | '{' | '[' | '<' => depth += 1,
+            ')' | '}' | ']' | '>' => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 || (depth == 1 && c == ',') {
+            let param = call[start..i].trim();
+            if !param.is_empty() {
+                params.push(param);
+            }
+            start = i + 1;
+        }
+        if depth == 0 {
+            return (params, &call[i..]);
+        }
+    }
+    (Vec::new(), "")
 }
 
 fn strip_markdown_links(text: &str) -> String {
@@ -421,12 +469,10 @@ fn render_stub(module: &str, fns: &[&LuaFnMeta], mod_doc: &str, tier: Tier) -> S
 const EFFECT_NOTE: &str =
     "Call it from a hook or a callback. It raises in a module body, while the config loads.";
 
-fn availability(tier: Tier) -> &'static str {
-    match tier {
-        Tier::Host => "Everywhere, including headless mode.",
-        Tier::UiHost => "Terminal UI only; raises in headless mode.",
-    }
-}
+/// Columns of a code block at the width of the page.
+const MAX_SIG_WIDTH: usize = 84;
+
+const UI_ONLY_NOTE: &str = "**UI only:** It raises in headless mode.";
 
 fn render_markdown(
     module: &str,
@@ -454,12 +500,9 @@ fn render_markdown(
 Do not edit by hand. -->\n\n",
     );
     let mixed_tiers = has_mixed_tiers(fns);
-    if mixed_tiers {
-        s.push_str("**Availability:** Some functions need the terminal UI; each function below says which.\n\n");
-    } else {
-        s.push_str(&format!("**Availability:** {}\n\n", availability(tier)));
+    if !mixed_tiers && tier == Tier::UiHost {
+        s.push_str("**UI only:** Everything here raises in headless mode.\n\n");
     }
-
     if !mod_doc.is_empty() {
         s.push_str(mod_doc);
         s.push_str("\n\n");
@@ -470,24 +513,23 @@ Do not edit by hand. -->\n\n",
         }
         s.push_str(&format!("## `{module}.{}`\n\n", f.name));
         s.push_str("```lua\n");
-        s.push_str(&clean_sig(&f.sig));
+        s.push_str(&call_sig(&format!("{module}.{}", f.name), &f.sig));
         s.push('\n');
         s.push_str("```\n\n");
         let referenced = types.linkify_signature(&clean_sig(&f.sig));
+        s.push_str(f.doc);
+        s.push_str("\n\n");
+        if mixed_tiers && f.tier == Tier::UiHost {
+            s.push_str(&format!("{UI_ONLY_NOTE}\n\n"));
+        }
+        if f.live_only {
+            s.push_str(&format!("**Effect:** {EFFECT_NOTE}\n\n"));
+        }
         if !referenced.is_empty() {
             s.push_str("Types: ");
             s.push_str(&referenced.join(", "));
             s.push_str("\n\n");
         }
-        if mixed_tiers {
-            s.push_str(&format!("**Availability:** {}\n\n", availability(f.tier)));
-        }
-
-        if f.live_only {
-            s.push_str(&format!("**Effect:** {EFFECT_NOTE}\n\n"));
-        }
-        s.push_str(f.doc);
-        s.push_str("\n\n");
     }
     s
 }
@@ -496,8 +538,6 @@ fn render_index(
     all_modules: &BTreeSet<&str>,
     by_mod: &BTreeMap<&str, Vec<&LuaFnMeta>>,
     mod_docs: &BTreeMap<&str, (&str, Option<Tier>)>,
-    n_classes: usize,
-    n_aliases: usize,
 ) -> String {
     let mut s = String::new();
     s.push_str(&front_matter(
@@ -510,25 +550,13 @@ fn render_index(
 Do not edit by hand. -->\n\n",
     );
     s.push_str(
-        "Reference for every namespace exposed under the global `smelt` table. \
-Rust-registered signatures come from the closure's argument and return types; \
-bundled Lua signatures come from LuaCATS annotations beside the implementation.\n\n",
+        "Everything a config or plugin can call, under the global `smelt` table. New to it? \
+Start with [Plugins](../../extend/index.md). For completions in your editor, see \
+[Editor setup](../../extend/index.md#editor-setup).\n\n",
     );
-    s.push_str(&format!(
-        "**Coverage:** {} namespace(s), {} function(s), {} class(es), {} alias(es).\n\n",
-        all_modules.len(),
-        by_mod.values().map(|v| v.len()).sum::<usize>(),
-        n_classes,
-        n_aliases,
-    ));
-
-    s.push_str("Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).\n\n");
-
-    s.push_str("## IDE completion\n\n");
-    s.push_str(
-        "smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in its data directory. \
-Point lua-language-server at it for completions and diagnostics; see [Editor setup](../../extend/index.md#editor-setup).\n\n",
-    );
+    s.push_str("- **UI only** needs the terminal UI and raises in headless mode.\n");
+    s.push_str("- **Effect** raises while the config loads: call it from a hook or a callback.\n");
+    s.push_str("- **Types** are at the end of their namespace's page. [Shared types](types.md) belong to none.\n\n");
 
     for (group, modules) in api_groups(all_modules) {
         s.push_str(&format!("## {group}\n\n"));
@@ -556,10 +584,6 @@ Point lua-language-server at it for completions and diagnostics; see [Editor set
             s.push_str(&format!("- [`{module}`]({stem}.md){ui_note}: {summary}\n"));
         }
         s.push('\n');
-    }
-    if n_classes + n_aliases > 0 {
-        s.push_str("## Types\n\n");
-        s.push_str("- [Classes & aliases](types.md) - typed opts records and string-literal unions referenced from the namespace pages.\n");
     }
     s
 }
@@ -614,86 +638,76 @@ fn render_types_stub(classes: &[LuaClassDecl], aliases: &[LuaAliasDecl]) -> Stri
     s
 }
 
-fn render_types_markdown(
+/// The types documented on `page`: classes, then aliases.
+fn render_types(
+    page: &str,
+    classes: &[LuaClassDecl],
+    aliases: &[LuaAliasDecl],
+    types: &TypeIndex,
+) -> String {
+    let mut s = String::new();
+    for c in classes.iter().filter(|c| types.pages[c.name] == page) {
+        s.push_str(&format!("### `{}`\n\n", c.name));
+
+        if !c.doc.is_empty() {
+            s.push_str(c.doc);
+            s.push_str("\n\n");
+        }
+        s.push_str("| Field | Type | Required | Description |\n");
+        s.push_str("| --- | --- | --- | --- |\n");
+        for f in &c.fields {
+            let req = if f.optional { "" } else { "yes" };
+            s.push_str(&format!(
+                "| `{}` | {} | {} | {} |\n",
+                f.name,
+                types.linkify_type(&f.ty),
+                req,
+                f.doc
+            ));
+        }
+        s.push('\n');
+    }
+    for a in aliases.iter().filter(|a| types.pages[a.name] == page) {
+        s.push_str(&format!("### `{}`\n\n", a.name));
+
+        if !a.doc.is_empty() {
+            s.push_str(a.doc);
+            s.push_str("\n\n");
+        }
+        let names = a
+            .variants
+            .iter()
+            .map(|v| format!("`\"{v}\"`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if a.open {
+            s.push_str(&format!("Any string. Well-known names: {names}.\n\n"));
+        } else {
+            s.push_str(&format!("One of {names}.\n\n"));
+        }
+    }
+    s
+}
+
+fn render_shared_types(
     classes: &[LuaClassDecl],
     aliases: &[LuaAliasDecl],
     types: &TypeIndex,
 ) -> String {
     let mut s = String::new();
     s.push_str(&front_matter(
-        "Lua API types",
-        "Classes and string-literal unions referenced by the smelt Lua API, with their fields and allowed values.",
+        "Shared Lua API types",
+        "Types that several namespaces of the smelt Lua API share, with their fields and allowed values.",
     ));
-    s.push_str("# Types\n\n");
+    s.push_str("# Shared types\n\n");
     s.push_str(
         "<!-- Auto-generated by `cargo xtask gen-lua-docs`. \
 Do not edit by hand. -->\n\n",
     );
     s.push_str(
-        "Records and string-literal unions referenced from the namespace pages. \
-Generated from `#[derive(LuaOpts)]` / `#[derive(LuaAlias)]` sites in Rust and \
-from `---@class` / `---@alias` blocks in the bundled Lua modules.\n\n",
+        "Types that several namespaces use. Every other type is at the end of its namespace's page.\n\n",
     );
-
-    if !classes.is_empty() {
-        s.push_str("## Classes\n\n");
-        for c in classes {
-            s.push_str(&format!("### `{}`\n\n", c.name));
-
-            if !c.doc.is_empty() {
-                s.push_str(c.doc);
-                s.push_str("\n\n");
-            }
-            s.push_str("| Field | Type | Required | Description |\n");
-            s.push_str("| --- | --- | --- | --- |\n");
-            for f in &c.fields {
-                let req = if f.optional { "" } else { "yes" };
-                let doc = if f.doc.is_empty() { "" } else { f.doc };
-                // Index signatures render with an explicit `[string]:`
-                // prefix so the dynamic-key shape is obvious in the docs
-                // table.
-                let name_cell = if f.name == "[string]" {
-                    "`[string]`".to_string()
-                } else {
-                    format!("`{}`", f.name)
-                };
-                s.push_str(&format!(
-                    "| {} | {} | {} | {} |\n",
-                    name_cell,
-                    types.linkify_type(&f.ty),
-                    req,
-                    doc
-                ));
-            }
-            s.push('\n');
-        }
-    }
-
-    if !aliases.is_empty() {
-        s.push_str("## Aliases\n\n");
-        for a in aliases {
-            s.push_str(&format!("### `{}`\n\n", a.name));
-
-            if !a.doc.is_empty() {
-                s.push_str(a.doc);
-                s.push_str("\n\n");
-            }
-            let union = a
-                .variants
-                .iter()
-                .map(|v| format!("`\"{v}\"`"))
-                .collect::<Vec<_>>()
-                .join(" \\| ");
-            if a.open {
-                s.push_str(&format!(
-                    "Open alias - accepts any `string`. Well-known names: {union}.\n\n"
-                ));
-            } else {
-                s.push_str(&format!("Variants: {union}\n\n"));
-            }
-        }
-    }
-
+    s.push_str(&render_types("types", classes, aliases, types).replace("### ", "## "));
     s
 }
 
@@ -853,7 +867,7 @@ fn api_groups<'a>(all_modules: &BTreeSet<&'a str>) -> Vec<(&'static str, Vec<&'a
     groups
 }
 
-fn render_zensical_nav(all_modules: &BTreeSet<&str>) -> String {
+fn render_nav(all_modules: &BTreeSet<&str>) -> String {
     let mut block = String::new();
     block.push_str(NAV_BEGIN);
     block.push('\n');
@@ -867,18 +881,15 @@ fn render_zensical_nav(all_modules: &BTreeSet<&str>) -> String {
         }
         block.push_str("    ]},\n");
     }
-    block.push_str("    { \"Types\" = \"reference/api/types.md\" },\n");
+    block.push_str("    { \"Shared types\" = \"reference/api/types.md\" },\n");
     block.push_str("    ");
     block.push_str(NAV_END);
     block
 }
 
-fn sync_zensical_nav(
-    zensical: &Path,
-    all_modules: &BTreeSet<&str>,
-) -> std::io::Result<&'static str> {
-    let Ok(existing) = std::fs::read_to_string(zensical) else {
-        return Ok("skipped (zensical.toml not found)");
+fn sync_nav(nav: &Path, all_modules: &BTreeSet<&str>) -> std::io::Result<&'static str> {
+    let Ok(existing) = std::fs::read_to_string(nav) else {
+        return Ok("skipped (nav.toml not found)");
     };
     let Some(begin) = existing.find(NAV_BEGIN) else {
         return Ok("skipped (no `# >>> LUA API NAV` marker)");
@@ -888,7 +899,7 @@ fn sync_zensical_nav(
     };
     let end_abs = begin + end + NAV_END.len();
 
-    let block = render_zensical_nav(all_modules);
+    let block = render_nav(all_modules);
 
     let mut out = String::with_capacity(existing.len());
     out.push_str(&existing[..begin]);
@@ -898,7 +909,7 @@ fn sync_zensical_nav(
     if out == existing {
         Ok("up-to-date")
     } else {
-        std::fs::write(zensical, out)?;
+        std::fs::write(nav, out)?;
         Ok("updated")
     }
 }
@@ -969,11 +980,6 @@ fn render_settings() -> String {
     let defaults = ResolvedSettings::default();
 
     let mut s = String::new();
-    s.push_str("Read or write via `smelt.settings.<key>` from `init.lua`. ");
-    s.push_str("Saved Lua config reloads automatically by default; run `/reload` to apply changes manually. ");
-    s.push_str("Override from the CLI with `--set KEY=VALUE`. ");
-    s.push_str("Assigning an unknown key or wrong type raises at the call site.\n\n");
-
     s.push_str("| Key | Type | Default | Description |\n");
     s.push_str("| --- | --- | --- | --- |\n");
     for decl in SETTINGS {
@@ -1046,12 +1052,8 @@ fn render_plugins(root: &Path) -> String {
         .partition(|(stem, _)| !opt_in.contains(stem.as_str()));
 
     let mut s = String::new();
-    s.push_str(
-        "Bundled with smelt. To add your own, write a module under `~/.config/smelt/lua/` and require it from `init.lua`.\n\n",
-    );
-
-    s.push_str("### Autoloaded\n\n");
-    s.push_str("Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = { \"<name>\" } })` in `early.lua`.\n\n");
+    s.push_str("## On by default\n\n");
+    s.push_str("To turn one off, add `smelt.builtins.disable({ plugins = { \"<name>\" } })` to `early.lua`.\n\n");
     if auto.is_empty() {
         s.push_str("_(none)_\n\n");
     } else {
@@ -1062,8 +1064,8 @@ fn render_plugins(root: &Path) -> String {
         s.push('\n');
     }
 
-    s.push_str("### Opt-in\n\n");
-    s.push_str("Shipped but not autoloaded. Add `require(\"smelt.plugins.<name>\")` to `~/.config/smelt/init.lua` to enable.\n\n");
+    s.push_str("## Opt-in\n\n");
+    s.push_str("To turn one on, add `require(\"smelt.plugins.<name>\")` to `init.lua`.\n\n");
     if optional.is_empty() {
         s.push_str("_(none)_\n\n");
     } else {
@@ -1595,8 +1597,38 @@ mod tests {
     }
 
     #[test]
+    fn types_live_on_the_page_of_their_innermost_namespace() {
+        let modules = BTreeSet::from(["smelt", "smelt.transcript", "smelt.transcript.groups"]);
+        assert_eq!(type_page("smelt.transcript.Block", &modules), "transcript");
+        assert_eq!(
+            type_page("smelt.transcript.groups.Spec", &modules),
+            "transcript_groups"
+        );
+        assert_eq!(type_page("smelt.Reg", &modules), "types");
+    }
+
+    #[test]
+    fn signatures_read_as_calls() {
+        assert_eq!(
+            call_sig("smelt.spawn", "fun(handler: fun()): smelt.Reg"),
+            "smelt.spawn(handler: fun()): smelt.Reg"
+        );
+        assert_eq!(
+            call_sig("smelt.statusline", "smelt.bar.Bar"),
+            "smelt.statusline: smelt.bar.Bar"
+        );
+        assert_eq!(
+            call_sig(
+                "smelt.tools.wrap_everything",
+                "fun(name: string, wrap: fun(next: function, call: table<string, any>): any, opts: table?): smelt.Reg"
+            ),
+            "smelt.tools.wrap_everything(\n  name: string,\n  wrap: fun(next: function, call: table<string, any>): any,\n  opts: table?\n): smelt.Reg"
+        );
+    }
+
+    #[test]
     fn linkify_type_escapes_markdown_table_pipes() {
-        let index = TypeIndex::new(&[], &[]);
+        let index = TypeIndex::new(&[], &[], &BTreeSet::new());
         assert_eq!(
             index.linkify_type("string|smelt.layout.Node|nil"),
             "`string\\|smelt.layout.Node\\|nil`"
@@ -1624,11 +1656,10 @@ mod tests {
             ("Build metadata exposed to plugins.", Some(Tier::Host)),
         )]);
 
-        let index = render_index(&all_modules, &by_mod, &mod_docs, 0, 0);
-        assert!(index.contains("**Coverage:** 1 namespace(s), 0 function(s)"));
+        let index = render_index(&all_modules, &by_mod, &mod_docs);
         assert!(index.contains("[`smelt.build`](build.md): Build metadata exposed to plugins."));
 
-        let nav = render_zensical_nav(&all_modules);
+        let nav = render_nav(&all_modules);
         assert!(nav.contains("{ \"Utilities\" = ["));
         assert!(nav.contains("{ \"`smelt.build`\" = \"reference/api/build.md\" }"));
     }

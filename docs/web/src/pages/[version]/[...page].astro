@@ -1,0 +1,31 @@
+---
+import type { GetStaticPaths } from "astro";
+import Gallery from "../../components/Gallery.astro";
+import { render } from "../../docs/markdown";
+import { files, page, slug } from "../../docs/pages";
+import { versions, type Version } from "../../docs/versions";
+import Docs from "../../layouts/Docs.astro";
+
+export const getStaticPaths = (() =>
+  versions.flatMap((version) =>
+    [...files(version)].map((file) => ({
+      params: { version: version.name, page: slug(file).replace(/\/$/, "") },
+      props: { version, file },
+    })),
+  )) satisfies GetStaticPaths;
+
+interface Props {
+  version: Version;
+  file: string;
+}
+const { version, file } = Astro.props;
+const content = page(version, file);
+const { html, headings } = render(version, content);
+// The gallery's page says where its cards go.
+const [before, after] = html.split(/<div id="gallery"[^>]*><\/div>/);
+---
+
+<Docs {version} {file} page={content} {headings} source={{ file, ref: version.ref }} wide={after !== undefined}>
+  <Fragment set:html={before} />
+  {after !== undefined && <Gallery {version} />}
+</Docs>

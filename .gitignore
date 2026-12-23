@@ -1,5 +1,4 @@
 target/
-docs/site/
 __pycache__/
 # samply / local CPU profile captures
 *.json.gz

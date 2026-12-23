@@ -5,24 +5,24 @@ description: "Customize tool display, compose semantic transcript content and gr
 
 # Transcript rendering
 
-Transcript presentation is separate from [tool execution](tools-and-agent.md).
-Use the smallest change that fits:
+Change how the conversation looks. This is separate from what [tools do](tools-and-agent.md).
+Pick the smallest change that fits:
 
-| Goal                                | API                                |
-| ----------------------------------- | ---------------------------------- |
-| Change a header component           | `smelt.transcript.header`          |
-| Change one tool's title or body     | `smelt.transcript.register_tool`   |
-| Wrap or replace a renderer          | `smelt.extend`                     |
-| Render a part's current composition | `smelt.transcript.render_part`     |
-| Group adjacent related blocks       | `smelt.transcript.groups.register` |
+| To...                                       | Use                                                                        |
+| ------------------------------------------- | -------------------------------------------------------------------------- |
+| Set what is folded, without code            | [Transcript settings](../customize/settings.md#transcript)                 |
+| Change how the calls of one tool look       | [`transcript.register_tool`](#tool-display)                                |
+| Hide, move or add something in tool headers | [`transcript.header`](#header-sources)                                     |
+| Change or replace a part of a block         | [`smelt.extend`](#renderer-parts)                                          |
+| Show several blocks as one                  | [`transcript.groups.register`](#transcript-groups)                         |
 
-These renderers return `smelt.layout` nodes, not the `smelt.ui` window
-trees used by [dialogs and overlays](ui.md). See the
-[transcript reference](../reference/api/transcript.md) for signatures.
+All of these return [`smelt.layout`](../reference/api/layout.md) nodes, which describe text.
+They are not the `smelt.ui` layouts of [windows](ui.md).
 
 ## Tool display
 
-Register focused callbacks to keep the default marker, timings and body layout:
+Set the title, the body or the folded view of a tool. The rest, such as the marker and the
+timings, stays:
 
 ```lua
 smelt.transcript.register_tool("present_plan", {
@@ -38,8 +38,7 @@ smelt.transcript.register_tool("present_plan", {
 })
 ```
 
-Use `render` instead of these callbacks only when replacing the complete tool
-view, including status and timings:
+To draw the whole call yourself, with its status and timings, use `render` instead:
 
 ```lua
 smelt.transcript.register_tool("present_plan", {
@@ -73,11 +72,10 @@ header:remove("description", { tool = "bash" }) -- includes folded groups
 | `annotation` |                         | Beside the summary                                            |
 | `right`      | `duration`, `timestamp` | Right-aligned metadata                                        |
 
-In the `condensed` preset, the `above` text of a collapsed call replaces its
-summary instead.
+In the `condensed` preset, the `above` text of a collapsed call replaces its summary. It sits
+outside `tool_header` and `tool_preview`, so a part of your own keeps it.
 
-The `above` text sits outside `tool_header` and `tool_preview`, so a custom part
-keeps it. `add` replaces a source by name. Return a string, a span, a list of spans,
+`add` replaces a source by name. Return a string, a span, a list of spans,
 or `nil` to skip it. The header adds spacing. A tool-specific source wins over
 one with the same name registered globally. `reg:remove()` restores the previous
 registration. For example, show descriptions only in expanded calls:
@@ -115,22 +113,22 @@ the permission dialog. For a different layout, replace a renderer part below.
 
 ## Renderer parts
 
-Every renderer is a part, such as `user`, `thinking` or `tool_header`, and an
-extension point `transcript.<part>`. The `root` part renders whole blocks. Tool
-header changes also apply to grouped tool headers. See
-[`RendererPart`](../reference/api/types.md#smelttranscriptrendererpart) for every
-name.
+Each block is drawn in named parts, such as `"user"`, `"thinking"` or `"tool_header"`. See
+[`RendererPart`](../reference/api/transcript.md#smelttranscriptrendererpart) for all of them.
+The `root` part is the whole block.
 
-`render_part(name, block, ctx)` renders a part with its current extensions.
+- `smelt.extend("transcript.<part>", name, fn)` changes a part. `fn(next, block, ctx)` returns
+  the new one. Call `next(block, ctx)` for what it showed before, or leave it out to replace it.
+- `smelt.transcript.render_part(part, block, ctx)` draws a part as it currently is, to use in yours.
 
-Semantic content is separate from chrome. `tool_header_content` keeps the tool
-name, provider namespace, summary, duration, timestamps and row limits. Add a
-custom marker without rebuilding that content:
+The content of a part is separate from what is around it. `tool_header_content` has the tool
+name, the summary and the timings, and `tool_header` adds the marker. This changes only the
+marker:
 
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
 
-local chrome = smelt.extend("transcript.tool_header", "my.tool-marker", function(_, tool, ctx)
+local marker = smelt.extend("transcript.tool_header", "my.tool-marker", function(_, tool, ctx)
   local content = transcript.render_part("tool_header_content", tool, ctx)
   return layout.row_prefix(content, {
     first = { { text = "◆ ", style = "SmeltAccent", selectable = false } },
@@ -138,20 +136,14 @@ local chrome = smelt.extend("transcript.tool_header", "my.tool-marker", function
   })
 end)
 
--- chrome:remove() removes this override.
+-- marker:remove() brings the old one back.
 ```
 
-To omit the marker, replace the header renderer with its content renderer:
+For no marker at all, return `content` as it is. Changes to `tool_header` also apply to the
+headers of groups.
 
-```lua
-local transcript = smelt.transcript
-smelt.extend("transcript.tool_header", "my.tool_header", function(_, block, ctx)
-  return transcript.render_part("tool_header_content", block, ctx)
-end)
-```
-
-Likewise, `user_content` provides styled user text without the default panel or
-timestamp. Reuse it in a bubble view:
+In the same way, `user_content` is your message without its panel and timestamp. This puts it
+in a bubble:
 
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
@@ -161,21 +153,19 @@ smelt.extend("transcript.user", "my.user", function(_, block, ctx)
 end)
 ```
 
-To keep the previous renderer, call `next(block, ctx)`. Later extensions run
-first. Names are scoped to the part: reusing one replaces that extension until its
-`Reg` is removed. Calling `render_part` on the part you extend recurses.
+- The last one you register runs first. A name only counts within its part.
+- The same name again replaces the earlier one, until you `:remove()` it.
+- To add to a part, call `next`. Calling `render_part` on the part you extend never ends.
 
-### Invalidation
+### Redraw after a change
 
-Registering or removing a tool presentation or renderer extension
-invalidates standalone and grouped layouts. When a renderer reads
-plugin state that changes later, call `smelt.transcript.invalidate_renderer()`
-after the change.
+smelt redraws when you register or remove any of this. If what you draw depends on state of
+your own, call `smelt.transcript.invalidate_renderer()` after changing it.
 
 ## Transcript groups
 
-History stays flat, but adjacent related blocks can display as one group.
-Built-in groups are:
+Related blocks next to each other can show as one group. The conversation itself does not
+change. The built-in groups are:
 
 - `edit`: `edit_file`, `write_file`, `edit_notebook`. Off except in the `condensed` preset.
 - `execute`: `bash`, `stop_process`
@@ -183,9 +173,8 @@ Built-in groups are:
 - `lsp`: `inspect_symbol`, `inspect_symbol_at`, `find_definition`, `find_references`, `diagnostics`
 - `web`: `web_search`, `web_fetch`
 
-Use [transcript settings](../customize/settings.md#transcript) to set default
-fold states or disable a group. For a custom group, register a declarative
-selector and a renderer for the `group` part:
+To fold or turn off a group, use the [settings](../customize/settings.md#transcript). For a
+group of your own, say which blocks belong to it, and draw the `group` part:
 
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
@@ -209,17 +198,14 @@ smelt.extend("transcript.group", "my.cargo-test-batch", function(next, node, ctx
 end)
 ```
 
-Selectors let smelt plan groups without calling Lua for every block. Add
-`bucket = "args.package"` or a list of fields to split adjacent runs by value.
-See the [group reference](../reference/api/transcript_groups.md).
+To start a new group when a value changes, add `bucket = "args.package"` or a list of
+fields. See the [group reference](../reference/api/transcript_groups.md) for every selector.
 
 ### Customize folded groups
 
-The default `group` renderer stacks `group_header` and `group_preview` when
-folded. Expanding shows the original children instead. Override just the part
-you need: `next` returns the **whole** default for that part. For example, keep
-the count, timestamp and failure indicators but replace the compact list with
-live tool headers:
+A folded group has a `group_header`, with the count, the time and the failures, and a
+`group_preview`, the short list below. Unfolded, it shows its blocks as usual. Change only the
+part you need. This shows the full tool headers instead of the short list:
 
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
@@ -233,10 +219,10 @@ smelt.extend("transcript.group_preview", "shell.headers", function(next, group, 
 end)
 ```
 
-To keep the default list instead, customize `tool_preview`. It receives bounded
-`GroupChild` metadata, not the full tool block. `ctx.group` is its parent and
-`ctx.width` excludes the list indent. The default list shows the last five
-calls, fitting labels to one row and highlighting shell commands.
+To keep the list and change its rows, use `tool_preview`. It gets a short
+[`GroupChild`](../reference/api/transcript.md#smelttranscriptgroupchild), not the full tool
+block. `ctx.group` is the group, and `ctx.width` the room left. The default list shows up to
+five calls: the latest three, then earlier ones that failed, then the most recent others.
 
 ```lua
 smelt.extend("transcript.tool_preview", "shell.process", function(next, child, ctx)
@@ -245,17 +231,15 @@ smelt.extend("transcript.tool_preview", "shell.process", function(next, child, c
 end)
 ```
 
-For custom lists, iterate `group.tools` in order. Unlike `group.children`, it
-excludes non-tool blocks such as thinking. Group parts share `errors`, `denied`,
-`status`, `background_state` and `called_at_ms`. Return `layout.empty()` to hide
-a part, or use `transcript.render_part("group_header", group, ctx)` to reuse
-just the header in your own composition.
+For a list of your own, go through `group.tools`. `group.children` also has the blocks that are
+not tools, such as thinking. A group has `errors`, `denied`, `status`, `background_state` and
+`called_at_ms` too. Return `layout.empty()` to hide a part.
 
 ### Group across other blocks
 
-A run stops at the first block its selector does not match. `through` lists
-selectors for blocks it may pass, such as thinking. They join only between
-matching blocks and do not count toward `min`:
+A group ends at the first block that does not belong to it. With `through`, it can go on over
+others, such as thinking. They only join between two matching blocks, and do not count for
+`min`:
 
 ```lua
 smelt.transcript.groups.register({
@@ -266,5 +250,5 @@ smelt.transcript.groups.register({
 })
 ```
 
-Every group also runs through blocks whose view state is `"hidden"`, such as
-thinking in the [condensed preset](../customize/settings.md#transcript).
+Hidden blocks, such as thinking in the [condensed preset](../customize/settings.md#transcript),
+never end a group.

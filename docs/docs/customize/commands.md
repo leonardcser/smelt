@@ -5,17 +5,12 @@ description: "Add your own smelt slash commands as Markdown prompt templates or 
 
 # Custom commands
 
-Add your own `/commands` either as a Markdown prompt template (no Lua needed) or
-as a Lua function. Type `/` in smelt to see built-in and custom commands
-together.
+Add your own `/commands`: a prompt in Markdown, or a function in Lua.
 
 ## Markdown commands
 
-Drop a `.md` file in `~/.config/smelt/commands/` (or `.smelt/commands/` for a
-project). The filename is the command name and the body is the prompt. Markdown
-commands are easy to version-control and share with a team.
-
-`~/.config/smelt/commands/commit.md`:
+Put a file in `~/.config/smelt/commands/`, or in `.smelt/commands/` for one project. Its
+name is the command, and its text the prompt. This is `commit.md`:
 
 ```markdown
 ---
@@ -35,14 +30,14 @@ Recent commits for style reference:
 !`git log --oneline -5`
 ```
 
-Type `/commit` and the agent receives the prompt with the shell output inlined.
-Arguments are appended: `/commit fix typos`.
+`/commit` sends the prompt with the output of the shell commands in it. What you type
+after it is added at the end, as in `/commit fix typos`.
 
 ### Frontmatter
 
 All fields are optional.
 
-| Key                                                        | Description                                                                          |
+| Field                                                      | Description                                                                          |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `description`                                              | Shown in the `/` picker                                                              |
 | `model`                                                    | Model for this command. Prefer `provider/model`; a bare name works when unambiguous  |
@@ -54,27 +49,15 @@ All fields are optional.
 
 Frontmatter cannot change [tool permissions](../reference/permissions.md).
 
-### Running shell commands in the template
+### Shell commands
 
 - Inline: `` !`command` `` is replaced by the command's output.
 - Fenced: a ` ```! ` code block is replaced by its output.
 - Escape: write `` \!`command` `` to keep it literal; the backslash is dropped.
 
-Output is wrapped in a `<command_output>` element that records the exit code, so
-the model can tell a failure from empty output.
+The model also sees the exit code.
 
 ## Lua commands
 
-Use a Lua command when you need to open UI, change runtime state or call other
-commands. Register it from `init.lua` or a plugin:
-
-```lua
-smelt.cmd.register("hello", function(ctx)
-  local name = ctx.args[1] or "world"
-  smelt.notify.info("hello, " .. name .. "!")
-end, { description = "say hi" })
-```
-
-Use `smelt.cmd.run("hello", { "Ada Lovelace" })` to call another command. See
-[Commands and events](../extend/commands-and-events.md) for options such as busy
-behaviour and hidden commands.
+To open a dialog, change a setting or run other commands, register a function instead. See
+[Slash commands](../extend/commands-and-events.md#slash-commands).

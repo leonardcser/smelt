@@ -83,7 +83,7 @@ LUA_DOCS = (
     "docs/docs/reference/api/",
     "docs/docs/customize/settings.md",
     "docs/docs/extend/bundled-plugins.md",
-    "docs/zensical.toml",
+    "docs/nav.toml",
 )
 
 

@@ -5,22 +5,18 @@ description: "Draw custom cells, animate views and apply screen effects from a s
 
 # Paint and screen effects
 
-Use paint when buffers and styled text are not enough. Both paint APIs call
-`fn(slice, ctx)`, with coordinates in cells from the top-left:
+Draw single cells when styled text is not enough:
 
-- `smelt.paint.new(fn, opts)` creates a leaf for a
-  [layout or overlay](ui.md). It draws only its assigned rectangle.
-- `smelt.paint.frame(fn, opts)` processes the finished screen. Its effect handle
-  supports `remove`, `invalidate` and `invalidate_after`, but is not a layout leaf.
+- `smelt.paint.new(fn, opts)` draws a rectangle in a [layout or overlay](ui.md).
+- `smelt.paint.frame(fn, opts)` changes the finished screen, as an effect.
 
-These APIs require the terminal UI. See the [paint reference](../reference/api/paint.md)
-for signatures and option types.
+Both call `fn(slice, ctx)`, with cells counted from the top left. See the
+[API reference](../reference/api/paint.md) for all options.
 
 ## Draw cells
 
-The slice contains what was drawn below the paint. Read it with `get`, write
-with `set` or `put_str`, and fill rectangles with `fill`. Out-of-bounds writes
-are ignored; reads return `nil`.
+The slice holds what is below the paint. Read it with `get`, and write with `set`,
+`put_str` or `fill`:
 
 ```lua
 local label = smelt.paint.new(function(slice)
@@ -32,22 +28,19 @@ smelt.overlay.new({
 })
 ```
 
-A slice is valid only during its callback. Use `snapshot()` to retain cells and
-`blit(snapshot, x, y)` to draw them later. See
-[`Slice`](../reference/api/types.md#smeltpaintslice) for all drawing operations.
+A slice only works during the call. Keep cells for later with `snapshot()`, and draw them
+with `blit(snapshot, x, y)`. See [`Slice`](../reference/api/paint.md#smeltpaintslice) for
+everything it can do.
 
-Styles use the [shared style and color formats](ui.md#shared-styles-and-spans).
-There are two write behaviors:
+[Styles](ui.md#styles) work in two ways:
 
-- `set`, `put_str` and `fill` replace text attributes. An omitted background
-  preserves the cell's background; `bg = false` selects the terminal default.
-- `patch_style` and styles returned from `map` preserve omitted fields. Use
-  explicit `false` to clear an attribute or select a default color.
+- `set`, `put_str` and `fill` replace the style. Only a missing `bg` keeps the old one.
+- `patch_style` and `map` keep all you leave out. Use `false` to clear something.
 
 ## Recolor the screen
 
-`recolor` calls a function once per distinct color, with RGB channels in 0-255
-and a layer of `"fg"` or `"bg"`. Return new channels, or `nil` to keep the color:
+`recolor` calls a function for each color on the screen, with red, green and blue from 0 to
+255 and `"fg"` or `"bg"`. Return the new color, or `nil` to keep it:
 
 ```lua
 local warm = smelt.paint.frame(function(slice)
@@ -57,22 +50,16 @@ end, { name = "myplugin.nightshift" })
 -- warm:remove() stops the effect.
 ```
 
-Terminal-default colors stay unchanged unless you pass `{ defaults = true }`
-to `recolor`. Replacing a default background with an explicit color makes it
-opaque on a translucent terminal.
-
-For blending, `smelt.theme.rgb(color, layer)` resolves a color or theme group
-to `{ r, g, b }`; `nil` resolves the terminal default for that layer. smelt asks
-the terminal for its default and ANSI colors at startup and falls back to the
-xterm palette if it gets no answer.
-
-Frame effects run in ascending `order` (default 0), then registration order.
-Give a filter that must see earlier effects a higher order.
+- The terminal's own background and text color stay, unless you pass
+  `{ defaults = true }`.
+- `smelt.theme.rgb(color, layer)` returns any color or theme group as `{ r, g, b }`, to
+  blend with. `nil` is the terminal's default.
+- Effects run by their `order`, lowest first. The default is 0.
 
 ## Animate only while needed
 
-Changes under a paint trigger a repaint. If plugin state changes, call
-`handle:invalidate()`. For animation, request the next frame from the callback:
+A paint redraws when something below it changes. Call `handle:invalidate()` when your own
+state does. To animate, ask for the next frame in the callback, and stop asking when done:
 
 ```lua
 local fx
@@ -82,28 +69,22 @@ fx = smelt.paint.frame(function(slice, ctx)
 end)
 ```
 
-Stop requesting frames to go idle. Leaves that are off screen stop painting.
-Use `ctx.now_ms` or `smelt.time.monotonic_ms()` for animation, not wall time
-(`smelt.time.now_ms()`). The bundled `/donut` plugin is a complete example.
-
-[`Ctx`](../reference/api/types.md#smeltpaintctx) also exposes the slice's screen
-position, terminal size, frame number and focus state. For frame effects,
-`focused` means terminal focus and `cursor` is the visible caret position.
+Use `ctx.now_ms` for the time. [`Ctx`](../reference/api/paint.md#smeltpaintctx) also has the
+position on screen, the size of the terminal, the focus and the cursor. The bundled
+`/donut` is a complete example.
 
 ## React to changed content
 
-Pass `history = true` to a frame effect to receive:
+With `history = true`, a frame effect also gets:
 
-- `ctx.prev`: the previous screen before frame effects, absent on the first frame.
-- `ctx.scrolls`: text-scroll regions as `{ win, x, y, width, height, dy }`.
-  Positive `dy` moves content up; negative moves it down. Within an unobscured
-  region, row `y` corresponds to the previous row `y + dy`.
-- `ctx.damage`: changed cells as one-row `{ x, y, width, height }` runs.
-  Scroll-only moves are excluded. The first frame and a resize damage all rows.
+| Field         | Description                                                                           |
+| ------------- | ------------------------------------------------------------------------------------- |
+| `ctx.prev`    | The previous screen, before effects. Missing on the first frame.                      |
+| `ctx.scrolls` | What scrolled, as `{ win, x, y, width, height, dy }`. Row `y` was at `y + dy` before. |
+| `ctx.damage`  | What changed other than by scrolling, as `{ x, y, width, height }`, one row each      |
 
-Match these regions against `smelt.transcript.visible_blocks()` to distinguish
-new model text from other changes. Each visible block has a screen `rect`, its
-first visible block row in `top`, and a `streaming` flag:
+`smelt.transcript.visible_blocks()` tells which block is where, and whether it is
+streaming. Together, they find new text:
 
 ```lua
 -- Fresh ink: highlight newly streamed text.
@@ -124,16 +105,13 @@ end, { name = "myplugin.freshink", history = true })
 
 ## Handle the pointer
 
-Paint leaves and windows use `handle:on(event, fn)`. Coordinates are relative
-to the leaf:
+Listen with `handle:on(event, fn)`. Positions are relative to the paint:
 
-- `press`, `release`, `drag` include `button`. A leaf `press` also includes
-  `clicks` (1, 2 or 3). The pressed leaf retains drag and release events even
-  after the pointer leaves it.
-- `enter`, `leave`, `move` report hover changes with no button held.
-- On paint leaves, `wheel` reports `{ x, y, dx, dy, ctrl }`. Positive deltas
-  mean right or down, negative left or up. Subscribing consumes wheel input over
-  the leaf instead of scrolling the window. `ctrl` reflects the terminal modifier.
+| Event                      | Description                                                                           |
+| -------------------------- | ------------------------------------------------------------------------------------- |
+| `press`, `drag`, `release` | Has `button`, and for a press `clicks` (1, 2 or 3). A drag goes on outside the paint. |
+| `enter`, `move`, `leave`   | The pointer moves without a button                                                    |
+| `wheel`                    | Has `{ x, y, dx, dy, ctrl }`. Positive is right or down.                              |
 
 ```lua
 local hot = false
@@ -145,18 +123,13 @@ button:on("leave", function() hot = false end)
 button:on("press", function(ev) smelt.notify.info("clicked at " .. ev.x) end)
 ```
 
-Pass `pointer = true` to repaint on pointer movement and receive
-`ctx.pointer = { x, y }`. For a leaf it is slice-relative; for a frame effect
-it stays in screen coordinates.
+With `pointer = true`, a paint redraws as the pointer moves and gets `ctx.pointer`.
 
-An effect that moves cells must also map input. Supply
-`map_pointer(x, y, width, height)` to translate the displayed cell back to its
-original screen cell. Effects map in reverse drawing order. For a vertical
-flip, the mapping is:
+An effect that moves cells must also say where they came from, so clicks still hit the
+right thing. For a screen that is upside down:
 
 ```lua
 map_pointer = function(x, y, _, height) return x, height - 1 - y end
 ```
 
-The visible caret moves with the cells. Also call `slice:set_cursor(x, y)` at
-its transformed position so input-method text follows it.
+Also call `slice:set_cursor(x, y)` with the new position of the cursor.

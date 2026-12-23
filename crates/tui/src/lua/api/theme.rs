@@ -168,11 +168,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "theme",
-        "List bundled colorschemes, or apply, read, and override the active one. Highlight \
-groups follow nvim's PascalCase convention (`Comment`, `SmeltAccent`, …). \
-A `ThemeSpec` has optional `name`, `syntax`, and `light` metadata plus a \
-required `groups` map. Catalog reads and `current` are Host-tier; \
-highlight-group access and mutations require UiHost.",
+        "List themes, and apply, read or change the active one. Highlight groups are named as in Neovim, such as `Comment` or `SmeltAccent`. Changing them needs the terminal UI.",
         Tier::UiHost,
     )?;
 

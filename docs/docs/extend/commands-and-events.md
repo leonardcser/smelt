@@ -5,10 +5,11 @@ description: "Register slash commands, subscribe to events and signals, and bind
 
 # Commands and events
 
+Add commands, react to what happens and bind keys.
+
 ## Slash commands
 
-Register `/hello` by name, without the slash. Names can't be empty or contain
-`/`, whitespace or NUL.
+`smelt.cmd.register` adds a command. The handler gets one table, `ctx`:
 
 ```lua
 smelt.cmd.register("hello", function(ctx)
@@ -16,28 +17,31 @@ smelt.cmd.register("hello", function(ctx)
 end, { description = "Say hello" })
 ```
 
-Type `/hello Ada Lovelace` or call `smelt.cmd.run("hello", { "Ada Lovelace" })`.
+Type `/hello Ada Lovelace`, or run it from Lua with `smelt.cmd.run("hello", { "Ada Lovelace" })`.
 Both pass `"Ada Lovelace"` as `ctx.args[1]`.
 
-Handlers take one `ctx` table instead of separate `text, args, flags, rest` arguments:
+| Field               | Description                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------- |
+| `ctx.args`          | The arguments. Without a `spec`, typed text is one argument.                       |
+| `ctx.flags`         | The flags, with a `spec`                                                           |
+| `ctx.rest`          | The words after `--`, with a `spec`                                                |
+| `ctx.text`          | The text as typed, or `nil` outside the terminal                                   |
+| `ctx.name`          | The name of the command                                                            |
+| `ctx.source`        | `"terminal"`, `"lua"` or `"control"`                                               |
 
-- `ctx.name` is the command name. `ctx.source` is `terminal`, `lua` or `control`.
-- `ctx.text` is the original text after the command, or `nil` outside the terminal.
-- Without a `spec`, `ctx.args` keeps terminal text as one argument and Lua or controller arguments separate.
-- With a `spec`, the `smelt.cli` parser fills `ctx.args`, typed `ctx.flags` and `ctx.rest` (words after `--`). Missing collections are empty.
+The [options](../reference/api/cmd.md) say when it can run:
 
-[Registration options](../reference/api/cmd.md):
+- `busy` is `"run"` by default. During a turn, `"reject"` blocks the command, and `"queue_request"`
+  and `"queue_command"` queue what you type. Lua and other programs need `"run"`.
+- `hidden = true` hides it from `/help` and the picker.
+- `headless = true` allows it without a terminal, and `control = true` from
+  [other programs](../guide/control.md). They need both in a headless session.
 
-- `busy` defaults to `"run"`. During a turn, `"reject"` blocks the command. `"queue_request"` and `"queue_command"` queue terminal input only. Lua and controllers need `"run"`.
-- `hidden = true` hides the command from `/help` and the picker.
-- `headless = true` allows use without a terminal. `control = true` allows [external calls](../guide/control.md). Set both for external calls to headless sessions.
+A command that only sends a prompt needs no Lua: see [Custom commands](../customize/commands.md).
 
-For prompt templates without Lua, see [Custom commands](../customize/commands.md).
+### Ask the agent
 
-## Submit a turn or ask a side question
-
-In a command handler or `smelt.spawn`, wait for your own result without
-blocking the session:
+In a command or `smelt.spawn`, start a turn and wait for its result:
 
 ```lua
 smelt.cmd.register("review", function()
@@ -47,17 +51,16 @@ smelt.cmd.register("review", function()
 end, { description = "Review changes and highlight risk", headless = true })
 ```
 
-- `submit` queues literal text and returns `{ turn, text }` in terminals and persistent headless sessions. Tools can't call it. Cancelling the wait leaves the turn alone.
-- On failure, `submit` returns `nil, message, details`. If the turn started, `details` includes `turn` and, when known, `kind` (such as `cancelled` or `rate_limited`) and `retry_at_ms` (Unix milliseconds). Otherwise `details` is `nil`.
-- `ask` returns a private answer or `nil, err`. Like `/btw`, it uses the current context without running tools or adding to history.
+- `submit` sends a message and returns `{ turn, text }`. Tools cannot call it. When you stop
+  waiting, the turn goes on.
+- If it fails, it returns `nil, message, details`. Once the turn has started, `details` has `turn`
+  and, when known, `kind`, such as `cancelled` or `rate_limited`, and `retry_at_ms`.
+- `ask` is a side question, like `/btw`. It uses the conversation, but no tools, and is not saved.
 
-### Path arguments
+### Complete paths
 
-Set `complete` on `smelt.cmd.register` to suggest `file`, `dir` or `path`
-(either kind). Keys are 1-based argument positions, skipping flags and their
-values. For example, `complete = { [2] = "dir", rest = "path" }` completes the
-second argument and each path after `--`. Labels in `spec.args` and `spec.rest`
-are just help text.
+With a `spec`, a command can suggest paths for its arguments. `complete` takes the position of
+an argument, or `rest` for those after `--`. The kinds are `file`, `dir` and `path` for both:
 
 ```lua
 smelt.cmd.register("inspect", function(ctx)
@@ -65,43 +68,29 @@ smelt.cmd.register("inspect", function(ctx)
 end, { spec = { args = "SOURCE" }, complete = { "file" } })
 ```
 
-For dynamic choices, use a function instead of a kind. It receives the query,
-result limit and preceding positional arguments. Return a page such as
-`{ items = { { label = "src/", path = "src" } } }`. An item's `insert_text`
-overrides `path` for insertion.
-
-`Tab` quotes paths for the command parser. With `raw = true`, the whole
-argument is one path and spaces are inserted literally.
-
-## Quit and unsaved work
-
-If any check returns a reason, repeat `/quit` or `Ctrl+C` within three seconds
-to quit. The built-in quit checks cover running commands (`processes`) and a
-stashed prompt (`stash`).
-
-```lua
-smelt.quit_check("tests", function()
-  if tests_running then return "tests running" end
-end)
-smelt.quit_check("stash", nil) -- quit without asking about a stash
-```
-
-Use `smelt.unsaved_check` for work your plugin would lose. A reason asks
-before quitting too, and also stops Lua reloads, workspace changes and
-restarts until the check clears; repeating the request does not override it.
-The file editor registers one as `editor`.
-
-```lua
-smelt.unsaved_check("notes", function()
-  if notes_dirty then return "unsaved notes" end
-end)
-```
+- Flags and their values do not count as positions.
+- For choices of your own, use a function instead of a kind. It gets the query, the number of
+  results wanted and the arguments before it, and returns
+  `{ items = { { label = "src/", path = "src" } } }`. `insert_text` in an item replaces `path`.
+- `Tab` quotes a path with spaces. With `raw = true` in the `spec`, the whole text is one
+  argument and stays as it is.
 
 ## Events and signals
 
-Use `smelt.events.on` for things that happen and `smelt.signal.on` for values
-that change. Read the current value with `smelt.signal.get(name)`. Both
-subscriptions return a handle. Call `:remove()` to unsubscribe.
+An event is something that happens. A signal is a value that changes, and
+`smelt.signal.get(name)` reads it. Listen with `on`, and call `:remove()` on what it
+returns to stop:
+
+```lua
+smelt.events.on("turn_end", function(payload)
+  if payload.cancelled then return end
+  -- ...
+end)
+
+smelt.signal.on("mode", function(mode, previous)
+  if mode == "plan" then activate() else deactivate() end
+end)
+```
 
 | Kind   | Name                  | Payload                                                         | When                                                                                                       |
 | ------ | --------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
@@ -119,39 +108,25 @@ subscriptions return a handle. Call `:remove()` to unsubscribe.
 | signal | `pending_interaction` | `"permission"`, `"question"`, `nil`                             | A dialog starts or stops waiting to open                                                                   |
 | signal | `cwd_root`            | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository        |
 
-The `cause` of `cwd_changed` is `"move"` when you, the agent or a plugin moved
-the session, `"restore"` when a loaded session brought back its directory, and
-`"rename"` when the directory itself was renamed. `root` and `previous_root` are
-`cwd_root` values and can be equal.
-For terminal, Lua and controller calls, `cmd_pre` and `cmd_post` receive the
-command name just before and after the handler's first step. If it yields,
-`cmd_post` fires at that pause, not on completion. Rejected calls fire neither.
+- The `cause` of `cwd_changed` is `"move"`, `"restore"` for a resumed session, or
+  `"rename"` when the directory itself was renamed.
+- `cmd_pre` and `cmd_post` get the name of a command before and after it runs. If its handler
+  waits, `cmd_post` fires at the first wait, not at the end.
+- The `kind` of `prompt_submit` is `"send"` for now, `"turn"` for the next turn or
+  `"request"` to steer.
 
-`prompt_submit` fires once per message. `kind` is `"send"` (now), `"turn"`
-(next turn) or `"request"` (steer). See the [event reference](../reference/api/events.md)
-for timing and [Types](../reference/api/types.md) for all event and signal names.
+All names are in the reference, for [events](../reference/api/events.md#smelteventsname)
+and [signals](../reference/api/signal.md#smeltsignalname).
 
-```lua
-smelt.events.on("turn_end", function(payload, name)
-  if payload.cancelled then return end
-  -- ...
-end)
-
-smelt.signal.on("mode", function(mode, previous, name)
-  if mode == "plan" then activate() else deactivate() end
-end)
-```
-
-Emit custom events with `smelt.events.emit("my_plugin:event", payload)`.
-Declare signals with `smelt.signal.new("my_plugin:state", initial)` before
-calling `set` or `on`. Signals reset on reload. Use [`smelt.state`](index.md#plugin-state)
-to keep values across reloads.
+For your own, call `smelt.events.emit("my_plugin:event", payload)`, or declare a signal
+with `smelt.signal.new("my_plugin:state", initial)` before you `set` it. Signals start
+over on reload. To keep a value, use [`smelt.state`](lifecycle.md#keep-state).
 
 ## Keymaps
 
-Use [global keymaps](../customize/appearance.md#keymaps) for shortcuts and
-`win:key(chord, handler)` for window-local bindings. Window bindings return a
-`Reg`. A shortcut can select behavior by focus:
+`smelt.keymap.set(mode, chord, handler)` binds a key everywhere, and
+`win:key(chord, handler)` in one window. A key can do different things depending on
+the focus:
 
 ```lua
 smelt.keymap.set("n", "<C-y>", function()
@@ -166,8 +141,26 @@ smelt.keymap.set("n", "<C-y>", function()
 end)
 ```
 
-`loaded_text` and `loaded_blocks` wait until the transcript has loaded, so call
-them in a task.
+The [keymap reference](../reference/api/keymap.md) has the options, and
+[Keymaps](../customize/keymaps.md) how to rebind built-in keys.
 
-See the [keymap reference](../reference/api/keymap.md) for handler context and
-binding options.
+## Ask before quitting
+
+A quit check returns a reason to stay, and the user has to quit twice. smelt's own
+checks are `processes` for running commands and `stash` for a stashed prompt:
+
+```lua
+smelt.quit_check("tests", function()
+  if tests_running then return "tests running" end
+end)
+smelt.quit_check("stash", nil) -- quit without asking about a stash
+```
+
+For work your plugin would lose, use `smelt.unsaved_check`. It asks before quitting too, and
+stops reloads, restarts and moves to another workspace for as long as it returns a reason:
+
+```lua
+smelt.unsaved_check("notes", function()
+  if notes_dirty then return "unsaved notes" end
+end)
+```

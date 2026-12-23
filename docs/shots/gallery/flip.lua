@@ -1,6 +1,5 @@
--- Flip: `/flip` turns the whole screen over like a card, around its middle row, and smelt keeps
--- working upside down until the next `/flip`: typing, clicks and scrolling land where they show. On
--- April 1 it turns over by itself at startup.
+-- /flip turns the whole screen upside down, and smelt keeps working. Typing, clicks and scrolling land
+-- where they show. On April 1 it turns over by itself.
 local fx = require("smelt.fx")
 
 local TURN = 0.9

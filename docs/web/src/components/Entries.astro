@@ -1,0 +1,29 @@
+---
+// The docs' menu, groups within groups. The ones around the page are open.
+import { address, flat, type Entry } from "../docs/pages";
+import type { Version } from "../docs/versions";
+
+interface Props {
+  entries: Entry[];
+  version: Version;
+  file: string;
+}
+const { entries, version, file } = Astro.props;
+---
+
+<ul>
+  {entries.map((entry) => (
+    <li>
+      {"file" in entry ? (
+        <a href={address(version, entry.file)} aria-current={entry.file === file ? "page" : undefined}>
+          {entry.title}
+        </a>
+      ) : (
+        <details open={flat(entry.entries).some((page) => page.file === file)}>
+          <summary>{entry.title}</summary>
+          <Astro.self entries={entry.entries} {version} {file} />
+        </details>
+      )}
+    </li>
+  ))}
+</ul>

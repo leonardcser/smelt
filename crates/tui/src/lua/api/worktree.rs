@@ -27,7 +27,7 @@ pub(super) fn register(
         lua,
         smelt,
         "worktree",
-        "Managed git worktrees that smelt creates under `smelt.settings.worktree_root`. UiHost-only.",
+        "Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.",
         Tier::UiHost,
     )?;
     m.fn_(

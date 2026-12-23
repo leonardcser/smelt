@@ -22,7 +22,17 @@ files.filter = nil
 ---@type fun(query: string, opts: smelt.files.GrepOpts?): smelt.files.Grep?, string?
 files.grep = nil
 
---- Set which files searches list, and return all rules. `rules` maps a pattern to `"skip"`, `"show"` (even if Git ignores it) or `false` to remove a rule, and merges into the rules already set, starting with the bundled ones. `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A trailing `/` matches folders only; `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something. Applies to `smelt.files.search` and `smelt.files.grep`, which `/files`, `/search`, `@` and the directory pickers use, but not to `--git` searches or exact paths. Does not limit what may be read: see `smelt.permissions.paths`.
+--- Set which files searches list, and return all rules. Each call adds to the rules already set.
+---
+--- | Rule | Description |
+--- | --- | --- |
+--- | `"skip"` | Leave the file or folder out. |
+--- | `"show"` | List it, even if Git ignores it. |
+--- | `false` | Remove a rule. |
+---
+--- `*.snap` matches a name in any folder, `docs/site` a path from the project, and `**/docs/site` a path in any folder. A `/` at the end matches folders only, and `*` and `?` stay within one name. The rule for the closest folder wins, then the longer pattern. Inside a skipped folder, only a path from the project can show something.
+---
+--- The rules apply to `smelt.files.search` and `smelt.files.grep`, and so to `/files`, `/search` and `@`. They do not limit what may be read: see `smelt.permissions.paths`.
 ---@see smelt.files.search
 ---@see smelt.files.grep
 ---@see smelt.permissions.paths

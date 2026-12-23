@@ -2,7 +2,7 @@
 
 Records the terminal sessions embedded in the docs by driving a real `smelt` binary in tmux.
 Each one is written as a replay (`docs/docs/assets/replays/*.json`) that
-`docs/docs/javascripts/replay.js` plays back as real text, in both color schemes. The README
+`docs/web/src/scripts/replay.js` plays back as real text, in both color schemes. The README
 cannot run the player, so the `demo` scene is also rendered to `assets/demo.gif` by that same
 player, frame by frame, in headless Chromium.
 
@@ -35,10 +35,10 @@ bun src/social.ts 'Themes and keymaps' Customize   # custom title and section
 bun test src/social.test.ts
 ```
 
-Writes a 1200 x 630 preview to `.cache/social/card.png`, using the website's
-`home.js` background and local fonts. Titles shrink to at most two lines.
+Writes a 1200 x 630 preview to `.cache/social/card.png`, in the website's fonts
+and colors. Titles shrink to at most two lines.
 To publish the default card, run without arguments, then copy the PNG to
-`../docs/assets/social-card.png`. All pages share that checked-in image;
+`../web/public/social-card.png`. All pages share that checked-in image;
 normal docs builds do not need Bun or Chromium.
 
 ## Plugin gallery
@@ -51,11 +51,18 @@ mouse, the terminal losing focus), and writes `replays/gallery/<slug>.json`, eve
 
 ```bash
 bun run gallery                  # every plugin
-bun run gallery -- scratch xray  # only these, then the posters and the cards
+bun run gallery -- scratch snake # only these, then the posters and the cards
 bun run gallery -- --index       # only the posters and the cards
 ```
 
-`SHOTS_SLOT=<n>` gives a run its own home, project and tmux session, so several record at once.
+`SHOTS_SLOT=<n>` gives a run its own home, project and tmux server, so several record at once.
+
+## Homepage
+
+`bun src/home.ts` records the homepage's sessions into `../web/src/home/sessions/`. In "Make it
+yours", someone asks smelt to change itself, and it writes the Lua, reloads and changes. In "Move
+around like in an editor", someone jumps, searches and opens a file in the conversation. Name sessions to
+record only those, and give each run its own `SHOTS_SLOT` to record several at once.
 
 Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also needs `nvim`.
 
@@ -72,8 +79,6 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
 - To add a still, append a `{ shot: "name", rows: N }` step to `stills` in `src/scenes.ts`.
   To embed any replay in a page:
   `<figure class="term" data-replay="../../assets/replays/name.json" aria-label="..." markdown="0"><pre class="term__screen" aria-hidden="true"></pre></figure>`
-- Docs pages frame every terminal like a code block; the frame shows around the window when a
-  scene resizes it.
 - Recordings are cached in `.cache/frames/`, so `--cached` only re-renders.
 - Unless a scene is `realtime`, stretches with no typing nearby (boot, model thinking, tool runs) are sped up 3x
   and the last screen is held for 2 s; see `IDLE_SPEEDUP` in `src/main.ts`.
@@ -84,7 +89,7 @@ Requirements: `bun`, `tmux`, `ffmpeg`, a Rust toolchain. The `files` scene also 
   held (the prompt's top bar, a dialog's top bar, or text to select) and turn the mouse `wheel`.
 - Every scene overlays the commands it presses as keycaps in the frame below the terminal
   (`keys: false` turns it off). Text typed into the prompt and anything pressed in vim's insert
-  mode is left out. The home page, the gallery and the README GIF hide the overlay.
+  mode is left out. The gallery and the README GIF hide the overlay.
 - `kitty: true` (the `graphics` scene) attaches a client to the tmux session, as Ghostty,
   that answers smelt's Kitty graphics probes through passthrough and keeps the images smelt sends. The replay stores
   them under `img`, and `replay.js` draws them over their Unicode placeholder cells.

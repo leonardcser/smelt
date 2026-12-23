@@ -94,7 +94,7 @@ pub(super) fn register_host_extensions(
 ) -> LuaResult<()> {
     record_module_doc(
         "smelt",
-        "Root smelt namespace. Host-tier bindings are registered first; UiHost-tier bindings are injected when a TUI is active.",
+        "Functions of `smelt` itself, such as reloading, restarting and spawning tasks.",
         ApiVisibility::Public,
     );
     register_build_metadata(lua, smelt)?;
@@ -180,37 +180,47 @@ impl LuaRuntime {
 
         record_module_doc(
             "smelt",
-            "Root smelt namespace. Host-tier bindings are registered first; UiHost-tier bindings are injected when a TUI is active.",
+            "Functions of `smelt` itself, such as reloading, restarting and spawning tasks.",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.build",
-            "Compile-time build identity and version metadata for plugins. Fields: `version` (CARGO_PKG_VERSION, for semver comparison), `sha` (short git commit or nil), `date` (committer ISO timestamp or nil), `target` (Rust target triple), `tag` (most recent reachable git tag or nil), `commits` (number of commits since that tag), `dirty` (true for tracked changes in a release-profile source build; always false in dev and test builds), `display` (canonical user-facing identity), and `release` (true for builds from the release pipeline, false for source builds). `display` is `v0.5.0-alpha.2` for a clean tagged build or `v0.5.0-alpha.2-122-97dce0e8` for a dev build. Shared by the banner, `/version`, `/upgrade`, and `smelt --version`.",
+            "Which build of smelt runs.\n\
+             \n\
+             | Field | Description |\n\
+             | --- | --- |\n\
+             | `version` | Version number, for comparisons. |\n\
+             | `display` | Name to show, such as `v0.5.0` or `v0.5.0-122-97dce0e8`. |\n\
+             | `release` | `true` for official builds, `false` for source builds. |\n\
+             | `tag`, `commits` | Latest Git tag, if any, and the number of commits since. |\n\
+             | `sha`, `date` | Git commit and its date, if known. |\n\
+             | `dirty` | Whether a release-profile source build has uncommitted changes. |\n\
+             | `target` | Rust target triple. |",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.input",
-            "First-class single-line input widget. `smelt.input.new(opts)` returns a handle with `:win()`, `:buf()`, `:text()`, `:set_text()`, `:on()`, and `:key()`; editing keys and paste use the shared line-input core. UiHost-only.",
+            "First-class single-line input widget. `smelt.input.new(opts)` returns a handle with `:win()`, `:buf()`, `:text()`, `:set_text()`, `:on()`, and `:key()`; editing keys and paste use the shared line-input core.",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.banner",
-            "Startup banner extension point. `smelt.banner.source(name, fn, opts?)` adds subtitle lines under the logo, ordered by `opts.order`, and returns a `Reg` that removes them. `smelt.banner.refresh()` rebuilds the banner after a source's lines change. UiHost-only.",
+            "Startup banner extension point. `smelt.banner.source(name, fn, opts?)` adds subtitle lines under the logo, ordered by `opts.order`, and returns a `Reg` that removes them. `smelt.banner.refresh()` rebuilds the banner after a source's lines change.",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.bar",
-            "Bars: rows of items from named sources, laid out as a filled strip or a rule. `smelt.bar.new(opts)` returns a `smelt.bar.Bar` that owns its window; place it in a layout with `bar:node()`. `smelt.statusline`, `smelt.headerline`, `smelt.prompt.aux`, `smelt.prompt.top` and `smelt.prompt.bottom` are bars. Items are `smelt.bar.Item`, a bar's look is `smelt.bar.Config`, and the bar itself is `smelt.bar.Bar`; all are documented in Types. UiHost-only.",
+            "Bars: rows of items from named sources, laid out as a filled strip or a rule. `smelt.bar.new(opts)` returns a `smelt.bar.Bar` that owns its window; place it in a layout with `bar:node()`. `smelt.statusline`, `smelt.headerline`, `smelt.prompt.aux`, `smelt.prompt.top` and `smelt.prompt.bottom` are bars. Items are `smelt.bar.Item`, a bar's look is `smelt.bar.Config`, and the bar itself is `smelt.bar.Bar`; all are documented in Types.",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.tips",
-            "Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`. The prompt shows one tip until the next turn, least read first, and a tip retires after it was read twice; `/tip` still shows it. `smelt.settings.show_tips = false` hides all tips. UiHost-only.",
+            "Discovery tips shown in the prompt bar and banner. `smelt.tips.register(tip)` adds or replaces a prompt tip by `id`. The prompt shows one tip until the next turn, least read first, and a tip retires after it was read twice; `/tip` still shows it. `smelt.settings.show_tips = false` hides all tips.",
             ApiVisibility::Public,
         );
         record_module_doc(
             "smelt.list",
-            "Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout. UiHost-only.",
+            "Selectable list of arbitrary items. `smelt.list.new(opts)` returns a `smelt.list.List` that owns its buffer and list window and maps the selection to the original items, with optional filtering; place `list:win()` in a dialog or layout.",
             ApiVisibility::Public,
         );
 
@@ -227,7 +237,7 @@ impl LuaRuntime {
         overlay::register(lua, &smelt)?;
         record_module_doc(
             "smelt.picker",
-            "Pickers: choose one item from a list. `smelt.picker.new(spec)` opens a picker and returns a `smelt.picker.Picker`; `picker:wait()` yields for the choice. UiHost-only.",
+            "Pickers: choose one item from a list. `smelt.picker.new(spec)` opens a picker and returns a `smelt.picker.Picker`; `picker:wait()` yields for the choice.",
             ApiVisibility::Public,
         );
         work::register(lua, &smelt)?;

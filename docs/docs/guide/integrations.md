@@ -7,23 +7,18 @@ description:
 
 # Integrations
 
-These workspaces reopen a smelt session with `smelt --resume` after they
-restart, so `smelt` must be on the `PATH` of the reopened pane.
+Terminals that reopen your smelt sessions after a restart. `smelt` must be on the `PATH`.
 
 ## ![](../assets/integrations/herdr.svg){ .integration-logo } herdr
 
-[herdr](https://herdr.dev) runs coding agents side by side in one terminal
-workspace. In a herdr pane, herdr shows whether smelt is idle, working or waiting
-on you, and reopens the session after a herdr restart. There is nothing to set
-up.
+[herdr](https://herdr.dev) runs coding agents side by side. It shows whether smelt is
+idle, working or waiting for you. There is nothing to set up.
 
 ## ![](../assets/integrations/rex.webp){ .integration-logo } Rex
 
-[Rex](https://www.superlogical.com/rex) is a terminal that reopens programs after
-it restarts. smelt reports its session through the
-[Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume),
-which other terminals can support too. Rex reopens only trusted programs, so add
-this rule to its `init.lua`:
+[Rex](https://www.superlogical.com/rex) is a terminal that reopens your programs, through
+its [Program Resume Protocol](https://www.superlogical.com/rex/docs/build/program-resume).
+It only reopens those you trust, so add this to its `init.lua`:
 
 ```lua
 rex.set("resume.trust.smelt", {

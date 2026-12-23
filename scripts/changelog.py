@@ -4,16 +4,22 @@
 Usage:
   changelog.py draft <version> [--range REV] [--date YYYY-MM-DD]
   changelog.py sync
+  changelog.py feed <out>
 
 `draft` writes <version>.md from the feat and fix commits in the range (the
 latest stable tag up to HEAD by default), with a TODO summary. Curate the page
 for users, then run `sync`, which rebuilds the index table and the sidebar
 entries and bundles the three newest releases for offline reading.
+
+`feed` writes the release feed that smelt reads for update notes. It lists the
+releases named in the file at SMELT_PUBLISHED_TAGS, since a release tag exists
+while its installers are still building, or every local tag without that.
 """
 
 import argparse
 import datetime
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,7 +27,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGES = ROOT / "docs/docs/changelog"
-NAV = ROOT / "docs/zensical.toml"
+NAV = ROOT / "docs/nav.toml"
 
 INDEX_MARKS = ("<!-- >>> RELEASES -->", "<!-- <<< RELEASES -->")
 NAV_MARKS = (
@@ -95,14 +101,16 @@ def feed(items: list[dict[str, str]]) -> str:
     return json.dumps({"releases": items}, ensure_ascii=False, indent=2) + "\n"
 
 
-def publish_feed(site: Path, tags: list[str], *, preview: bool) -> None:
+def publish_feed(out: Path) -> None:
+    listed = os.environ.get("SMELT_PUBLISHED_TAGS")
+    tags = Path(listed).read_text().split() if listed else git("tag", "--list", "v*").split()
     items = releases()
     if BUNDLE.read_text(encoding="utf-8") != feed(items[:3]):
         sys.exit("Offline changelog is stale. Run scripts/changelog.py sync")
     published = [item for item in items if "v" + item["version"] in tags]
-    if not preview and not published:
+    if listed and not published:
         sys.exit("Refusing to deploy an empty release feed")
-    (site / "releases.json").write_text(feed(published[:20]), encoding="utf-8")
+    out.write_text(feed(published[:20]), encoding="utf-8")
 
 
 def replace_between(text: str, marks: tuple[str, str], block: str) -> str:
@@ -168,9 +176,12 @@ def main() -> None:
     drf.add_argument("--range")
     drf.add_argument("--date", default=datetime.date.today().isoformat())
     sub.add_parser("sync")
+    sub.add_parser("feed").add_argument("out", type=Path)
     args = parser.parse_args()
     if args.command == "draft":
         draft(args.version.removeprefix("v"), args.range, args.date)
+    elif args.command == "feed":
+        publish_feed(args.out)
     else:
         sync()
 

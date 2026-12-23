@@ -33,9 +33,12 @@ cli.get = nil
 ---@type fun(name: string, open: fun(args: string[], flags: table<string, any>, rest: string[])): smelt.Reg
 cli.on_command = nil
 
---- Register a subcommand such as `smelt diff`. MUST be called from `early.lua`, like `register_flag`. Launching it starts the TUI without an agent session: nothing is persisted, no provider setup, engine, language servers or MCP servers start, and `smelt status` does not list the process. A plugin opens its UI as a modal overlay with `smelt.cli.on_command`. That overlay is the whole screen: smelt draws no prompt, transcript or statusline under it, and quits once no modal overlay shows. `spec` is a `smelt.cli.CommandSpec`; pass the same table to `smelt.cmd.register` as `opts.spec` so `/name` reads the same arguments. Every subcommand also accepts `-C <path>`. Errors if an earlier registration took the name. A name that a built-in subcommand uses is ignored with a warning at launch.
+--- Register a subcommand such as `smelt diff`. Call it from `early.lua`.
+---
+--- The subcommand starts the UI without an agent session: no provider, language server or MCP server starts, and nothing is saved. Open a modal overlay in `smelt.cli.on_command`. It fills the screen, and smelt quits when it closes.
+---
+--- Pass the same `spec` to `smelt.cmd.register` as `opts.spec`, so `/name` takes the same arguments. Every subcommand also takes `-C <path>`. A name that is taken raises an error, and one of a built-in subcommand is ignored with a warning.
 ---@see smelt.cli.on_command
----@see smelt.cli.CommandSpec
 ---@see smelt.cmd.register
 ---@type fun(spec: smelt.cli.CommandSpec): nil
 cli.register_command = nil

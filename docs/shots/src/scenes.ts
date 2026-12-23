@@ -8,7 +8,7 @@ export const stills: Step[] = [
   { shot: "prompt", rows: 11 },
   { type: "move the discount rules into src/discount.rs" },
   { key: "Enter" },
-  { until: /Create this file\?/ },
+  { until: /allow write_file for this session/ },
   { shot: "approval", rows: 20 },
 ];
 
@@ -29,6 +29,8 @@ export type Scene = {
   kitty?: boolean;
   /** Play in real time. Otherwise stretches with no typing nearby are sped up. */
   realtime?: boolean;
+  /** Have the camera follow the cursor, for a scene about moving it. */
+  cursor?: boolean;
   /** Open on the first prompt just after it is sent, past the startup logo. */
   fromSubmit?: boolean;
   /** Hold the submitted prompt for this long before showing the response. */
@@ -233,7 +235,7 @@ export const scenes: Record<string, Scene> = {
     ],
   },
 
-  /** Review what the agent changed with /diff. */
+  /** Review and stage what the agent changed with /diff. */
   diff: {
     realtime: true,
     from: /─ ● done/,
@@ -249,9 +251,9 @@ export const scenes: Record<string, Scene> = {
       { type: "/diff" },
       { pause: 400 },
       { key: "Enter" },
-      { pause: 3000 },
-      { press: ["Tab", "j", "j", "]"], gap: 900 },
-      { pause: 1500 },
+      { pause: 3500 },
+      { press: ["s"] },
+      { pause: 2500 },
       { press: ["q"] },
       { pause: 1000 },
     ],
@@ -260,6 +262,7 @@ export const scenes: Record<string, Scene> = {
   /** Vim across the prompt and a long transcript: type, jump up to the transcript, yank a word, paste it into the prompt, edit. */
   vim: {
     vim: true,
+    cursor: true,
     mock: true,
     cols: 110,
     rows: 28,

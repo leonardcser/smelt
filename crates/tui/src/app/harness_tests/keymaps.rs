@@ -383,7 +383,7 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
                 let key = format!("`{}`", crate::lua::label_chord_sequence(row.chord));
                 let mode = mode_name(row.mode);
                 (
-                    row.action.unwrap_or(""),
+                    row.action.unwrap_or("-"),
                     key,
                     mode,
                     row.description.unwrap_or(""),
@@ -401,7 +401,11 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
         out.push_str("    | --- | ---- | ------ | ----------- |\n");
         for (action, key, mode, desc) in rows {
             let key = key.replace('|', "\\|");
-            out.push_str(&format!("    | {key} | {mode} | `{action}` | {desc} |\n"));
+            let action = match action {
+                "-" => action.to_string(),
+                name => format!("`{name}`"),
+            };
+            out.push_str(&format!("    | {key} | {mode} | {action} | {desc} |\n"));
         }
         out.push('\n');
     }

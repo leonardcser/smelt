@@ -1,0 +1,16 @@
+---
+import { render } from "../docs/markdown";
+import { page } from "../docs/pages";
+import { home, published } from "../docs/versions";
+import Docs from "../layouts/Docs.astro";
+
+// It describes smelt today, so it comes from main, with links into the newest release.
+const file = "guide/design.md";
+const [main] = published;
+const content = page(main, file);
+const { html, headings } = render(home, content);
+---
+
+<Docs version={home} {file} page={content} {headings} path="/why-smelt/" source={{ file, ref: "main" }}>
+  <Fragment set:html={html} />
+</Docs>

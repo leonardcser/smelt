@@ -5,8 +5,8 @@ description: "Customize statuslines, prompt bars and transcript jump pills with 
 
 # Bars and prompt layout
 
-Bars display named sources as rows of items. The statusline, headerline and
-prompt bars all use the same `smelt.bar.Bar` API, available in the terminal UI.
+The statusline and the bars around the prompt work the same way: each shows items from
+named **sources**. Add your own source, move or remove one, or draw the whole bar.
 
 | Bar                   | Position                                                   | Built-in sources                                                                                                                 |
 | --------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -19,9 +19,8 @@ prompt bars all use the same `smelt.bar.Bar` API, available in the terminal UI.
 
 ## Add, wrap or move a source
 
-A source returns an item or a list of items. smelt places them by priority and
-drops less important items when space is limited. Add a second statusline row
-by setting `row`:
+A source returns an item or a list of items. When space is short, items with a low
+priority go first. This one gets its own row:
 
 ```lua
 smelt.statusline:add("cwd", function()
@@ -29,9 +28,8 @@ smelt.statusline:add("cwd", function()
 end)
 ```
 
-Adding an existing name replaces that source in place. `remove(name)` removes
-one; `clear()` removes all. The `Reg` returned by `add` removes only that
-registration. Use `builtin(name)` to reuse a built-in source:
+The same name replaces a source, `remove(name)` removes one and `clear()` all of them.
+`builtin(name)` returns a built-in source, for example to move it:
 
 ```lua
 local top = smelt.prompt.top
@@ -39,7 +37,7 @@ smelt.statusline:add("model", top:builtin("model"))
 top:remove("model")
 ```
 
-To wrap a source, keep its signal dependencies with its renderer:
+To change only some of what a source shows, wrap it and keep its `signals`:
 
 ```lua
 local fallback = smelt.prompt.top:builtin("indicator")
@@ -54,34 +52,21 @@ smelt.prompt.top:add("indicator", {
 })
 ```
 
-Sources may declare `signals = { ... }` to repaint when values change. An entry
-`{ name, project }` compares `project(value)` instead of the whole value. These
-subscriptions follow the registration when it moves or is replaced.
+A bar redraws when:
 
-For plugin-owned state, call `bar:invalidate()` after a change. Animated sources
-request their next frame with `ctx.invalidate_after(ms)` and usually draw from
-`smelt.time.monotonic_ms()`. The built-in indicator uses wall time deliberately
-to synchronize across smelt windows.
+- one of the source's `signals` changes. `{ name, project }` compares only
+  `project(value)`;
+- you call `bar:invalidate()`, for state of your own;
+- the time given to `ctx.invalidate_after(ms)` is over, for animations.
 
-The render context supplies `width`. If a strip has too few rows, `ctx.rows`
-is the remaining budget after earlier sources; otherwise it is nil. This lets
-the queue fold old messages while preserving the stash row. A failing source
-is skipped and produces a notification.
+`ctx.width` is the width of the bar, and `ctx.rows` the rows left when there are too few.
+See [`Item`](../reference/api/bar.md#smeltbaritem) for what an item can have, such as
+`runs`, `row` and `align_right`, and [`Bar`](../reference/api/bar.md#smeltbarbar) for all
+methods.
 
-See [`Item`](../reference/api/types.md#smeltbaritem) for item fields and
-[`Bar`](../reference/api/types.md#smeltbarbar) for methods. Use `runs` for styled
-spans, `row` for multiple rows, and `align_right` for right-aligned content.
-`add(name, source, opts)` can override placement without changing the source.
+### Reasoning label
 
-## Reasoning selection highlight
-
-The `reasoning` source is independent of `model`, so you can move or replace
-it without rebuilding the model label. Selecting `persistent` runs one soft
-highlight sweep across its letters, then leaves a steady violet label. It does
-not animate on startup, reload or session restoration. Typing or starting work
-cancels the sweep; finishing work does not replay it.
-
-Customize it in `init.lua`:
+The `reasoning` source animates once when you pick a level listed in `animate`:
 
 ```lua
 smelt.prompt.top:add("reasoning", smelt.reasoning.source({
@@ -93,37 +78,24 @@ smelt.prompt.top:add("reasoning", smelt.reasoning.source({
 }))
 ```
 
-Use `animate = false` for no motion, or list other effort labels to animate.
-`styles` overrides only the supplied labels. Theme groups follow the active
-colorscheme and can also be changed with `smelt.theme.set`. The sweep recolors
-existing cells without changing text, width or bar layout. It stops requesting
-frames when it finishes, is cancelled or is not visible.
+Use `animate = false` for no motion. See
+[`reasoning.source`](../reference/api/reasoning.md#smeltreasoningsource).
 
-The returned source carries its signal dependencies. Move it like any other
-source, or wrap its renderer and retain `signals` for a fully custom appearance.
-See [`reasoning.source`](../reference/api/reasoning.md#smeltreasoningsource).
-
-## Change bar chrome
-
-`configure(opts)` patches the current look. `reset(key)` restores one default;
-`reset()` restores all look defaults and source rendering without removing
-sources. `false` is a value, not a reset sentinel. `config()` returns the current
-look. Invalid options fail before any change.
+## Change the look
 
 ```lua
 smelt.statusline:configure({ separator = " | " })
 smelt.prompt.bottom:configure({ rule = "╌", rule_style = "Comment" })
 ```
 
-`layout = "strip"` fills rows; `"rule"` draws lines around the items. Set
-`visible = false` to hide a bar and free its rows without removing its sources.
-See [`Config`](../reference/api/types.md#smeltbarconfig) for all look options.
+`layout = "strip"` fills the row, and `"rule"` draws a line around the items.
+`visible = false` hides the bar. `reset(key)` brings back one default and `reset()` all of
+them. See [`Config`](../reference/api/bar.md#smeltbarconfig) for every option.
 
 ## Reshape the prompt
 
-Source-rendered bars expose `bar.win`. Hosted bars have no window while hidden
-or using a custom view. Window styles fill content and padding; bar options
-control rules and separators. Together they can form a filled prompt block:
+The prompt and its bars are windows, as `smelt.prompt.win` and `bar.win`. A hidden bar has
+none. This makes the prompt one filled block:
 
 ```lua
 local prompt = smelt.prompt
@@ -134,7 +106,7 @@ for _, bar in ipairs({ prompt.top, prompt.bottom }) do
 end
 ```
 
-For a shell-style input marker, reserve padding for its width:
+For a marker before the input, leave room for it with `pad_left`:
 
 ```lua
 smelt.prompt.win:configure({
@@ -143,20 +115,17 @@ smelt.prompt.win:configure({
 })
 ```
 
-`prefix.rest` applies to later input rows. Prefixes wider than the left padding
-are clipped.
+`prefix.rest` is the marker of the other rows.
 
-For a one-row prompt, hide the top and bottom bars and move useful sources to
-the statusline. Queued messages still appear in `smelt.prompt.queue`. Hiding
-the top bar also removes the prompt's mouse-resize handle; assign it to another
-window with `smelt.prompt.set_resize_handle(win, enabled)`.
+For a prompt of one row, hide the top and bottom bars and move their sources to the
+statusline. The top bar is also what you drag to resize the prompt. Use another window for
+that with `smelt.prompt.set_resize_handle(win, true)`.
 
 ## Replace a bar with a layout
 
-Use `set_view(factory)` when items are not enough. The factory returns a measured
-`smelt.ui` node tree. Create fresh leaves inside it; the bar owns their
-resources, timers and subscriptions, and releases them on replacement or
-teardown. Names are local to the view. Keep shared buffers outside the factory.
+When items are not enough, `set_view` takes a function that returns a
+[layout](ui.md#layouts-and-resizable-splits). Create its windows and paints inside the
+function, so the bar cleans them up:
 
 ```lua
 smelt.statusline:set_view(function(ctx)
@@ -171,18 +140,12 @@ smelt.statusline:set_view(function(ctx)
 end)
 ```
 
-Failed construction keeps the current view. Open dialogs and overlays from
-event handlers, not during construction. `ctx.width` is the construction
-budget; use the paint slice's width when drawing. Paint leaves need an explicit
-`size`; windows measure their content. A frame's natural size includes its
-border and padding. `smelt.ui.measure(node, width, height)` measures without
-drawing.
-Pass `nil` to `set_view` to restore sources. See [Paint](paint.md) for drawing
-and animation.
+A paint needs a `size`, while a window measures its content. `set_view(nil)` brings the
+sources back. See [Paint](paint.md) for drawing.
 
 ## Create a bar
 
-Create a named bar and place `bar:node()` in the main layout:
+Give it a name, and put `bar:node()` in the main layout:
 
 ```lua
 local tabs = smelt.bar.new({ name = "tabs", bg = "SmeltStatusBg", min_rows = 0 })
@@ -196,17 +159,13 @@ smelt.ui.source("screen", "body", function(ctx)
 end)
 ```
 
-`bar:rows()` is how many rows the bar wants. Constructor `sources` become
-available through `builtin(name)`; `add_builtin(name, source)` supplies a
-reusable source to an existing bar. See [`Opts`](../reference/api/types.md#smeltbaropts).
-
-For custom screen layouts, `smelt.prompt.node({ input_rows, max_rows })` returns
-the whole prompt block and its row count. See [Layouts](ui.md#layouts-and-resizable-splits).
+See [`Opts`](../reference/api/bar.md#smeltbaropts) for all options. To place the prompt
+in a layout of your own, use `smelt.prompt.node({ input_rows, max_rows })`.
 
 ## Jump pills
 
-`smelt.transcript.pills.top` and `.bottom` are bars over the transcript. Both
-have a `label` source; navigation and cursor avoidance stay built in.
+The two buttons over the transcript that jump to the last message and to the end are bars
+too, `smelt.transcript.pills.top` and `.bottom`, with one source, `label`:
 
 ```lua
 local bottom = smelt.transcript.pills.bottom
@@ -216,8 +175,7 @@ bottom:configure({ style = {
 } })
 ```
 
-Their custom-view context stays live and exposes `{ label, target, view }` in
-`ctx.state`. Every leaf in the view inherits the bar's press action:
+In a view of your own, `ctx.state` has `{ label, target, view }`:
 
 ```lua
 smelt.transcript.pills.top:set_view(function(ctx)
@@ -228,10 +186,5 @@ smelt.transcript.pills.top:set_view(function(ctx)
 end)
 ```
 
-Restore the label with `bar:add("label", bar:builtin("label"))`. Disabling the
-bundled `scroll_pills` plugin disables both controls. Changing labels or styles
-does not enable paint, pointer tracking or screen history.
-
-Top-anchored overlays can set `reserve = true` to keep navigation targets below
-them. Reservations use current geometry without adding overlapping heights or
-moving overlays. `smelt.transcript.top_inset(rows)` sets an independent minimum.
+To hide both, disable the bundled `scroll_pills` plugin. An overlay at the top can set
+`reserve = true`, so jumps do not land under it.

@@ -10,16 +10,13 @@ test("escape page titles and sections as text", () => {
   expect(html).toContain("Guide &amp; reference");
 });
 
-test("card has the logo and title without wallpaper, install copy or url", () => {
+test("card has the logo, the title and its section", () => {
   const html = card("Getting started", "Guide");
   expect(html).toContain("<h1>Getting started</h1>");
-  expect(html).toContain('<div class="section">Guide</div>');
+  expect(html).toContain("<p>Guide</p>");
   expect(html).toContain('src="data:image/svg+xml;base64,');
-  expect(html).not.toMatch(
-    /wallpaper|curl|install\.sh|smeltagent\.dev|border-top/,
-  );
 });
 
 test("home card omits empty section", () => {
-  expect(card("smelt", "")).not.toContain('<div class="section">');
+  expect(card("smelt", "")).not.toContain("<p>");
 });

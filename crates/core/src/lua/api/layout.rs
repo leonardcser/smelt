@@ -543,7 +543,7 @@ pub(super) fn register(
     )?;
     m.fn_(
         "runs",
-        "Styled text that wraps.",
+        "Styled text that wraps. `lines` is a string or a list of lines, each a string or a list of `smelt.Span`.",
         &["lines", "opts"],
         |_, (lines, opts): (LuaStyledLines, Option<RunsOpts>)| -> LuaResult<LuaBlockLayout> {
             let opts = opts.unwrap_or_default();

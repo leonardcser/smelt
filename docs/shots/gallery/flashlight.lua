@@ -1,5 +1,4 @@
--- /flashlight: lights out. The whole screen goes dark but for a flickering beam that follows the
--- mouse, until you run it again.
+-- /flashlight turns off the lights. Only a beam that follows the mouse stays, until you run it again.
 local RADIUS, DARK, WARM = 15, { 4, 2, 8 }, { 1, 0.93, 0.75 }
 
 --- `c` (any color) lit by `k`, from the dark at 0 to its own warm-tinted color at 1.

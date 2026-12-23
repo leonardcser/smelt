@@ -1,5 +1,4 @@
--- A shell's prompt: one row with a `❯` that turns yellow while smelt works and green when it is
--- done, no rules around it. What the rules showed moves into the statusline.
+-- A one-line prompt like a shell's. The `❯` is yellow while smelt works and green when it is done.
 local prompt = smelt.prompt
 prompt.top:configure({ visible = false })
 prompt.bottom:configure({ visible = false })

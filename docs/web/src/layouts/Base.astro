@@ -1,0 +1,119 @@
+---
+// The frame of every page: its head, the header and the search box.
+import "../styles/base.css";
+import "../styles/look.css";
+import Header from "../components/Header.astro";
+import Links from "../components/Links.astro";
+import Search from "../components/Search.astro";
+import { DESCRIPTION, NAME, REPO, SITE } from "../site";
+
+interface Props {
+  title: string;
+  description?: string;
+  /** The address search engines should know, when it is not this page's. */
+  canonical?: string;
+  /** The version whose docs the search box looks through. */
+  version?: string;
+  /** Leaves the page out of search engines. */
+  hidden?: boolean;
+  /** A page of the docs. It is wider and brings its own #menu for narrow screens. */
+  docs?: boolean;
+}
+const {
+  title,
+  description = DESCRIPTION,
+  canonical = Astro.url.pathname,
+  version = "latest",
+  hidden,
+  docs,
+} = Astro.props;
+const url = new URL(canonical, SITE).href;
+const image = `${SITE}social-card.png`;
+const front = canonical === "/";
+const author = { "@type": "Person", name: "Leonard Cseres" };
+const about = front
+  ? {
+      "@type": "SoftwareApplication",
+      name: NAME,
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Linux, macOS, Windows",
+      license: `${REPO}/blob/main/LICENSE`,
+      downloadUrl: `${REPO}/releases`,
+      codeRepository: REPO,
+      programmingLanguage: ["Rust", "Lua"],
+      offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+    }
+  : {
+      "@type": "TechArticle",
+      headline: title,
+      inLanguage: "en",
+      isPartOf: { "@type": "WebSite", name: NAME, url: SITE },
+    };
+const data = { "@context": "https://schema.org", ...about, description, url, image, author };
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>{front ? `${NAME} - ${title}` : `${title} - ${NAME}`}</title>
+    <meta name="description" content={description} />
+    {hidden ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={url} />}
+    <link rel="icon" href="/favicon.svg" />
+    <meta property="og:site_name" content={NAME} />
+    <meta property="og:type" content={front ? "website" : "article"} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="smelt, a lightweight coding agent for your terminal" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script is:inline type="application/ld+json" set:html={JSON.stringify(data)} />
+    <script is:inline>
+      // Before the page shows, so it never flashes in the other colors.
+      {
+        let saved;
+        try {
+          saved = localStorage.getItem("smelt-theme");
+        } catch {}
+        const dark = matchMedia("(prefers-color-scheme: dark)").matches;
+        document.documentElement.dataset.scheme = saved ?? (dark ? "dark" : "light");
+      }
+    </script>
+  </head>
+  <body class={docs ? "in-docs" : undefined}>
+    <script is:inline>
+      // The fonts are in the stylesheet. Unpack them now, before any text is laid out.
+      for (const font of ["Funnel Sans", "Funnel Display", "JetBrains Mono"]) document.fonts.load(`500 1em "${font}"`);
+    </script>
+    <a class="skip" href="#main">
+      Skip to content
+    </a>
+    <Header />
+    {!docs && (
+      <div id="menu" class="plain menu" popover>
+        <Links />
+      </div>
+    )}
+    <slot />
+    <Search {version} />
+  </body>
+</html>
+
+<style>
+  .plain:popover-open {
+    display: grid;
+    inset: var(--bar) 0 auto;
+    width: 100%;
+    max-width: none;
+    padding: 0.75rem 1.25rem 1.25rem;
+    border: 0;
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink);
+    background: var(--paper);
+  }
+</style>

@@ -481,7 +481,7 @@ pub(super) fn register(
         lua,
         smelt,
         "sessions",
-        "Saved sessions: list, search, preview, open and delete them. `smelt.session` is the current one. UiHost-only.",
+        "Saved sessions: list, search, preview, open and delete them. `smelt.session` is the current one.",
         Tier::UiHost,
     )?;
     m.live_only_fn(
@@ -532,7 +532,7 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "context_note",
-        "Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.",
+        "Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state.",
         &["name", "text"],
         |_, (name, text): (String, Option<String>)| -> LuaResult<()> {
             let name = smelt_buffer::text::trim_whitespace(&name).to_owned();

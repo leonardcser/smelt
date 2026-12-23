@@ -5,91 +5,13 @@ description: "Wait, sleep, spawn processes, search and watch files from a smelt 
 
 # Tasks and I/O
 
-Anything that waits (`smelt.sleep`, `dialog:wait()`, `picker:wait()`,
-`smelt.tools.call`, `smelt.task.external`) must run in a coroutine. While it waits,
-smelt keeps rendering and handling input.
-
-## Deliver a background event
-
-In the TUI, `smelt.session.deliver` sends the model an event at the next
-request boundary. If the agent is idle, it starts a turn. Until it joins,
-it waits dimmed at the end of the transcript, with `pending = true` on its
-renderer block. Call it from a hook or callback:
-
-```lua
-local ok, err = smelt.session.deliver({
-  event = 'custom', topic = 'ci', label = 'Build complete', body = 'Tests passed',
-})
-if not ok then smelt.notify.warn(err) end
-```
-
-Use `topic` in transcript selectors, or reuse a [built-in event](../reference/api/session.md#smeltsessiondeliver).
-
-## Query SQLite from a plugin
-
-Use [`smelt.sqlite`](../reference/api/sqlite.md) inside a coroutine. Bind values
-with `?` rather than interpolating strings. The read-only `usage` view works
-in the TUI and headless mode. Sum `calls` because older rows can represent
-multiple calls. Filter by the configured `provider` name, `session_id` or
-`background` (0 or 1). Older records without attribution use SQL `NULL`.
-Use UTC days for historical reports; today and yesterday retain call times.
-
-```lua
-smelt.spawn(function()
-  local db <close> = smelt.sqlite.smelt()
-  local rows = db:query([[
-    SELECT model, SUM(calls) AS calls FROM usage
-    WHERE provider = ? AND timestamp_ms >= ? GROUP BY model ORDER BY calls DESC
-  ]], { 'ollama', smelt.time.now_ms() - 86400000 })
-  for _, row in ipairs(rows) do
-    smelt.notify.info(row.model .. ': ' .. row.calls .. ' calls')
-  end
-end)
-```
-
-For plugin-owned data, open a separate file. A transaction runs an array of
-`{sql, params}` pairs as one batch. An error rolls the batch back and raises
-in the calling coroutine. Use `pcall` to handle errors.
-
-```lua
-smelt.spawn(function()
-  local db = smelt.sqlite.open(smelt.path.join(smelt.path.state_dir(), 'builds.db'))
-  db:transaction({
-    { 'CREATE TABLE IF NOT EXISTS builds (timestamp_ms INTEGER)' },
-    { 'INSERT INTO builds VALUES (?)', { smelt.time.now_ms() } },
-  })
-  db:close()
-end)
-```
-
-## Message other sessions
-
-On Unix, `smelt.peers` reaches the other live sessions of the same user.
-A session accepts messages while its local control is on or after
-`smelt.session.accept_messages(true)`:
-
-```lua
-smelt.events.on('ready', function() smelt.session.accept_messages(true) end)
-
-smelt.cmd.register('announce', function(ctx)
-  smelt.spawn(function()
-    for _, row in ipairs(smelt.peers.list() or {}) do
-      if row.same_project and row.id ~= smelt.session.id() then
-        smelt.peers.message(row.id, smelt.session.id(), table.concat(ctx.args, ' '))
-      end
-    end
-  end)
-end)
-```
-
-The recipient's model reads a message as coming from another agent, not from
-its user. The [peers plugin](bundled-plugins.md#peers) builds on this.
+Wait for a dialog, a process or a file without blocking smelt. Anything that waits,
+such as `smelt.sleep`, `dialog:wait()` or `smelt.process.run`, runs in a coroutine.
 
 ## Where you can wait
 
-1. **Inside `tool.execute`**: plugin tools already run in a coroutine.
-2. **Inside `smelt.spawn(fn)`**: start one yourself, for example from a command
-   handler or a timer.
+Tools already run in a coroutine. Anywhere else, such as in a command or a timer, start
+one with `smelt.spawn`:
 
 ```lua
 smelt.cmd.register("ps", function()
@@ -100,21 +22,10 @@ smelt.cmd.register("ps", function()
 end)
 ```
 
-Calling `smelt.sleep` outside a coroutine raises immediately.
+### Cancel a task
 
-`smelt.spawn` returns a `Reg`; `:remove()` cancels the coroutine, and any pending
-wait raises `{ kind = "cancelled" }`. To manage several subscriptions as one, combine them:
-
-```lua
-return smelt.reg.compose(
-  smelt.keymap.set("n", "<leader>x", handler),
-  smelt.fs.watch(path, on_change),
-  smelt.timer.every(1000, tick)
-)
-```
-
-`smelt.reg.new(fn)` wraps any cleanup function as a `Reg`. To tell cancellation
-from a real error after `pcall`, check its `kind`:
+`smelt.spawn` returns a `Reg`, and `:remove()` cancels the task. What it waits for then
+raises `{ kind = "cancelled" }`, which you can tell from a real error:
 
 ```lua
 local ok, value = pcall(function()
@@ -124,17 +35,25 @@ if not ok and type(value) == "table" and value.kind == "cancelled" then return e
 if not ok then error(value, 0) end
 ```
 
+To remove several things at once, combine them. `smelt.reg.new(fn)` turns any cleanup
+function into a `Reg`:
+
+```lua
+return smelt.reg.compose(
+  smelt.keymap.set("n", "<leader>x", handler),
+  smelt.fs.watch(path, on_change),
+  smelt.timer.every(1000, tick)
+)
+```
+
 ## Errors
 
-Invalid arguments and unavailable capabilities raise Lua errors. Fallible I/O
-returns `(value, nil)` or `(nil, message)`. A process that exits non-zero is still
-a normal result. Tool calls return `{ content, is_error, metadata? }`, because a
-tool failure is something the model should see, not a Lua error.
+- A wrong argument raises an error.
+- Files, processes and other I/O return `nil, message` when they fail.
+- A process that exits with an error code is a normal result: check `exit_code`.
+- A tool call returns `{ content, is_error }`, so the model sees the failure.
 
 ## Timeouts and concurrency
-
-`smelt.task.timeout`, `smelt.task.race` and `smelt.task.all` combine waits. They
-must run in a coroutine.
 
 ```lua
 -- Give up after a deadline.
@@ -156,13 +75,10 @@ local results = smelt.task.all(
 )
 ```
 
-An error inside any of them propagates to the caller, like a direct call.
+### Wait for a callback
 
-`smelt.task.external(start, opts?)` waits for something outside the coroutine,
-such as a callback API. It calls `start(id)`, then waits until some callback
-calls `smelt.task.resume(id, value)`, and returns `value`. Pass
-`{ interactive = true }` when the wait is on the user, so tool deadlines do not
-count that time.
+`smelt.task.external` calls your function with an `id`, then waits until something calls
+`smelt.task.resume(id, value)`:
 
 ```lua
 local turn = smelt.task.external(function(id)
@@ -174,13 +90,14 @@ local turn = smelt.task.external(function(id)
 end)
 ```
 
+Pass `{ interactive = true }` when you wait for the user, so a tool's timeout does not
+count that time.
+
 ## Files and processes
 
-Every `smelt.fs` function waits off the main thread when it runs in a
-coroutine, and runs inline elsewhere, such as while the config loads. So the
-same call reads a small file at startup and a large one in a task without
-blocking the UI. `smelt.process.run` waits without blocking and must run in a
-coroutine.
+`smelt.fs` works anywhere, but only a coroutine keeps a large file from blocking the
+screen. `smelt.process.run` needs a coroutine. Relative paths start at the session's
+directory.
 
 ```lua
 smelt.spawn(function()
@@ -193,19 +110,13 @@ smelt.spawn(function()
 end)
 ```
 
-If the coroutine is cancelled, `process.run` stops the child process, and an
-in-flight `smelt.fs` call finishes and its result is discarded.
+Cancelling the task stops the process. Lua's own `io.open`, `io.popen`, `os.remove` and
+the like are not available.
 
-## Long-lived processes
+## Long-running processes
 
-`smelt.process.spawn(cmd, args?, opts?)` starts a child that keeps running, such
-as a language or completion server that talks over its stdin and stdout. It
-returns at once, with a handle or `nil, err`. Write with `proc:write(data)`;
-output reaches `opts.on_stdout` and `opts.on_stderr` as raw bytes in the order
-they arrive, and `opts.on_exit` gets `{ code?, signal? }` last. A chunk can end
-mid-message or mid-character, so buffer it and frame it yourself. Slow handlers
-apply backpressure to the child's output pipes. `write` queues the whole message
-or returns `false, err` if stdin is closed or the queue is full.
+`smelt.process.spawn` starts a process that keeps running, such as a server that talks
+over stdin and stdout. It returns a handle, or `nil, err`:
 
 ```lua
 local proc = assert(smelt.process.spawn("my-server", { "--stdio" }, {
@@ -216,14 +127,13 @@ proc:write(request)
 -- later: proc:remove()
 ```
 
-Switching sessions keeps the child and its output handlers running. Tasks
-started with `smelt.spawn` inside a handler still end when the session changes.
-The handle is a `Reg`: `:remove()` kills the child and stops its handlers.
-`/reload` and shutdown kill the children a generation started, so a plugin
-starts its server again when it loads.
+- Output arrives as raw bytes, and a chunk can end in the middle of a message. Collect
+  it in a buffer.
+- `write` returns `false, err` when stdin is closed or the queue is full.
+- The process outlives a change of session, but not a `/reload`. Start it again when
+  your plugin loads.
 
-For a server that speaks JSON-RPC 2.0 with `Content-Length` framing, as
-language servers do, `smelt.rpc.start` does the framing and bookkeeping:
+For a server that speaks JSON-RPC, as language servers do, use `smelt.rpc.start`:
 
 ```lua
 local client = assert(smelt.rpc.start("my-server", { "--stdio" }, {
@@ -237,27 +147,14 @@ smelt.spawn(function()
 end)
 ```
 
-`client:request` waits for the answer, so call it from a task. The client is a
-`Reg` too: `:remove()` kills the server and fails the requests still waiting.
+`client:request` waits for the answer, so call it from a task. `client:remove()` stops the
+server.
 
-`smelt.fs` and `smelt.process` are the only way to touch files and run
-commands, and they resolve relative paths against the session directory. Lua's own file and process functions (`io.open`,
-`io.lines`, `io.popen`, `os.remove`, `os.rename`, `os.tmpname` and the like)
-are not available; `io.write` still prints to the terminal.
+## Watch files
 
-## Watching files
-
-`smelt.fs.watch(path, handler, opts?)` calls `handler(event)` for each change
-under `path`, where `event = { kind, detail?, paths }`.
-
-- `kind`: `"create"`, `"modify"`, `"remove"`, `"rename"`, `"access"`, `"other"`
-  or `"any"`.
-- `detail`: a finer kind when available, for example `"file"` or `"folder"` for a
-  create, `"from"`, `"to"` or `"both"` for a rename, `"data"` or `"metadata"` for
-  a modify.
-- `paths`: the affected paths.
-
-Pass `recursive = false` to watch only direct children. It returns a `Reg`.
+`smelt.fs.watch` calls your function for each change below a path. `ev.kind` is
+`"create"`, `"modify"`, `"remove"`, `"rename"`, `"access"`, `"other"` or `"any"`, and
+`ev.paths` lists the files. Pass `recursive = false` for direct children only.
 
 ```lua
 local reg = smelt.fs.watch(smelt.os.cwd(), function(ev)
@@ -267,3 +164,76 @@ local reg = smelt.fs.watch(smelt.os.cwd(), function(ev)
 end)
 -- later: reg:remove()
 ```
+
+## Tell the agent something
+
+`smelt.session.deliver` gives the agent a message with its next request, and starts a
+turn if it is idle. Call it from a hook or a callback:
+
+```lua
+local ok, err = smelt.session.deliver({
+  event = "custom", topic = "ci", label = "Build complete", body = "Tests passed",
+})
+if not ok then smelt.notify.warn(err) end
+```
+
+Use the `topic` to style it in the [transcript](transcript.md). It needs the terminal UI.
+The [reference](../reference/api/session.md#smeltsessiondeliver) has the other events.
+
+## Query SQLite
+
+[`smelt.sqlite`](../reference/api/sqlite.md) reads smelt's own usage data. Pass values
+with `?`, and add up `calls`, since one row can stand for several:
+
+```lua
+smelt.spawn(function()
+  local db <close> = smelt.sqlite.smelt()
+  local rows = db:query([[
+    SELECT model, SUM(calls) AS calls FROM usage
+    WHERE provider = ? AND timestamp_ms >= ? GROUP BY model ORDER BY calls DESC
+  ]], { "ollama", smelt.time.now_ms() - 86400000 })
+  for _, row in ipairs(rows) do
+    smelt.notify.info(row.model .. ": " .. row.calls .. " calls")
+  end
+end)
+```
+
+You can also filter by `session_id` or `background` (0 or 1). Only today and yesterday
+keep the time of each call; older rows are per UTC day.
+
+Keep your own data in a file of your own. A transaction runs all its statements or, on
+an error, none:
+
+```lua
+smelt.spawn(function()
+  local db = smelt.sqlite.open(smelt.path.join(smelt.path.state_dir(), "builds.db"))
+  db:transaction({
+    { "CREATE TABLE IF NOT EXISTS builds (timestamp_ms INTEGER)" },
+    { "INSERT INTO builds VALUES (?)", { smelt.time.now_ms() } },
+  })
+  db:close()
+end)
+```
+
+## Talk to other sessions
+
+On Linux and macOS, `smelt.peers` reaches your other running sessions. A session accepts
+messages with [local control](../guide/control.md) on, or after
+`smelt.session.accept_messages(true)`:
+
+```lua
+smelt.events.on("ready", function() smelt.session.accept_messages(true) end)
+
+smelt.cmd.register("announce", function(ctx)
+  smelt.spawn(function()
+    for _, row in ipairs(smelt.peers.list() or {}) do
+      if row.same_project and row.id ~= smelt.session.id() then
+        smelt.peers.message(row.id, smelt.session.id(), table.concat(ctx.args, " "))
+      end
+    end
+  end)
+end)
+```
+
+The other agent sees that the message comes from an agent, not from its user. The
+[peers plugin](bundled-plugins.md#peers) is built on this.

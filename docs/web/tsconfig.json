@@ -1,0 +1,13 @@
+{
+  "extends": "astro/tsconfigs/strict",
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "types": ["astro/client", "node"],
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "checkJs": false
+  },
+  "include": [".astro/types.d.ts", "src", "scripts", "astro.config.ts"],
+  "exclude": ["dist", ".versions"]
+}

@@ -1,0 +1,177 @@
+---
+// Which version, and its pages. On narrow screens the header's button opens it.
+import { counterpart, menu } from "../docs/pages";
+import { home, published, type Version } from "../docs/versions";
+import Entries from "./Entries.astro";
+import Links from "./Links.astro";
+
+interface Props {
+  version: Version;
+  file: string;
+}
+const { version, file } = Astro.props;
+const newest = published.find((v) => v.root === home.root && v.ref === home.ref)!;
+const choices = published.map((v) => (v === newest ? home : v));
+const shown = version === newest ? home : version;
+---
+
+<div id="menu" class="menu" popover>
+  <div class="site">
+    <Links />
+  </div>
+  <nav aria-label="Docs">
+    <label>
+      <span class="visually-hidden">Version of the docs</span>
+      <select data-versions autocomplete="off">
+        {choices.map((v) => (
+          <option value={counterpart(v, file)} selected={v === shown}>
+            {v.label}
+          </option>
+        ))}
+      </select>
+    </label>
+    <Entries entries={menu(version)} {version} {file} />
+  </nav>
+</div>
+
+<script>
+  const menu = document.querySelector<HTMLElement>("#menu")!;
+  menu.querySelector("[data-versions]")!.addEventListener("change", (event) => {
+    location.href = (event.target as HTMLSelectElement).value;
+  });
+  // Bring the page's own entry into view, without moving the page.
+  const show = () => {
+    const entry = menu.querySelector<HTMLElement>("[aria-current=page]");
+    if (entry && entry.offsetTop > menu.clientHeight * 0.7) menu.scrollTop = entry.offsetTop - menu.clientHeight / 2;
+  };
+  show();
+  menu.addEventListener("toggle", show);
+</script>
+
+<style>
+  #menu {
+    position: sticky;
+    top: var(--bar);
+    display: block;
+    align-self: start;
+    width: auto;
+    height: calc(100dvh - var(--bar));
+    margin: 0;
+    padding: 1.75rem 1.5rem 3rem 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--rule) transparent;
+    border: 0;
+    font-size: 0.95rem;
+    color: var(--ink);
+    background: var(--paper);
+  }
+  .site {
+    display: none;
+  }
+  label {
+    position: relative;
+    display: block;
+    margin-bottom: 1.25rem;
+  }
+  select {
+    display: block;
+    width: 100%;
+    padding: 0.5rem 2rem 0.5rem 0.75rem;
+    appearance: none;
+    border: 1px solid var(--rule);
+    border-radius: 0;
+    font: inherit;
+    color: inherit;
+    text-overflow: ellipsis;
+    background: var(--paper);
+    cursor: pointer;
+  }
+  select:hover {
+    border-color: var(--mark);
+  }
+  #menu :global(a),
+  #menu :global(summary) {
+    display: block;
+    padding-block: 0.28rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+  #menu :global(summary) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: pointer;
+    list-style: none;
+  }
+  #menu :global(summary::-webkit-details-marker) {
+    display: none;
+  }
+  label::after,
+  #menu :global(summary::after) {
+    content: "";
+    width: 0.4rem;
+    height: 0.4rem;
+    border: solid var(--mark);
+    border-width: 0 1.5px 1.5px 0;
+    rotate: -45deg;
+  }
+  label::after {
+    position: absolute;
+    top: calc(50% - 0.3rem);
+    right: 0.85rem;
+    rotate: 45deg;
+    pointer-events: none;
+  }
+  label:hover::after,
+  #menu :global(summary:hover::after) {
+    border-color: var(--ink);
+  }
+  #menu :global(details[open] > summary::after) {
+    rotate: 45deg;
+  }
+  nav > :global(ul > li > a),
+  nav > :global(ul > li > details > summary) {
+    font-weight: 500;
+  }
+  #menu :global(li ul) {
+    margin: 0.15rem 0 0.75rem;
+    padding-left: 1rem;
+  }
+  #menu :global(li li > a) {
+    color: var(--quiet);
+  }
+  #menu :global(li li > a:is(:hover, [aria-current])) {
+    color: var(--ink);
+  }
+  :focus-visible,
+  #menu :global(:focus-visible) {
+    outline-offset: -2px;
+  }
+  @media (max-width: 60rem) {
+    #menu:not(:popover-open) {
+      display: none;
+    }
+    #menu {
+      position: fixed;
+      inset: var(--bar) 0 0;
+      width: 100%;
+      max-width: none;
+      margin: 0;
+      padding: 1rem 1.25rem 3rem;
+      border: 0;
+      border-top: 1px solid var(--rule);
+      font-size: 1rem; /* iPhones zoom in on a smaller select */
+    }
+    #menu :global(:is(a, summary)) {
+      padding-block: 0.5rem;
+    }
+  }
+  @media (max-width: 44rem) {
+    .site {
+      display: block;
+      margin-bottom: 1rem;
+    }
+  }
+</style>

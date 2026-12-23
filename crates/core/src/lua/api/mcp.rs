@@ -140,7 +140,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared = Arc::clone(shared);
     m.fn_(
         "register",
-        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](types.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.",
+        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](mcp.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.",
         &["name", "cfg"],
         move |_, (name, cfg): (String, LuaMcpConfig)| -> LuaResult<crate::lua::reg::LuaReg> {
             let kind = cfg.kind.as_deref().unwrap_or("local");

@@ -1,0 +1,98 @@
+---
+// A recorded session, inside a `[data-session]`. It shows how the session ended until someone
+// plays it, once through. Buttons with `data-take` and `data-says` in the same `[data-session]`
+// play another recording of the same size.
+import "../styles/term.css";
+import { Pause, Play } from "@lucide/svelte";
+
+interface Props {
+  recording: string;
+  /** The room it takes, from `room()`. */
+  size: { style: string };
+  says: string;
+}
+const { recording, size, says } = Astro.props;
+---
+
+<div>
+  <div class="term-scroll" tabindex="0" role="group" aria-label="Recorded smelt session">
+    <figure class="term term--wide" style={size.style} data-replay={recording} data-hover data-once aria-hidden="true">
+      <pre class="term__screen" />
+    </figure>
+  </div>
+  <div class="caption">
+    <p class="quiet" role="status">
+      {says}
+    </p>
+    <button class="button" type="button" data-play>
+      <span class="idle">
+        <Play size={16} aria-hidden="true" />
+        Play
+      </span>
+      <span class="playing">
+        <Pause size={16} aria-hidden="true" />
+        Pause
+      </span>
+    </button>
+  </div>
+</div>
+
+<script>
+  import "../scripts/replay.js";
+
+  interface Figure extends HTMLElement {
+    __replay?: { hovered: boolean; play(): void; pause(): void; release(): void };
+  }
+  for (const session of document.querySelectorAll<HTMLElement>("[data-session]")) {
+    const figure = session.querySelector<Figure>("figure")!;
+    const says = session.querySelector(".caption p")!;
+    const takes = session.querySelectorAll<HTMLElement>("[data-take]");
+    window.smeltReplay.mount(figure);
+    const player = figure.__replay!;
+    const playing = (on: boolean) => {
+      player.hovered = on;
+      session.toggleAttribute("data-playing", on);
+      if (on) player.play();
+      else player.pause();
+    };
+    session.querySelector("[data-play]")!.addEventListener("click", () => playing(!player.hovered));
+    figure.addEventListener("ended", () => playing(false));
+    for (const take of takes) {
+      take.addEventListener("click", () => {
+        for (const other of takes) other.setAttribute("aria-pressed", String(other === take));
+        figure.dataset.replay = take.dataset.take;
+        says.textContent = take.dataset.says!;
+        player.release();
+        playing(true);
+      });
+    }
+  }
+</script>
+
+<style>
+  .term-scroll {
+    background: var(--term-bg);
+  }
+  .caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-top: 0.75rem;
+  }
+  button span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  :global([data-session]:not([data-playing])) .playing,
+  :global([data-session][data-playing]) .idle {
+    display: none;
+  }
+  /* The player does not move then. */
+  @media (prefers-reduced-motion: reduce) {
+    button {
+      display: none;
+    }
+  }
+</style>

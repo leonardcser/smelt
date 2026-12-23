@@ -162,14 +162,17 @@ smelt.settings.file_icons = true
 smelt.settings.show_tps = ${opts.tps}
 smelt.settings.vim = ${opts.vim}
 smelt.settings.auto_continue = "off"
--- Message and tool times count from a fixed moment, so every recording shows the same clock.
+smelt.settings.show_prediction = false
+-- Times count from a fixed moment, also after a reload, so every recording shows the same clock.
 do
   local transcript = require("smelt.transcript.defaults")
-  local timestamp, start = transcript.timestamp, smelt.time.now_ms()
+  local timestamp, format = transcript.timestamp, smelt.time.format
   local base = smelt.time.from_date({ year = 2026, month = 3, day = 21, hour = 14, min = 37, sec = 3 })
-  transcript.timestamp = function(at_ms, now_ms)
-    local shift = function(ms) return tonumber(ms) and base + tonumber(ms) - start end
-    return timestamp(shift(at_ms), shift(now_ms))
+  local shift = function(ms) return tonumber(ms) and base + tonumber(ms) - ${Date.now()} end
+  transcript.timestamp = function(at_ms, now_ms) return timestamp(shift(at_ms), shift(now_ms)) end
+  smelt.time.format = function(pattern, opts)
+    if pattern == "%H:%M" and not opts then opts = { at = shift(smelt.time.now_ms()) } end
+    return format(pattern, opts)
   end
 end
 ${opts.init?.(port) ?? ""}
@@ -205,14 +208,18 @@ const keyNames: Record<string, string> = {
   Enter: "⏎", Escape: "esc", Tab: "⇥", PageUp: "PgUp", PageDown: "PgDn", BSpace: "⌫", Space: "␣", Up: "↑", Down: "↓", Left: "←", Right: "→",
 };
 
+const modifiers: Record<string, string> = { C: "⌃", M: "⌥", S: "⇧" };
+
 /** tmux key name or literal character to its overlay label (`C-r` becomes `⌃R`). */
 function keyLabel(key: string) {
-  if (keyNames[key]) return keyNames[key];
-  const ctrl = /^C-(.)$/.exec(key);
-  return ctrl ? `⌃${ctrl[1].toUpperCase()}` : key;
+  const [, held, name] = /^((?:[CMS]-)*)(.+)$/.exec(key)!;
+  const label = keyNames[name] ?? (held ? name.toUpperCase() : name);
+  return held.split("-").map((m) => modifiers[m] ?? "").join("") + label;
 }
 
-const tmux = (...args: (string | number)[]) => $`tmux ${args.map(String)}`.quiet();
+/** A server of its own, so a recording depends on no one's tmux config, nor on which window has focus. */
+const server = ["-L", tmuxName, "-f", "/dev/null"];
+const tmux = (...args: (string | number)[]) => $`tmux ${server} ${args.map(String)}`.quiet();
 
 /** An SGR mouse report for the 0-based cell, which smelt reads as it would from the terminal. */
 const mouse = (code: number, col: number, row: number, release = false) => `\x1b[<${code};${col + 1};${row + 1}${release ? "m" : "M"}`;
@@ -264,7 +271,7 @@ function selfContained(ansi: string) {
  */
 async function snapshot(full = false): Promise<{ ansi: string; cols: number; rows: number }> {
   const keep = full ? ["-N"] : [];
-  const out = await $`tmux capture-pane -t ${tmuxName} -e -p ${keep} ${";"} display-message -p -t ${tmuxName} ${"#{window_width} #{window_height}"}`
+  const out = await $`tmux ${server} capture-pane -t ${tmuxName} -e -p ${keep} ${";"} display-message -p -t ${tmuxName} ${"#{window_width} #{window_height}"}`
     .quiet()
     .text();
   const end = out.trimEnd().lastIndexOf("\n");
@@ -283,7 +290,7 @@ function attachKitty(images: Record<number, KittyImage>, photos: () => boolean) 
   let pending = "";
   let current: number | undefined;
   // tmux tells smelt which terminal its client runs in, and smelt trusts Ghostty with graphics.
-  const client = Bun.spawn(["tmux", "attach", "-t", tmuxName], {
+  const client = Bun.spawn(["tmux", ...server, "attach", "-t", tmuxName], {
     env: { ...process.env, TMUX: "", TERM: "xterm-ghostty" },
     terminal: {
       cols: 200,
@@ -331,6 +338,8 @@ export async function run(
     await copyFile(realAuth, tempAuth);
   }
   const fg = opts.scheme === "light" ? "0;15" : "15;0";
+  // Over SSH, an editor opened from smelt shows the name of this machine.
+  const unset = ["LLM_API_BASE_URL", "LLM_API_KEY", "SSH_CLIENT", "SSH_CONNECTION", "SSH_TTY"].map((name) => `-u ${name}`).join(" ");
   const env = [
     `XDG_CONFIG_HOME=${home}/${configDir(opts)}`,
     // Cargo and rustup find their toolchains through $HOME unless told where they are.
@@ -346,10 +355,10 @@ export async function run(
     "TERM=xterm-256color",
     "COLORTERM=truecolor",
   ].join(" ");
-  await tmux("kill-session", "-t", tmuxName).nothrow();
+  await tmux("kill-server").nothrow();
   await tmux(
     "new-session", "-d", "-s", tmuxName, "-x", opts.cols, "-y", opts.rows,
-    `${opts.kitty ? "tmux wait-for smelt-kitty; " : ""}cd ${project} && env -u LLM_API_BASE_URL -u LLM_API_KEY ${env} ${smeltBinary()}${opts.live ? ` --model codex/${MODEL} --mode yolo --reasoning-effort medium` : ""}${(opts.args ?? []).map((a) => ` ${a}`).join("")}; sleep 3`,
+    `${opts.kitty ? "tmux wait-for smelt-kitty; " : ""}cd ${project} && env ${unset} ${env} ${smeltBinary()}${opts.live ? ` --model codex/${MODEL} --mode yolo --reasoning-effort medium` : ""}${(opts.args ?? []).map((a) => ` ${a}`).join("")}; sleep 3`,
   );
 
   // Keep the window at the size we ask for, whatever else attaches to tmux.
@@ -360,7 +369,7 @@ export async function run(
   const kitty = opts.kitty ? attachKitty(images, () => photos) : null;
   if (kitty) {
     await tmux("set-option", "-t", tmuxName, "allow-passthrough", "on");
-    while (!(await $`tmux list-clients -t ${tmuxName}`.quiet().text()).trim()) await Bun.sleep(50);
+    while (!(await $`tmux ${server} list-clients -t ${tmuxName}`.quiet().text()).trim()) await Bun.sleep(50);
     await tmux("wait-for", "-S", "smelt-kitty");
   }
 
@@ -472,7 +481,7 @@ export async function run(
         await Bun.sleep(step.glide.hold ?? 2500);
       } else if ("resize" in step) {
         // Drag the window edge: step the size so the UI reflows frame by frame.
-        const [w0, h0] = (await $`tmux display-message -p -t ${tmuxName} ${"#{window_width} #{window_height}"}`.quiet().text())
+        const [w0, h0] = (await $`tmux ${server} display-message -p -t ${tmuxName} ${"#{window_width} #{window_height}"}`.quiet().text())
           .trim().split(" ").map(Number);
         const n = Math.max(1, Math.round((step.over ?? 1200) / 80));
         for (let i = 1; i <= n; i++) {
@@ -488,16 +497,14 @@ export async function run(
       } else if ("photos" in step) {
         photos = step.photos;
       } else if ("steer" in step) {
-        // The head is the snake cell that appeared since the last read; steer once per tick.
+        // Steer once per tick, when the head has moved.
         let dir = "Right";
-        let seen = new Set<number>();
+        let last: number | undefined;
         for (const end = Date.now() + step.steer; Date.now() < end; await Bun.sleep(25)) {
           const board = readBoard(await screen());
-          if (!board) continue;
-          const head = [...board.snake].find((k) => !seen.has(k));
-          seen = board.snake;
-          if (head === undefined) continue;
-          const next = pickMove(board, head, dir);
+          if (board?.head === undefined || board.head === last) continue;
+          last = board.head;
+          const next = pickMove(board, last, dir);
           if (next !== dir) {
             await tmux("send-keys", "-t", tmuxName, next);
             log(keyLabel(next));
@@ -534,7 +541,7 @@ export async function run(
   } finally {
     recording = false;
     await recorder;
-    await tmux("kill-session", "-t", tmuxName).nothrow();
+    await tmux("kill-server").nothrow();
     kitty?.kill();
     mock?.stop(true);
     if (opts.live) {

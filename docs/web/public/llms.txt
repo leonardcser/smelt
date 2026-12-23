@@ -1,0 +1,59 @@
+# smelt
+
+> smelt is an open-source coding agent for the terminal. It has a Rust core and is configured and extended in Lua, like Neovim. It supports ChatGPT, GitHub Copilot, Kimi Code and any OpenAI-compatible endpoint, and runs on Linux, macOS and Windows. It is in beta until 1.0, so interfaces may change between releases.
+
+Install: `curl -fsSL https://smeltagent.dev/install.sh | sh`
+
+Source: https://github.com/leonardcser/smelt
+
+## Guide
+
+- [Getting started](https://smeltagent.dev/latest/guide/getting-started/): install, log in with `smelt auth`, first prompt
+- [Prompts and review](https://smeltagent.dev/latest/guide/prompts/): attach files and images, modes and approvals, review changes
+- [Sessions and long tasks](https://smeltagent.dev/latest/guide/sessions/): steering, side questions, resume, rewind, compaction, goals
+- [Parallel work](https://smeltagent.dev/latest/guide/parallel/): managed worktrees, background commands, watching subagents
+- [Headless and CI](https://smeltagent.dev/latest/guide/headless/): run without the TUI in scripts and pipelines
+- [Agent Client Protocol (ACP)](https://smeltagent.dev/latest/guide/editors/): run smelt in any ACP client that launches agents over stdio
+- [Integrations](https://smeltagent.dev/latest/guide/integrations/): herdr and Rex show what smelt is doing and reopen its sessions
+- [Troubleshooting](https://smeltagent.dev/latest/guide/troubleshooting/): common problems and fixes
+
+## About
+
+- [Why smelt](https://smeltagent.dev/why-smelt/): how smelt differs from other coding agents, and what each choice costs
+- [Benchmarks](https://smeltagent.dev/benchmarks/): startup time, memory, CPU and install size against six other agents
+
+## Gallery
+
+- [Plugin gallery](https://smeltagent.dev/latest/gallery/): small Lua plugins, each recorded running: everyday tools, agent tools, restyles and engine showcases
+
+## Customize
+
+- [Configure smelt with Lua](https://smeltagent.dev/latest/customize/): init.lua, project config, reloading, load order
+- [Providers and models](https://smeltagent.dev/latest/customize/providers/): register providers, choose models and reasoning
+- [Settings](https://smeltagent.dev/latest/customize/settings/): every setting in init.lua
+- [Themes and keymaps](https://smeltagent.dev/latest/customize/appearance/): bundled themes, file icons, keymaps
+- [Custom commands](https://smeltagent.dev/latest/customize/commands/): Markdown and Lua slash commands
+- [Skills, MCP servers and AGENTS.md](https://smeltagent.dev/latest/customize/agent/): instructions, skills, MCP
+
+## Extend
+
+- [Write plugins in Lua](https://smeltagent.dev/latest/extend/): anatomy of a plugin, state, reloading
+- [Commands, events and keymaps](https://smeltagent.dev/latest/extend/commands-and-events/)
+- [Windows, layouts and dialogs](https://smeltagent.dev/latest/extend/ui/)
+- [Bars and prompt layout](https://smeltagent.dev/latest/extend/bars/)
+- [Transcript rendering](https://smeltagent.dev/latest/extend/transcript/)
+- [Paint and screen effects](https://smeltagent.dev/latest/extend/paint/)
+- [Tools and provider hooks](https://smeltagent.dev/latest/extend/tools-and-agent/)
+- [Async tasks and I/O](https://smeltagent.dev/latest/extend/async/)
+- [Bundled plugins](https://smeltagent.dev/latest/extend/bundled-plugins/)
+
+## Reference
+
+- [Slash commands](https://smeltagent.dev/latest/reference/commands/)
+- [Keybindings](https://smeltagent.dev/latest/reference/keybindings/)
+- [Built-in tools](https://smeltagent.dev/latest/reference/tools/)
+- [Permissions](https://smeltagent.dev/latest/reference/permissions/)
+- [CLI](https://smeltagent.dev/latest/reference/cli/)
+- [Storage and environment variables](https://smeltagent.dev/latest/reference/storage/)
+- [Lua API reference](https://smeltagent.dev/latest/reference/api/): every `smelt.*` namespace
+- [Lua API types](https://smeltagent.dev/latest/reference/api/types/)

@@ -101,7 +101,7 @@ pub(super) fn register(
         lua,
         smelt,
         "session",
-        "The running session: id, live status, model-visible messages and context checkpoints. Metadata, turns, rewind and saved-session management are UiHost-only.",
+        "The running session: id, live status, model-visible messages and context checkpoints. Metadata, turns, rewind and saved sessions need the terminal UI.",
         Tier::Host,
     )?;
     m.fn_(

@@ -1,9 +1,12 @@
 ---
 title: "Parallel work"
-description: "Run several smelt tasks side by side in managed git worktrees, keep long shell commands in the background, and watch Claude Code subagents work."
+description: "Run several smelt tasks side by side in managed git worktrees, work across projects, keep long shell commands in the background and watch subagents."
 ---
 
 # Parallel work
+
+Run several tasks at once, each in its own checkout, or one task across several
+projects.
 
 ## Work in worktrees
 
@@ -22,37 +25,67 @@ Or create, pick and enter one from a running session:
 /wt docs-audit -b main           # short form
 ```
 
-You can also ask the agent: "create a worktree for the docs audit". It uses the
-[`enter_worktree`](../reference/tools.md#enter_worktree) tool to create the
-worktree and switch into it. Outside Yolo mode, it asks first.
+```blocks One repository, one checkout per task
+Your checkout: stays as you left it
+`docs-audit`: smelt edits the docs | `fix-login`: smelt fixes a bug | `new-api`: smelt adds a feature
+```
 
-smelt normalizes names and resolves duplicates. Worktrees go in
-`<repo>/.worktrees/`, even when created from another worktree. Set
-`smelt.settings.worktree_root` to change the location.
+You can also ask the agent: "create a worktree for the docs audit". Outside Yolo
+mode, it asks first.
 
-Entering a worktree changes the working directory and reloads project
-instructions, skills, trusted `.smelt/` config and sandbox write permissions.
-
-An agent in a managed worktree does not push, open a pull request, merge into
-the base checkout or remove the worktree unless you ask. If you ask it to land
-changes without saying how, it commits, rebases onto the base branch, validates,
-and fast-forwards the base checkout without a merge commit.
+- Worktrees go in `<repo>/.worktrees/`. Set [`worktree_root`](../customize/settings.md#worktree_root) to
+  change that.
+- A new one starts from `main`, then `master`, then `HEAD`, unless you name a base.
+- Entering one also loads its instructions, skills and trusted `.smelt/` config,
+  and moves the sandbox there.
+- The agent does not push, open a pull request, merge or remove the worktree
+  unless you ask. Asked to land its changes, it commits, rebases onto the base
+  branch, runs the checks and fast-forwards, without a merge commit.
 
 To run more than one agent from a script, use [headless mode](headless.md).
 
+## Work across projects
+
+Add another checkout to the session, and `/files`, `/search` and `@` find its
+files too:
+
+```
+/workspace add ../backend # or no path, to pick one
+/workspace                # switch the active project
+/workspace remove         # detach one
+```
+
+- The picker finds Git checkouts below your home directory, or below your own
+  [search roots](../customize/settings.md#directory-roots). Start with `~`, `/` or
+  `..` to browse, and press `Tab` to step into a directory.
+- Start a search with a project's name to narrow it: `backend/main.rs`.
+- In `/diff`, click a repository in the bar or press `Alt+J` and `Alt+K`.
+- An added project's own Lua config is not trusted.
+
+If the agent only needs to write to a directory, use `/access add <path>`.
+`/access read` makes one read-only, `/access remove` takes a grant back, and
+`/access` lists them all. Projects and grants last until you quit.
+
+To let the agent add and remove projects itself, enable the `workspace` tool:
+
+```lua
+require("smelt.plugins.workspace")
+```
+
 ## Run commands in the background
 
-Press `Ctrl+G` to move every running command to the background, so the agent goes
-on without them. After 10 seconds, or at once while a steer waits, the bar above
-the prompt reminds you and counts them. The `bash` tool rejects a trailing `&`. Use `/ps` to read output, stop a
-command or check its exit status. Finished commands stay listed while smelt retains their output.
+Press `Ctrl+G` to move the running commands to the background, so the agent goes on without
+them. The bar above the prompt reminds you after 10 seconds, or at once when you steer. A
+command that takes longer than its timeout moves there on its own.
+
+`/ps` lists them. Read their output, check the exit status or stop one there. Finished
+commands stay in the list as long as smelt keeps their output.
 
 ## Watch subagents
 
 With [Claude Code](../customize/providers.md#claude-code) as the provider, its
-subagents show up in `/subagents`. The viewer lists them with their live,
-read-only transcripts and does not pause your conversation. smelt itself has no
-built-in subagents ([why](design.md#no-built-in-subagents)).
+subagents show up in `/subagents` with their live transcripts. smelt itself has
+no built-in subagents ([why](design.md#no-built-in-subagents)).
 
 | Key      | Action                                         |
 | -------- | ---------------------------------------------- |

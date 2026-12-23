@@ -44,7 +44,7 @@ The host owns delivery and safety, not the choice of widget. It supervises
 shell jobs, validates image bounds, tracks search targets and guards modal
 focus. `smelt.confirm.open` receives a decision handle for one request.
 A public event ID cannot resolve it. A broken or missing approval UI denies
-the call. See the [UI guide](docs/extend/ui.md) for replacement examples.
+the call. See the [built-in views](docs/extend/views.md) for replacement examples.
 
 ## Runtime tiers
 

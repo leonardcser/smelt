@@ -438,15 +438,18 @@ fn file_editor_creates_new_files_and_preserves_indent() {
 }
 
 #[test]
-fn following_a_finished_write_keeps_prompt_focus() {
+fn pinning_a_file_when_a_write_finishes_keeps_prompt_focus() {
     use protocol::TurnEvent;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("note.md");
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(130, 30);
-    app.run_lua_result(include_str!("../../../../../docs/shots/gallery/follow.lua"))
-        .unwrap();
-    app.run_lua_result("smelt.cmd.run('follow')").unwrap();
+    app.run_lua_result(
+        r#"smelt.events.on("tool_end", function(event)
+            require("smelt.editor").open(event.args.file_path, { placement = "right", mode = "view", focus = false })
+        end)"#,
+    )
+    .unwrap();
     app.start_turn(42);
     let invocation_id = protocol::InvocationId::new(1);
     app.feed_one(SourceEvent::engine(EngineEvent::Turn(

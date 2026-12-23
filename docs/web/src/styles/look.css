@@ -1,0 +1,202 @@
+/* smelt's look: the colors, the type and the small parts every page uses. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#ffffff, #121212);
+  --field: light-dark(#f6f3f1, #1b1816);
+  --ink: light-dark(#201815, #ece5df);
+  --quiet: light-dark(#6a5c55, #a89c93);
+  --rule: light-dark(#e2dad5, #302a26);
+  --mark: light-dark(#b9aca4, #5c524b);
+  --accent: light-dark(#b84500, #ff8700);
+  --fill: light-dark(#ece7e4, #2a2522);
+  --fill-hover: light-dark(#ded7d2, #38312d);
+  --on-accent: light-dark(#ffffff, #121212);
+
+  /* Harness Lab's colors for the agents. */
+  --agent-smelt: light-dark(#d95300, #ff8700);
+  --agent-fx: light-dark(#868580, #8a8984);
+  --agent-pi: light-dark(#d29a2e, #f1be58);
+  --agent-claude-code: light-dark(#d97757, #e3896b);
+  --agent-codex: light-dark(#1f1f1e, #cfcec8);
+  --agent-omp: light-dark(#8b5cf6, #a78bfa);
+  --agent-opencode: light-dark(#4f69dd, #7189f8);
+
+  --text: "Funnel Sans", sans-serif;
+  --display: "Funnel Display", sans-serif;
+  --mono: "JetBrains Mono", "Symbols Nerd Font Mono", monospace;
+  --width: 64rem;
+  --bar: 4rem; /* the header */
+}
+:root[data-scheme="light"] {
+  --term-scheme: light;
+  color-scheme: light;
+}
+:root[data-scheme="dark"] {
+  color-scheme: dark;
+}
+/* Registered, so that the recording's player reads the color in use. */
+@property --term-bg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #121212;
+}
+@property --term-fg {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #ece5df;
+}
+:root {
+  --term-bg: var(--field);
+  --term-fg: var(--ink);
+}
+html {
+  scroll-padding-block: calc(var(--bar) + 1rem) 3rem;
+}
+body {
+  font: 400 1.125rem / 1.55 var(--text);
+  color: var(--ink);
+  background: var(--paper);
+}
+h1,
+h2 {
+  font-family: var(--display);
+  font-weight: 500;
+  line-height: 1.15;
+}
+h1 {
+  font-size: clamp(1.9rem, 3.8vw, 2.6rem);
+}
+h2 {
+  font-size: 1.55rem;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+/* A link is a line and a button is a filled box. In text the line is always there and grows when
+   pointed at. In menus it comes when pointed at, and stays orange under the page you are on. */
+.link,
+.prose a:not([class]),
+.menu a:hover,
+.menu a[aria-current] {
+  text-decoration: underline 1px;
+  text-underline-offset: 0.25em;
+}
+.link,
+.prose a:not([class]) {
+  color: var(--accent);
+  text-decoration-color: color-mix(in srgb, currentColor 45%, transparent);
+}
+.link:hover,
+.prose a:not([class]):hover {
+  text-decoration: underline 2px currentColor;
+}
+.menu a:hover {
+  color: var(--ink);
+  text-decoration-color: var(--mark);
+}
+.menu a[aria-current] {
+  color: var(--ink);
+  text-decoration: underline 2px var(--accent);
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+main {
+  outline: none;
+}
+.wrap {
+  width: min(100% - 2.5rem, var(--width));
+  margin-inline: auto;
+}
+.quiet {
+  color: var(--quiet);
+}
+.button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 1rem;
+  border: 0;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  background: var(--fill);
+}
+.button:hover {
+  background: var(--fill-hover);
+}
+.button[aria-pressed="true"] {
+  color: var(--paper);
+  background: var(--ink);
+}
+.button.primary {
+  color: var(--on-accent);
+  background: var(--accent);
+}
+.button.primary:hover {
+  background: color-mix(in srgb, var(--accent) 86%, var(--ink));
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+.tabs {
+  display: flex;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.tabs button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0.35rem 1rem;
+  border: 0;
+  font-weight: 500;
+  color: var(--quiet);
+  background: none;
+}
+@media (max-width: 22rem) {
+  .tabs button {
+    padding-inline: 0.65rem;
+  }
+}
+.tabs button:hover {
+  color: var(--ink);
+}
+.tabs [aria-selected="true"] {
+  color: var(--ink);
+  background: var(--field);
+}
+.tabs button:focus-visible {
+  outline-offset: -2px;
+}
+.code {
+  padding: 1.1rem 1.25rem;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  line-height: 1.65;
+  font-variant-ligatures: none;
+  white-space: pre;
+  background: var(--field);
+}
+.skip {
+  position: fixed;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  padding: 0.75rem 1rem;
+  background: var(--paper);
+}
+.skip:not(:focus) {
+  translate: 0 -110%;
+}
