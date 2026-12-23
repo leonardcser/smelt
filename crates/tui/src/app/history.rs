@@ -1370,39 +1370,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn session_load_saves_the_source_before_adopting_the_target() {
-        let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.ensure_writer_ready();
-        app.tui.show_user_message("first source message");
-        app.save_session_and_flush();
-        let source_id = app.session_snapshot().id.clone();
-        let release = app.pause_persistence();
-        app.tui.show_user_message("last source message");
-        let mut target = app.new_session();
-        target.history = vec![user("replacement user")];
-        let target_id = target.id.clone();
-        app.store_session(&target);
-
-        let release_thread = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            release.send(()).unwrap();
-        });
-        assert!(app.tui.load_session_by_id(&target_id));
-        release_thread.join().unwrap();
-
-        assert_eq!(app.session_snapshot().id, target_id);
-        assert!(app
-            .render_unsettled_silent()
-            .text()
-            .contains("replacement user"));
-        let source = stored_transcript(&session_reader(&app, &source_id));
-        assert!(source
-            .iter()
-            .any(|record| record.preview_text().contains("last source message")));
-        app.assert_invariants();
-    }
-
-    #[test]
     fn saving_replaces_stored_history_of_the_same_length() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         let mut initial = app.new_session();

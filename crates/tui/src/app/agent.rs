@@ -2736,7 +2736,7 @@ mod tests {
     }
 
     fn wait_for_session_load_result(app: &mut crate::app::test_harness::TestApp) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = crate::app::test_harness::wait_deadline();
         loop {
             if let Some(event) = app.try_recv_app_event() {
                 let completed = matches!(&event, crate::app::AppEvent::SessionLoadCompleted(_));
@@ -2745,25 +2745,52 @@ mod tests {
                     return;
                 }
             }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "session read did not finish"
-            );
+            crate::app::test_harness::assert_before(deadline, "session read");
             std::thread::yield_now();
         }
     }
 
     fn wait_for_source_close(app: &mut crate::app::test_harness::TestApp) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = crate::app::test_harness::wait_deadline();
         while !app.tui.session_load.is_releasing_source() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "source session did not start closing"
-            );
+            crate::app::test_harness::assert_before(deadline, "source session close");
             app.tui.drain_persist_reports();
             app.tui.poll_session_adoption();
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn session_load_saves_the_source_before_adopting_the_target() {
+        use crate::app::history::tests::{session_reader, stored_transcript};
+
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.ensure_writer_ready();
+        app.tui.show_user_message("first source message");
+        app.save_session_and_flush();
+        let source_id = app.session_id();
+        let target = app.new_session();
+        save_record_backed_session(&app, &target, "loaded destination");
+        let release = app.pause_persistence();
+        app.tui.show_user_message("last source message");
+        app.tui.request_session_load(&target.id);
+        wait_for_session_load_result(&mut app);
+        app.tui.drain_persist_reports();
+        assert_eq!(app.session_id(), source_id);
+
+        release.send(()).unwrap();
+        app.wait_for_session_lifecycle();
+
+        assert_eq!(app.session_id(), target.id);
+        assert!(app
+            .render_unsettled_silent()
+            .text()
+            .contains("loaded destination"));
+        let source = stored_transcript(&session_reader(&app, &source_id));
+        assert!(source
+            .iter()
+            .any(|record| record.preview_text().contains("last source message")));
+        app.assert_invariants();
     }
 
     #[test]
