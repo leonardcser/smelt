@@ -293,11 +293,15 @@ impl Callbacks {
         })
     }
 
-    pub(crate) fn has_event(&self, win: WinId, ev: WinEvent) -> bool {
+    pub(crate) fn event(&self, win: WinId, ev: WinEvent) -> &[Callback] {
         self.events
             .get(&win)
             .and_then(|events| events.get(&ev))
-            .is_some_and(|callbacks| !callbacks.is_empty())
+            .map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn has_event(&self, win: WinId, ev: WinEvent) -> bool {
+        !self.event(win, ev).is_empty()
     }
 
     /// Remove every binding for `win`. Returns Lua handle IDs for caller

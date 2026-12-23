@@ -120,24 +120,29 @@ impl TuiApp {
         outcome
     }
 
-    /// Fire `event` on editor `win` with its text, when anything listens.
+    /// Fire `event` on editor `win`, with its text when a listener reads it.
     fn fire_editor_event(&mut self, win: WinId, event: WinEvent) {
-        if !self.ui.has_win_event(win, event) {
+        let listeners = self.ui.win_event_callbacks(win, event);
+        if listeners.is_empty() {
             return;
         }
-        let Some(text) = self
-            .ui
-            .win(win)
-            .and_then(|w| self.ui.buf(w.buf))
-            .map(|b| std::sync::Arc::new(b.full_text().into_owned()))
-        else {
-            return;
+        let payload = if listeners
+            .iter()
+            .any(|listener| self.lua.reads_payload(listener))
+        {
+            let Some(text) = self
+                .ui
+                .win(win)
+                .and_then(|w| self.ui.buf(w.buf))
+                .map(|b| std::sync::Arc::new(b.full_text().into_owned()))
+            else {
+                return;
+            };
+            Payload::Text { content: text }
+        } else {
+            Payload::None
         };
-        self.ui.fire_win_event(
-            win,
-            event,
-            Payload::Text { content: text },
-            &mut self.lua.ui_callback(),
-        );
+        self.ui
+            .fire_win_event(win, event, payload, &mut self.lua.ui_callback());
     }
 }

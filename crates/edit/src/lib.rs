@@ -2447,6 +2447,11 @@ impl Ui {
         self.callbacks.has_event(win, ev)
     }
 
+    /// The callbacks of `win` for `ev`, in registration order.
+    pub fn win_event_callbacks(&self, win: WinId, ev: WinEvent) -> &[Callback] {
+        self.callbacks.event(win, ev)
+    }
+
     /// Remove a specific event callback by Lua handle id.
     #[must_use]
     pub fn win_clear_event_by_id(&mut self, win: WinId, ev: WinEvent, id: u64) -> Option<Callback> {
