@@ -197,6 +197,7 @@ struct DocumentChanges {
     first_user_message: Option<Option<std::sync::Arc<str>>>,
     checkpoint: Option<Option<serde_json::Value>>,
     turns: Option<std::sync::Arc<super::turns::TurnLog>>,
+    projects: Option<Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -740,6 +741,7 @@ impl<R: RecordLog> SessionDocument<R> {
                     .map_err(|error| error.to_string())?,
             );
             let turns = previous.turns.as_ref() != Some(&session.turns);
+            let projects = previous.projects.as_ref() != Some(&session.projects);
             let commit = smelt_store::SessionCommit {
                 metadata: super::store_metadata(session).map_err(|error| error.to_string())?,
                 first_user_message: (resync || first_user_message != previous.first_user_message)
@@ -753,6 +755,10 @@ impl<R: RecordLog> SessionDocument<R> {
                     .then(|| checkpoint.clone().flatten()),
                 turns: (resync || turns)
                     .then(|| serde_json::to_value(&session.turns))
+                    .transpose()
+                    .map_err(encode)?,
+                projects: (resync || projects)
+                    .then(|| serde_json::to_value(&session.projects))
                     .transpose()
                     .map_err(encode)?,
                 history: suffix.history,
@@ -778,6 +784,7 @@ impl<R: RecordLog> SessionDocument<R> {
         changes.first_user_message = first_user_message;
         changes.checkpoint = checkpoint;
         changes.turns = Some(self.session.turns.clone());
+        changes.projects = Some(self.session.projects.clone());
         changes.in_flight.push_back(InFlightSave {
             seq: changes.seq,
             generation: changes.current,
@@ -883,6 +890,7 @@ impl<R: RecordLog> SessionDocument<R> {
         changes.first_user_message = None;
         changes.checkpoint = None;
         changes.turns = None;
+        changes.projects = None;
         true
     }
 
@@ -1132,6 +1140,9 @@ pub enum MetadataMutation {
     SetCwd {
         cwd: String,
     },
+    SetProjects {
+        projects: Vec<String>,
+    },
     RestoreAfterRewind {
         history_len: usize,
     },
@@ -1351,6 +1362,11 @@ fn apply_metadata(session: &mut Session, mutation: MetadataMutation) -> Document
         MetadataMutation::SetCwd { cwd } => {
             let changed = session.cwd.as_deref() != Some(cwd.as_str());
             session.cwd = Some(cwd);
+            changed
+        }
+        MetadataMutation::SetProjects { projects } => {
+            let changed = session.projects != projects;
+            session.projects = projects;
             changed
         }
         MetadataMutation::RestoreAfterRewind { history_len } => {

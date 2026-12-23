@@ -511,7 +511,7 @@ impl TuiApp {
         if !self.begin_session_replacement() {
             return;
         }
-        self.core.reset_session_access();
+        self.core.reset_session_access(Default::default());
         self.queue_mut().clear();
         self.working.clear();
         if let Some(w) = self.ui.win_mut(crate::app::PROMPT_WIN) {
@@ -610,6 +610,7 @@ impl TuiApp {
         );
         let PreparedSessionLoad {
             session: loaded,
+            projects,
             transcript,
             history,
             head: store_head,
@@ -637,7 +638,10 @@ impl TuiApp {
         );
         self.install_loaded_session(loaded);
         self.bump_epoch("session_epoch");
-        self.core.reset_session_access();
+        if let Some(warning) = projects.warning() {
+            self.notify_error(warning);
+        }
+        self.core.reset_session_access(projects);
         if !preserve_prompt {
             self.queue_mut().clear();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);

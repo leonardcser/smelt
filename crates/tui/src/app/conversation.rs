@@ -391,6 +391,11 @@ impl ConversationRuntime {
             .apply_metadata(MetadataMutation::SetCwd { cwd });
     }
 
+    pub(crate) fn set_projects(&mut self, projects: Vec<String>) {
+        self.document_mut()
+            .apply_metadata(MetadataMutation::SetProjects { projects });
+    }
+
     pub(crate) fn set_checkpoint(&mut self, checkpoint: Option<smelt_session::ContextCheckpoint>) {
         self.document_mut()
             .apply_turn_state(TurnStateMutation::SetCheckpoint { checkpoint });

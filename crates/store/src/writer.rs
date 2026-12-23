@@ -200,6 +200,10 @@ fn apply(
     if let Some(turns) = &commit.turns {
         write_value(tx, sid, "turns", Some(&serde_json::to_string(turns)?))?;
     }
+    if let Some(projects) = &commit.projects {
+        let json = serde_json::to_string(projects)?;
+        write_value(tx, sid, "projects", Some(&json))?;
+    }
     write_metadata(tx, sid, &commit.metadata, head, text_bytes)?;
     Ok(head)
 }

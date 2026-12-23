@@ -67,7 +67,8 @@ files too:
 
 If the agent only needs to write to a directory, use `/access add <path>`.
 `/access read` makes one read-only, `/access remove` takes a grant back, and
-`/access` lists them all. Projects and grants last until you quit.
+`/access` lists them all. Grants last until you quit. Projects stay with the
+session, so resuming or forking it attaches them again.
 
 To let the agent add and remove projects itself, enable the `workspace` tool:
 

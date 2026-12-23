@@ -11,6 +11,58 @@ pub struct Projects {
     origin: Option<PathBuf>,
     // Empty until the first attachment. Navigating never adds members.
     members: Vec<Arc<ProjectContext>>,
+    // Saved roots that were gone on resume, kept so they attach again later.
+    unavailable: Vec<String>,
+}
+
+/// The projects attached to a saved session, looked up on disk.
+#[derive(Default)]
+pub struct SavedProjects {
+    available: Vec<ProjectContext>,
+    unavailable: Vec<String>,
+}
+
+impl SavedProjects {
+    /// Runs Git for each root, so call it off the UI thread.
+    pub fn find(roots: &[String]) -> Self {
+        let mut found = Self::default();
+        for root in roots {
+            let path = Path::new(root);
+            // A root that now leads elsewhere is not the project the user attached.
+            let project = WorkspaceChange::Attach
+                .resolve(path.into())
+                .ok()
+                .filter(|update| update.path == path)
+                .and_then(|_| project_at(path, None).ok());
+            match project {
+                Some(project) => found.available.push(project),
+                None => found.unavailable.push(root.clone()),
+            }
+        }
+        found
+    }
+
+    /// What to tell the user about the projects that are gone.
+    pub fn warning(&self) -> Option<String> {
+        (!self.unavailable.is_empty()).then(|| {
+            format!(
+                "attached project unavailable: {}",
+                self.unavailable.join(", ")
+            )
+        })
+    }
+}
+
+/// The project whose root is `path`.
+fn project_at(path: &Path, worktree_root: Option<&Path>) -> Result<ProjectContext, String> {
+    let project = smelt_worktree::project_context(path, worktree_root);
+    if project.active_root != path {
+        return Err(format!(
+            "attach the project root: {}",
+            project.active_root.display()
+        ));
+    }
+    Ok(project)
 }
 
 /// A working directory where no work can run, because it was deleted or never
@@ -34,6 +86,7 @@ impl Projects {
             origin: Some(active.active_root.clone()),
             active: Arc::new(active),
             members: Vec::new(),
+            unavailable: Vec::new(),
         }
     }
 
@@ -100,6 +153,16 @@ impl Projects {
         project.active_root.display().to_string()
     }
 
+    /// Roots of the attached projects, to save with the session. Includes the
+    /// unavailable ones.
+    pub fn attached_roots(&self) -> Vec<String> {
+        self.members
+            .iter()
+            .filter_map(|p| p.active_root.to_str().map(str::to_owned))
+            .chain(self.unavailable.iter().cloned())
+            .collect()
+    }
+
     pub fn owner(&self, path: &Path) -> Option<&ProjectContext> {
         self.iter()
             .filter(|p| path.starts_with(&p.active_root))
@@ -118,6 +181,7 @@ impl Projects {
     }
 
     fn attach(&mut self, project: ProjectContext) -> bool {
+        self.forget_unavailable(&project.active_root);
         if self
             .members
             .iter()
@@ -139,7 +203,17 @@ impl Projects {
         true
     }
 
+    /// Returns whether `root` was unavailable.
+    fn forget_unavailable(&mut self, root: &Path) -> bool {
+        let before = self.unavailable.len();
+        self.unavailable.retain(|other| Path::new(other) != root);
+        self.unavailable.len() != before
+    }
+
     fn detach(&mut self, root: &Path) -> Result<(), String> {
+        if self.forget_unavailable(root) {
+            return Ok(());
+        }
         if self.active.active_root == root {
             return Err("switch to another project before removing the active one".into());
         }
@@ -153,13 +227,9 @@ impl Projects {
             self.origin = None;
         }
         if !self.is_multi() {
-            self.reset();
+            self.members.clear();
         }
         Ok(())
-    }
-
-    fn reset(&mut self) {
-        self.members.clear();
     }
 }
 
@@ -213,14 +283,8 @@ impl Core {
         let WorkspaceUpdate { change, path } = update;
         match change {
             Attach => {
-                let root = Path::new(&self.config.settings.worktree_root);
-                let project = smelt_worktree::project_context(&path, Some(root));
-                if project.active_root != path {
-                    return Err(format!(
-                        "attach the project root: {}",
-                        project.active_root.display()
-                    ));
-                }
+                let worktrees = Path::new(&self.config.settings.worktree_root);
+                let project = project_at(&path, Some(worktrees))?;
                 if !self.projects.attach(project) {
                     return Ok(());
                 }
@@ -244,9 +308,19 @@ impl Core {
         self.sync_projects();
     }
 
-    pub(crate) fn reset_projects(&mut self) {
-        self.projects.origin = Some(self.projects.active().active_root.clone());
-        self.projects.reset();
+    /// Replace the attached projects with those of another session.
+    pub(crate) fn reset_projects(&mut self, saved: SavedProjects) {
+        let worktrees = Path::new(&self.config.settings.worktree_root);
+        self.projects.origin = Some(self.projects.active.active_root.clone());
+        self.projects.members = saved
+            .available
+            .into_iter()
+            .map(|mut project| {
+                project.set_worktree_root(Some(worktrees));
+                Arc::new(project)
+            })
+            .collect();
+        self.projects.unavailable = saved.unavailable;
         self.sync_projects();
     }
 

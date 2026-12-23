@@ -155,12 +155,14 @@ impl SessionReader {
         };
         let checkpoint = json("checkpoint")?;
         let turns = json("turns")?;
+        let projects = json("projects")?;
         Ok(SessionState {
             identity,
             metadata,
             first_user_message: self.value("first_user_message")?,
             checkpoint,
             turns,
+            projects,
             head,
             turn_metas: self.side_rows(SideTable::TurnMetas)?,
             metadata_snapshots: self.side_rows(SideTable::MetadataSnapshots)?,

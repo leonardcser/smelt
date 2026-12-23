@@ -160,6 +160,7 @@ pub(crate) enum StoredTranscript {
 
 pub(super) struct PreparedSessionLoad {
     pub(super) session: smelt_session::Session,
+    pub(super) projects: smelt_core::projects::SavedProjects,
     pub(super) history: smelt_session::history::SessionHistory,
     pub(super) head: smelt_store::StoreHead,
     pub(super) transcript: StoredTranscript,
@@ -430,6 +431,7 @@ pub(super) fn prepare_session_load(
         StoredTranscript::Records(Box::new(LoadedTranscript::empty_from_store(address)))
     };
     Ok(PreparedSessionLoad {
+        projects: smelt_core::projects::SavedProjects::find(&session.projects),
         session,
         history,
         head,

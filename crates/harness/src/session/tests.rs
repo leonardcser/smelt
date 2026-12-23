@@ -1568,6 +1568,49 @@ async fn rewinding_a_fork_keeps_the_source_and_persists_the_new_branch() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn forks_and_resumed_sessions_keep_their_attached_projects() {
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        mut session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(&root.path().join("state"));
+    let backend = root.path().canonicalize().unwrap().join("backend");
+    std::fs::create_dir(&backend).unwrap();
+    let attach = session
+        .core
+        .resolve_workspace_update(smelt_core::projects::WorkspaceChange::Attach, &backend)
+        .unwrap();
+    session.update_workspace(attach).unwrap();
+    let client = async move {
+        let mut attached = async |prompt: &str| {
+            handle.send(Content::text(prompt));
+            let history = answer_turn(&mut engine, &engine_out, prompt, "reply").await;
+            assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+            let note = history
+                .iter()
+                .rev()
+                .filter_map(protocol::HistoryItem::as_note)
+                .find(|note| note.context_name() == Some(protocol::DEFAULT_CONTEXT_NOTE_NAME))
+                .unwrap();
+            note.text().contains(&backend.display().to_string())
+        };
+        let source = handle.info().await.unwrap().id;
+        assert!(attached("first").await);
+        handle.open(Open::Fork).await.unwrap();
+        assert!(attached("in the fork").await);
+        handle.open(Open::New).await.unwrap();
+        assert!(!attached("in a new session").await);
+        handle.open(Open::Resume(source)).await.unwrap();
+        assert!(attached("resumed").await);
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn resume_restores_inference_choices_but_respects_launch_policy() {
     let root = tempfile::tempdir().unwrap();
     let make = || {

@@ -263,10 +263,11 @@ impl Core {
         smelt_session::OpenSession::new(session, records, self.sessions.clone(), persistence)
     }
 
+    /// Start the access of another session, which has `projects` attached.
     /// Observations belong to the conversation, even for sessions in the same directory.
-    pub fn reset_session_access(&mut self) {
+    pub fn reset_session_access(&mut self, projects: crate::projects::SavedProjects) {
         self.permissions.clear_approvals();
-        self.reset_projects();
+        self.reset_projects(projects);
         self.files = smelt_tools::fs::FileStateCache::new();
     }
 

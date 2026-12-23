@@ -371,7 +371,14 @@ impl SessionOps for Session {
         update: smelt_core::projects::WorkspaceUpdate,
     ) -> Result<(), String> {
         self.lua.shared().authorize_workspace_change(&update)?;
-        self.core.update_workspace(update)
+        self.core.update_workspace(update)?;
+        self.runtime.open.document_mut().apply_metadata(
+            smelt_session::document::MetadataMutation::SetProjects {
+                projects: self.core.projects.attached_roots(),
+            },
+        );
+        self.save();
+        Ok(())
     }
 
     fn engine_state(&self) -> EngineState {
@@ -731,7 +738,12 @@ impl Session {
         self.close().await?;
         self.stop_work();
         self.core.session_control.reset();
-        self.core.reset_session_access();
+        let projects =
+            smelt_core::projects::SavedProjects::find(&candidate.document().session().projects);
+        if let Some(warning) = projects.warning() {
+            self.warn(warning);
+        }
+        self.core.reset_session_access(projects);
         self.core
             .permissions
             .set_artifacts(candidate.artifacts_root());

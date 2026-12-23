@@ -180,6 +180,9 @@ pub struct Session {
     pub model: Option<String>,
     pub fast_mode: Option<bool>,
     pub cwd: Option<String>,
+    /// Roots of the attached projects, attached again when the session resumes.
+    /// Empty unless the session spans several.
+    pub projects: Vec<String>,
     pub parent_id: Option<String>,
     pub history: Vec<HistoryItem>,
     pub checkpoint: Option<ContextCheckpoint>,
@@ -360,6 +363,7 @@ impl Session {
             model: None,
             fast_mode: None,
             cwd,
+            projects: Vec::new(),
             parent_id: None,
             history: Vec::new(),
             checkpoint: None,
@@ -771,6 +775,7 @@ impl Session {
             model: self.model.clone(),
             fast_mode: self.fast_mode,
             cwd: self.cwd.clone(),
+            projects: self.projects.clone(),
             parent_id: Some(self.id.clone()),
             history,
             checkpoint: self.checkpoint.clone(),

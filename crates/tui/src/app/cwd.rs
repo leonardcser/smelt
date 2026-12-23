@@ -302,6 +302,11 @@ impl TuiApp {
         let previous = self.current_context_note_text();
         self.core.update_workspace(update)?;
         self.publish_context_note_change(&previous);
+        if !self.session_is_read_only() {
+            self.conversation
+                .set_projects(self.core.projects.attached_roots());
+            self.save_session();
+        }
         Ok(())
     }
 

@@ -4278,3 +4278,58 @@ async fn canonical_history_rebuild_under_memory_budget_saves_and_reloads() {
             if step.content.as_ref().is_some_and(|content| content.text_content() == "rewritten reply")
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resuming_a_session_attaches_its_projects_that_still_exist() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let [front, back, docs] = ["frontend", "backend", "docs"].map(|name| {
+        let path = base.join(name);
+        std::fs::create_dir(&path).unwrap();
+        path
+    });
+    let mut app = TestApp::builder().with_cwd(&front).build();
+    app.ensure_writer_ready();
+    app.run_lua_result(
+        "assert(smelt.workspace.attach('../backend')); assert(smelt.workspace.attach('../docs'))",
+    )
+    .unwrap();
+    let id = app.tui.conversation.session().id.clone();
+    let roots = |app: &TestApp| {
+        let projects = app.core_probe().projects.iter();
+        projects.map(|p| p.active_root.clone()).collect::<Vec<_>>()
+    };
+
+    app.reset_session();
+    app.wait_for_session_lifecycle();
+    assert_eq!(roots(&app), std::slice::from_ref(&front));
+
+    assert!(app.resume_session(&id));
+    assert_eq!(roots(&app), [front.clone(), back.clone(), docs.clone()]);
+    assert!(app.core_probe().permissions.roots().contains(&back));
+    std::fs::write(back.join("AGENTS.md"), "Use tabs.").unwrap();
+    let note = app.tui.current_context_note_text();
+    let expected = format!(
+        "Attached project: {}. Read its instructions before working there: {}",
+        back.display(),
+        back.join("AGENTS.md").display()
+    );
+    assert!(note.lines().any(|line| line == expected), "{note}");
+
+    app.reset_session();
+    app.wait_for_session_lifecycle();
+    std::fs::remove_dir(&docs).unwrap();
+    assert!(app.resume_session(&id));
+    assert_eq!(roots(&app), [front, back.clone()]);
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("attached project unavailable"), "{frame}");
+
+    // Other changes keep the missing project for when it is back.
+    app.run_lua_result("assert(smelt.permissions.grant_directory('../backend', 'read'))")
+        .unwrap();
+    app.reset_session();
+    app.wait_for_session_lifecycle();
+    std::fs::create_dir(&docs).unwrap();
+    assert!(app.resume_session(&id));
+    assert_eq!(roots(&app).last(), Some(&docs));
+}

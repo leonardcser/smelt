@@ -472,6 +472,7 @@ pub fn full_commit(session: &Session) -> SessionStoreResult<smelt_store::Session
             session.history.len(),
         )?),
         turns: Some(json_value(&session.turns)?),
+        projects: Some(json_value(&session.projects)?),
         history: Some(smelt_store::HistorySuffix {
             start: 0,
             items: session.history.clone(),
@@ -539,6 +540,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         first_user_message,
         checkpoint,
         turns,
+        projects,
         head,
         turn_metas,
         metadata_snapshots,
@@ -562,6 +564,11 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         .map_err(|error| corrupt("turn results")(error.to_string()))?
         .unwrap_or_default();
     turns.close_interrupted();
+    let projects = projects
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| corrupt("attached projects")(error.to_string()))?
+        .unwrap_or_default();
     let accounting: SessionContextSnapshotState = metadata
         .accounting
         .map(serde_json::from_value)
@@ -587,6 +594,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         model: metadata.model,
         fast_mode: metadata.fast_mode,
         cwd: metadata.cwd,
+        projects,
         parent_id: identity.parent_id,
         history: Vec::new(),
         checkpoint,
