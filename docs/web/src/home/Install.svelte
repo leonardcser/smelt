@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Check, Copy, Download, Package, SquareTerminal } from "@lucide/svelte";
+  import { Check, Copy, Download, Eye, Package, SquareTerminal } from "@lucide/svelte";
   import { bar } from "./bar.svelte";
   import { copy } from "../scripts/clipboard";
   import { links } from "../site";
@@ -34,7 +34,18 @@
       >
         {#if m.command}
           <code>{m.command}</code>
-          <button type="button" {onclick} aria-label="Copy the install command" title="Copy">
+          {#if m.script}
+            <a class="action view" href={m.script} aria-label="View the install script" data-tip="View script">
+              <Eye size={18} aria-hidden="true" />
+            </a>
+          {/if}
+          <button
+            class="action"
+            type="button"
+            {onclick}
+            aria-label="Copy the install command"
+            data-tip={copied ? "Copied" : "Copy"}
+          >
             {#if copied}<Check size={18} aria-hidden="true" />{:else}<Copy size={18} aria-hidden="true" />{/if}
           </button>
         {:else}
@@ -77,18 +88,47 @@
     font-size: 0.85rem;
     line-height: 1.5;
   }
-  .panel button {
+  .action {
+    position: relative;
     display: grid;
     flex: none;
     place-items: center;
-    width: 3.25rem;
+    width: 2.25rem;
     height: 3.25rem;
     border: 0;
     color: var(--accent);
     background: none;
   }
-  .panel button:hover {
+  .view {
+    color: var(--quiet);
+  }
+  .action:last-child {
+    margin-inline-end: 0.375rem;
+  }
+  .action:hover {
     color: var(--ink);
+  }
+  .action::after {
+    position: absolute;
+    bottom: calc(100% - 0.4rem);
+    left: 50%;
+    padding: 0.25rem 0.5rem;
+    font: 400 0.8rem / 1.2 var(--text);
+    white-space: nowrap;
+    color: var(--paper);
+    background: var(--ink);
+    content: attr(data-tip);
+    translate: -50%;
+    visibility: hidden;
+    pointer-events: none;
+  }
+  .action:focus-visible::after {
+    visibility: visible;
+  }
+  @media (hover: hover) {
+    .action:hover::after {
+      visibility: visible;
+    }
   }
   .button {
     margin-inline-end: 0.5rem;
@@ -98,17 +138,14 @@
       padding-inline-start: 0.75rem;
       font-size: 0.75rem;
     }
-    .panel button {
-      width: 2.75rem;
+    .action:last-child {
+      margin-inline-end: 0;
     }
   }
   @media (max-width: 22rem) {
     code {
       padding-inline-start: 0.5rem;
       font-size: 0.7rem;
-    }
-    .panel button {
-      width: 2.25rem;
     }
   }
 </style>

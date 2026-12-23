@@ -14,6 +14,7 @@ export const links = {
   about: "/about/",
   lab: "https://leonardcser.github.io/harness-lab/resources/",
   sdk: `${REPO}/tree/main/crates/sdk`,
+  installer: `${REPO}/blob/main/docs/web/public/install.sh`,
   releases: `${REPO}/releases/latest`,
   github: REPO,
   contributing: `${REPO}/blob/main/CONTRIBUTING.md`,

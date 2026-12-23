@@ -1,12 +1,12 @@
 // The words of the homepage.
 import { memory } from "../benchmarks/agents";
-import { REPO } from "../site";
+import { links, REPO } from "../site";
 
 const [smelt, second] = memory.results;
 
-/** Ways to install smelt. One without a command is a link. */
+/** Ways to install smelt. One without a command is a link. A `script` is what the command runs. */
 export const methods = [
-  { id: "shell", name: "Shell", command: "curl -fsSL https://smeltagent.dev/install.sh | sh" },
+  { id: "shell", name: "Shell", command: "curl -fsSL https://smeltagent.dev/install.sh | sh", script: links.installer },
   { id: "cargo", name: "Cargo", command: `cargo install --locked --git ${REPO}.git smelt-agent` },
   { id: "binary", name: "Binary", text: "Builds for Linux, macOS and Windows" },
 ];
