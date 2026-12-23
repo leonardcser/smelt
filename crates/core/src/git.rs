@@ -512,6 +512,10 @@ impl Call {
             "core.quotePath=true",
             "-c",
             "diff.suppressBlankEmpty=false",
+            // Unlike other reads, `git diff` updates the index even when
+            // optional locks are off.
+            "-c",
+            "diff.autoRefreshIndex=false",
         ]);
         if self.literal {
             command.arg("--literal-pathspecs");
