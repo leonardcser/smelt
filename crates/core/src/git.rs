@@ -747,7 +747,9 @@ async fn load_working_diff(
 mod tests {
     use super::*;
     use smelt_buffer::document::RowSource;
-    use smelt_transcript::diff::{Diff, Section};
+    #[cfg(unix)]
+    use smelt_transcript::diff::Diff;
+    use smelt_transcript::diff::Section;
 
     fn run(root: &Path, argv: &[&str]) {
         let output = std::process::Command::new("git")
@@ -1222,6 +1224,7 @@ mod tests {
     }
 
     /// Every row of `diff`, with nothing folded.
+    #[cfg(unix)]
     fn all_rows(diff: Arc<Diff>) -> Vec<(String, Option<smelt_buffer::buffer::SourceLine>)> {
         DiffView::new(diff, usize::MAX)
             .rows(0..u64::MAX, &crate::theme::Theme::default())
@@ -1231,6 +1234,7 @@ mod tests {
     }
 
     /// What `git diff` prints for `argv`, with every line as context.
+    #[cfg(unix)]
     fn git_diff(root: &Path, section: Section, argv: &[&str]) -> Diff {
         let output = std::process::Command::new("git")
             .current_dir(root)
