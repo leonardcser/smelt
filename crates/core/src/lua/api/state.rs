@@ -42,6 +42,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, state_root: &Path) -> Lua
             }
         },
     )?;
+    let store = open.clone();
+    m.private_fn(
+        "__location",
+        &["name"],
+        move |_, name: String| -> LuaResult<(String, String)> {
+            let store = store(&name);
+            let (dir, file) = store.location().map_err(LuaError::external)?;
+            Ok((
+                dir.to_string_lossy().into_owned(),
+                file.to_string_lossy().into_owned(),
+            ))
+        },
+    )?;
     m.private_fn(
         "__replace",
         &["name", "key", "expected", "value"],

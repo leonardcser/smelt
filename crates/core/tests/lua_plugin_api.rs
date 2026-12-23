@@ -2882,6 +2882,36 @@ async fn fs_watches_of_one_directory_stay_separate() {
 
 // -- smelt.state --------------------------------------------------------
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_store_reports_changes_of_one_key_until_removed() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            STORE = smelt.state.persistent("on_change_probe")
+            STORE:set("n", 1)
+            SEEN = ""
+            REG = STORE:on_change("n", function(value) SEEN = SEEN .. tostring(value) .. "," end)
+            STORE:set("other", true)
+            -- Another handle on the file, as in another process.
+            smelt.state.persistent("on_change_probe"):set("n", 2)
+            "#,
+        )
+        .exec()
+        .expect("store setup");
+    let seen = |rt: &LuaRuntime| get_global::<String>(rt, "SEEN");
+    assert!(pump_until_async(&rt, 5000, |rt| !seen(rt).is_empty()).await);
+    rt.lua.load(r#"STORE:set("n", nil)"#).exec().unwrap();
+    assert!(pump_until_async(&rt, 5000, |rt| seen(rt) == "2,nil,").await);
+
+    rt.lua
+        .load(r#"REG:remove(); STORE:set("n", 3)"#)
+        .exec()
+        .unwrap();
+    let _ = pump_until_async(&rt, 300, |_| false).await;
+    assert_eq!(seen(&rt), "2,nil,");
+}
+
 #[test]
 fn smelt_state_returns_same_table_for_same_name() {
     let rt = fresh();

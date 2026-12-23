@@ -3,6 +3,7 @@
 //! key at a time under a lock and replace the file atomically.
 
 use serde_json::{Map, Value};
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +14,16 @@ pub(crate) struct JsonStore {
 impl JsonStore {
     pub(crate) fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
+    }
+
+    /// The directory of the file, which now exists, and the file's name in it.
+    /// Watch these for changes: every write replaces the file.
+    pub(crate) fn location(&self) -> io::Result<(&Path, &OsStr)> {
+        let (Some(dir), Some(name)) = (self.path.parent(), self.path.file_name()) else {
+            return Err(io::Error::from(io::ErrorKind::InvalidFilename));
+        };
+        std::fs::create_dir_all(dir).map_err(|error| path_error("create directory", dir, error))?;
+        Ok((dir, name))
     }
 
     pub(crate) fn read(&self) -> io::Result<Map<String, Value>> {

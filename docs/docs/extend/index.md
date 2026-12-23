@@ -263,6 +263,9 @@ end)
 - `update(key, fn)` changes a value based on the current one. No write from
   another session is lost: if the key changed meanwhile, `fn` runs again on the
   new value. Keep `fn` free of side effects.
+- `on_change(key, fn)` calls `fn(value)` each time any session changes the key,
+  this one included. Use it to tell every open session something. The returned
+  handle's `:remove()` ends it.
 
 Writes are on disk when they return, and raise in a module body: make them from
 a handler, such as `ready`. Reads open the file each time, so on hot paths such

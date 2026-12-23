@@ -1085,6 +1085,7 @@
 ---@field all fun(self: smelt.state.Store): table<string, any> Return every key and value.
 ---@field set fun(self: smelt.state.Store, key: string, value: any) Store `value` under `key`; nil removes the key.
 ---@field update fun(self: smelt.state.Store, key: string, fn: fun(current: any): any): any Replace the value of `key` with what `fn` returns for the current one, and return it. Atomic across processes: when another one writes `key` meanwhile, `fn` runs again on the new value, so keep it free of side effects.
+---@field on_change fun(self: smelt.state.Store, key: string, fn: fun(value: any)): smelt.Reg Call `fn` with the value of `key` each time it changes, by any process, this one included. Changes in quick succession can arrive as one. Returns a `Reg` whose `:remove()` ends it.
 
 --- Terminal size in cells.
 ---@class smelt.terminal.Size

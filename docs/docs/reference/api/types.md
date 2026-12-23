@@ -1551,6 +1551,7 @@ as paints. Writes are on disk when they return, and raise in a module body.
 | `all` | `fun(self: smelt.state.Store): table<string, any>` | yes | Return every key and value. |
 | `set` | `fun(self: smelt.state.Store, key: string, value: any)` | yes | Store `value` under `key`; nil removes the key. |
 | `update` | `fun(self: smelt.state.Store, key: string, fn: fun(current: any): any): any` | yes | Replace the value of `key` with what `fn` returns for the current one, and return it. Atomic across processes: when another one writes `key` meanwhile, `fn` runs again on the new value, so keep it free of side effects. |
+| `on_change` | `fun(self: smelt.state.Store, key: string, fn: fun(value: any)): smelt.Reg` | yes | Call `fn` with the value of `key` each time it changes, by any process, this one included. Changes in quick succession can arrive as one. Returns a `Reg` whose `:remove()` ends it. |
 
 ### `smelt.terminal.Size`
 
