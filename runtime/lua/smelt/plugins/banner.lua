@@ -23,7 +23,6 @@ local state = {
 	held = false,
 }
 
-local MAX_LABEL_WIDTH = 80
 local FIRE_HEADROOM = 4
 local SIM_TOP_PAD = FIRE_HEADROOM * 2
 local SIM_RAMP_TICKS = 10
@@ -470,7 +469,7 @@ local function open_splash()
 		max_label_w = math.max(max_label_w, smelt.text.width(banner.entry_text(entry)))
 	end
 	local rect = transcript_rect()
-	local w = math.min(math.max(logo_w, max_label_w) + 2, MAX_LABEL_WIDTH, rect.width)
+	local w = math.min(math.max(logo_w, max_label_w) + 2, rect.width)
 	-- Reserve FIRE_HEADROOM cells above the wordmark inside the paint
 	-- leaf so the fire animation grows upward without painting outside the
 	-- overlay rect (which would bleed under higher-z modals like /help).
