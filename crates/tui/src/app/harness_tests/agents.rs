@@ -513,6 +513,58 @@ fn reports_from_a_rewound_native_session_do_not_show_work() {
 }
 
 #[test]
+fn rewinding_applies_a_queued_report_that_the_native_session_ended() {
+    let mut app = TestApp::builder().build();
+    let session_id = native_background_session(&mut app);
+    app.inject_engine(EngineEvent::NativeSessionState {
+        session_id: session_id.clone(),
+        active: false,
+        working: false,
+    })
+    .unwrap();
+    app.rewind_to_history_index(None, false);
+
+    native_session(&mut app, true, true);
+    assert_eq!(app.tui.core.native_session, Some(session_id));
+}
+
+#[test]
+fn rewinding_applies_queued_reports_that_outlive_the_history() {
+    let mut app = TestApp::builder().build();
+    native_background_session(&mut app);
+    app.feed_one(SourceEvent::engine(native_shell(0, true)));
+    assert_eq!(app.tui.core.native_processes.len(), 1);
+    assert!(app.run_lua(
+        r#"smelt.spawn(function()
+            smelt.engine.ask({
+                inherit = true,
+                messages = { { role = "user", content = "question" } },
+            })
+            answered = true
+        end)"#
+    ));
+    drive_lua_tasks(&mut app);
+    let id = app.pending_ask_id().expect("pending request");
+    for event in [
+        EngineEvent::NativeProcesses {
+            processes: Vec::new(),
+        },
+        EngineEvent::EngineAskResponse {
+            id,
+            message: None,
+            error: None,
+        },
+    ] {
+        app.inject_engine(event).unwrap();
+    }
+    app.rewind_to_history_index(None, false);
+    drive_lua_tasks(&mut app);
+
+    assert!(app.tui.core.native_processes.is_empty());
+    assert!(app.eval_lua::<bool>("return answered == true").unwrap());
+}
+
+#[test]
 fn native_background_work_keeps_the_working_dot_breathing() {
     let mut app = TestApp::builder().build();
     app.animate_with_virtual_clock();

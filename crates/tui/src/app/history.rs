@@ -535,8 +535,7 @@ impl TuiApp {
             std::rc::Rc::new(self.conversation.session().id.clone()),
         );
         self.publish_history_delta(HistoryDeltaKind::Cleared);
-        // Drain stale events so old Messages snapshots don't restore history into the fresh session.
-        while self.core.engine.try_recv().is_ok() {}
+        self.discard_stale_engine_events();
     }
 
     fn install_loaded_session(&mut self, loaded: smelt_session::Session) {
@@ -664,7 +663,7 @@ impl TuiApp {
             std::rc::Rc::new(self.conversation.session().id.clone()),
         );
         self.publish_history_delta(HistoryDeltaKind::Loaded);
-        while self.core.engine.try_recv().is_ok() {}
+        self.discard_stale_engine_events();
     }
 
     /// The transcript of `session`, with the app lent to the Lua that words

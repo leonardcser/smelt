@@ -83,7 +83,6 @@ impl TuiApp {
         } else {
             self.clear_prompt_prediction();
             self.rewind_to_start();
-            while self.core.engine.try_recv().is_ok() {}
             self.finish_rewind(restore_vim_insert);
         }
     }
@@ -99,7 +98,6 @@ impl TuiApp {
             .input
             .restore_from_rewind(&mut pctx, input.text, input.images, input.placement);
         let _ = self.queue_prompt_text_changed_if_dirty();
-        while self.core.engine.try_recv().is_ok() {}
         self.finish_rewind(restore_vim_insert);
     }
 
@@ -113,6 +111,7 @@ impl TuiApp {
                     kind: Some(protocol::ModelErrorKind::Cancelled),
                     retry_at_ms: None,
                 });
+        self.discard_stale_engine_events();
         self.save_session();
         if restore_vim_insert {
             self.restore_vim_insert_after_rewind();

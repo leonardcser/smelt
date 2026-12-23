@@ -380,6 +380,40 @@ impl TuiApp {
         self.dispatch_engine_event_now_at(ev, arrived_at)
     }
 
+    /// Drops the queued engine output that belongs to replaced history. What
+    /// outlives the history still applies, as the engine reports it only once.
+    pub(super) fn discard_stale_engine_events(&mut self) {
+        while let Ok(event) = self.core.engine.try_recv() {
+            match event {
+                EngineEvent::Turn(_)
+                | EngineEvent::NativeSessionEvent { .. }
+                | EngineEvent::NativeCompaction { .. }
+                | EngineEvent::NativeModeChanged { .. }
+                | EngineEvent::ContextTokens { .. }
+                | EngineEvent::RequestPermission { .. }
+                | EngineEvent::ToolDispatch { .. }
+                | EngineEvent::ToolEvaluationRequest { .. }
+                | EngineEvent::ToolExecutionCancelled { .. }
+                | EngineEvent::TurnPreparationError { .. } => {}
+                EngineEvent::Ready
+                | EngineEvent::Shutdown { .. }
+                | EngineEvent::NativeSessionState { .. }
+                | EngineEvent::NativeProcesses { .. }
+                | EngineEvent::NativeHeldNotes { .. }
+                | EngineEvent::AgentUpdated { .. }
+                | EngineEvent::AgentOutput { .. }
+                | EngineEvent::AgentModelsChanged { .. }
+                | EngineEvent::ActionFailed { .. }
+                | EngineEvent::RequestAuditError { .. }
+                | EngineEvent::EngineAskDelta { .. }
+                | EngineEvent::EngineAskDraftRejected { .. }
+                | EngineEvent::EngineAskResponse { .. } => {
+                    self.dispatch_engine_event(event);
+                }
+            }
+        }
+    }
+
     fn dispatch_engine_event_now(&mut self, ev: EngineEvent) -> bool {
         self.dispatch_engine_event_now_at(ev, self.core.clock.instant_now())
     }
