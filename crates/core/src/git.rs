@@ -783,6 +783,7 @@ mod tests {
             dir.path(),
             &["config", "user.email", "test@example.invalid"],
         );
+        run(dir.path(), &["config", "merge.conflictStyle", "merge"]);
         dir
     }
 
