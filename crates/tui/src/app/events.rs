@@ -79,6 +79,10 @@ impl TuiApp {
             }
         }
 
+        if self.send_to_program(&ev) {
+            return false;
+        }
+
         // Overlay/modal focus: route keys through the focused leaf's keymap registry.
         // Mouse events fall through so wheel/scrollbar logic runs over the overlay rect.
         if self.ui.focused_overlay().is_some() || self.ui.active_modal().is_some() {
@@ -357,12 +361,17 @@ impl TuiApp {
         let Some(mut pending) = self.timers.pending_chord.take() else {
             return leaf(self, key);
         };
-        let Some(token) = crate::lua::chord_string(key) else {
+        if crate::lua::chord_string(key).is_none() {
             return leaf(self, key).or(Some(EventOutcome::Noop));
-        };
-        pending.tokens.push(token);
+        }
+        pending.keys.push(key);
         let chain = self.keymap_chain();
-        let matched = self.lua.match_chord(&chain.frames(), &pending.tokens);
+        // The last key alone belongs to normal key dispatch, with its leaf
+        // and Vim precedence.
+        let matched = self
+            .lua
+            .match_chord(&chain.frames(), &pending.tokens())
+            .filter(|matched| matched.skipped + 1 < pending.keys.len());
         let continuation = matched.as_ref().is_some_and(|m| m.skipped == 0);
         if !continuation {
             if let Some(outcome) = leaf(self, key) {
@@ -390,9 +399,8 @@ impl TuiApp {
         }
         if matched.longer {
             if matched.skipped != 0 {
-                pending.tokens.drain(..matched.skipped);
-                pending.policy = self
-                    .pending_lua_chord_policy(&pending.tokens[0], self.core.clock.instant_now());
+                pending.keys.drain(..matched.skipped);
+                pending.policy = self.chord_policy(pending.keys[0]);
             }
             self.timers.pending_chord = Some(pending);
             return Some(EventOutcome::Noop);
@@ -407,7 +415,7 @@ impl TuiApp {
 
     /// Only flush window events for a bound key. Earlier motion events can
     /// change focus, so resolve the binding around focus again after delivery.
-    fn run_lua_keymap(
+    pub(super) fn run_lua_keymap(
         &mut self,
         reach: KeymapReach,
         seq: &str,
@@ -457,21 +465,20 @@ impl TuiApp {
             && self.run_lua_keymap(reach, &token, &[]).is_some()
     }
 
-    fn pending_lua_chord_policy(
-        &self,
-        first_token: &str,
-        now: std::time::Instant,
-    ) -> PendingChordPolicy {
+    /// How long a chord that starts with `first` waits for its next key.
+    pub(super) fn chord_policy(&self, first: KeyEvent) -> PendingChordPolicy {
+        let first = crate::lua::chord_string(first).unwrap_or_default();
         let timeout = self
             .lua
             .core_shared()
             .keymaps
             .lock()
             .ok()
-            .and_then(|map| map.prefix_timeout(first_token));
+            .and_then(|map| map.prefix_timeout(&first));
         match timeout {
             Some(ms) => PendingChordPolicy::Timed {
-                expires_at: now + std::time::Duration::from_millis(ms.into()),
+                expires_at: self.core.clock.instant_now()
+                    + std::time::Duration::from_millis(ms.into()),
             },
             None => PendingChordPolicy::Sticky,
         }
@@ -499,8 +506,9 @@ impl TuiApp {
             return None;
         }
         self.timers.pending_chord = Some(crate::app::PendingChord {
-            policy: self.pending_lua_chord_policy(&token, self.core.clock.instant_now()),
-            tokens: vec![token],
+            policy: self.chord_policy(key),
+            keys: vec![key],
+            program: None,
             vim_mode_at_start: self
                 .prompt
                 .input

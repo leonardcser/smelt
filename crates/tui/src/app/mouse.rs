@@ -288,6 +288,9 @@ impl TuiApp {
     pub(crate) fn handle_mouse(&mut self, me: MouseEvent) -> EventOutcome {
         self.paint_timeline.pointer = Some((me.column, me.row));
         let me = self.unmap_pointer(me);
+        if let Some(outcome) = self.handle_program_mouse(me) {
+            return outcome;
+        }
         if matches!(me.kind, MouseEventKind::Moved) {
             return self.handle_pointer_move(me);
         }
@@ -526,7 +529,7 @@ impl TuiApp {
     }
 
     /// A press outside the focused input and its popup closes the popup.
-    fn dismiss_popup_on_press_outside(&mut self, x: u16, y: u16) {
+    pub(super) fn dismiss_popup_on_press_outside(&mut self, x: u16, y: u16) {
         if self.ui.active_modal().is_some() {
             return;
         }

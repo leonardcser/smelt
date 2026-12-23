@@ -977,6 +977,7 @@ impl TuiApp {
 
         self.ui.resolve_tail_scrolls();
         self.ui.sync_scroll_links();
+        self.sync_program_focus();
 
         // Hidden is the right baseline; sync paths below set Block when focus owns the caret.
         self.ui

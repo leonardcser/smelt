@@ -747,6 +747,25 @@ focus, and `smelt.keymap.scopes()` and `smelt.keymap.list()` return them all.
     | --- | ---- | ------ | ----------- |
     | `tab` | all | `complete` | Complete the selection |
 
+??? note "`program` - Windows that run a program"
+
+    Extends `viewer`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `ctrl+\ ctrl+n` | terminal | `browse` | Browse the output of the program |
+    | `enter` | normal | `resume` | Go back to the program |
+    | `i` | normal | `resume` | Go back to the program |
+
+??? note "`program.view` - The output of a program opened over the session"
+
+    Extends `program`.
+
+    | Key | Mode | Action | Description |
+    | --- | ---- | ------ | ----------- |
+    | `q` | normal | `close` | Go back to the program, or close once it ended |
+    | `ctrl+x` | normal | `stop` | Stop the program |
+
 ??? note "`prompt` - The prompt"
 
     Extends `editor`.
@@ -956,7 +975,8 @@ unqueue messages, jump to the latest output, cancel active work, or rewind.
 ## Custom keybindings
 
 Bind any chord from Lua with `smelt.keymap.set(mode, chord, handler)`. Modes are
-`"n"`, `"i"`, `"v"`, or `""` (every mode). Examples ship with the distribution.
+`"n"`, `"i"`, `"v"`, `"t"` while typing into a
+[program](../extend/ui.md#programs-in-windows), or `""` (every mode but `"t"`). Examples ship with the distribution.
 See [`mode_keybinds.lua`](https://github.com/leonardcser/smelt/blob/main/docs/lua-examples/mode_keybinds.lua) and
 [`esc_chord.lua`](https://github.com/leonardcser/smelt/blob/main/runtime/lua/smelt/plugins/esc_chord.lua) for working patterns.
 

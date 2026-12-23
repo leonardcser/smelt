@@ -198,18 +198,22 @@ end
 
 local function count(n, noun) return n .. " " .. noun .. (n == 1 and "" or "s") end
 
--- The commands and agents a restart waits for, such as "1 command and 2
--- agents". It runs servers again instead.
+-- The commands, programs in windows and agents a restart waits for, such as
+-- "1 command and 2 agents". It runs servers again instead.
 local function running_work()
   local commands = 0
   for _, job in ipairs(smelt.process.list()) do
     if job.awaited then commands = commands + 1 end
   end
+  local programs = #smelt.program.list()
   local agents = smelt.signal.get("running_agents") or 0
   local work = {}
   if commands > 0 then work[#work + 1] = count(commands, "command") end
+  if programs > 0 then work[#work + 1] = count(programs, "program") end
   if agents > 0 then work[#work + 1] = count(agents, "agent") end
-  if #work > 0 then return table.concat(work, " and ") end
+  local last = table.remove(work)
+  if #work > 0 then return table.concat(work, ", ") .. " and " .. last end
+  return last
 end
 
 -- "→ target  rest" on the banner's version row, the target in green.

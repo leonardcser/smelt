@@ -351,6 +351,7 @@ fn scope_reference(keymaps: &smelt_core::lua::keymaps::Keymaps) -> String {
         "n" => "normal",
         "i" => "insert",
         "v" => "visual",
+        "t" => "terminal",
         _ => "all",
     };
     let mut out = String::new();

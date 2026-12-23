@@ -157,7 +157,7 @@ pub(crate) fn parse_keybind(spec: &str) -> Option<crate::smelt_edit::KeyBind> {
     Some(crate::smelt_edit::KeyBind::new(code, mods))
 }
 
-/// Normalize a mode string to the canonical single-char form (`"n"`, `"i"`, `"v"`, `""`).
+/// Normalize a mode string to the canonical single-char form (`"n"`, `"i"`, `"v"`, `"t"`, `""`).
 /// Accepts long names, short names, `"any"`, and `"*"`. Case-insensitive.
 /// Returns `None` for unknown input.
 pub(crate) fn normalize_mode(mode: &str) -> Option<String> {
@@ -3917,7 +3917,7 @@ mod tests {
                     end
                     _G.idle = {{
                       turn = false, busy = false, modal = false, focused = false, idle_ms = 0,
-                      prompt = "", queued = {{}}, signals = {{}}, jobs = {{}},
+                      prompt = "", programs = {{}}, queued = {{}}, signals = {{}}, jobs = {{}},
                     }}
                     smelt.process.list = function() return _G.idle.jobs end
                     smelt.engine.state = function() return {{ turn_active = _G.idle.turn }} end
@@ -3925,6 +3925,7 @@ mod tests {
                     smelt.prompt.is_modal = function() return _G.idle.modal end
                     smelt.prompt.text = function() return _G.idle.prompt end
                     smelt.prompt.queued = function() return _G.idle.queued end
+                    smelt.program.list = function() return _G.idle.programs end
                     smelt.signal.get = function(name)
                       if name == "terminal_focused" then return _G.idle.focused end
                       return _G.idle.signals[name]
@@ -4054,6 +4055,7 @@ mod tests {
             "_G.idle.modal = true",
             "_G.idle.signals.pending_interaction = 'question'",
             "_G.idle.jobs = { { id = 'proc_1', running = true, awaited = true } }",
+            "_G.idle.programs = { 'vim' }",
             "_G.idle.signals.running_agents = 2",
             "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
             "_G.idle.queued = { 'next' }",
@@ -4062,7 +4064,7 @@ mod tests {
                 .load(format!(
                     "local saved = _G.idle
                      _G.idle = {{ turn = false, busy = false, modal = false, focused = false,
-                       idle_ms = 0, prompt = '', queued = {{}}, signals = {{}}, jobs = {{}} }}
+                       idle_ms = 0, prompt = '', programs = {{}}, queued = {{}}, signals = {{}}, jobs = {{}} }}
                      {busy}
                      _G.upgrade_restart_tick()
                      _G.idle = saved"

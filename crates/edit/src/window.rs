@@ -730,6 +730,21 @@ pub struct WindowTextState {
     pub(crate) yank_flash: Option<ByteYankFlash>,
 }
 
+/// What a window can show instead of its buffer, such as the terminal of a
+/// running program.
+pub trait Screen: std::any::Any + Send + Sync {
+    /// Paint every cell of `slice`. `base` is the window's text style.
+    /// `cursor` styles the cursor cell, and is `None` when the window does
+    /// not own the cursor.
+    fn paint(&self, slice: &mut GridSlice<'_>, base: Style, cursor: Option<Style>);
+}
+
+#[derive(Clone)]
+struct WindowScreen {
+    screen: Arc<dyn Screen>,
+    shown: bool,
+}
+
 /// How a window takes focus, a caret, selection and search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowSurface {
@@ -741,7 +756,11 @@ enum WindowSurfaceKind {
     EditableText,
     ReadonlyText,
     SelectableText,
-    List { focusable: bool },
+    List {
+        focusable: bool,
+    },
+    /// Shows its [`Screen`].
+    Screen,
     Inert,
 }
 
@@ -778,7 +797,9 @@ impl WindowSurface {
 
     pub fn accepts_focus(self) -> bool {
         match self.kind {
-            WindowSurfaceKind::EditableText | WindowSurfaceKind::ReadonlyText => true,
+            WindowSurfaceKind::EditableText
+            | WindowSurfaceKind::ReadonlyText
+            | WindowSurfaceKind::Screen => true,
             WindowSurfaceKind::List { focusable } => focusable,
             WindowSurfaceKind::SelectableText | WindowSurfaceKind::Inert => false,
         }
@@ -813,6 +834,10 @@ impl WindowSurface {
 
     pub fn is_readonly_text(self) -> bool {
         matches!(self.kind, WindowSurfaceKind::ReadonlyText)
+    }
+
+    pub fn is_screen(self) -> bool {
+        matches!(self.kind, WindowSurfaceKind::Screen)
     }
 
     pub fn accepts_wheel_scroll(self) -> bool {
@@ -913,6 +938,7 @@ pub struct Window {
     /// document with window-owned projection storage and a viewport subscription.
     document: DocumentBinding,
     pub syntax: Option<Arc<dyn smelt_buffer::document::BufferSyntax>>,
+    screen: Option<WindowScreen>,
 
     search_ranges: Vec<SelectionRange>,
 
@@ -982,6 +1008,7 @@ impl Window {
             text: WindowTextState::default(),
             document: DocumentBinding::Buffer,
             syntax: None,
+            screen: None,
             search_ranges: Vec::new(),
             viewport: None,
             height_override: None,
@@ -1357,10 +1384,39 @@ impl Window {
     /// The surface in effect: a native document has no caret to edit, so
     /// it shows editable text read-only.
     pub fn surface(&self) -> WindowSurface {
-        if self.native_scratch().is_some() && self.config.surface.has_caret() {
+        if self.shows_screen() {
+            WindowSurface::new(WindowSurfaceKind::Screen)
+        } else if self.native_scratch().is_some() && self.config.surface.has_caret() {
             WindowSurface::readonly_text()
         } else {
             self.config.surface
+        }
+    }
+
+    /// Show `screen` in place of the buffer.
+    pub fn set_screen(&mut self, screen: Arc<dyn Screen>) {
+        self.screen = Some(WindowScreen {
+            screen,
+            shown: true,
+        });
+    }
+
+    /// The screen of the window, shown or not, if it is a `T`.
+    pub fn screen<T: Screen>(&self) -> Option<&T> {
+        let screen: &dyn std::any::Any = self.screen.as_ref()?.screen.as_ref();
+        screen.downcast_ref()
+    }
+
+    /// Whether the window shows its screen, rather than its buffer.
+    pub fn shows_screen(&self) -> bool {
+        self.screen.as_ref().is_some_and(|screen| screen.shown)
+    }
+
+    /// Switch between the screen and the buffer. Windows without a screen
+    /// always show their buffer.
+    pub fn show_screen(&mut self, shown: bool) {
+        if let Some(screen) = &mut self.screen {
+            screen.shown = shown;
         }
     }
 
@@ -1459,8 +1515,10 @@ impl Window {
         self.text.last_render_cpos = cpos;
     }
 
+    /// Whether keys edit or move through the buffer with Vim. They have no
+    /// buffer to act on while the window shows its screen.
     pub fn vim_enabled(&self) -> bool {
-        self.config.vim_enabled
+        self.config.vim_enabled && !self.shows_screen()
     }
 
     pub fn vim_mode(&self) -> VimMode {
@@ -1562,7 +1620,9 @@ impl Window {
     }
 
     pub fn supports_wheel_scroll(&self) -> bool {
-        self.surface().accepts_wheel_scroll() || self.config.gutters.scrollbar
+        self.surface().accepts_wheel_scroll()
+            || self.config.gutters.scrollbar
+            || self.screen.is_some()
     }
 
     pub fn scroll_top(&self) -> RowIndex {
@@ -3656,8 +3716,38 @@ impl Window {
         self.sync_from_cpos(buf, viewport_rows);
     }
 
+    /// Start over on the text of `buf`: `top` is the first row in view, and
+    /// the cursor is on `row` and cell `col`, with nothing selected.
+    pub fn view_from(&mut self, buf: &Buffer, top: RowIndex, row: usize, col: u16) {
+        self.clear_selection_anchor();
+        self.cancel_vim_pending();
+        self.set_vim_mode(VimMode::Normal);
+        let (width, height) = self
+            .viewport
+            .map_or((0, 1), |view| (view.content_width, view.rect.height));
+        self.ensure_layout(buf, width);
+        self.pin_scroll(top);
+        self.set_scroll(top, buf);
+        self.scroll_left = 0;
+        self.jump_to_line_col(buf, row, col.into(), height);
+    }
+
     pub fn render(&self, buf: &Buffer, slice: &mut GridSlice<'_>, ctx: &DrawContext) {
         use smelt_buffer::cell_width::{graphemes, text_width_u16};
+
+        let normal_style = merge_styles(ctx.theme.get("Normal"), self.window_style(ctx));
+        if let Some(WindowScreen {
+            screen,
+            shown: true,
+        }) = &self.screen
+        {
+            let cursor = match ctx.cursor_shape {
+                CursorShape::Block { style, .. } => Some(style),
+                CursorShape::Hidden => None,
+            };
+            screen.paint(slice, normal_style, cursor);
+            return;
+        }
 
         let width = slice.width();
         let height = slice.height();
@@ -3697,7 +3787,6 @@ impl Window {
         };
         let cursor_screen_row =
             Self::screen_row_at(cursor_abs_row, self.scroll_top, viewport_height);
-        let normal_style = merge_styles(ctx.theme.get("Normal"), self.window_style(ctx));
         let range_layers = crate::RangeLayer::paint_order()
             .map(|layer| (layer, self.painted_ranges(buf, layer, ctx, viewport_height)));
         // Reused per-row scratch - avoids `height` allocations of each Vec.

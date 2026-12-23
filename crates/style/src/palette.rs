@@ -84,28 +84,38 @@ fn luma((r, g, b): Rgb) -> f32 {
     (0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b)) / 255.0
 }
 
+/// The names of the 16 ANSI colors, by palette slot.
+const ANSI: [Color; 16] = [
+    Color::Black,
+    Color::DarkRed,
+    Color::DarkGreen,
+    Color::DarkYellow,
+    Color::DarkBlue,
+    Color::DarkMagenta,
+    Color::DarkCyan,
+    Color::Grey,
+    Color::DarkGrey,
+    Color::Red,
+    Color::Green,
+    Color::Yellow,
+    Color::Blue,
+    Color::Magenta,
+    Color::Cyan,
+    Color::White,
+];
+
+/// The color of palette slot `index`, by name for the 16 ANSI colors.
+pub fn ansi_color(index: u8) -> Color {
+    let named = ANSI.get(usize::from(index)).copied();
+    named.unwrap_or(Color::AnsiValue(index))
+}
+
 /// The ANSI palette slot a named or low indexed color reads from.
-fn ansi_index(color: Color) -> Option<u8> {
-    Some(match color {
-        Color::Black => 0,
-        Color::DarkRed => 1,
-        Color::DarkGreen => 2,
-        Color::DarkYellow => 3,
-        Color::DarkBlue => 4,
-        Color::DarkMagenta => 5,
-        Color::DarkCyan => 6,
-        Color::Grey => 7,
-        Color::DarkGrey => 8,
-        Color::Red => 9,
-        Color::Green => 10,
-        Color::Yellow => 11,
-        Color::Blue => 12,
-        Color::Magenta => 13,
-        Color::Cyan => 14,
-        Color::White => 15,
-        Color::AnsiValue(index) if index < 16 => index,
-        _ => return None,
-    })
+pub fn ansi_index(color: Color) -> Option<u8> {
+    match color {
+        Color::AnsiValue(index) => (index < 16).then_some(index),
+        _ => (0..16).find(|&index| ansi_color(index) == color),
+    }
 }
 
 static TERMINAL: RwLock<Palette> = RwLock::new(Palette::xterm(false));

@@ -122,8 +122,8 @@ pub use window::{
     CursorScreenRowSelection, CursorShape, DocumentCommand, DocumentCopy, DocumentKeyResult,
     DocumentTextObject, DocumentViewExecutor, DocumentViewScreenRowRestore, DocumentViewState,
     DrawContext, EventCtx, Gutters, MouseCtx, PadPrefix, PointerView, RowHighlight,
-    RowHighlightMode, RowHighlightRows, RowHighlightWidth, RowYankFlash, ScrollPolicy, ScrollTo,
-    ScrollbarState, VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface,
+    RowHighlightMode, RowHighlightRows, RowHighlightWidth, RowYankFlash, Screen, ScrollPolicy,
+    ScrollTo, ScrollbarState, VerticalScroll, ViewportMetrics, Window, WindowConfig, WindowSurface,
     WindowViewport,
 };
 

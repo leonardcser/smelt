@@ -891,6 +891,38 @@
 ---@field on_stderr? fun(data: string) Error output, like `on_stdout`.
 ---@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
 
+--- Options accepted by `smelt.program.new(argv, opts?)`.
+---@class smelt.program.NewOpts
+---@field name? string Keep the window and its program across `/reload`: the reloaded config calls `new` with the same name while it loads, and gets them back.
+---@field cwd? string Directory to run in, relative to the session cwd. Defaults to it.
+---@field env? table<string, string> Environment variables to add.
+
+---@class smelt.program.OpenOpts
+---@field cwd? string Directory to run in, relative to the session cwd. Defaults to it.
+---@field env? table<string, string> Environment variables to add.
+---@field title? string Shown above the program. Defaults to the title the program sets, else to the command.
+---@field keep? boolean Whether the output stays open once the program ended. By default it does when the program leaves text on the screen, as full-screen programs do not.
+---@field on_exit? fun(status: smelt.program.Status) Called when the program ended while its window is open.
+
+--- A program and its window, returned by `smelt.program.new`. The window either types into the program or, to scroll, search and copy, browses its output.
+---@class smelt.program.Program
+---@field win fun(): smelt.win.Win Return the window, to put in a layout, focus or close. Closing it ends the program. While keys go to the program, only bindings in Terminal mode (`"t"`) apply, such as those of a `win:scope`.
+---@field status fun(): smelt.program.Status? How the program ended, or `nil` while it runs.
+---@field title fun(): string The title the program set, or an empty string.
+---@field text fun(): string The output so far without styles, scrollback included. Lines the terminal wrapped are joined. A full-screen program has only its screen.
+---@field write fun(text: string): nil Send `text` to the program as if typed. Enter is `"\r"`.
+---@field stop fun(): nil Hang up the terminal, which ends most programs, and kill the program if it still runs after two seconds. The window stays open.
+---@field browse fun(): boolean Browse the output instead of typing into the program. Returns false when the window already does.
+---@field resume fun(): boolean Type into the program again. Returns false when the window already does, or the program ended.
+---@field browsing fun(): boolean Whether the window shows the output of the program rather than the program.
+---@field on fun(event: smelt.program.Event, func: fun(value: table)): smelt.Reg Subscribe to `exit`, `title` or `mode`. Returns a Reg handle.
+
+--- How a program ended. One field is set.
+---@class smelt.program.Status
+---@field code? integer Exit code.
+---@field signal? integer Signal that ended the program.
+---@field error? string Why the program did not run at all.
+
 --- A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced with `text`.
 ---@class smelt.prompt.Change
 ---@field start integer Byte offset of `text()` where the range starts.
@@ -1638,6 +1670,8 @@
 
 --- What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 ---@alias smelt.permissions.Rule "allow"|"read"|"ask"|"deny"
+
+---@alias smelt.program.Event "exit"|"title"|"mode"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 ---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"

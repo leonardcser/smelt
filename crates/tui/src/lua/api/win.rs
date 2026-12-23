@@ -1056,6 +1056,19 @@ pub(super) struct WindowOptions {
 }
 
 impl WindowOptions {
+    /// A window for the output of a program, as wide as its terminal.
+    pub(super) fn program(name: Option<String>) -> Self {
+        Self {
+            name,
+            surface: Some(crate::smelt_edit::WindowSurface::readonly_text()),
+            wrap: Some(false),
+            line_numbers: Some(false),
+            scrollbar: Some(false),
+            vim_enabled: Some(true),
+            ..Self::default()
+        }
+    }
+
     fn check_configuration(&self) -> LuaResult<()> {
         for (key, present) in [
             ("name", self.name.is_some()),

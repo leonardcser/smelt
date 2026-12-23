@@ -28,6 +28,7 @@ pub(crate) mod mouse;
 pub(crate) mod overlay_runtime;
 pub(crate) mod pane_focus;
 pub(crate) mod platform_runtime;
+pub(crate) mod program_windows;
 pub(crate) mod prompt_runtime;
 pub(crate) mod queue;
 pub(crate) mod render_loop;
@@ -265,6 +266,8 @@ pub struct TuiApp {
     scroll: scroll::ScrollState,
     /// Leaf under the pointer while hover events are subscribed.
     pub(crate) hovered_leaf: Option<crate::smelt_edit::WinId>,
+    /// A mouse button held down on a program.
+    program_press: Option<program_windows::ProgramPress>,
     pub(crate) working: crate::app::working::WorkingState,
     host_work: host_dispatch::HostWorkState,
     native_ui: engine_events::NativeSessionUi,
@@ -338,6 +341,11 @@ pub enum AppEvent {
     OwnershipRecoveryReady,
     RewindPrepared(Box<crate::app::rewind::RewindWorkerResult>),
     SessionPreviewCompleted(crate::app::session_preview::SessionPreviewWorkerResult),
+    /// The program of a window did something.
+    Program {
+        win: crate::smelt_edit::WinId,
+        event: smelt_pty::Event,
+    },
     ShutdownSignal,
 }
 
@@ -700,10 +708,20 @@ pub(crate) struct Timers {
 
 /// State carried between keys of a multi-key chord. See [`Timers::pending_chord`].
 pub(crate) struct PendingChord {
-    pub(crate) tokens: Vec<String>,
+    /// The keys so far. Each has a chord token.
+    pub(crate) keys: Vec<crossterm::event::KeyEvent>,
     /// Vim mode captured before the first key was dispatched; surfaced to chord handlers.
     pub(crate) vim_mode_at_start: Option<crate::smelt_edit::VimMode>,
     pub(crate) policy: PendingChordPolicy,
+    /// The program that gets the keys if they complete no binding.
+    pub(crate) program: Option<crate::smelt_edit::WinId>,
+}
+
+impl PendingChord {
+    pub(crate) fn tokens(&self) -> Vec<String> {
+        let tokens = self.keys.iter().copied();
+        tokens.filter_map(crate::lua::chord_string).collect()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1609,6 +1627,7 @@ impl TuiApp {
             paint_timeline: crate::lua::paint::PaintTimeline::default(),
             scroll: scroll::ScrollState::default(),
             hovered_leaf: None,
+            program_press: None,
             working: crate::app::working::WorkingState::new(working_clock),
             host_work: host_dispatch::HostWorkState::default(),
             native_ui: engine_events::NativeSessionUi::default(),
@@ -1701,23 +1720,21 @@ impl TuiApp {
         self.timers
             .pending_chord
             .as_ref()
-            .map(|pending| crate::lua::display_chord_sequence(&pending.tokens.concat()))
+            .map(|pending| crate::lua::display_chord_sequence(&pending.tokens().concat()))
             .unwrap_or_default()
     }
 
     pub(crate) fn expire_pending_keymap_chord(&mut self) -> bool {
         let now = self.core.clock.instant_now();
-        let expired = self
-            .timers
-            .pending_chord
-            .as_ref()
-            .and_then(|pending| pending.policy.expires_at())
-            .is_some_and(|expires_at| expires_at <= now);
-        if expired {
-            self.timers.pending_chord = None;
-            return true;
-        }
-        false
+        let expired = self.timers.pending_chord.take_if(|pending| {
+            let expires_at = pending.policy.expires_at();
+            expires_at.is_some_and(|expires_at| expires_at <= now)
+        });
+        let Some(pending) = expired else {
+            return false;
+        };
+        self.release_chord(pending);
+        true
     }
 
     fn pending_keymap_chord_expiry_delay(&self) -> Option<Duration> {
@@ -2339,6 +2356,7 @@ impl TuiApp {
                     self.notify_warn(warning);
                 }
             }
+            AppEvent::Program { win, event } => self.handle_program_event(win, event),
             AppEvent::TranscriptSearchCompleted(result) => {
                 self.handle_transcript_search_worker_result(result)
             }

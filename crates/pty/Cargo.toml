@@ -1,0 +1,27 @@
+[package]
+name = "smelt-pty"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Programs running in an emulated terminal that smelt draws."
+license = "MIT"
+repository = "https://github.com/leonardcser/smelt"
+
+[lib]
+name = "smelt_pty"
+path = "src/lib.rs"
+
+[dependencies]
+alacritty_terminal = { version = "0.26.0", default-features = false }
+crossterm = { workspace = true }
+smelt-style = { workspace = true }
+smelt-term = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "macros", "process", "rt", "sync", "time"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+pty-process = { version = "0.5.4", features = ["async"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread"] }

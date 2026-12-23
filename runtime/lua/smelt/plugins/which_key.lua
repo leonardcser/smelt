@@ -43,7 +43,7 @@ local function acts(chord)
   scopes[#scopes + 1] = ""
   for _, scope in ipairs(scopes) do
     for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
-      if row.chord == chord and (row.mode == "" or row.mode == mode) then return true end
+      if row.chord == chord and (row.mode == mode or row.mode == "" and mode ~= "t") then return true end
     end
   end
   return false

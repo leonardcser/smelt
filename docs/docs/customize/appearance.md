@@ -137,7 +137,7 @@ Press Ctrl+S to restore it.
 ### Rebind a key
 
 Find the action and scope in [Keybindings](../reference/keybindings.md).
-Use `"i"` for Insert, `"n"` for Normal, `"v"` for Visual or `""` for all modes.
+Use `"i"` for Insert, `"n"` for Normal, `"v"` for Visual or `""` for all three.
 
 ```lua
 smelt.keymap.set("i", "<M-CR>", "steer", { scope = "prompt" })

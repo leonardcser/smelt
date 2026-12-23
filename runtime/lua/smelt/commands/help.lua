@@ -24,7 +24,7 @@ smelt.keymap.scope("help", {
 -- leaves them to the full list.
 local SHARED = { editor = true, viewer = true, input = true }
 
-local MODE_NAMES = { n = "normal", i = "insert", v = "visual" }
+local MODE_NAMES = { n = "normal", i = "insert", v = "visual", t = "terminal" }
 
 -- What the prompt does with typed text, beyond its keys.
 local TYPING = {
@@ -78,13 +78,13 @@ end
 
 -- One entry per action of `scope` (or described global binding) with all
 -- its keys. With Vim, keys of one mode note it; without, only the keys of
--- `mode` show. `skip(action)` leaves actions out.
+-- `mode` and those typed into a program show. `skip(action)` leaves actions out.
 local function entries_for(by_name, scope, mode, skip)
   local vim = smelt.settings.vim
   local ranks = scope ~= "" and actions_of(by_name, scope) or {}
   local entries, by_target = {}, {}
   for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
-    local wanted = row.desc and (vim or row.mode == "" or row.mode == mode)
+    local wanted = row.desc and (vim or row.mode == "" or row.mode == mode or row.mode == "t")
     if wanted and not (row.action and skip and skip(row.action)) then
       local target = row.action or row.chord
       local entry = by_target[target]
@@ -94,7 +94,7 @@ local function entries_for(by_name, scope, mode, skip)
         entries[#entries + 1] = entry
       end
       local label = smelt.keymap.label(row.chord) or row.chord
-      if vim and row.mode ~= "" then label = label .. " " .. MODE_NAMES[row.mode] end
+      if vim and row.mode ~= "" or row.mode == "t" then label = label .. " " .. MODE_NAMES[row.mode] end
       if not entry.seen[label] then
         entry.seen[label] = true
         entry.keys[#entry.keys + 1] = label
@@ -124,18 +124,25 @@ local function focus()
   return { active = smelt.keymap.active(), mode = smelt.keymap.mode(), prompt = smelt.prompt.win:focused() }
 end
 
--- Sections for the scopes around `at`. The focused view leaves out shared
--- motion keys; `all` adds them, global keys and every other scope.
+-- Sections for the scopes around `at`. An action that several of them inherit
+-- is listed once, in the innermost. The focused view leaves out shared motion
+-- keys; `all` adds them, global keys and every other scope.
 local function sections(at, all)
   local by_name = index()
   local mode, active, at_prompt = at.mode, at.active, at.prompt
-  local out, listed = {}, {}
+  local out, listed, shown = {}, {}, {}
   if at_prompt then out[#out + 1] = TYPING end
   for _, name in ipairs(active) do
     listed[name] = true
     local _, owners = actions_of(by_name, name)
-    local skip = not all and function(action) return SHARED[owners[action]] and owners[action] ~= name end or nil
+    local function skip(action)
+      local owner = owners[action]
+      return shown[action] == owner or not all and SHARED[owner] and owner ~= name
+    end
     local entries = entries_for(by_name, name, mode, skip)
+    for action, owner in pairs(owners) do
+      if not skip(action) then shown[action] = owner end
+    end
     if #entries > 0 then out[#out + 1] = { title = short_desc(by_name[name]), entries = entries } end
   end
   if all or at_prompt then

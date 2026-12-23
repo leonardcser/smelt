@@ -756,6 +756,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.overlay",
             "smelt.paint",
             "smelt.picker",
+            "smelt.program",
             "smelt.prompt",
             "smelt.style",
             "smelt.terminal",

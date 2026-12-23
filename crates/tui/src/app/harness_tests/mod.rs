@@ -50,6 +50,9 @@ mod paint;
 mod persistence;
 mod picker;
 mod process_status;
+// The programs are shell scripts on a Unix terminal.
+#[cfg(unix)]
+mod program_windows;
 mod prompt;
 mod resize;
 mod resources;

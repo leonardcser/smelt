@@ -604,6 +604,66 @@ live preview with the final `text` on exit. `smelt.cmd.cancel_shell(id)`
 only stops that execution, so closing an old viewer cannot stop a later job.
 Prompt `!command` output belongs to the transcript instead.
 
+## Programs in windows
+
+`smelt.program.open` runs a program over the session, such as an editor, a
+file manager or a shell. The session keeps working behind it, and the page
+closes when the program ends. A program that leaves text on the screen keeps
+the page open to read it, unless you pass `keep = false`. Two slash commands,
+`/sh` for a shell and `/lazygit`:
+
+```lua
+smelt.cmd.register("sh", function()
+  smelt.program.open({ os.getenv("SHELL") or "sh" }, { keep = false })
+end, { desc = "open a shell" })
+
+smelt.cmd.register("lazygit", function()
+  smelt.program.open({ "lazygit" }, {
+    on_exit = function(status)
+      if status.code ~= 0 then smelt.notify.warn("lazygit failed") end
+    end,
+  })
+end, { desc = "open lazygit" })
+```
+
+The first item is the program and the rest are its arguments, with no shell in
+between. For shell syntax, run `{ "sh", "-c", "make 2>&1 | less" }`.
+
+The program gets every key, Esc and Ctrl+C included. Press `Ctrl+\ Ctrl+N` to
+browse its output instead: scroll, search, select and copy as in any viewer,
+then press `i` to type again. The mouse wheel and a drag also browse the
+output, unless the program reads the mouse itself. While browsing, `Ctrl+X`
+stops the program.
+
+While you type into a program, only keys bound in Terminal mode (`"t"`) work.
+Rebind the default in keymap scope `program`, or bind a key for every program:
+
+```lua
+smelt.keymap.set("t", "<C-g>", "browse", { scope = "program" })
+smelt.keymap.set("t", "<F5>", function() smelt.notify.info("still here") end)
+```
+
+Use `smelt.program.new` to place the window yourself. It returns a handle with
+the window, the output as text, and events. This one keeps a log in the corner,
+and a name keeps the program across `/reload`. For keys of its own, give the
+window a scope that extends `program`:
+
+```lua
+local function show_log()
+  local log = smelt.program.new({ "tail", "-f", "server.log" }, { name = "log" })
+  smelt.overlay.new({
+    name = "log", title = "server log", border = "single", modal = false,
+    anchor = "dock_right", width = 60, height = 12, layout = smelt.ui.leaf(log:win()),
+  })
+end
+
+-- Fails while the config loads for the first time: no program runs yet.
+if not pcall(show_log) then smelt.events.on("ready", show_log) end
+```
+
+Closing the window ends its program. smelt asks before it quits while one runs.
+Programs in windows need Linux or macOS.
+
 ## Text editors
 
 A window with `surface = "editable_text"` edits multi-line text as the prompt

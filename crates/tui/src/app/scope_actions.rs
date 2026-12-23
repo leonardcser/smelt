@@ -45,6 +45,14 @@ impl TuiApp {
                 self.app_focus = crate::app::AppFocus::Prompt;
                 EventOutcome::Noop
             }
+            NativeAction::BrowseProgram => {
+                self.browse_program(win);
+                EventOutcome::Noop
+            }
+            NativeAction::ResumeProgram => {
+                self.resume_program(win);
+                EventOutcome::Noop
+            }
             NativeAction::Fold(fold) => self.fold_transcript(fold),
             NativeAction::Input(action) => {
                 crate::lua::ui_ops::edit_input(self, win, action);

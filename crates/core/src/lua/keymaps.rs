@@ -8,7 +8,8 @@
 //! binding of [`Target::Disabled`] hides a default key.
 //!
 //! Chords are canonical sequences (see [`crate::keymap`]). Modes are the
-//! canonical short forms `"n"`, `"i"`, `"v"`, or `""` for every mode.
+//! canonical short forms `"n"`, `"i"`, `"v"`, `"t"`, or `""` for every mode
+//! but `"t"`, whose keys belong to the program they are typed into.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -242,6 +243,7 @@ pub fn mode_char(mode: &str) -> Option<&'static str> {
         "n" | "normal" => Some("n"),
         "i" | "insert" => Some("i"),
         "v" | "visual" | "visual_line" | "visualline" => Some("v"),
+        "t" | "terminal" => Some("t"),
         _ => None,
     }
 }
@@ -252,8 +254,10 @@ fn extends(chord: &str, sequence: &str) -> bool {
         && crate::keymap::chord_sequence_starts_with(chord, sequence)
 }
 
+/// An every-mode binding leaves out terminal mode: a program gets every key
+/// that no binding asks for by that mode.
 fn mode_matches(binding: &str, active: &str) -> bool {
-    binding.is_empty() || binding == active
+    binding == active || binding.is_empty() && active != "t"
 }
 
 impl Keymaps {
@@ -464,7 +468,7 @@ impl Keymaps {
                     Target::Disabled => {
                         rows.remove(&(mode.as_str(), chord.as_str()));
                         // Disabling a chord in one mode also hides an every-mode default.
-                        if !mode.is_empty() {
+                        if !mode.is_empty() && mode_matches("", mode) {
                             rows.remove(&("", chord.as_str()));
                         }
                         continue;

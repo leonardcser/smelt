@@ -23,6 +23,7 @@ smelt-perf = { workspace = true }
 smelt-buffer = { workspace = true }
 smelt-term = { workspace = true }
 smelt-edit = { workspace = true }
+smelt-pty = { workspace = true }
 smelt-lua-doc-derive = { workspace = true }
 smelt-test-support = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "io-util", "process", "signal"] }

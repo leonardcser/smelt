@@ -185,6 +185,10 @@ pub(crate) enum NativeAction {
     /// A text action of a single-line input.
     Input(TextAction),
     InputSubmit,
+    /// Program: stop typing into it and browse its output.
+    BrowseProgram,
+    /// Program: type into it again.
+    ResumeProgram,
 }
 
 fn text(table: &[(&str, TextAction)], action: &str) -> Option<TextAction> {
@@ -221,6 +225,11 @@ pub(crate) fn native_action(scope: &str, action: &str) -> Option<NativeAction> {
         "input" => match action {
             "submit" => Some(NativeAction::InputSubmit),
             _ => text(INPUT_ACTIONS, action).map(NativeAction::Input),
+        },
+        "program" => match action {
+            "browse" => Some(NativeAction::BrowseProgram),
+            "resume" => Some(NativeAction::ResumeProgram),
+            _ => text(VIEWER_ACTIONS, action).map(NativeAction::View),
         },
         _ => None,
     }

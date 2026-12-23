@@ -127,6 +127,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("widgets/attachment_preview.lua"),
     BootstrapChunk::ui("widgets/toasts.lua"),
     BootstrapChunk::ui("widgets/shell.lua"),
+    BootstrapChunk::ui("widgets/program.lua"),
     BootstrapChunk::ui("widgets/command_line.lua"),
     BootstrapChunk::ui("prompt_chrome.lua"),
     BootstrapChunk::ui("statusline.lua"),

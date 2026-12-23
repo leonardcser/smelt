@@ -82,6 +82,12 @@ pub enum WinEvent {
     /// reflow). Payload carries the new `{ x, y, width, height }` rect
     /// and the inner `content_width` in `Payload::Rect`.
     Resized,
+    /// The program in this window ended.
+    ProgramExited,
+    /// The program in this window changed its title.
+    ProgramTitle,
+    /// The window switched between its program and the program's output.
+    ProgramMode,
 }
 
 /// Mouse button identity carried in `Payload::Mouse`.

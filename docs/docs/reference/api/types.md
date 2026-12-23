@@ -1275,6 +1275,53 @@ the events happen; a handler that yields delays the next events.
 | `on_stderr` | `fun(data: string)` |  | Error output, like `on_stdout`. |
 | `on_exit` | `fun(exit: { code?: integer, signal?: integer })` |  | Called once, after the last output. `code` when the child exited, `signal` when a signal ended it. |
 
+### `smelt.program.NewOpts`
+
+Options accepted by `smelt.program.new(argv, opts?)`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` |  | Keep the window and its program across `/reload`: the reloaded config calls `new` with the same name while it loads, and gets them back. |
+| `cwd` | `string` |  | Directory to run in, relative to the session cwd. Defaults to it. |
+| `env` | `table<string, string>` |  | Environment variables to add. |
+
+### `smelt.program.OpenOpts`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cwd` | `string` |  | Directory to run in, relative to the session cwd. Defaults to it. |
+| `env` | `table<string, string>` |  | Environment variables to add. |
+| `title` | `string` |  | Shown above the program. Defaults to the title the program sets, else to the command. |
+| `keep` | `boolean` |  | Whether the output stays open once the program ended. By default it does when the program leaves text on the screen, as full-screen programs do not. |
+| `on_exit` | `fun(status: smelt.program.Status)` |  | Called when the program ended while its window is open. |
+
+### `smelt.program.Program`
+
+A program and its window, returned by `smelt.program.new`. The window either types into the program or, to scroll, search and copy, browses its output.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `win` | `fun(): smelt.win.Win` | yes | Return the window, to put in a layout, focus or close. Closing it ends the program. While keys go to the program, only bindings in Terminal mode (`"t"`) apply, such as those of a `win:scope`. |
+| `status` | `fun(): smelt.program.Status?` | yes | How the program ended, or `nil` while it runs. |
+| `title` | `fun(): string` | yes | The title the program set, or an empty string. |
+| `text` | `fun(): string` | yes | The output so far without styles, scrollback included. Lines the terminal wrapped are joined. A full-screen program has only its screen. |
+| `write` | `fun(text: string): nil` | yes | Send `text` to the program as if typed. Enter is `"\r"`. |
+| `stop` | `fun(): nil` | yes | Hang up the terminal, which ends most programs, and kill the program if it still runs after two seconds. The window stays open. |
+| `browse` | `fun(): boolean` | yes | Browse the output instead of typing into the program. Returns false when the window already does. |
+| `resume` | `fun(): boolean` | yes | Type into the program again. Returns false when the window already does, or the program ended. |
+| `browsing` | `fun(): boolean` | yes | Whether the window shows the output of the program rather than the program. |
+| `on` | `fun(event: smelt.program.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe to `exit`, `title` or `mode`. Returns a Reg handle. |
+
+### `smelt.program.Status`
+
+How a program ended. One field is set.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `code` | `integer` |  | Exit code. |
+| `signal` | `integer` |  | Signal that ended the program. |
+| `error` | `string` |  | Why the program did not run at all. |
+
 ### `smelt.prompt.Change`
 
 A change of `smelt.prompt.replace_ranges`: `[start, end)` of `text()` replaced with `text`.
@@ -2338,6 +2385,10 @@ Variants: `"smelt"` \| `"mcp"` \| `"claude-code"` \| `"acp"`
 What a path rule allows: `"allow"` (like the workspace: reads run, writes need `write`), `"read"` (reads run, writes need `full`), `"ask"` (reads and writes need `full`) or `"deny"` (never).
 
 Variants: `"allow"` \| `"read"` \| `"ask"` \| `"deny"`
+
+### `smelt.program.Event`
+
+Variants: `"exit"` \| `"title"` \| `"mode"`
 
 ### `smelt.signal.Name`
 

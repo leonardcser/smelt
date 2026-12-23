@@ -65,7 +65,7 @@ Return effective bindings as `{ scope, mode, chord, action?, desc?, source }` ro
 fun(): string
 ```
 
-Return the mode keys look bindings up in now: `"n"`, `"i"` or `"v"`. It is the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
+Return the mode keys look bindings up in now: `"n"`, `"i"`, `"v"` or `"t"`. It is `"t"` while keys go to a program, else the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
 
 ## `smelt.keymap.on_action`
 
@@ -117,7 +117,7 @@ fun(mode: string, chord: string, target: any, opts: table?): smelt.Reg
 
 Types: [`smelt.Reg`](types.md#smeltreg)
 
-Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|""` (or the long form `normal`/`insert`/`visual`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
+Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|"t"|""` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `""` leaves out: the program gets every key that is not bound in `"t"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
 
 ## `smelt.keymap.set_leader`
 

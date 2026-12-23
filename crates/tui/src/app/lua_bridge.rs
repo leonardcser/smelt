@@ -160,7 +160,8 @@ impl TuiApp {
     }
 
     /// The native scope of `win`: the one it was put in, else `editor` for
-    /// a plugin editor and `viewer` for read-only text.
+    /// a plugin editor, `program` for a program and its output, and `viewer`
+    /// for other read-only text.
     fn native_scope(&self, win: WinId) -> Option<&'static str> {
         if let Some(scope) = self.ui.base_scope(win) {
             return Some(scope);
@@ -168,16 +169,23 @@ impl TuiApp {
         if self.is_editor(win) {
             return Some("editor");
         }
+        if self.program(win).is_some() {
+            return Some("program");
+        }
         self.ui
             .win(win)
             .is_some_and(|w| w.surface().is_readonly_text())
             .then_some("viewer")
     }
 
-    /// The mode keys dispatch in: the focused surface's Vim mode, or without
-    /// Vim, Insert in a text input and Normal anywhere else.
+    /// The mode keys dispatch in: Terminal while they go to a program, else
+    /// the focused surface's Vim mode, or without Vim, Insert in a text input
+    /// and Normal anywhere else.
     fn keymap_mode(&self) -> &'static str {
         use crate::smelt_edit::VimMode;
+        if self.focused_program().is_some() {
+            return "t";
+        }
         match self.focused_vim_mode() {
             Some(VimMode::Insert) => "i",
             Some(VimMode::Normal) => "n",

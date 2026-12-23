@@ -6,7 +6,8 @@
 --
 -- Vim modes: a Vim surface looks keys up in its Vim mode, so Insert keys
 -- (`"i"`) stay out of Normal mode. Without Vim, editable text is in Insert
--- mode and viewers in Normal mode.
+-- mode and viewers in Normal mode. Keys that go to a program are in Terminal
+-- mode (`"t"`), where only bindings for that mode apply.
 
 smelt.keymap.timeout("<Esc>", 500)
 smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { desc = "Cycle agent mode" })
@@ -242,6 +243,20 @@ smelt.keymap.scope("viewer", {
   },
   in_modes({ "n" }, PAGE_KEYS),
   in_modes({ "n" }, SELECT_KEYS)),
+})
+
+smelt.keymap.scope("program", {
+  desc = "Windows that run a program",
+  extends = "viewer",
+  actions = {
+    browse = "Browse the output of the program",
+    resume = "Go back to the program",
+  },
+  keys = {
+    { "t", "<C-\\><C-n>", "browse" },
+    { "n", "i",          "resume" },
+    { "n", "<CR>",       "resume" },
+  },
 })
 
 -- `za`, `zo`, `zc`, `zR` and `zM` also fold, as Vim commands.

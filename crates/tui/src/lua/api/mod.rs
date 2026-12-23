@@ -15,6 +15,7 @@ mod model;
 mod overlay;
 pub(crate) mod overlay_layout;
 mod paint;
+mod program;
 mod prompt;
 mod references;
 mod session;
@@ -230,6 +231,7 @@ impl LuaRuntime {
         session::register(lua, &smelt, shared)?;
         workspace::register(lua, &smelt)?;
         worktree::register(lua, &smelt, shared)?;
+        program::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;
         transcript::register(lua, &smelt)?;
         references::register_transcript(lua, &smelt, shared)?;
@@ -356,23 +358,8 @@ pub(crate) fn color_to_ansi(color: smelt_core::style::Color) -> Option<u8> {
     match color {
         Color::AnsiValue(v) => Some(v),
         Color::Reset => None,
-        Color::Black => Some(0),
-        Color::DarkRed => Some(1),
-        Color::DarkGreen => Some(2),
-        Color::DarkYellow => Some(3),
-        Color::DarkBlue => Some(4),
-        Color::DarkMagenta => Some(5),
-        Color::DarkCyan => Some(6),
-        Color::Grey => Some(7),
-        Color::DarkGrey => Some(8),
-        Color::Red => Some(9),
-        Color::Green => Some(10),
-        Color::Yellow => Some(11),
-        Color::Blue => Some(12),
-        Color::Magenta => Some(13),
-        Color::Cyan => Some(14),
-        Color::White => Some(15),
         Color::Rgb { r, g, b } => Some(smelt_core::style::rgb_to_ansi256(r, g, b)),
+        named => smelt_core::palette::ansi_index(named),
     }
 }
 

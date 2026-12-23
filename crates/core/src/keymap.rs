@@ -10,14 +10,13 @@ pub struct ChordMatch {
     pub longer: bool,
 }
 
-/// Find the longest matching multi-key suffix without running any handlers.
-/// The last token alone belongs to normal key dispatch, including leaf and
-/// Vim precedence. Never try its binding here and then again on fallthrough.
+/// Find the longest suffix of `tokens` that is a binding or starts one,
+/// without running any handlers.
 pub fn match_chord(
     tokens: &[String],
     mut lookup: impl FnMut(&str) -> (bool, bool),
 ) -> Option<ChordMatch> {
-    for skipped in 0..tokens.len().saturating_sub(1) {
+    for skipped in 0..tokens.len() {
         let sequence = tokens[skipped..].concat();
         let (exact, longer) = lookup(&sequence);
         if exact || longer {
@@ -101,7 +100,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chord_prefers_the_longest_live_suffix_and_leaves_single_keys_to_the_caller() {
+    fn chord_prefers_the_longest_live_suffix() {
         let tokens = ["<F8>".to_owned(), "é".to_owned(), "x".to_owned()];
         let full = match_chord(&tokens, |seq| (seq == "éx", seq == "<F8>éx")).unwrap();
         assert_eq!(full.skipped, 0);
@@ -110,7 +109,9 @@ mod tests {
         assert_eq!(suffix.skipped, 1);
         assert_eq!(suffix.sequence, "éx");
         assert!(suffix.exact && suffix.longer);
-        assert_eq!(match_chord(&tokens, |seq| (seq == "x", false)), None);
+        let last = match_chord(&tokens, |seq| (seq == "x", false)).unwrap();
+        assert_eq!(last.skipped, 2);
+        assert_eq!(match_chord(&tokens, |seq| (seq == "é", false)), None);
     }
 
     #[test]

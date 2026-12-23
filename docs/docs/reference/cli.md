@@ -203,15 +203,16 @@ have left the terminal, and resume where they were. They also follow other
 installs that replace the executable, such as `cargo install`, but never move to
 an older version by themselves.
 
-| Command           | Effect                                                              |
-| ----------------- | ------------------------------------------------------------------- |
-| `/restart`        | Restart this session, once it is idle                               |
-| `/restart now`    | Restart this session now and stop its turn, commands and agents     |
-| `/restart all`    | Restart every open session, each once it is idle                    |
-| `/restart cancel` | Stop waiting to restart, and stay on the running version            |
-| `/upgrade status` | Show the installed version and what this session still waits for    |
+| Command           | Effect                                                                    |
+| ----------------- | ------------------------------------------------------------------------- |
+| `/restart`        | Restart this session, once it is idle                                     |
+| `/restart now`    | Restart this session now and stop its turn, commands, programs and agents |
+| `/restart all`    | Restart every open session, each once it is idle                          |
+| `/restart cancel` | Stop waiting to restart, and stay on the running version                  |
+| `/upgrade status` | Show the installed version and what this session still waits for          |
 
-A restart waits for commands and agents that report back. It does not wait for
+A restart waits for commands and agents that report back, and for programs that
+run in a window. It does not wait for
 servers and other `background_no_followup` commands: it stops them and runs them
 again with the same command, directory and sandbox. It also keeps the unsent
 prompt and the stash.
