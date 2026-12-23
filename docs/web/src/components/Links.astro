@@ -4,9 +4,10 @@ import { links } from "../site";
 
 const here = Astro.url.pathname;
 const pages = [
-  { name: "Docs", href: links.docs, on: /^\/[^/]+\/(?!gallery\/)./.test(here) || here === "/why-smelt/" },
+  { name: "Docs", href: links.docs, on: /^\/[^/]+\/(?!gallery\/)./.test(here) || here === "/how-smelt-works/" },
   { name: "Plugins", href: links.plugins, on: /^\/[^/]+\/gallery\//.test(here) },
   { name: "Benchmarks", href: links.benchmarks, on: here === links.benchmarks },
+  { name: "About", href: links.about, on: here === links.about },
 ];
 ---
 

@@ -11,6 +11,6 @@ const content = page(main, file);
 const { html, headings } = render(home, content);
 ---
 
-<Docs version={home} {file} page={content} {headings} path="/why-smelt/" source={{ file, ref: "main" }}>
+<Docs version={home} {file} page={content} {headings} path="/how-smelt-works/" source={{ file, ref: "main" }}>
   <Fragment set:html={html} />
 </Docs>

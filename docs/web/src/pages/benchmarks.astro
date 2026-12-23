@@ -4,7 +4,7 @@ import Growth from "../benchmarks/Growth.svelte";
 import Ranked from "../benchmarks/Ranked.svelte";
 import { agents, idle, memory, run, size, start, startup, work, type Id } from "../benchmarks/agents";
 import Base from "../layouts/Base.astro";
-import { NAME } from "../site";
+import { links, NAME } from "../site";
 
 const measures = [startup, start, memory, idle, work, size];
 const names = Object.values(agents).map(({ name }) => name);
@@ -45,8 +45,8 @@ const names = Object.values(agents).map(({ name }) => name);
             one Linux host.
           </p>
           <p>
-            Session disk use, CPU by streaming speed, the full method and the code to rerun it are on
-            <a class="link" href="https://leonardcser.github.io/harness-lab/resources/">
+            Session disk use, CPU by streaming speed, the full method and the code to rerun it are on{" "}
+            <a class="link" href={links.lab}>
               Harness Lab
             </a>
             .

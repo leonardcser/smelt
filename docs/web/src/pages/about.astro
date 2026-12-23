@@ -1,0 +1,50 @@
+---
+// The people and the reasons behind smelt. How it works is in the docs.
+import Base from "../layouts/Base.astro";
+import { links } from "../site";
+---
+
+<Base title="About smelt" description="Why smelt exists, how it started and how to help build it.">
+  <main id="main" class="wrap prose" tabindex="-1" data-pagefind-body>
+    <h1>About smelt</h1>
+    <p>Everyone works differently. Your coding agent should fit the way you work, not the other way around.</p>
+
+    <h2>How it started</h2>
+    <p>
+      I'm Leonard. I started programming with agents in early 2025, and when a tool didn't work the way I wanted, I
+      built my own.
+    </p>
+    <p>
+      The agents I tried felt heavy, or didn't fit the way I use my terminal. So in February 2026, I built the first
+      version of smelt in a weekend. <a href={links.blog}>Read the longer story</a>.
+    </p>
+
+    <h2>Where it's going</h2>
+    <p>
+      smelt starts in your terminal, but it doesn't have to stay there. We want a core that stays fast and light as it
+      grows, whether you run one agent or many. You should be able to shape it, extend it and build your own things on
+      top.
+    </p>
+    <p>It will keep changing, because the way we work with agents does too.</p>
+
+    <h2>Help build it</h2>
+    <p>
+      smelt started with one person, but others already send code and report bugs. If something breaks or feels off,
+      tell us or fix it. <a href={links.contributing}>See how to contribute</a>.
+    </p>
+  </main>
+</Base>
+
+<style>
+  main {
+    display: grid;
+    gap: 1.25rem;
+    padding-block: clamp(2.5rem, 6vw, 4rem) 5rem;
+  }
+  h2 {
+    margin-top: 1.5rem;
+  }
+  p {
+    max-width: 40rem;
+  }
+</style>

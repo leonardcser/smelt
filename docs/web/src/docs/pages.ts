@@ -9,7 +9,7 @@ import { home, versions, type Version } from "./versions";
 export const SITE_PAGES: Record<string, string> = {
   "index.md": "/",
   "guide/benchmarks.md": "/benchmarks/",
-  "guide/design.md": "/why-smelt/",
+  "guide/design.md": "/how-smelt-works/",
 };
 
 export interface Page {
@@ -19,15 +19,14 @@ export interface Page {
   description: string;
   body: string;
 }
-/** A link, or a named group of them. Its file can also be an address on this site. */
+/** A link, or a named group of them. */
 export type Entry = { title: string; file: string } | { title: string; entries: Entry[] };
 
 const folder = (version: Version) => join(version.root, "docs/docs");
 
 /** `customize/index.md` is `customize/`, `guide/prompts.md` is `guide/prompts/`. */
 export const slug = (file: string) => file.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "/");
-export const address = (version: Version, file: string) =>
-  file.startsWith("/") ? file : (SITE_PAGES[file] ?? `/${version.name}/${slug(file)}`);
+export const address = (version: Version, file: string) => SITE_PAGES[file] ?? `/${version.name}/${slug(file)}`;
 
 const read = new Map<string, Page>();
 export function page(version: Version, file: string): Page {
@@ -57,7 +56,8 @@ export function files(version: Version): Set<string> {
 
 type TomlEntry = string | Record<string, string | TomlEntry[]>;
 
-/** The menu, from `docs/nav.toml`. Releases up to 0.11 keep theirs in `zensical.toml`. */
+/** The menu, from `docs/nav.toml`, then how smelt works. The other pages outside the versions are in
+ * the header. Releases up to 0.11 keep their menu in `zensical.toml`, with those pages in it. */
 export function menu(version: Version): Entry[] {
   const own = join(version.root, "docs/nav.toml");
   const { nav } = existsSync(own)
@@ -70,7 +70,16 @@ export function menu(version: Version): Entry[] {
     const name = title.replaceAll("`", "");
     return typeof value === "string" ? { title: name, file: value } : { title: name, entries: value.map(entry) };
   };
-  return (nav as TomlEntry[]).map(entry).filter((item) => !("file" in item && item.file === "index.md"));
+  const versioned = (item: Entry): Entry[] => {
+    if ("file" in item) return item.file in SITE_PAGES ? [] : [item];
+    const entries = item.entries.flatMap(versioned);
+    return entries.length ? [{ ...item, entries }] : [];
+  };
+  const { file, title } = page(
+    versions.find((v) => v.name === "main")!,
+    "guide/design.md",
+  );
+  return [...(nav as TomlEntry[]).map(entry).flatMap(versioned), { title, file }];
 }
 
 export const flat = (entries: Entry[]): { title: string; file: string }[] =>

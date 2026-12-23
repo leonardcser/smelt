@@ -3,11 +3,12 @@ import type { APIRoute } from "astro";
 import { gallery, pluginPage } from "../docs/gallery";
 import { address, files, SITE_PAGES } from "../docs/pages";
 import { home } from "../docs/versions";
-import { SITE } from "../site";
+import { links, SITE } from "../site";
 
 export const GET: APIRoute = () => {
   const paths = [
     ...Object.values(SITE_PAGES),
+    links.about,
     ...[...files(home)].map((file) => address(home, file)),
     ...gallery(home).items.map((plugin) => pluginPage(home, plugin)),
   ];

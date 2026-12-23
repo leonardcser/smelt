@@ -28,10 +28,22 @@ const headings = Astro.props.headings.filter(({ depth }) => depth === 2 || depth
   const links = [...document.querySelectorAll<HTMLAnchorElement>("[data-contents] a")];
   const targets = links.map((link) => document.getElementById(decodeURIComponent(link.hash.slice(1)))!);
   let frame = 0;
-  function mark() {
+  /** The section a link led to, and where the page was then. It is marked until the page scrolls on. */
+  let chosen = { at: -1, y: 0 };
+
+  /** The last section to start above the line where people read. The end of the page cannot scroll up
+   * to that line, so there the line moves down to meet it. */
+  function reading() {
     const line = innerHeight / 3;
-    const end = scrollY + innerHeight >= document.documentElement.scrollHeight - 2;
-    const at = end ? targets.length - 1 : targets.findLastIndex((target) => target.getBoundingClientRect().top < line);
+    const below = innerHeight - line;
+    const bottom = document.documentElement.scrollHeight - innerHeight;
+    const start = Math.max(0, bottom - below);
+    const moved = scrollY > start ? (scrollY - start) / (bottom - start) : 0;
+    return targets.findLastIndex((target) => target.getBoundingClientRect().top < line + moved * below);
+  }
+  function mark() {
+    if (Math.abs(scrollY - chosen.y) >= 2) chosen.at = -1;
+    const at = chosen.at >= 0 ? chosen.at : reading();
     links.forEach((link, i) => {
       if (i !== at) return link.removeAttribute("aria-current");
       if (link.hasAttribute("aria-current")) return;
@@ -41,6 +53,15 @@ const headings = Astro.props.headings.filter(({ depth }) => depth === 2 || depth
       if (box.scrollHeight > box.clientHeight) box.scrollTop = top;
     });
   }
+  function choose(at: number) {
+    // The browser jumps to the section first.
+    requestAnimationFrame(() => {
+      const top = targets[at]?.getBoundingClientRect().top ?? -1;
+      chosen = { at: top >= 0 && top < innerHeight ? at : -1, y: scrollY };
+      mark();
+    });
+  }
+  const chooseAddress = () => choose(links.findIndex((link) => link.hash === location.hash));
   if (links.length) {
     addEventListener(
       "scroll",
@@ -50,6 +71,9 @@ const headings = Astro.props.headings.filter(({ depth }) => depth === 2 || depth
       },
       { passive: true },
     );
+    links.forEach((link, i) => link.addEventListener("click", () => choose(i)));
+    addEventListener("hashchange", chooseAddress);
+    addEventListener("load", chooseAddress);
     mark();
   }
 </script>

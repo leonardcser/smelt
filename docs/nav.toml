@@ -166,8 +166,4 @@ nav = [
     { "0.6.0" = "changelog/0.6.0.md" },
   # <<< CHANGELOG NAV
   ]},
-  { "About" = [
-    { "Why smelt" = "guide/design.md" },
-    { "Benchmarks" = "/benchmarks/" },
-  ]},
 ]

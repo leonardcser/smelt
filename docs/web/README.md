@@ -39,8 +39,8 @@ oldest one. Files of a tag are kept in `.versions/`; delete it after moving a
 tag.
 
 `/latest/` is the newest release. Old addresses without a version lead there.
-The homepage, `/benchmarks/` and `/why-smelt/` exist once, outside the
-versions.
+The homepage, `/benchmarks/`, `/about/` and `/how-smelt-works/` exist once, outside
+the versions.
 
 ## Markdown
 

@@ -19,7 +19,8 @@ Source: https://github.com/leonardcser/smelt
 
 ## About
 
-- [Why smelt](https://smeltagent.dev/why-smelt/): how smelt differs from other coding agents, and what each choice costs
+- [About smelt](https://smeltagent.dev/about/): why smelt exists, how it started and how to help build it
+- [How smelt works](https://smeltagent.dev/how-smelt-works/): what keeps it light, how plugins fit in, the renderer, sessions and parallel work
 - [Benchmarks](https://smeltagent.dev/benchmarks/): startup time, memory, CPU and install size against six other agents
 
 ## Gallery

@@ -8,9 +8,14 @@ export const DESCRIPTION =
 export const links = {
   docs: "/latest/guide/getting-started/",
   keys: "/latest/reference/keybindings/#transcript",
+  commands: "/latest/reference/commands/",
   plugins: "/latest/gallery/",
   benchmarks: "/benchmarks/",
+  about: "/about/",
+  lab: "https://leonardcser.github.io/harness-lab/resources/",
   sdk: `${REPO}/tree/main/crates/sdk`,
   releases: `${REPO}/releases/latest`,
   github: REPO,
+  contributing: `${REPO}/blob/main/CONTRIBUTING.md`,
+  blog: "https://devleo.ch/blog/build-your-own-workflow",
 };

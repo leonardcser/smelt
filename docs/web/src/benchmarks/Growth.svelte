@@ -10,7 +10,8 @@
   const x = (turn: number) => ((turn - 1) / 63) * 100;
   const y = (mib: number) => 100 - (mib / MOST) * 100;
 
-  // Names sit at the end of their line, moved up where they would touch.
+  // Names sit at the end of their line, moved up where they would touch. On a
+  // small screen they are a legend under the plot.
   let below = 104 + GAP;
   const lines = (Object.entries(growth) as [Id, number[]][]).map(([id, values]) => {
     const end = y(values[LAST]);
@@ -56,7 +57,7 @@
     <ul>
       {#each lines as l (l.id)}
         <li class={{ me: l.id === "smelt" }} style:top="{l.at}%">
-          <Agent id={l.id} /> <span>{l.values[read]} MiB</span>
+          <i class="key" style:background={color(l.id)}></i><Agent id={l.id} /> <span>{l.values[read]} MiB</span>
         </li>
       {/each}
     </ul>
@@ -102,7 +103,7 @@
   .chart {
     display: grid;
     grid-template-columns: 3.75em minmax(0, 1fr) 1.75rem 12em;
-    grid-template-rows: var(--chart, 20rem) 1.75rem;
+    grid-template-rows: 20rem 1.75rem;
   }
   .scale,
   .plot,
@@ -159,6 +160,9 @@
   .leads {
     position: static;
   }
+  .key {
+    display: none;
+  }
   polyline,
   path {
     fill: none;
@@ -191,13 +195,43 @@
     color: var(--ink);
   }
   @media (max-width: 40rem) {
+    figcaption {
+      margin-bottom: 1rem;
+    }
     .chart {
-      grid-template-columns: 2em minmax(0, 1fr) 1.25rem 11.5em;
+      grid-template-columns: 3.75em minmax(0, 1fr) 0.5em;
+      grid-template-rows: 20rem 1.75rem auto;
     }
-    .scale span:last-child {
-      font-size: 0;
+    .leads {
+      display: none;
     }
-    .turns span:nth-child(2) {
+    .turns {
+      grid-row: 2;
+    }
+    ul {
+      grid-row: 3;
+      grid-column: 1 / -1;
+      margin-top: 1rem;
+      columns: 10.5em 2;
+      column-gap: 1.5rem;
+    }
+    li {
+      position: static;
+      align-items: center;
+      translate: none;
+      break-inside: avoid;
+      padding-block: 0.3rem;
+    }
+    li > span:last-child {
+      margin-left: auto;
+    }
+    .key {
+      display: block;
+      width: 0.7em;
+      height: 0.7em;
+      margin-right: 0.6em;
+    }
+    li :global(.icon) {
       display: none;
     }
   }
