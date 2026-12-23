@@ -64,6 +64,7 @@ app_story!(usage_claude_refresh_failure, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.assert_snapshot_named("fresh");
     ctx.press_enter();
@@ -97,6 +98,7 @@ app_story!(usage_codex_reset_action_available, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.press_enter();
     ctx.assert_snapshot();
@@ -122,6 +124,7 @@ app_story!(usage_codex_redeemed_notification_after_close, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.press_char('j');
     ctx.press_enter();
@@ -154,6 +157,7 @@ app_story!(usage_codex_reset_expiry_groups, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.press_enter();
     ctx.assert_snapshot();
@@ -182,6 +186,7 @@ app_story!(usage_codex_reset_action_unavailable, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.press_enter();
     ctx.assert_snapshot();
@@ -225,6 +230,7 @@ app_story!(usage_claude_reset_options, |ctx| {
         end
         "#,
     );
+    ctx.run_lua(include_str!("../../usage_fixture.lua"));
     ctx.run_command("usage");
     ctx.assert_snapshot();
 

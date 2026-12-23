@@ -7,7 +7,7 @@
 
 local glyphs = require("smelt.chrome.glyphs")
 local row_kit = require("smelt.widgets.rows")
-local cache = require("smelt.commands.usage.cache")
+local actions = require("smelt.commands.usage.actions")
 local usage_provider = require("smelt.usage_provider").detect
 local modal = require("smelt.modal")
 local sheet = require("smelt.widgets.choices")
@@ -239,17 +239,6 @@ end
 
 -- ── View ──────────────────────────────────────────────────────────────
 
-local function usage_key(provider, api_base)
-  return cache.key(provider, (api_base or "") .. "\0" .. (smelt.auth.usage_scope(provider) or ""))
-end
-
-local function fetch_usage(provider, api_base, key)
-  if usage_key(provider, api_base) ~= key then return nil, "sign-in changed - refreshing usage" end
-  local report, err = smelt.auth.managed_usage(provider)
-  if usage_key(provider, api_base) ~= key then return nil, "sign-in changed - refreshing usage" end
-  return report, err
-end
-
 -- The configured provider name, for providers without plan limits.
 local function provider_name(fallback)
   local caps = smelt.model.capabilities and smelt.model.capabilities() or {}
@@ -257,14 +246,12 @@ local function provider_name(fallback)
 end
 
 local function provider_panel(view)
-  local provider, title, api_base = usage_provider()
-  local key = provider and usage_key(provider, api_base)
-  local entry = key and cache.get(key)
+  local provider, title = usage_provider()
+  local key = provider and actions.account(provider)
+  local entry = key and actions.get(key)
   local closed = false
   local shown_credits = entry and entry.report and entry.report.reset_credits
   local refresh_view
-
-  local function fetch(fetch_key) return fetch_usage(provider, api_base, fetch_key) end
 
   local function callback(next_entry)
     if closed then return end
@@ -275,22 +262,22 @@ local function provider_panel(view)
 
   local function sync_scope()
     if not provider or closed then return end
-    local current = usage_key(provider, api_base)
+    local current = actions.account(provider)
     if current == key then return end
-    cache.unsubscribe(key, callback)
+    actions.unsubscribe(key, callback)
     shown_credits = nil
     key = current
-    cache.subscribe(key, callback)
-    callback(cache.get(key))
+    actions.subscribe(key, callback)
+    callback(actions.get(key))
   end
 
   local function refresh_usage()
     sync_scope()
-    if key and not closed then cache.refresh(key, fetch) end
+    if key and not closed then actions.refresh(key, true) end
   end
 
   local function reset_count(credit_id)
-    local current = key and cache.get(key)
+    local current = key and actions.get(key)
     local credits = current and current.fresh and current.report.reset_credits or nil
     for _, choice in ipairs(reset_choices(credits)) do
       if choice.id == credit_id then return choice.count end
@@ -299,10 +286,10 @@ local function provider_panel(view)
   end
 
   local function available_choices()
-    if entry and entry.redeeming then return {} end
+    if not entry or not entry.fresh then return {} end
     local out = {}
     for _, choice in ipairs(reset_choices(shown_credits)) do
-      if reset_count(choice.id) > 0 then out[#out + 1] = choice end
+      if choice.count > 0 then out[#out + 1] = choice end
     end
     return out
   end
@@ -316,7 +303,7 @@ local function provider_panel(view)
       return
     end
     local confirmation_key = key
-    local scope = smelt.auth.usage_scope(provider)
+    local scope = key.scope
     local lines = { { { text = string.format("use 1 of %d %s %ss?", count, title, choice.label), style = { bold = true } } } }
     for sentence in tostring(choice.description or ""):gmatch("[^\n]+") do
       lines[#lines + 1] = { { text = sentence, style = MUTED } }
@@ -334,10 +321,10 @@ local function provider_panel(view)
         sync_scope()
         if key ~= confirmation_key or reset_count(credit_id) <= 0 then
           smelt.notify.info("usage changed - refresh usage before using a reset", "usage")
-          cache.prefetch(key, fetch)
+          actions.refresh(key)
           return
         end
-        cache.redeem(key, credit_id, function(request_id)
+        actions.redeem(key, credit_id, function(request_id)
           return smelt.auth.redeem_usage_reset(provider, {
             scope = scope, request_id = request_id, credit_id = credit_id,
           })
@@ -428,15 +415,16 @@ local function provider_panel(view)
   view.provider = panel
   smelt.reg.new(function()
     closed = true
-    if key then cache.unsubscribe(key, callback) end
+    if key then actions.unsubscribe(key, callback) end
     if view.provider == panel then view.provider = nil end
   end)
   if key then
-    cache.subscribe(key, callback)
-    cache.prefetch(key, fetch)
+    actions.subscribe(key, callback)
+    actions.refresh(key)
     smelt.timer.every(1000, function()
       sync_scope()
-      cache.prefetch(key, fetch)
+      callback(actions.get(key))
+      if entry.due then actions.refresh(key) end
     end)
   end
   return win
@@ -473,10 +461,8 @@ end
 -- ── Startup prefetch ──────────────────────────────────────────────────
 
 local function prefetch_active()
-  local provider, _, api_base = usage_provider()
-  if not provider then return end
-  local key = usage_key(provider, api_base)
-  cache.prefetch(key, function() return fetch_usage(provider, api_base, key) end)
+  local provider = usage_provider()
+  if provider then actions.refresh(actions.account(provider)) end
 end
 
 smelt.events.on("ready", function()

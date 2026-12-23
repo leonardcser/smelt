@@ -19,6 +19,7 @@ pub mod history;
 pub mod history_identity;
 pub mod image;
 pub mod log;
+pub mod managed_usage;
 pub mod message;
 pub mod mode;
 pub mod model;

@@ -22,6 +22,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         |_, provider: String| Ok(engine::quota::scope(parse_usage_provider(&provider)?)),
     )?;
 
+    let reports = shared.session.usage.clone();
+    auth.fn_(
+        "usage_status",
+        "Read this account's last managed usage without fetching. Returns `{ report?, error?, fresh, due, refreshing, redeeming }`. Use `managed_usage(provider)` to refresh when `due`; a failed refresh keeps the last report but marks it stale.",
+        &["provider"],
+        move |lua, provider: String| -> LuaResult<mlua::Table> {
+            let status = reports.status(parse_usage_provider(&provider)?);
+            mlua::Table::from_lua(crate::lua::serde_to_lua(lua, &status)?, lua)
+        },
+    )?;
+
     let request = Arc::clone(shared);
     auth.private_live_only_fn(
         "__request",
@@ -51,9 +62,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &["provider"],
         move |_, provider: String| -> LuaResult<u64> {
             let provider = parse_usage_provider(&provider)?;
-            Ok(usage.start_cancellable(async move {
-                LuaJson::new(engine::quota::report(provider).await?)
-            }))
+            let reports = usage.session.usage.clone();
+            Ok(usage
+                .start_cancellable(async move { LuaJson::new(reports.refresh(provider).await?) }))
         },
     )?;
 
@@ -70,8 +81,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         )|
               -> LuaResult<u64> {
             let provider = parse_usage_provider(&provider)?;
+            let reports = redeem.session.usage.clone();
             Ok(redeem.start_cancellable(async move {
-                engine::quota::redeem(provider, &scope, credit_id.as_deref(), &request_id).await
+                reports
+                    .redeem(provider, &scope, credit_id.as_deref(), &request_id)
+                    .await
             }))
         },
     )

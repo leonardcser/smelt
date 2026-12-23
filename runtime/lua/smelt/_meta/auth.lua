@@ -38,4 +38,8 @@ auth.request = nil
 ---@type fun(provider: string): string?
 auth.usage_scope = nil
 
+--- Read this account's last managed usage without fetching. Returns `{ report?, error?, fresh, due, refreshing, redeeming }`. Use `managed_usage(provider)` to refresh when `due`; a failed refresh keeps the last report but marks it stale.
+---@type fun(provider: string): table
+auth.usage_status = nil
+
 return auth

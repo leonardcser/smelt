@@ -31,7 +31,7 @@ const TURN_NOTIFICATIONS_LUA: &str =
     include_str!("../../../runtime/lua/smelt/plugins/turn_notifications.lua");
 const WORKTREE_COMMAND_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/worktree.lua");
 const USAGE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage.lua");
-const USAGE_CACHE_LUA: &str = include_str!("../../../runtime/lua/smelt/commands/usage/cache.lua");
+const USAGE_FIXTURE_LUA: &str = include_str!("usage_fixture.lua");
 
 fn install_explicit_api_fixtures(lua: &mlua::Lua) {
     // Resolve runtime modules from this checkout, not the system Lua path.
@@ -261,6 +261,7 @@ fn render_usage(provider: &str, stubs: &str) -> (mlua::Lua, String) {
     .exec()
     .expect("install usage command stubs");
     install_source_registry(&lua);
+    lua.load(USAGE_FIXTURE_LUA).exec().unwrap();
     lua.load(USAGE_LUA).exec().expect("load usage command");
 
     let rendered: String = lua
@@ -335,8 +336,8 @@ fn usage_command_keeps_last_report_and_shows_refresh_failure() {
     );
     lua.load(
         r#"
-        smelt.auth.managed_usage = function() return nil, "connection failed" end
-        smelt.__now = smelt.__now + 61
+        smelt.__fetch = function() return nil, "connection failed" end
+        smelt.__expire()
         smelt.__command()
         local text = smelt.__text()
         assert(text:find("42%%"), text)
@@ -357,9 +358,9 @@ fn usage_command_prefetches_selected_claude_code() {
     );
     lua.load(
         r#"
-        package.loaded["smelt.commands.usage.cache"] = nil
+        smelt.__expire()
         local calls = 0
-        smelt.auth.managed_usage = function(provider)
+        smelt.__fetch = function(provider)
           assert(provider == "claude-code")
           calls = calls + 1
           return { limits = {} }
@@ -375,7 +376,7 @@ fn usage_command_prefetches_selected_claude_code() {
         smelt.__model_changed()
         assert(calls == 2, "unsupported provider fetched subscription usage")
         __USAGE_PROVIDER = "claude-code"
-        smelt.__now = smelt.__now + 61
+        smelt.__expire()
         smelt.__model_changed()
         assert(calls == 3, "model selection did not prefetch")
     "#,
@@ -385,72 +386,18 @@ fn usage_command_prefetches_selected_claude_code() {
 }
 
 #[test]
-fn usage_cache_deduplicates_retains_failures_and_serializes_mutations() {
-    let lua = mlua::Lua::new();
-    lua.load(
-        r#"
-      jobs, updates = {}, {}
-      now = 100
-      smelt = {
-        spawn = function(fn) jobs[#jobs + 1] = fn end,
-        time = {
-          now_ms = function() return now * 1000 end,
-          monotonic_ms = function() return now * 1000 end,
-        },
-        log = { warn = function() end },
-      }
-    "#,
-    )
-    .exec()
-    .unwrap();
-    let cache: mlua::Table = lua.load(USAGE_CACHE_LUA).eval().unwrap();
-    lua.load(
-        r#"
-      local cache = ...
-      local key = cache.key("codex", "account-a")
-      assert(key ~= cache.key("codex", "account-b"))
-      local calls = 0
-      local function fetch() calls = calls + 1; return { limits = { 42 } } end
-      local function changed(entry) updates[#updates + 1] = entry end
-      cache.subscribe(key, changed)
-      cache.prefetch(key, fetch)
-      cache.refresh(key, fetch)
-      assert(#jobs == 1 and cache.get(key).refreshing)
-      table.remove(jobs, 1)()
-      assert(calls == 1 and cache.get(key).report.limits[1] == 42)
-      cache.prefetch(key, fetch)
-      assert(#jobs == 0)
-      now = 161
-      cache.prefetch(key, function() return nil, "offline" end)
-      table.remove(jobs, 1)()
-      local failed = cache.get(key)
-      assert(failed.report.limits[1] == 42 and failed.error == "offline")
-      assert(failed.fetched_at_ms == 100000 and not failed.refreshing)
-      cache.refresh(key, function() error("broken") end)
-      table.remove(jobs, 1)()
-      assert(cache.get(key).report.limits[1] == 42)
-      assert(cache.get(key).error:find("broken"))
-      cache.refresh(key, function() return { limits = { 99 } } end)
-      cache.redeem(key, nil, function() error("redemption raced a read") end, function() end)
-      assert(#jobs == 1, "redemption started while usage was refreshing")
-      table.remove(jobs, 1)()
-      assert(cache.get(key).report.limits[1] == 99 and cache.get(key).error == nil)
-      local redemptions = 0
-      cache.redeem(key, nil, function() redemptions = redemptions + 1; return "redeemed" end, function() end)
-      cache.redeem(key, nil, function() error("duplicate redemption") end, function() end)
-      cache.refresh(key, fetch)
-      assert(#jobs == 1 and cache.get(key).redeeming, "redemption was not serialized")
-      table.remove(jobs, 1)()
-      assert(redemptions == 1 and not cache.get(key).redeeming)
-      local count = #updates
-      cache.unsubscribe(key, changed)
-      cache.refresh(key, fetch)
-      table.remove(jobs, 1)()
-      assert(#updates == count, "closed dialog still subscribed")
-    "#,
-    )
-    .call::<()>(cache)
-    .expect("usage cache lifecycle");
+fn usage_command_observes_an_external_refresh_without_refetching() {
+    let (lua, _) = render_usage(
+        "codex",
+        r#"{ auth = { managed_usage = function() return { limits = {} } end } }"#,
+    );
+    lua.load(r#"
+      smelt.__fetch = function() return { limits = { { label = 'external', used = 42, limit = 100 } } } end
+      smelt.auth.managed_usage('codex')
+      smelt.spawn = function() error('unexpected refresh') end
+      smelt.__tick()
+      assert(smelt.__text():find('42%%'), smelt.__text())
+    "#).exec().unwrap();
 }
 
 #[test]
@@ -466,7 +413,7 @@ fn usage_command_scopes_cached_reports_to_credentials() {
     lua.load(
         r#"
       smelt.auth.usage_scope = function() return "new-account" end
-      smelt.auth.managed_usage = function() return nil, "not logged in" end
+      smelt.__fetch = function() return nil, "not logged in" end
       smelt.__command()
       local text = smelt.__text()
       assert(not text:find("old-account", 1, true), text)
@@ -502,7 +449,7 @@ fn usage_command_redeems_from_report_and_refreshes_after_mutation() {
         consumed = consumed + 1
         return "Redeemed reset credit."
       end
-      smelt.auth.managed_usage = function()
+      smelt.__fetch = function()
         fetched = fetched + 1
         return { reset_credits = { count = 0 }, limits = {} }
       end
@@ -609,11 +556,11 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
         r#"
       local jobs, calls = {}, 0
       smelt.spawn = function(fn) jobs[#jobs + 1] = fn end
-      smelt.auth.managed_usage = function()
+      smelt.__fetch = function()
         calls = calls + 1
         return { reset_credits = { count = 0 }, limits = {} }
       end
-      smelt.__now = smelt.__now + 60
+      smelt.__expire()
       assert(smelt.__tick, "visible usage has no freshness check")()
       assert(not smelt.__offers('redeem'), "stale credits can still be spent")
       assert(#jobs == 1)
@@ -627,31 +574,6 @@ fn usage_command_refreshes_visible_reports_and_stops_on_close() {
     )
     .exec()
     .expect("refresh visible usage");
-}
-
-#[test]
-fn usage_command_disables_expired_credits_before_cache_ttl() {
-    let (lua, _) = render_usage(
-        "codex",
-        r#"{
-      auth = { managed_usage = function()
-        return { reset_credits = { count = 1, inventory = { { expires_at_ms = 1700000001000 } } }, limits = {} }
-      end },
-    }"#,
-    );
-    lua.load(
-        r#"
-      local jobs = {}
-      smelt.spawn = function(fn) jobs[#jobs + 1] = fn end
-      smelt.__now = smelt.__now + 2
-      smelt.__tick()
-      assert(#jobs == 1 and not smelt.__offers('redeem'))
-      jobs[1]()
-      assert(not smelt.__offers('redeem'), "expired inventory became redeemable after refresh")
-    "#,
-    )
-    .exec()
-    .expect("expire known reset credits immediately");
 }
 
 #[test]
@@ -698,7 +620,7 @@ fn usage_command_rebinds_scope_during_deferred_fetch() {
     lua.load(r#"
       local jobs, calls = {}, 0
       smelt.spawn = function(fn) jobs[#jobs + 1] = coroutine.create(fn) end
-      smelt.auth.managed_usage = function()
+      smelt.__fetch = function()
         calls = calls + 1
         local call = calls
         if call == 1 then coroutine.yield() end

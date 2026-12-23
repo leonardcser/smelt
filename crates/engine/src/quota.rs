@@ -5,7 +5,7 @@ use smelt_llm::auth::AuthProvider;
 use smelt_llm::usage::ManagedUsageReport;
 
 /// A provider whose subscription usage smelt can report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum UsageProvider {
     Codex,
     KimiCode,
@@ -33,7 +33,12 @@ pub fn scope(provider: UsageProvider) -> Option<String> {
     }
 }
 
-pub async fn report(provider: UsageProvider) -> Result<ManagedUsageReport, String> {
+pub use protocol::managed_usage::CachedUsage;
+
+mod reports;
+pub use reports::{Reports, UsageStatus};
+
+async fn fetch(provider: UsageProvider) -> Result<ManagedUsageReport, String> {
     let client = smelt_llm::http_client();
     match provider {
         UsageProvider::Codex => smelt_llm::auth::managed_usage(AuthProvider::Codex, &client).await,
@@ -47,7 +52,7 @@ pub async fn report(provider: UsageProvider) -> Result<ManagedUsageReport, Strin
 /// Redeems one reset credit of the account `scope` names. `credit_id` picks
 /// the reset when the report lists options. Reuse `request_id` to retry an
 /// uncertain outcome without spending twice.
-pub async fn redeem(
+async fn redeem(
     provider: UsageProvider,
     scope: &str,
     credit_id: Option<&str>,

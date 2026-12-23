@@ -58,3 +58,11 @@ fun(provider: string): string?
 
 Return an opaque login scope for account-usage caches, or nil when managed credentials are unavailable (including externally authenticated providers). Never contains credentials.
 
+## `smelt.auth.usage_status`
+
+```lua
+fun(provider: string): table
+```
+
+Read this account's last managed usage without fetching. Returns `{ report?, error?, fresh, due, refreshing, redeeming }`. Use `managed_usage(provider)` to refresh when `due`; a failed refresh keeps the last report but marks it stale.
+

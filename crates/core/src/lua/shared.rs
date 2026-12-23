@@ -419,6 +419,7 @@ pub struct LaunchInputs {
 /// generation and starts empty.
 #[derive(Clone)]
 pub struct SessionServices {
+    pub usage: engine::quota::Reports,
     /// Stable session service used by committed LSP calls.
     pub lsp: Arc<crate::lsp::LspManager>,
     pub messages: Arc<Mutex<crate::messages::Messages>>,
@@ -468,6 +469,7 @@ impl SessionServices {
         workspace: Arc<dyn smelt_tools::workspace::Workspace>,
     ) -> Self {
         Self {
+            usage: engine::quota::Reports::default(),
             lsp: Arc::new(crate::lsp::LspManager::default()),
             messages: Arc::new(Mutex::new(crate::messages::Messages::new())),
             next_buf_id: Arc::new(AtomicU64::new(LUA_BUF_ID_BASE)),
