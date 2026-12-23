@@ -7,9 +7,8 @@
 ---@class smelt.input
 local input = {}
 
---- Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is text shown dim while the input is empty. Inputs default to `surface = "editable_text"`, `wrap = false` and `scrollbar = false`.
----@see smelt.win.new
----@type fun(opts: table?): smelt.input.Input?
+--- Create a single-line input and return an `Input` handle. Inputs default to `surface = "editable_text"`, `wrap = false` and `scrollbar = false`.
+---@type fun(opts: smelt.input.Opts?): smelt.input.Input?
 input.new = nil
 
 return input

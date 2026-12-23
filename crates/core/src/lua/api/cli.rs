@@ -333,26 +333,5 @@ subcommand after the binary has parsed argv.",
         )?;
     }
 
-    {
-        let s = shared.clone();
-        m.fn_(
-            "list",
-            "Return the names of every Lua-declared CLI flag, in registration order.",
-            &[],
-            move |lua, ()| -> LuaResult<mlua::Table> {
-                let names: Vec<String> = s
-                    .cli_flag_specs
-                    .lock()
-                    .map(|specs| specs.iter().map(|sp| sp.name.clone()).collect())
-                    .unwrap_or_default();
-                let out = lua.create_table()?;
-                for (i, name) in names.iter().enumerate() {
-                    out.set(i + 1, name.as_str())?;
-                }
-                Ok(out)
-            },
-        )?;
-    }
-
     Ok(())
 }

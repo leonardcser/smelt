@@ -20,6 +20,47 @@
 /// dedicated multi-return handling for `mlua::IntoLuaMulti` returns.
 pub trait LuaType {
     fn lua_type() -> String;
+
+    /// The scalar `Self` is, for readers that take no conversions.
+    fn scalar() -> Option<Scalar> {
+        None
+    }
+}
+
+/// A Lua type that Lua converts to and from others: `"2"` reads as a number
+/// and every value as a boolean.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Scalar {
+    Boolean,
+    Integer,
+    Number,
+    String,
+}
+
+impl Scalar {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Boolean => "boolean",
+            Self::Integer => "integer",
+            Self::Number => "number",
+            Self::String => "string",
+        }
+    }
+
+    pub fn accepts(self, value: &mlua::Value) -> bool {
+        match self {
+            Self::Boolean => value.is_boolean(),
+            // `4 / 2` is a float that holds an integer.
+            Self::Integer => {
+                value.is_integer()
+                    || value
+                        .as_number()
+                        .is_some_and(|number| number.fract() == 0.0)
+            }
+            Self::Number => value.is_integer() || value.is_number(),
+            Self::String => value.is_string(),
+        }
+    }
 }
 
 macro_rules! impl_lua_type {
@@ -33,20 +74,37 @@ macro_rules! impl_lua_type {
     };
 }
 
+macro_rules! impl_scalar_type {
+    ($scalar:ident, $($t:ty),+ $(,)?) => {
+        $(
+            impl LuaType for $t {
+                #[inline]
+                fn lua_type() -> String { String::from(Scalar::$scalar.name()) }
+                fn scalar() -> Option<Scalar> { Some(Scalar::$scalar) }
+            }
+        )+
+    };
+}
+
 impl_lua_type!("nil", ());
-impl_lua_type!("boolean", bool);
-impl_lua_type!("integer", i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize,);
-impl_lua_type!("number", f32, f64);
-impl_lua_type!("string", String, &str, mlua::LuaString, std::path::PathBuf);
+impl_scalar_type!(Boolean, bool);
+impl_scalar_type!(Integer, i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize,);
+impl_scalar_type!(Number, f32, f64);
+impl_scalar_type!(String, String, &str, mlua::LuaString, std::path::PathBuf);
 impl_lua_type!("table", mlua::Table);
 impl_lua_type!("function", mlua::Function);
 impl_lua_type!("thread", mlua::Thread);
+impl_lua_type!("userdata", mlua::AnyUserData);
 impl_lua_type!("any", mlua::Value);
 
 impl<T: LuaType> LuaType for Option<T> {
     #[inline]
     fn lua_type() -> String {
         format!("{}?", T::lua_type())
+    }
+
+    fn scalar() -> Option<Scalar> {
+        T::scalar()
     }
 }
 
@@ -406,29 +464,20 @@ pub fn inline_class(fields: &[LuaClassField]) -> String {
 
 /// Build a `Vec<LuaClassField>` from method signatures so Lua-side
 /// type strings are derived from actual Rust types instead of
-/// hand-written strings.
+/// hand-written strings. `$class` is the handle the methods are called on.
 #[macro_export]
 macro_rules! class_methods {
-    ($($name:literal => fn($($param:ident: $pty:ty),* $(,)?) -> $rty:ty, $doc:literal),* $(,)?) => {
+    ($class:literal; $($name:literal => fn($($param:ident: $pty:ty),* $(,)?) -> $rty:ty, $doc:literal),* $(,)?) => {
         vec![
             $(
                 $crate::lua::lua_type::LuaClassField {
                     name: $name,
                     ty: {
                         #[allow(unused_mut)]
-                        let mut __params: Vec<String> = Vec::new();
+                        let mut __params: Vec<String> = vec![format!("self: {}", $class)];
                         $(__params.push(format!("{}: {}", stringify!($param), <$pty as $crate::lua::lua_type::LuaType>::lua_type()));)*
                         let __ret = <$rty as $crate::lua::lua_type::LuaType>::lua_type();
-                        if __params.is_empty() {
-                            format!("fun(): {}", __ret)
-                        } else {
-                            let mut __sig = String::new();
-                            for (i, p) in __params.iter().enumerate() {
-                                if i > 0 { __sig.push_str(", "); }
-                                __sig.push_str(p);
-                            }
-                            format!("fun({}): {}", __sig, __ret)
-                        }
+                        format!("fun({}): {}", __params.join(", "), __ret)
                     },
                     optional: false,
                     doc: $doc,

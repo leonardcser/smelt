@@ -22,9 +22,6 @@ local function parse_args(args, flags)
 end
 
 local function select_messages(opts)
-  if not (smelt.session and smelt.session.conversation) then
-    return nil, "/copy requires an interactive session"
-  end
   local rows, err = smelt.session.conversation()
   if not rows then return nil, err end
   local selected = {}
@@ -84,10 +81,6 @@ local function copy_messages(ctx)
   end
 
   local text = format_messages(rows, opts.headers)
-  if not (smelt.clipboard and smelt.clipboard.write) then
-    smelt.notify.error("clipboard is unavailable", "copy")
-    return
-  end
   local ok, write_err = pcall(smelt.clipboard.write, text)
   if not ok then
     smelt.notify.error("clipboard write failed: " .. tostring(write_err), "copy")
@@ -99,13 +92,13 @@ local function copy_messages(ctx)
 end
 
 smelt.cmd.register("copy", copy_messages, {
-  desc = "copy recent conversation message(s) to clipboard",
+  description = "copy recent conversation message(s) to clipboard",
   args = { "[--role user|assistant]", "[--headers]", "[N]" },
   spec = SPEC,
 })
 
 smelt.cmd.register("yank", copy_messages, {
-  desc = "alias for /copy",
+  description = "alias for /copy",
   args = { "[--role user|assistant]", "[--headers]", "[N]" },
   spec = SPEC,
 })

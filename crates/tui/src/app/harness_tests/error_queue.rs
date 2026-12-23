@@ -785,7 +785,7 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
         smelt.settings.auto_continue = "off"
         smelt.cmd.register("rewind-first", function()
             local page = assert(smelt.session.turns())
-            smelt.session.rewind_to(page.turns[1].history_idx)
+            smelt.session.rewind_to(page.turns[1].history_index)
         end)
     "#
         ));

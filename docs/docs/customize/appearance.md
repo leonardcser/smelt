@@ -90,15 +90,15 @@ your config theme until you quit, across reloads. From Lua, read them with
 clears it. `set_session` calls the live-only `set_layer` effect. Call it from
 a command, keymap or event handler. It raises at the top level of a config file.
 
-Override `smelt.theme.tint_groups` to choose which highlights `/color` affects.
+Extend `theme.tint_groups` to choose which highlights `/color` affects.
 Reloading applies the new mapping to the active tint. Each style patches only
 the properties you specify. For example, tint the separator and the statusline
 text without changing the slug pill:
 
 ```lua
-function smelt.theme.tint_groups(color)
+smelt.extend("theme.tint_groups", "my.tint", function(_, color)
   return { SmeltSeparator = { fg = color }, SmeltStatusBg = { fg = color } }
-end
+end)
 ```
 
 For a custom appearance controller, `smelt.theme.set_layer(spec, patches)`

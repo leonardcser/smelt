@@ -19,4 +19,4 @@ smelt.cmd.register("follow", function()
     following = smelt.events.on("tool_end", show)
   end
   smelt.notify.info(following and "following file edits" or "no longer following file edits")
-end, { desc = "follow the agent's edits beside the conversation", busy = "run" })
+end, { description = "follow the agent's edits beside the conversation", busy = "run" })

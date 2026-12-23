@@ -6,7 +6,9 @@ use protocol::{
 use smelt_kernel::Tools;
 use smelt_llm::AgentKind;
 use smelt_llm::CancellationToken;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
 static NEXT_REQUEST_ID: AtomicU64 = AtomicU64::new(1);
@@ -105,26 +107,32 @@ pub(crate) async fn engine_task(
     let _ = event_tx.send(EngineEvent::Shutdown { reason: None });
 }
 
-/// A turn can end while its speculative summary is still useful. The owner
-/// explicitly releases that summary on rewind, unload or session change.
+/// Requests that run next to the turn. They end with it, except a speculative
+/// summary, which can still be useful then: a newer one, or its owner on rewind,
+/// unload or session change, ends it.
 #[derive(Default)]
 pub(crate) struct BackgroundTasks {
     pub turn: CancellationToken,
-    summary: std::sync::Mutex<Option<(u64, CancellationToken)>>,
+    asks: Arc<Mutex<HashMap<u64, CancellationToken>>>,
+    summary: Mutex<Option<u64>>,
 }
 
 impl BackgroundTasks {
-    fn start_summary(&self, id: u64) -> CancellationToken {
-        let token = CancellationToken::new();
-        if let Some((_, old)) = self.summary.lock().unwrap().replace((id, token.clone())) {
-            old.cancel();
-        }
+    fn start_ask(&self, id: u64, speculative: bool) -> CancellationToken {
+        let token = if speculative {
+            if let Some(old) = self.summary.lock().unwrap().replace(id) {
+                self.cancel_ask(old);
+            }
+            CancellationToken::new()
+        } else {
+            self.turn.child_token()
+        };
+        self.asks.lock().unwrap().insert(id, token.clone());
         token
     }
 
-    fn cancel_summary(&self, id: u64) {
-        let mut slot = self.summary.lock().unwrap();
-        if let Some((_, token)) = slot.take_if(|(active, _)| *active == id) {
+    fn cancel_ask(&self, id: u64) {
+        if let Some(token) = self.asks.lock().unwrap().remove(&id) {
             token.cancel();
         }
     }
@@ -133,7 +141,7 @@ impl BackgroundTasks {
 impl Drop for BackgroundTasks {
     fn drop(&mut self) {
         self.turn.cancel();
-        if let Some((_, token)) = self.summary.get_mut().unwrap().take() {
+        for (_, token) in self.asks.lock().unwrap().drain() {
             token.cancel();
         }
     }
@@ -158,8 +166,8 @@ pub(crate) fn dispatch_background_cmd(
     cmd: UiCommand,
     ctx: &BackgroundCtx<'_>,
 ) -> Option<UiCommand> {
-    if let UiCommand::CancelSummary { id } = cmd {
-        ctx.background.cancel_summary(id);
+    if let UiCommand::CancelAsk { id } = cmd {
+        ctx.background.cancel_ask(id);
         return None;
     }
     match cmd {
@@ -179,17 +187,16 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
 /// Answers `task` with `answerer` and reports the answer as `EngineAskResponse`.
 pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCtx<'_>) {
     let tx = ctx.event_tx.clone();
-    let cancel = if matches!(&task.reply, AskReply::Summary(compaction) if compaction.ahead) {
-        ctx.background.start_summary(task.id)
-    } else {
-        ctx.background.turn.clone()
-    };
+    let speculative = matches!(&task.reply, AskReply::Summary(compaction) if compaction.ahead);
+    let cancel = ctx.background.start_ask(task.id, speculative);
+    let asks = Arc::clone(&ctx.background.asks);
     tokio::spawn(async move {
         let id = task.id;
         let (message, error) = match answerer.respond(task, &tx, &cancel).await {
             Ok(message) => (message, None),
             Err(error) => (None, Some(error)),
         };
+        asks.lock().unwrap().remove(&id);
         let _ = tx.send(EngineEvent::EngineAskResponse { id, message, error });
     });
 }

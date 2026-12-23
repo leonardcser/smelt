@@ -100,7 +100,7 @@ local function predict()
   if conversation == sent_conversation then return end
   sent_conversation = conversation
 
-  smelt.engine.ask({
+  local response = smelt.engine.ask({
     system = SYSTEM,
     messages = {
       {
@@ -110,17 +110,13 @@ local function predict()
     },
     model = smelt.model.preferred("predict"),
     guard = guard,
-    on_response = function(response, err)
-      if err then return end
-      local content = (response and response.content) or ""
-      -- Keep only the first line: a prediction is one short message.
-      local text = smelt.text.trim(content:match("[^\n]+") or "")
-      if text ~= "" and not has_queued_messages() then
-        prediction = text
-        sync()
-      end
-    end,
   })
+  -- Keep only the first line: a prediction is one short message.
+  local text = smelt.text.trim((response and response.content or ""):match("[^\n]+") or "")
+  if text ~= "" and not has_queued_messages() then
+    prediction = text
+    sync()
+  end
 end
 
 smelt.events.on("turn_end", function(payload)

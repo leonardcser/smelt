@@ -667,7 +667,7 @@ smelt.provider.register("local", {{
 }})
 smelt.events.on("ready", function() smelt.model.set("local/test-model") end)
 smelt.keymap.set("", "<F4>", function()
-  smelt.engine.ask({{ system = "test barrier", question = "QUEUE_BARRIER", on_delta = function() end }})
+  smelt.spawn(function() smelt.engine.ask({{ system = "test barrier", question = "QUEUE_BARRIER" }}) end)
 end)
 "#,
             provider.local_addr().unwrap()
@@ -1432,7 +1432,7 @@ smelt.provider.register("local", {{
 smelt.mcp.register("stalled", {{
   type = "local",
   command = {{ "sh", "-c", "sleep 30" }},
-  timeout = 30000,
+  timeout_ms = 30000,
 }})
 "#,
             provider.local_addr().unwrap()
@@ -5336,20 +5336,20 @@ fn headless_stream_failure_after_tool_effect_does_not_replay() {
 }
 
 #[test]
-fn headless_does_not_register_ui_only_namespaces() {
+fn headless_config_uses_host_names_and_ui_names_say_they_need_a_terminal() {
     let output = run_headless_config(
         r#"
-for _, name in ipairs({ "buf", "win", "dialog", "overlay", "picker", "paint", "render", "input", "terminal", "vim" }) do
-  assert(rawget(smelt, name) == nil, "unexpected UI namespace: " .. name)
-end
+assert(not smelt.frontend.is_interactive())
+local ok, err = pcall(smelt.dialog.new, {})
+assert(not ok and tostring(err):find("smelt.dialog.new", 1, true), tostring(err))
 assert(type(smelt.build.display) == "string")
 assert(smelt.api_version == "1")
 assert(type(smelt.permissions.check) == "function")
 assert(type(smelt.engine.on_prepare_request) == "function")
 assert(type(smelt.model.list) == "function")
 assert(type(smelt.text.width) == "function")
-local ok, err = pcall(smelt.engine.ask, { system = "test" })
-assert(not ok and tostring(err):find("no session is running", 1, true), tostring(err))
+ok, err = pcall(smelt.engine.ask, { system = "test" })
+assert(not ok and tostring(err):find("smelt.spawn", 1, true), tostring(err))
 "#,
     );
     assert!(

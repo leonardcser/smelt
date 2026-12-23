@@ -141,7 +141,7 @@ fn renderer_extensions_wrap_streamed_answers_once_they_finish() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        smelt.transcript.extend_renderer("test.answer_marker", function(next, block, ctx)
+        smelt.extend("transcript.root", "test.answer_marker", function(next, block, ctx)
           if block.kind == "assistant" then
             return smelt.layout.vbox({ smelt.layout.text("answer-marker"), next(block, ctx) })
           end
@@ -322,10 +322,14 @@ fn auxiliary_draft_callbacks_respect_a_dead_guard() {
         __ask_guard = smelt.guard():latest("ask")
         __ask_callbacks = 0
         local function count() __ask_callbacks = __ask_callbacks + 1 end
-        smelt.engine.ask({ system = "test", question = "test", guard = __ask_guard,
-            on_delta = count, on_draft_rejected = count, on_response = count })
+        smelt.spawn(function()
+            local _, err = smelt.engine.ask({ system = "test", question = "test", guard = __ask_guard,
+                on_delta = count, on_draft_rejected = count })
+            __ask_error = err.kind
+        end)
     "#
     ));
+    app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("guarded ask callbacks");
     app.feed_one(SourceEvent::engine(EngineEvent::EngineAskDraftRejected {
         id,
@@ -347,7 +351,8 @@ fn auxiliary_draft_callbacks_respect_a_dead_guard() {
     ] {
         app.feed_one(SourceEvent::engine(event));
     }
-    assert!(app.run_lua("assert(__ask_callbacks == 1)"));
+    app.drive_lua_tasks();
+    assert!(app.run_lua("assert(__ask_callbacks == 1 and __ask_error == 'cancelled')"));
     assert!(app.pending_ask_id().is_none());
     app.assert_invariants();
 }

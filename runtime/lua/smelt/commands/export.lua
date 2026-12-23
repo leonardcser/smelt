@@ -122,8 +122,8 @@ smelt.cmd.register("export", function()
   smelt.spawn(function()
     local path = default_export_path(info)
     local options = choices.choices({
-      { label = "copy to clipboard", desc = "markdown" },
-      { label = "write to file", desc = path:match("([^/]+)$") or path },
+      { label = "copy to clipboard", description = "markdown" },
+      { label = "write to file", description = path:match("([^/]+)$") or path },
     })
 
     local picked = smelt.dialog.new({
@@ -152,4 +152,4 @@ smelt.cmd.register("export", function()
       smelt.notify.success("exported to " .. name)
     end
   end)
-end, { desc = "copy conversation to clipboard" })
+end, { description = "copy conversation to clipboard" })

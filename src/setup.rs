@@ -582,21 +582,17 @@ fn default_config_lua() -> String {
     lua.push_str("--   description = \"Read and write files under /tmp via MCP.\",\n");
     lua.push_str("--   command = { \"npx\", \"-y\", \"@modelcontextprotocol/server-filesystem\", \"/tmp\" },\n");
     lua.push_str("--   env = {},\n");
-    lua.push_str("--   timeout = 30000,\n");
+    lua.push_str("--   timeout_ms = 30000,\n");
     lua.push_str("--   enabled = true,\n");
     lua.push_str("-- })\n\n");
 
     lua.push_str("-- Permissions\n");
     lua.push_str("-- Each mode allows calls up to its access level and asks above it.\n");
-    lua.push_str("-- Wrap smelt.permissions.check to customize. Uncomment to try.\n");
-    lua.push_str("-- local check = smelt.permissions.check\n");
-    lua.push_str("-- smelt.permissions.check = function(call)\n");
-    lua.push_str(
-        "--   if call.tool == \"bash\" and call.args.command:match(\"^git status\") then return \"allow\" end\n",
-    );
-    lua.push_str("--   return check(call)\n");
-    lua.push_str("-- end\n\n");
-
+    lua.push_str("-- Extend permissions.check to customize. Uncomment to try.\n");
+    lua.push_str("-- smelt.extend(\"permissions.check\", \"my.policy\", function(next, call)\n");
+    lua.push_str("--   if call.tool == \"bash\" and call.args.command:match(\"^git status\") then return \"allow\" end\n");
+    lua.push_str("--   return next(call)\n");
+    lua.push_str("-- end)\n\n");
     lua.push_str("-- Theme\n");
     lua.push_str("-- smelt.theme.apply(\"default\")\n");
 

@@ -9,7 +9,7 @@ smelt.transcript.register_tool("stop_process", {
   end,
 })
 
-local def = smelt.tools.builtin("stop_process")
+local def = __smelt_internal.tools.native("stop_process")
 def.summary = function(args)
   return args.id or ""
 end

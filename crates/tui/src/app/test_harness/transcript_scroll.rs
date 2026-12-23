@@ -272,11 +272,10 @@ impl TestApp {
             .is_some_and(|buf| win.row_selection_range(buf, now).is_some())
     }
 
-    pub(crate) fn materialize_loaded_transcript_display_rows_expensive(
+    pub(crate) fn materialize_loaded_transcript_display_rows(
         &mut self,
     ) -> std::sync::Arc<Vec<String>> {
-        self.tui
-            .materialize_loaded_transcript_display_rows_expensive()
+        self.tui.materialize_loaded_transcript_display_rows()
     }
 
     pub(crate) fn set_transcript_scroll_trace_for_harness(&mut self, enabled: bool) {

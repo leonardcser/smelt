@@ -858,7 +858,7 @@ fn stored_session(id: &str, title: &str, updated_at_ms: u64, cwd: &str) -> smelt
 
 app_story!(resume_dialog, |ctx| {
     ctx.set_viewport(120, 18);
-    // /resume drives `smelt.session.list()`. Seed real sessions through the
+    // /resume drives `smelt.sessions.list()`. Seed real sessions through the
     // app-owned session storage so the production list path returns them, then
     // run the real command.
     //
@@ -983,7 +983,7 @@ app_story!(resume_delete_confirms, |ctx| {
     ctx.run_lua(
         r#"
         deleted = nil
-        smelt.session.delete = function(id) deleted = id; return true end
+        smelt.sessions.delete = function(id) deleted = id; return true end
     "#,
     );
     ctx.run_command("resume");

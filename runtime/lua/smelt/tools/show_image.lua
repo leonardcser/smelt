@@ -46,7 +46,7 @@ smelt.tools.register({
     end
     local path = smelt.path.resolve(given)
 
-    local snapshot, err = smelt.image.display_snapshot_async(path)
+    local snapshot, err = smelt.image.display_snapshot(path)
     if not snapshot then
       return { content = "cannot display " .. path .. ": " .. tostring(err), is_error = true }
     end

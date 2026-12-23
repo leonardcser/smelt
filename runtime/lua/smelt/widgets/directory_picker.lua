@@ -55,7 +55,7 @@ function M.matches(source, exclude, query, limit)
     if #items == limit then break end
   end
   return {
-    items = items, _highlight = { label = search.path(name or query) }, searching = loading or false,
+    items = items, highlight = { label = search.path(name or query) }, searching = loading or false,
     message = loading and "finding directories…" or problem or "no match; type a path such as ~/ or ../",
   }
 end

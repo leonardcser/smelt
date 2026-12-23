@@ -59,14 +59,14 @@ Return the registered modes in cycle order.
 ## `smelt.mode.register`
 
 ```lua
-fun(spec: smelt.mode.Spec): nil
+fun(spec: smelt.mode.Spec): smelt.Reg
 ```
 
-Types: [`smelt.mode.Spec`](types.md#smeltmodespec)
+Types: [`smelt.mode.Spec`](types.md#smeltmodespec), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
-Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces it in place.
+Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces that mode in place until the returned `Reg` is removed.
 
 ## `smelt.mode.set`
 

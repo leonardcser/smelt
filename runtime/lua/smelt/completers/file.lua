@@ -2,8 +2,6 @@
 -- followed by non-whitespace bytes, or just `@` itself). Selecting an entry
 -- inserts `@path ` (or `@"quoted path" ` when the label contains a space).
 
-if not (smelt.prompt and smelt.prompt.register_completer and smelt.files) then return end
-
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
 
@@ -13,7 +11,7 @@ local function query_at(anchor, text, cpos)
 end
 
 smelt.prompt.register_completer({
-  _input = __smelt_internal.prompt.__token,
+  input = "token",
   name = "file",
   limit = 200,
   loading_poll_ms = 16,

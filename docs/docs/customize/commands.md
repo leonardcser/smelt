@@ -72,7 +72,7 @@ commands. Register it from `init.lua` or a plugin:
 smelt.cmd.register("hello", function(ctx)
   local name = ctx.args[1] or "world"
   smelt.notify.info("hello, " .. name .. "!")
-end, { desc = "say hi" })
+end, { description = "say hi" })
 ```
 
 Use `smelt.cmd.run("hello", { "Ada Lovelace" })` to call another command. See

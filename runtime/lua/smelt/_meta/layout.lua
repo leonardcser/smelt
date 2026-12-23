@@ -7,89 +7,90 @@
 ---@class smelt.layout
 local layout = {}
 
---- Cap a child by rendered rows. `opts.rows` is numeric; `opts.keep` is `head`, `tail`, or `head_tail`; edge caps accept `opts.marker = "above" | "below"` and show one extra row rather than a marker that would hide it; `head_tail` uses `opts.head_rows` and accepts `opts.marker = "middle"`. `opts.total_rows` may provide the full source row count for clearer tail markers.
----@type fun(child: any, opts: table): smelt.layout.Node
+--- Cap a child by rendered rows.
+---@type fun(child: smelt.layout.Node, opts: smelt.layout.CapOpts): smelt.layout.Node
 layout.cap = nil
 
---- Syntax-highlighted code layout leaf. `opts.lang` supplies the language name.
----@type fun(content: string, opts: table?): smelt.layout.Node
+--- Syntax-highlighted code.
+---@type fun(content: string, opts: smelt.layout.CodeOpts?): smelt.layout.Node
 layout.code = nil
 
---- Opaque transcript content leaf. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua. `opts.format` is `text` (default), `markdown`, `code`, or `file`; text accepts `style` (a `smelt.Style`; dimmed without it) and `ansi`, Markdown accepts `dim`, `italic`, and `inline`, code accepts `lang`, and file accepts `path` plus an optional `lang` override.
----@type fun(content_id: integer, opts: table?): smelt.layout.Node
+--- Transcript content by id. `content_id` comes from renderer metadata and is resolved by Rust without exposing the complete payload to Lua.
+---@type fun(content_id: integer, opts: smelt.layout.ContentOpts?): smelt.layout.Node
 layout.content = nil
 
---- Retained diff leaf. `old_content_id` and `new_content_id` come from transcript renderer metadata and are resolved by Rust without exposing source payloads to Lua. `opts.anchor_content_id` optionally identifies the edited source fragment, `opts.path` selects syntax, `opts.lang` overrides path-based syntax, and `opts.full_file` marks complete before/after files.
----@type fun(old_content_id: integer, new_content_id: integer, opts: table?): smelt.layout.Node
+--- Diff of two transcript contents. `old_content_id` and `new_content_id` come from renderer metadata and are resolved by Rust without exposing source payloads to Lua.
+---@type fun(old_content_id: integer, new_content_id: integer, opts: smelt.layout.ContentDiffOpts?): smelt.layout.Node
 layout.content_diff = nil
 
---- Inline-diff render directive. The worker renders the diff directly into the block buffer. `opts.old`, `opts.new` are the before/after strings; `opts.path` picks syntax via extension; `opts.anchor` (defaults to `opts.old`) is the diff-view anchor; `opts.lang` overrides path-based syntax; `opts.full_file` treats `opts.old` as the complete pre-edit file for stable previews after writes.
----@type fun(opts: table): smelt.layout.Node
+--- Inline diff of two texts.
+---@type fun(opts: smelt.layout.DiffOpts): smelt.layout.Node
 layout.diff = nil
 
 --- Explicit zero-row layout node. Use this instead of returning nil when a renderer intentionally hides content.
 ---@type fun(): smelt.layout.Node
 layout.empty = nil
 
---- Syntax-highlighted file-view render directive. Uses a single line-number column and no diff bg. `opts.content` is the source text; `opts.path` picks syntax via extension; `opts.lang` overrides path-based syntax.
----@type fun(opts: table): smelt.layout.Node
+--- Syntax-highlighted file with a line-number column.
+---@type fun(opts: smelt.layout.FileViewOpts): smelt.layout.Node
 layout.file_view = nil
 
---- Child layouts for expanded transcript groups. Pass `{ part = "tool_header" }` in any group view to show only the original tool headers, without output or gaps. Non-tool children are skipped.
----@type fun(opts: table?): smelt.layout.Node
+--- Children of an expanded transcript group.
+---@type fun(opts: smelt.layout.GroupChildrenOpts?): smelt.layout.Node
 layout.group_children = nil
 
---- Render `child` with an explicit non-selectable gutter prefix on each emitted row. `opts.text` defaults to two spaces. The prefix consumes display width before wrapping/measuring the child; `opts.styled = true` lets row-level styles include the prefix.
----@type fun(child: any, opts: table?): smelt.layout.Node
+--- Render `child` with a non-selectable prefix on each row. The prefix takes its width before the child wraps.
+---@type fun(child: smelt.layout.Node, opts: smelt.layout.GutterOpts?): smelt.layout.Node
 layout.gutter = nil
 
---- Lay `items` out horizontally. Each entry is either a layout userdata (defaults to fill weight 1) or `{ layout, cols=N }` / `{ layout, weight=N }` / `{ layout, fit=true }` for a fixed, weighted, or renderer-defined intrinsic-width slot. `fit=true` uses unwrapped content width when available, capped by the parent; fixed and fit slots are allocated before fill slots. The first item owns row-level copy metadata by default; set `copy_owner=true` on exactly one item when another column contains the primary copyable content.
----@type fun(items: table): smelt.layout.Node
+--- Lay nodes out side by side. An item is a node, which shares the remaining width, or a `smelt.layout.Column`. Fixed and fit columns take their width first.
+---@see smelt.layout.Column
+---@type fun(items: smelt.layout.Node|smelt.layout.Column[]): smelt.layout.Node
 layout.hbox = nil
 
---- Image render directive for a display snapshot from `smelt.image.display_snapshot_async`, returned as a tool `display_content` field and passed by its `content_id`. The snapshot is fitted to the available width and `opts.max_rows`; it shows as full-resolution Kitty graphics when the terminal supports them and colored half-blocks otherwise, with `opts.label` when the snapshot cannot be decoded. Copying the image yields `opts.source`.
----@see smelt.image.display_snapshot_async
----@type fun(content_id: integer, opts: table?): smelt.layout.Node
+--- Image from `smelt.image.display_snapshot`, returned as a tool `display_content` field and passed by its `content_id`. The snapshot is fitted to the available width; it shows as full-resolution Kitty graphics when the terminal supports them and colored half-blocks otherwise.
+---@see smelt.image.display_snapshot
+---@type fun(content_id: integer, opts: smelt.layout.ImageOpts?): smelt.layout.Node
 layout.image = nil
 
---- Single styled line layout leaf. `spans` is a string or a list of `smelt.Span`; unlike `runs`, this does not wrap. `opts.style` is a `smelt.Style` under every span; span styles stack on top. A nonempty span list whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.
----@type fun(spans: any, opts: table?): smelt.layout.Node
+--- One styled line that does not wrap; see `runs` for text that does. A nonempty span list whose spans are all `selectable = false` is decorative: copying skips the row and its newline unless layout composition adds selectable cells or source text.
+---@type fun(spans: string|smelt.Span[], opts: smelt.layout.LineOpts?): smelt.layout.Node
 layout.line = nil
 
---- Markdown layout leaf. `opts.dim` dims all spans; `opts.italic` italicizes inline-mode spans; `opts.inline = true` preserves line-by-line inline markdown without block parsing.
----@type fun(content: string, opts: table?): smelt.layout.Node
+--- Rendered Markdown.
+---@type fun(content: string, opts: smelt.layout.MarkdownOpts?): smelt.layout.Node
 layout.markdown = nil
 
---- Render `child` inside a full-width background panel. `opts.style` is a `smelt.Style` for the panel; the fill takes the background of `style.bg`, else of `style.hl_group`, else of `Normal`. `opts.padding` defaults to 1 cell/row.
----@type fun(child: any, opts: table?): smelt.layout.Node
+--- Render `child` inside a full-width background panel.
+---@type fun(child: smelt.layout.Node, opts: smelt.layout.PanelOpts?): smelt.layout.Node
 layout.panel = nil
 
---- Return `child` unchanged while requesting that its containing top-level transcript node be rendered again after `opts.after_ms`. The positive delay is declarative cache metadata and does not affect measurement, rendering, or selection.
----@type fun(child: any, opts: table): smelt.layout.Node
+--- Return `child` unchanged while requesting that its containing top-level transcript node be rendered again after a delay. The delay is cache metadata and does not affect measurement, rendering, or selection.
+---@type fun(child: smelt.layout.Node, opts: smelt.layout.RefreshOpts): smelt.layout.Node
 layout.refresh = nil
 
---- Apply row chrome to `child` after the child has produced rows. `opts.first` is a styled line or string for row 1; `opts.rest` is used for every later row and defaults to `opts.first`. Prefix spans keep their own `selectable` flags: set `selectable = false` for pure chrome, leave it true for copyable labels. The widest prefix consumes display width before wrapping/measuring the child, so prefixed rows stay within the layout width. Put this outside `layout.cap` when cap markers should inherit the same row chrome.
----@type fun(child: any, opts: table): smelt.layout.Node
+--- Prefix the rows of `child` after it has produced them. Prefix spans keep their own `selectable` flags: set `selectable = false` for pure chrome, leave it true for copyable labels. The widest prefix takes its width before the child wraps, so prefixed rows stay within the layout width. Put this outside `layout.cap` when cap markers should inherit the same row chrome.
+---@type fun(child: smelt.layout.Node, opts: smelt.layout.RowPrefixOpts): smelt.layout.Node
 layout.row_prefix = nil
 
---- Styled inline text layout leaf. `lines` is a string or a list of lines, each a string or a list of `smelt.Span` (`{ text, style?, syntax?, selectable?, title_suffix? }`). `opts.style` is a `smelt.Style` under every span; span styles stack on top. `opts.continuation_indent` indents soft-wrapped continuation rows by display columns. `opts.max_rows` shows at most that many rows; when the text needs more, the last row shown ends with `…`. `opts.tail` is a list of `smelt.Span` shown after the text that the cut never hides: it follows the `…`. `opts.note` is a list of `smelt.Span` after the tail. Each field stays together if it fits on a fresh row; wider fields wrap at spaces. When the last row shown leaves too little room, the text and the note share it, ending cut text with `…`.
----@type fun(lines: any, opts: table?): smelt.layout.Node
+--- Styled text that wraps.
+---@type fun(lines: string|(string|smelt.Span[])[], opts: smelt.layout.RunsOpts?): smelt.layout.Node
 layout.runs = nil
 
---- Full-width horizontal separator. `opts.label` is centered in the row and is a string or a list of `smelt.Span`; generated line fill is chrome and is not searchable/selectable unless `opts.selectable` is true. `opts.style` is a `smelt.Style` for the fill and the label; it defaults to `{ dim = true }`.
----@type fun(opts: table?): smelt.layout.Node
+--- Full-width horizontal rule with an optional label.
+---@type fun(opts: smelt.layout.SeparatorOpts?): smelt.layout.Node
 layout.separator = nil
 
---- Apply an inherited `smelt.Style` to a child layout. Child spans stack their own styles on top.
----@type fun(child: any, style: any): smelt.layout.Node
+--- Apply an inherited style to a child layout. Child spans stack their own styles on top.
+---@type fun(child: smelt.layout.Node, style: string|smelt.Style): smelt.layout.Node
 layout.style = nil
 
---- Plain text layout leaf. `opts.style` is a `smelt.Style`; without it, text renders dimmed. `opts.ansi = true` enables ANSI parsing. Wrapping is computed by the transcript at the current width.
----@type fun(content: string, opts: table?): smelt.layout.Node
+--- Plain text. Wrapping is computed by the transcript at the current width.
+---@type fun(content: string, opts: smelt.layout.TextOpts?): smelt.layout.Node
 layout.text = nil
 
---- Stack `items` vertically into a single block layout. Each item must be a layout userdata produced by a `smelt.layout` primitive.
----@type fun(items: table): smelt.layout.Node
+--- Stack nodes vertically.
+---@type fun(items: smelt.layout.Node[]): smelt.layout.Node
 layout.vbox = nil
 
 return layout

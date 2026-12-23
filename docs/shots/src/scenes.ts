@@ -50,7 +50,7 @@ smelt.cmd.register("hello", function(ctx)
   state.greetings = state.greetings + 1
   local name = ctx.args[1] or "world"
   smelt.notify.info("hello, " .. name)
-end, { desc = "greet someone" })
+end, { description = "greet someone" })
 `;
 
 /** For the theme replays: once the answer is in, steps through bundled themes, naming each. */

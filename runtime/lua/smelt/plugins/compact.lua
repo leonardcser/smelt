@@ -19,9 +19,9 @@ local function offer_context_recovery()
 					lines = { { { text = "this model cannot compact the history", style = { fg = false, bold = true } } } },
 				},
 				items = {
-					{ label = "keep session", desc = "nothing changes", action = "keep" },
-					{ label = "retry compaction", desc = "summarize older turns again", action = "retry" },
-					{ label = "archive and continue", desc = "save the history, start fresh", action = "archive" },
+					{ label = "keep session", description = "nothing changes", action = "keep" },
+					{ label = "retry compaction", description = "summarize older turns again", action = "retry" },
+					{ label = "archive and continue", description = "save the history, start fresh", action = "archive" },
 				},
 			})
 		end)
@@ -187,7 +187,7 @@ local function discard(reason)
 	if not job then return end
 	pending = nil
 	if job.state == "running" then
-		__smelt_internal.engine._cancel_summary(job.data.ask_id)
+		__smelt_internal.engine.__cancel_ask(job.data.ask_id)
 		job.data.duration_ms = now() - job.started
 	end
 	job.state = "discarded"
@@ -199,9 +199,9 @@ local function invalidate()
 	if pending and not pending.guard:alive() then discard("invalidated") end
 end
 
-local function dispatch(request)
+local function dispatch(request, on_response)
 	request.messages = request.messages or smelt.session.model_messages()
-	return smelt.engine.compact(request)
+	return __smelt_internal.engine.__compact(request, on_response)
 end
 
 local function start_job(spec, history, instructions)
@@ -217,7 +217,7 @@ local function start_job(spec, history, instructions)
 	end
 	local model = preferred_model()
 	local learn = model and smelt.settings.compact_ahead and not instructions
-	local ok, id, first_kept = pcall(dispatch, {
+	local ok, id, first_kept, unsent = pcall(dispatch, {
 		messages = history,
 		keep_recent = keep_recent(),
 		instructions = instructions,
@@ -229,30 +229,30 @@ local function start_job(spec, history, instructions)
 		on_draft_rejected = function()
 			stream("")
 		end,
-		on_response = function(response, err)
-			local summary = not err and response and content_text(response.content) or ""
-			if job.state == "discarded" then return end
-			spec.duration_ms = now() - job.started
-			if not guard:alive() then
-				if pending == job then pending = nil end
-				job.state = "discarded"
-				log_job(job, "discarded", "invalidated")
-			elseif summary:match("%S") then
-				job.state, job.summary = "ready", summary
-				log_job(job, "ready")
-				if learn then prediction.duration(model, spec.duration_ms) end
-			else
-				if pending == job then pending = nil end
-				job.state, job.action = "failed", failed(err)
-			end
-			if job.finish then job.finish() end
-			if job.state == "failed" then log_job(job, "failed", err and err.kind or "empty") end
-		end,
-	})
-	if not ok then
+	}, function(response, err)
+		local summary = not err and response and content_text(response.content) or ""
+		if job.state == "discarded" then return end
+		spec.duration_ms = now() - job.started
+		if not guard:alive() then
+			if pending == job then pending = nil end
+			job.state = "discarded"
+			log_job(job, "discarded", "invalidated")
+		elseif summary:match("%S") then
+			job.state, job.summary = "ready", summary
+			log_job(job, "ready")
+			if learn then prediction.duration(model, spec.duration_ms) end
+		else
+			if pending == job then pending = nil end
+			job.state, job.action = "failed", failed(err)
+		end
+		if job.finish then job.finish() end
+		if job.state == "failed" then log_job(job, "failed", err and err.kind or "empty") end
+	end)
+	if not ok then unsent = id end
+	if unsent then
 		log_job(job, "failed", "dispatch")
 		record_failure()
-		if not background then error(id) end
+		if not background then error(unsent, 0) end
 		return nil
 	end
 	if not id then return nil end
@@ -460,7 +460,7 @@ end)
 smelt.signal.on({ "session_epoch", "history_epoch" }, invalidate)
 smelt.events.on("session_started", reset_session)
 smelt.cmd.register("compact", manual, {
-	desc = "compact conversation history",
+	description = "compact conversation history",
 	headless = true, control = true,
 	args = { "<instructions>" },
 	busy = "reject",

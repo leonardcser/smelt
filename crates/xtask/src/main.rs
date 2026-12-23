@@ -8,6 +8,7 @@ mod bench;
 mod fuzz;
 mod gen_file_icons;
 mod gen_lua_docs;
+mod lua_api_lint;
 mod prepare_release;
 mod synth;
 mod update_model_catalog;

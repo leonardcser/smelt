@@ -117,11 +117,10 @@ even if you would normally approve it.
 smelt.settings.defaults = { mode = "plan" }
 smelt.settings.remember = { mode = false } -- always start in plan, not the last mode
 
-local check = smelt.permissions.check
-smelt.permissions.check = function(call)
+smelt.extend("permissions.check", "my.policy", function(next, call)
   if call.access == "full" and call.mode.name ~= "yolo" then return "deny" end
-  return check(call)
-end
+  return next(call)
+end)
 ```
 
 On a machine with no sandbox (see `smelt.sandbox.status()`), every `bash` call
@@ -138,12 +137,11 @@ smelt.settings.defaults = { mode = "write" }
 smelt.settings.notifications = { turn_end = true }
 smelt.permissions.paths({ ["~/dev/shared-lib"] = "allow" })
 
-local check = smelt.permissions.check
-smelt.permissions.check = function(call)
+smelt.extend("permissions.check", "my.policy", function(next, call)
   local command = call.tool == "bash" and call.args.command or ""
   if command:find("git push", 1, true) then return "ask" end
-  return check(call)
-end
+  return next(call)
+end)
 ```
 
 ## Quiet the interface
@@ -194,12 +192,11 @@ root.
 smelt.settings.show_tips = false
 
 -- Let the test suite write build output without asking in read mode.
-local check = smelt.permissions.check
-smelt.permissions.check = function(call)
+smelt.extend("permissions.check", "my.policy", function(next, call)
   local command = call.tool == "bash" and call.args.command or ""
   if call.access == "write" and command:match("^cargo test") then return "allow" end
-  return check(call)
-end
+  return next(call)
+end)
 ```
 
 For instructions the agent should always follow in a project, such as build

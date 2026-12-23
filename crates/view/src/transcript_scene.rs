@@ -1659,7 +1659,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "processes".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -1715,7 +1714,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "background-processes".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -1761,7 +1759,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "explore".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Collapsed),
             through: Vec::new(),
@@ -1801,7 +1798,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "execute".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: vec![smelt_core::lua::TranscriptGroupSelector {
@@ -1885,7 +1881,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "explore".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Collapsed),
             through: Vec::new(),
@@ -1941,7 +1936,6 @@ mod tests {
         let high_min = TranscriptGroupSpec {
             name: "high-min".into(),
             priority: 10,
-            registration_order: 0,
             min: 3,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -1957,7 +1951,6 @@ mod tests {
         let low_min = TranscriptGroupSpec {
             name: "low-min".into(),
             priority: 0,
-            registration_order: 1,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -2177,7 +2170,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "terminal-tools".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -2275,7 +2267,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "assistant-blocks".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -2309,7 +2300,6 @@ mod tests {
         TranscriptGroupSpec {
             name: "assistant-blocks".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),
@@ -2397,7 +2387,6 @@ mod tests {
         let spec = TranscriptGroupSpec {
             name: "assistant-blocks".into(),
             priority: 0,
-            registration_order: 0,
             min: 2,
             default_view: Some(ViewState::Expanded),
             through: Vec::new(),

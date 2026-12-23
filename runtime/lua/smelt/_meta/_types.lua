@@ -8,9 +8,14 @@
 ---@field alive fun(self:smelt.Guard):boolean Return true while every scope still has the epoch it had when the guard was made, and no newer guard took its `latest` key.
 ---@field latest fun(self:smelt.Guard,key:string):smelt.Guard Make this guard the newest request for `key`; older guards with the same key die. Returns the guard.
 
+--- The generation that owns this VM, independent of any scoped terminal host. Options of `smelt.quit`.
+---@class smelt.QuitOpts
+---@field code? integer Exit status of the process. Defaults to 0.
+---@field message? string Text for stderr once the terminal is restored, such as why a subcommand could not run.
+
 --- Registration handle returned by every reactive-subscription API. `:remove()` undoes the binding (frees the underlying callback / cancels the timer / drops the subscription). Idempotent: subsequent calls return `false`.
 ---@class smelt.Reg
----@field remove fun(): boolean Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone.
+---@field remove fun(self: smelt.Reg): boolean Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone.
 
 --- Styled text for buffer lines, titles, bar runs, transcript layout and tool summaries.
 ---@class smelt.Span
@@ -20,7 +25,7 @@
 ---@field id? string Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`.
 ---@field syntax? string Buffer lines, transcript layout and tool summaries only: highlight the text as this language.
 ---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
----@field image? integer User messages only: marks the label of an image by its index in the message's labels, from 0, so opening the label shows the image.
+---@field image? integer User messages only: marks the label of an image by its position in the message's labels, so opening the label shows the image.
 
 --- Shared style fields for Paint, spans, marks, bars and window chrome. A string theme-group name is shorthand for { hl_group = name }.
 ---@class smelt.Style
@@ -34,6 +39,21 @@
 ---@field crossedout? boolean Attribute override. false clears it.
 ---@field reverse? boolean Attribute override. false clears it.
 
+--- Options of `smelt.auth.redeem_usage_reset`.
+---@class smelt.auth.RedeemOpts
+---@field scope string The `smelt.auth.usage_scope(provider)` the redemption must match.
+---@field request_id string Reuse it when retrying an uncertain outcome, to avoid a second redemption.
+---@field credit_id? string Reset option to spend, when the report lists `reset_credits.options`.
+
+--- Options of `smelt.auth.request`.
+---@class smelt.auth.RequestOpts
+---@field path string Absolute path without a URL scheme.
+---@field method? string HTTP method. Defaults to `GET`.
+---@field body? string Request body bytes.
+
+---@class smelt.banner.SourceOpts
+---@field order? number Sources render by ascending order, then in registration order. Defaults to 0.
+
 --- A subtitle line under the banner logo.
 ---@class smelt.banner.Subtitle
 ---@field text? string Line text. Omit it to contribute only a `suffix`.
@@ -46,7 +66,7 @@
 ---@class smelt.bar.Bar
 ---@field name string The name given to `smelt.bar.new`.
 ---@field win smelt.win.Win? Source-rendering window. Overlay bars have none while unmounted or using a replacement view.
----@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
+---@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: smelt.bar.SourceOpts): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
 ---@field add_builtin fun(self: smelt.bar.Bar, name: string, source: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil))): smelt.Reg Add a default source retrievable with builtin(name). Prefer constructor sources for a new bar.
 ---@field remove fun(self: smelt.bar.Bar, name: string) Remove every source named `name`.
 ---@field clear fun(self: smelt.bar.Bar) Remove every source, built-in ones included.
@@ -58,7 +78,7 @@
 ---@field invalidate_after fun(self: smelt.bar.Bar, ms: integer) Repaint after `ms` milliseconds. An animated source asks for its next frame on every paint; the earliest pending request wins.
 ---@field rows fun(self: smelt.bar.Bar): integer Rows the bar wants: 0 while hidden, the view rows when a view replaces it, 1 for a rule, otherwise one per distinct item `row` and at least `min_rows`.
 ---@field highlight fun(self: smelt.bar.Bar, style: smelt.Style|string?) Paint the rule and the separators with `style` until called with nil, for example while the bar is dragged. The look stays as configured.
----@field node fun(self: smelt.bar.Bar): smelt.ui.Node, integer The bar's layout node and rows, for layout composers.
+---@field node fun(self: smelt.bar.Bar): smelt.ui.Node The bar's layout node. Give it `bar:rows()` rows.
 ---@field set_view fun(self: smelt.bar.Bar, factory: (fun(ctx: smelt.bar.Context): smelt.ui.Node)?) Build a measured replacement view with fresh leaves. The bar releases its resources and registrations on replacement or host teardown; failed construction preserves the current view. Names inside a factory are local to that view. Give Paint leaves a size. nil restores source rendering.
 
 --- Look of a bar, set with `bar:configure(config)`. Absent keys keep their
@@ -131,18 +151,23 @@
 ---@field render fun(ctx: smelt.bar.Context): smelt.bar.Item|smelt.bar.Item[]|nil Render for the destination's size and scheduler.
 ---@field signals? (string|{ [1]: string, [2]: fun(value: any): any })[] Signals that invalidate the destination. A pair adds a display-value projection, so insignificant changes do not repaint.
 
+---@class smelt.bar.SourceOpts
+---@field row? integer Row of the source's items.
+---@field align_right? boolean Place the items at the right edge.
+---@field priority? integer Which items to drop first when space runs out.
+
 --- Buffer handle returned by `smelt.buf.new(opts?)`. Handles to the same buffer compare equal with `==`. Setter methods return the same handle for chaining.
 ---@class smelt.buf.Buf
----@field source fun(): string? Return the buffer's full source, or `nil` if the buffer is gone.
----@field set_source fun(text: string): smelt.buf.Buf Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.
----@field lines fun(): string[]? Return the buffer's lines as strings, or `nil` if the buffer is gone.
----@field set_lines fun(lines: table): smelt.buf.Buf Replace every line and return the handle for chaining. Each line is a string or a `smelt.Span` list (`{ { text, style?, syntax? }, ... }`). The built-in prompt buffer takes string lines only; they are joined with `\n` and installed through `smelt.prompt.set_text` semantics.
----@field append_lines fun(lines: string[], limit: integer?): nil Append plain rows without reading the buffer back into Lua. A single empty row is treated as empty. With a positive limit, retain only the last `limit` rows. Not available on the prompt.
----@field line fun(idx: integer): string? Read a single line by 1-based index. `nil` if out of range or the buffer is gone.
----@field readonly fun(): boolean Whether UI editing operations are blocked on this buffer.
----@field set_readonly fun(readonly: boolean): smelt.buf.Buf Set the readonly flag and return the handle for chaining.
----@field mark fun(ns: integer, row: integer, col: integer, opts: smelt.buf.MarkOpts?): integer Place a highlight or virt-text extmark at `(row, col)`. Row is 1-based; `col` and `opts.end_col` are byte offsets into the line, the same unit as `#s`, `string.find`, and `string.sub`. Off-boundary bytes snap to the nearest UTF-8 char boundary; out-of-range bytes clamp to the line end. Returns the new extmark id. Allocate `ns` via `smelt.ns(name)`.
----@field clear_ns fun(ns: integer, first: integer?, last: integer?): smelt.buf.Buf Drop every extmark owned by `ns` on 1-based rows `first` to `last`, inclusive. `first` defaults to 1 and `last` to the end of the buffer. Returns the handle for chaining.
+---@field source fun(self: smelt.buf.Buf): string? Return the buffer's full source, or `nil` if the buffer is gone.
+---@field set_source fun(self: smelt.buf.Buf, text: string): smelt.buf.Buf Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.
+---@field lines fun(self: smelt.buf.Buf): string[]? Return the buffer's lines as strings, or `nil` if the buffer is gone.
+---@field set_lines fun(self: smelt.buf.Buf, lines: table): smelt.buf.Buf Replace every line and return the handle for chaining. Each line is a string or a `smelt.Span` list (`{ { text, style?, syntax? }, ... }`). The built-in prompt buffer takes string lines only; they are joined with `\n` and installed through `smelt.prompt.set_text` semantics.
+---@field append_lines fun(self: smelt.buf.Buf, lines: string[], limit: integer?): nil Append plain rows without reading the buffer back into Lua. A single empty row is treated as empty. With a positive limit, retain only the last `limit` rows. Not available on the prompt.
+---@field line fun(self: smelt.buf.Buf, idx: integer): string? Read a single line by 1-based index. `nil` if out of range or the buffer is gone.
+---@field readonly fun(self: smelt.buf.Buf): boolean Whether UI editing operations are blocked on this buffer.
+---@field set_readonly fun(self: smelt.buf.Buf, readonly: boolean): smelt.buf.Buf Set the readonly flag and return the handle for chaining.
+---@field mark fun(self: smelt.buf.Buf, ns: integer, row: integer, col: integer, opts: smelt.buf.MarkOpts?): integer Place a highlight or virt-text extmark at `(row, col)`. Row is 1-based; `col` and `opts.end_col` are byte offsets into the line, the same unit as `#s`, `string.find`, and `string.sub`. Off-boundary bytes snap to the nearest UTF-8 char boundary; out-of-range bytes clamp to the line end. Returns the new extmark id. Allocate `ns` via `smelt.ns(name)`.
+---@field clear_ns fun(self: smelt.buf.Buf, ns: integer, first: integer?, last: integer?): smelt.buf.Buf Drop every extmark owned by `ns` on 1-based rows `first` to `last`, inclusive. `first` defaults to 1 and `last` to the end of the buffer. Returns the handle for chaining.
 
 --- Options accepted by `buf:mark(ns, row, col, opts)`. Mirrors a useful subset of `nvim_buf_set_extmark`'s keyset; pick highlight or virt-text fields, not both.
 ---@class smelt.buf.MarkOpts
@@ -163,13 +188,13 @@
 --- Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.
 ---@class smelt.buf.NewOpts
 ---@field name? string Stable name used to reuse this buffer across `/reload`.
----@field readonly? boolean When true, UI editing operations cannot mutate the buffer.
----@field undo? integer Most undo steps kept for edits made in the buffer (defaults to 100; 0 turns undo off).
----@field mode? "plain"|"ansi"|"markdown"|"md"|"code" Attach a parser-backed renderer to the buffer. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.
----@field lang? string Syntax language token required by `mode = "code"`.
----@field diff_base? string When `mode = "code"`, render the buffer source as an inline diff against this base text.
+---@field readonly? boolean UI editing operations cannot mutate the buffer. Defaults to false.
+---@field undo? integer Most undo steps kept for edits made in the buffer. Defaults to 100; 0 turns undo off.
+---@field mode? smelt.buf.Mode Render the source with a parser. Without it, rows are the source lines.
+---@field lang? string Syntax language, required by `mode = "code"`.
+---@field diff_base? string With `mode = "code"`, render the source as an inline diff against this text.
 
---- Selector accepted by `smelt.builtins.disable` / `enable`. Each list is a set of bundled module short-names - see the table below for the `smelt.<dotted>` form each one expands to. | field | expansion | |---|---| | `tools = { "web_search" }` | `smelt.tools.web_search` | | `commands = { "compact" }` | `smelt.commands.compact` | | `plugins = { "predict" }` | `smelt.plugins.predict` | | `dialogs = { "resume" }` | `smelt.dialogs.resume` | | `modules = { "smelt.foo.bar" }` | passed through verbatim |
+--- Selector accepted by `smelt.builtins.disable`. Each list is a set of bundled module short-names - see the table below for the `smelt.<dotted>` form each one expands to. | field | expansion | |---|---| | `tools = { "web_search" }` | `smelt.tools.web_search` | | `commands = { "compact" }` | `smelt.commands.compact` | | `plugins = { "predict" }` | `smelt.plugins.predict` | | `dialogs = { "resume" }` | `smelt.dialogs.resume` | | `modules = { "smelt.foo.bar" }` | passed through verbatim |
 ---@class smelt.builtins.Selector
 ---@field tools? string[] Short tool names under `smelt.tools.*` (e.g. `"bash"`, `"web_search"`).
 ---@field commands? string[] Short command names under `smelt.commands.*` (e.g. `"compact"`).
@@ -207,12 +232,31 @@
 ---@field rest string[] Arguments following `--` when the spec declares `rest`.
 ---@field source string Host-assigned origin: `terminal`, `lua` or `control`.
 
+--- Slash commands that open a prompt-docked picker.
+--- Options of `smelt.cmd.register_picker`.
+---@class smelt.cmd.PickerOpts
+---@field description? string Completion description.
+---@field items? table[]|fun(): table[] Picker entries. With `stay_open`, a function runs again after each `on_enter`, so the picker shows toggles and edits.
+---@field selected? integer|fun(): integer Initial 1-based row.
+---@field args? string[] Completion arguments. Defaults to the labels of an `items` list.
+---@field args_fn? fun(): string[] Live completion arguments. An error falls back to `args`.
+---@field apply? fun(arg: string) Run instead of the picker when the command has an argument.
+---@field prepare? fun() Runs once before the picker opens.
+---@field on_select? fun(item: table) Runs on every move of the selection.
+---@field on_enter? fun(item: table, index: integer) Accept an item.
+---@field on_dismiss? fun() Runs when the picker closes without a choice.
+---@field stay_open? boolean Keep the picker open after Enter.
+---@field busy? "run"|"reject"|"queue_request"|"queue_command" What the command does during a turn. Defaults to `run`.
+---@field startup_ok? boolean Whether the command may run before the session starts.
+---@field headless? boolean Whether the command also runs without a terminal UI.
+---@field control? boolean Whether a local controller may run the command.
+
 --- Options accepted by `smelt.cmd.register`.
 ---@class smelt.cmd.RegisterOpts
----@field desc? string Human-readable description shown in `/help` and the slash-command picker.
+---@field description? string Human-readable description shown in `/help` and the slash-command picker.
 ---@field args? string[] Positional argument labels used for help text and completion hints. Defaults to the usage of `spec`.
 ---@field spec? smelt.cli.CommandSpec How the command reads its arguments, the table `smelt.cli.register_command` takes. Its `name` is ignored, so one spec serves every alias. The parser populates `ctx.args`, `ctx.flags` and `ctx.rest` before the handler runs.
----@field complete? table Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning `{ items, searching?, scanning? }`. Requires `spec`.
+---@field complete? table Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning a `smelt.picker.Page`. Requires `spec`.
 ---@field args_fn? fun(): string[] Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`.
 ---@field busy? string Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`.
 ---@field busy_fn? fun(value: string?): string? Synchronously choose busy behavior from the trailing terminal text or first programmatic word. Returning nil uses `busy`; errors or invalid results reject the command.
@@ -220,13 +264,12 @@
 ---@field control? boolean Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions.
 ---@field startup_ok? boolean If true, the command may run before the runtime has finished bootstrapping. Defaults to `false`.
 ---@field hidden? boolean If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`.
----@field override? boolean If true, replace an existing command with the same name. Defaults to `false`.
 
 --- One pending permission request. Only the opener receives this handle.
 ---@class smelt.confirm.Request
----@field info fun(): table A fresh copy of this request's snapshot: `handle_id`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.
----@field preview fun(width: integer?): smelt.buf.Buf? Render a read-only tool preview at the given width or terminal width. Nil if unavailable or stale.
----@field resolve fun(decision: string, message: string?): boolean Decide once from the active blocking modal: `yes`, `no`, `session`, or `session_path` when a scope exists. False if invalid, guarded, covered, or stale.
+---@field info fun(self: smelt.confirm.Request): table A fresh copy of this request's snapshot: `handle_id`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.
+---@field preview fun(self: smelt.confirm.Request, width: integer?): smelt.buf.Buf? Render a read-only tool preview at the given width or terminal width. Nil if unavailable or stale.
+---@field resolve fun(self: smelt.confirm.Request, decision: string, message: string?): boolean Decide once from the active blocking modal: `yes`, `no`, `session`, or `session_path` when a scope exists. False if invalid, guarded, covered, or stale.
 
 --- An open dialog returned by `smelt.dialog.new`.
 ---@class smelt.dialog.Dialog
@@ -296,6 +339,7 @@
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
 ---@field on_show? fun(dialog: smelt.dialog.Dialog): smelt.Reg? Runs when shown or restored. A returned registration is removed when hidden.
 ---@field on_close? fun(dialog: smelt.dialog.Dialog): any Runs once on close.
+---@field on_title_press? fun(x: integer) Runs on a click in the title, with the cell from its start.
 
 --- Indexed unified patch with a continuous foldable row projection. File indices and display rows are 1-based. No patch line tables cross into Lua.
 ---@class smelt.diff.Diff
@@ -338,7 +382,7 @@
 ---@field collapsed fun(self: smelt.diff.Tree): string[] Opaque collapsed directory keys for restoring a new snapshot.
 ---@field commit_row fun(self: smelt.diff.Tree, id: string): integer? Visible row of an unpushed or unpulled commit, or nil when the tree does not list it.
 ---@field commits fun(self: smelt.diff.Tree): string[] IDs of the unpushed and unpulled commits the tree lists, in row order.
----@field commit_totals fun(self: smelt.diff.Tree, totals: table<string, { additions: integer, deletions: integer, binary: boolean? }>) Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored.
+---@field commit_totals fun(self: smelt.diff.Tree, totals: table<string, smelt.diff.Totals>) Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored.
 ---@field section_row fun(self: smelt.diff.Tree, section: 'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'): integer? Visible row of a section header. File sections always have one, even when empty; a commit section has one only when the tree lists it.
 ---@field restore_group fun(self: smelt.diff.Tree, previous: smelt.diff.Tree, row: integer): integer? Restore a folder or section selection across snapshots by section and raw directory identity. Never expands folders. Returns the nearest visible ancestor if hidden, or its section header if the directory disappeared. Returns nil for a file, separator or invalid row. Directory lookup is logarithmic.
 
@@ -357,22 +401,21 @@
 --- Native random-access row source. Attach with `win:document(source)`; each window owns its viewport, scratch storage and highlighting subscription. Sharing a document shares its row projection, including folds; use `diff:view()` for independent diff folds. Only requested rows are materialized. Copy/search access does not request background highlighting.
 ---@class smelt.document.Document
 ---@field row_count fun(self: smelt.document.Document): integer Current visible row count, including fold markers.
----@field warm fun(self: smelt.document.Document, opts: { top?: integer, height: integer }): smelt.document.Warm Highlight `height` rows from the 1-based row `top` (default 1) in the background, as a window showing them would, so a window that shows them later paints them coloured at once. Lasts until the returned handle is released or collected.
+---@field warm fun(self: smelt.document.Document, opts: smelt.document.WarmOpts): smelt.document.Warm Highlight rows in the background, as a window showing them would, so a window that shows them later paints them coloured at once. Lasts until the returned handle is released or collected.
 
 --- A file read for previewing by `smelt.document.file`. Its document keeps parsed syntax while its marks change.
 ---@class smelt.document.File
 ---@field document fun(self: smelt.document.File): smelt.document.Document Row source for `win:document`: numbered source lines. Native storage is shared, not copied.
 ---@field lines fun(self: smelt.document.File, first: integer, last: integer): string[] Preview text for inclusive 1-based rows, before tab expansion and without the truncation notice. Not a lossless file read.
----@field mark fun(self: smelt.document.File, opts?: { query?: string, regex?: boolean, line?: integer }) Replace the marks: lines matching `query` (same rules as `smelt.files.grep`) are highlighted, and the 1-based `line` gets the cursor-line background. No options clears them.
+---@field mark fun(self: smelt.document.File, opts?: smelt.document.MarkOpts) Replace the marks. No options clears them.
+
+--- Options of `smelt.document.file`.
+---@class smelt.document.FileOpts
+---@field max_bytes? integer Read at most this many bytes; a longer file ends with a `[preview truncated]` row. Defaults to 16 MiB.
 
 --- Background highlighting demand from `document:warm`. Highlighting already done stays cached after release.
 ---@class smelt.document.Warm
 ---@field release fun(self: smelt.document.Warm) Stop asking for the rows.
-
---- Typed error table delivered to `on_response` when the underlying provider call fails. `kind` is a stable string the caller can branch on; `message` is a human-readable single-line description. The struct exists purely as a doc / LuaCATS schema target - the actual table is serialized by the shared auxiliary callback dispatcher.
----@class smelt.engine.AskError
----@field kind string One of `"network" | "rate_limited" | "quota" | "invalid_response" | "empty_answer" | "context_window" | "cyber_policy" | "cancelled" | "other"`.
----@field message string Human-readable single-line description (newlines collapsed to spaces).
 
 --- One text-only message used by request hooks that exchange plain user/assistant rows.
 ---@class smelt.engine.AskMessage
@@ -395,11 +438,10 @@
 ---@field model? string Model reference (`"provider/model"` or a bare name resolved against the configured providers). When `nil`, falls back to the primary model.
 ---@field response_format? smelt.engine.AskResponseFormat JSON-schema response constraint.
 ---@field reasoning_effort? string Reasoning effort for the request. Provider-defined labels are accepted and must be supported by the selected model. When omitted, starts at `"off"`, or at the session's effort with `inherit`, and reconciles to the selected model's advertised levels.
----@field guard? table Guard from `smelt.guard(...)`. No callback fires once it is dead.
+---@field guard? table Guard from `smelt.guard(...)`. Once it is dead no callback fires, and the answer is a `"cancelled"` error.
 ---@field visible_retries? boolean Surface provider retry events on the main work indicator. Intended for foreground auxiliary work such as compaction.
----@field on_delta? fun(value: string) Fires for each streamed assistant text delta when provided. The final `on_response` still fires once with the full assistant message.
+---@field on_delta? fun(value: string) Fires for each streamed assistant text delta.
 ---@field on_draft_rejected? fun() Discard the current streamed draft before a retry or terminal failure. Does not fire on cancellation, which preserves partial output.
----@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `err` is `nil` and `response` is a full assistant message table; on failure `response` is `nil` and `err` is a `smelt.engine.AskError` table.
 
 --- Front-matter override block accepted by `smelt.engine.submit_command`. Mirrors what plugin commands set in their markdown header.
 ---@class smelt.engine.CommandOverrides
@@ -426,11 +468,10 @@
 ---@field keep_recent? integer Exchanges at the end kept word for word. An exchange is one user message, or one assistant message with the tool results answering it. Defaults to 1.
 ---@field instructions? string What the summary should pay special attention to.
 ---@field model? string Model reference that writes the summary. When `nil`, falls back to the primary model.
----@field guard? table Guard from `smelt.guard(...)`. No callback fires once it is dead.
+---@field guard? table Guard from `smelt.guard(...)`. Once it is dead no callback fires, and the summary is a `"cancelled"` error.
 ---@field ahead? boolean Run as the session's background summary, surviving turn cancellation and replacing any previous background summary.
 ---@field on_delta? fun(value: string) Fires for each streamed summary text delta.
 ---@field on_draft_rejected? fun() Discard the streamed draft before a retry or terminal failure.
----@field on_response? fun(arg1: any, arg2: smelt.engine.AskError?) Fires once with `(response, err)`. On success `response` is an assistant message table whose content is the summary.
 
 --- Token accounting breakdown passed inside `smelt.engine.PrepareRequest`.
 ---@class smelt.engine.PrepareContextEstimate
@@ -457,6 +498,15 @@
 ---@field retry_at_ms? integer Provider-supplied reset time in Unix milliseconds, if known.
 ---@field command? string Name of the custom command the paused turn runs for, or `nil` for a plain request.
 
+--- A conversation summary from `smelt.engine.compact`.
+---@class smelt.engine.Summary
+---@field content string The summary, which replaces the messages before `first_kept`.
+---@field first_kept integer Index of the first message kept word for word.
+
+--- Options of `smelt.files.accept`.
+---@class smelt.files.AcceptOpts
+---@field cwd? string Directory the item was searched from. Defaults to the item's root.
+
 --- An indexed path, as `smelt.files.filter` functions receive it.
 ---@class smelt.files.File
 ---@field root string Absolute path of the searched project or directory.
@@ -474,9 +524,50 @@
 ---@field root fun(self: smelt.files.Grep): string? The search root when there is exactly one. Use `item.root` for workspace results.
 ---@field cancel fun(self: smelt.files.Grep) Stop searching. Rows found so far stay available.
 
+--- Options of `smelt.files.grep`.
+---@class smelt.files.GrepOpts
+---@field cwd? string Search this directory instead of the attached projects.
+---@field source? smelt.files.Source Defaults to `workspace`.
+---@field limit? integer Most lines to keep; counting continues past it. Defaults to 10000.
+---@field regex? boolean Read the query as a regular expression. Defaults to false.
+---@field reverse? boolean Put the first match on the last row and fill short lists with blank rows above (see `fill`).
+---@field icons? smelt.files.IconOpts Add file icons before paths.
+
+--- File icons of `smelt.files.GrepOpts`.
+---@class smelt.files.IconOpts
+---@field colors? boolean Color the icons. Defaults to true.
+---@field light? boolean Use the colors for light backgrounds. Defaults to false.
+
 --- Options for `smelt.files.rules`.
 ---@class smelt.files.RulesOpts
 ---@field agent? boolean Set the rules of the agent's `grep` and `glob` tools instead. They can only skip.
+
+--- Options of `smelt.files.search`.
+---@class smelt.files.SearchOpts
+---@field limit? integer Most items to return. Defaults to 200.
+---@field offset? integer Items to skip. Defaults to 0.
+---@field include_dirs? boolean Include directories. Defaults to true.
+---@field cwd? string Search this directory instead of the attached projects.
+---@field source? smelt.files.Source Defaults to `workspace`.
+
+---@class smelt.fs.GlobOpts
+---@field limit? integer Most paths to return. Defaults to 200.
+---@field max_scanned? integer Most entries to look at. Defaults to 100000.
+---@field timeout_ms? integer Defaults to 30000.
+
+---@class smelt.fs.ReadOpts
+---@field max_bytes? integer Read at most this many bytes, cut at a character boundary, and replace invalid UTF-8.
+
+---@class smelt.fs.RemoveOpts
+---@field recursive? boolean Delete a directory and everything in it.
+
+---@class smelt.fs.WatchOpts
+---@field recursive? boolean Watch everything below `path`, not only the entries directly in it. Defaults to true.
+---@field name? string Report only entries with this file name, also ones that do not exist yet.
+
+--- Options of `smelt.fuzzy.rank`.
+---@class smelt.fuzzy.RankOpts
+---@field casing? smelt.fuzzy.Casing Defaults to `smart`.
 
 --- One commit of a history page or a tracking list.
 ---@class smelt.git.Commit
@@ -485,6 +576,24 @@
 ---@field age string Relative author date, such as `2 days ago`.
 ---@field subject string First line of the message.
 ---@field message string Full raw message.
+
+--- Options of `smelt.git.diff`.
+---@class smelt.git.DiffOpts
+---@field cwd? string Directory in the repository. Defaults to the runtime workspace.
+---@field context? integer Unchanged lines around each change. Defaults to 3.
+---@field revision? string Load this commit's first-parent patch instead of the working tree.
+---@field base? string Compare the merge base of `base` and `revision` to `revision`.
+---@field patches? boolean False only lists the changed files of the working tree. Defaults to true.
+---@field paths? string[] Git pathspecs relative to `cwd`, such as `src` or `*.rs`.
+
+--- Options of `smelt.git.history`.
+---@class smelt.git.HistoryOpts
+---@field cwd? string Directory in the repository. Defaults to the runtime workspace.
+---@field base? string Start of the range for `branch`. Defaults to main, then master.
+---@field branch? boolean List only `base..HEAD`.
+---@field head? string List from this commit. Pass the returned `head` for stable pagination.
+---@field skip? integer Commits to skip.
+---@field paths? string[] Keep only commits that touch these pathspecs, relative to `cwd`.
 
 --- A configured Git remote.
 ---@class smelt.git.Remote
@@ -501,6 +610,10 @@
 ---@field default_branch? string The `HEAD` branch of `remote`, else a local `main` or `master`.
 ---@field remotes smelt.git.Remote[] Every remote, in `git remote` order.
 
+--- Options of `smelt.git.repo`.
+---@class smelt.git.RepoOpts
+---@field cwd? string Directory in the repository. Defaults to the runtime workspace.
+
 --- A `smelt.git.diff` result. Branch fields are present only for working snapshots.
 ---@class smelt.git.Snapshot
 ---@field root string Repository root.
@@ -512,6 +625,12 @@
 ---@field behind? integer Commits on the upstream but not on `HEAD`.
 ---@field operation? string Rebase, merge, cherry-pick, revert or bisect in progress.
 
+--- Options of `smelt.git.stats`.
+---@class smelt.git.StatsOpts
+---@field cwd? string Directory in the repository. Defaults to the runtime workspace.
+---@field commits string[] Full or abbreviated hexadecimal commit IDs. Revision syntax is rejected.
+---@field paths? string[] Count only lines within these pathspecs, relative to `cwd`.
+
 --- The upstream branch a local branch tracks.
 ---@class smelt.git.Upstream
 ---@field name string Short name such as `origin/main`.
@@ -519,39 +638,199 @@
 ---@field branch string Branch name on the remote, such as `main`.
 ---@field gone boolean The upstream ref does not exist, e.g. the branch was never pushed or was deleted on the remote.
 
---- One distinct prompt in ranked history results.
----@class smelt.history.Match
----@field text string Original text of the latest occurrence, including whitespace.
----@field index integer Latest 1-based position in `entries()` (larger is newer).
----@field frequency integer Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording.
----@field match smelt.history.MatchKind How the query matched this prompt.
+--- Options of `smelt.html.convert`.
+---@class smelt.html.ConvertOpts
+---@field format? smelt.html.Format Defaults to `markdown`.
+---@field base? string URL that links resolve against.
 
----@class smelt.history.MatchOpts
----@field limit? integer Maximum number of results. Defaults to 50.
+--- Options of `smelt.http.get` and `smelt.http.post`.
+---@class smelt.http.RequestOpts
+---@field headers? table<string, string> Request headers.
+---@field timeout_ms? integer Total time limit in milliseconds, retries included.
+---@field max_redirects? integer Most redirects to follow.
+---@field max_response_bytes? integer Cut the body at this many bytes and set `truncated`.
+---@field max_retries? integer Most times to try again after a transient failure.
 
 --- An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.
 ---@class smelt.image.Image
----@field key fun(): integer Opaque content key, shared by identical images.
----@field label fun(): string Name to show for the image, such as its file name.
----@field fit fun(cols: integer, rows: integer, align: string?): smelt.image.Picture? Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.
----@field prewarm fun(cols: integer, rows: integer, align: string?): nil Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy.
+---@field key fun(self: smelt.image.Image): integer Opaque content key, shared by identical images.
+---@field label fun(self: smelt.image.Image): string Name to show for the image, such as its file name.
+---@field fit fun(self: smelt.image.Image, cols: integer, rows: integer, align: string?): smelt.image.Picture? Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.
+---@field prewarm fun(self: smelt.image.Image, cols: integer, rows: integer, align: string?): nil Prepare the same cached picture as `fit` in the background. Best effort: skipped if both workers are busy.
 
 --- A fitted terminal image with graphics or half-block rows.
 ---@class smelt.image.Picture
----@field size fun(): integer, integer Return the picture's actual width and height in cells.
----@field buffer fun(): smelt.buf.Buf Create a read-only buffer with the picture's rows and graphics metadata.
+---@field size fun(self: smelt.image.Picture): integer, integer Return the picture's actual width and height in cells.
+---@field buffer fun(self: smelt.image.Picture): smelt.buf.Buf Create a read-only buffer with the picture's rows and graphics metadata.
 
 --- Single-line input handle returned by `smelt.input.new(opts)`.
 ---@class smelt.input.Input
----@field win fun(): smelt.win.Win Return the underlying Win handle for layout, focus, and advanced event bindings.
----@field buf fun(): smelt.buf.Buf? Return the backing buffer, or `nil` if the input window is gone.
----@field text fun(): string Return the current input text.
----@field set_text fun(text: string): nil Replace the current input text. Newlines are collapsed to spaces and the cursor moves to the end.
----@field on fun(event: smelt.input.Event, func: fun(value: table)): smelt.Reg Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`.
----@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on the underlying input window. Returns a Reg handle.
+---@field win fun(self: smelt.input.Input): smelt.win.Win Return the underlying Win handle for layout, focus, and advanced event bindings.
+---@field buf fun(self: smelt.input.Input): smelt.buf.Buf? Return the backing buffer, or `nil` if the input window is gone.
+---@field text fun(self: smelt.input.Input): string Return the current input text.
+---@field set_text fun(self: smelt.input.Input, text: string): nil Replace the current input text. Newlines are collapsed to spaces and the cursor moves to the end.
+---@field on fun(self: smelt.input.Input, event: smelt.input.Event, func: fun(value: table)): smelt.Reg Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`.
+---@field key fun(self: smelt.input.Input, chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on the underlying input window. Returns a Reg handle.
+
+--- Options of `smelt.input.new`: the initial text and the window options.
+---@class smelt.input.Opts
+---@field text? string Initial text.
+---@field name? string Reuse the window across `/reload`. Only for a new window. While a window of that name is open, `smelt.win.new` returns it, declared by these options alone, and keeps its view when it already shows the buffer.
+---@field kind? "list" Make the window a navigable list in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope("list", actions)` replaces them. Only for a new window.
+---@field cursor? integer 1-based row a new list starts on. Defaults to 1.
+---@field surface? "editable_text"|"readonly_text"|"selectable_text"|"inert"|"list"|"list_inert" Interaction role. An `editable_text` window edits multi-line text as the prompt does, with the keys of keymap scope `editor` and undo up to the buffer's `undo` limit. Each edit fires `text_changed` with the text, and Enter outside Vim Insert mode fires `submit`.
+---@field wrap? boolean Soft-wrap long rows.
+---@field scrollbar? boolean Reserve the rightmost column for an overflow scrollbar. Defaults to true. The column counts toward `pad_right` even when the content fits: set `scrollbar = false` and `pad_right = 0` to use the last cell for text.
+---@field scroll_past_end? boolean Let overflowing content scroll until its last row is at the top. Tail-follow still keeps the last row at the bottom.
+---@field gutter? "line_numbers"|"none" `line_numbers` numbers every line of an `editable_text` window, and the rows a document stamps with line numbers elsewhere.
+---@field pad_left? integer Left inset of the content in cells.
+---@field pad_right? integer Right inset of the content in cells.
+---@field style? string|smelt.Style|false Base style of every row, padding included, layered over `Normal`. False clears it.
+---@field prefix? string|{ first?: string, rest?: string, style?: string|smelt.Style }|false Text painted into the left padding and clipped to it. False clears it.
+---@field placeholder? string|false Dim text shown while the buffer is empty. An undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one row. False or an empty string clears it.
+---@field cursor_line? boolean Highlight the cursor row.
+---@field selection_highlight? boolean Highlight the selection.
+---@field hide_cursor? boolean Hide the block caret but keep the window focusable.
+---@field vim_enabled? boolean Use Vim keys.
+---@field focus_on_click? smelt.win.Win|false Window that takes the focus on a click.
+
+--- Options for `smelt.json.encode`.
+---@class smelt.json.EncodeOpts
+---@field pretty? boolean Format with indentation.
+
+--- Options of `smelt.keymap.on_action`.
+---@class smelt.keymap.ActionOpts
+---@field fallback? boolean Run only when the scope's owner has no implementation of the action. Defaults to false.
+
+--- Options of `smelt.keymap.unset` and `smelt.keymap.list`.
+---@class smelt.keymap.ScopeOpts
+---@field scope? string Keymap scope. `unset` defaults to global, `list` to every scope.
+
+--- Spec of `smelt.keymap.scope`.
+---@class smelt.keymap.ScopeSpec
+---@field description? string What the scope is, for help.
+---@field extends? string Declared scope to inherit actions and bindings from. The scope's own defaults and user bindings override inherited ones, and containers in the scope implement the inherited actions too.
+---@field actions? table<string, string> One-line description of each action, by name.
+---@field keys? { [1]: string, [2]: string, [3]: string }[] Default keys as `{ mode, chord, action }` rows.
+
+--- Options of `smelt.keymap.set`.
+---@class smelt.keymap.SetOpts
+---@field scope? string Keymap scope of the binding. Defaults to global.
+---@field description? string What the binding does, for help.
+
+--- Options of `smelt.layout.cap`.
+---@class smelt.layout.CapOpts
+---@field rows? integer Rows to show. Defaults to 20.
+---@field keep? smelt.layout.CapKeep Defaults to `head`.
+---@field marker? smelt.layout.CapMarker `above` or `below` for `head` and `tail`, which then show one extra row rather than a marker that would hide it; `middle` for `head_tail`.
+---@field head_rows? integer Rows kept at the start for `head_tail`. Defaults to 1.
+---@field total_rows? integer Full row count of the source, for the marker of a `tail` cap.
+
+--- Options of `smelt.layout.code`.
+---@class smelt.layout.CodeOpts
+---@field lang? string Language name.
+
+--- One column of `smelt.layout.hbox`. Set at most one of `cols`, `fit` and `weight`.
+---@class smelt.layout.Column
+---@field [1] smelt.layout.Node Content of the column.
+---@field cols? integer Fixed width in cells.
+---@field fit? boolean Use the unwrapped content width when it is known, capped by the parent.
+---@field weight? integer Share of the width left by fixed and fit columns. Defaults to 1.
+---@field copy_owner? boolean This column owns the row's copy text. Defaults to the first column; at most one may set it.
+
+--- Options of `smelt.layout.content_diff`.
+---@class smelt.layout.ContentDiffOpts
+---@field anchor_content_id? integer Content id of the edited source fragment.
+---@field path? string Path that picks the syntax without `lang`.
+---@field lang? string Language name.
+---@field full_file? boolean Both contents are complete files. Defaults to false.
+
+--- Options of `smelt.layout.content`. Each format takes only its own options.
+---@class smelt.layout.ContentOpts
+---@field format? smelt.layout.ContentFormat Defaults to `text`.
+---@field style? string|smelt.Style `text`: text style; dimmed without it.
+---@field ansi? boolean `text`: parse ANSI escapes.
+---@field dim? boolean `markdown`: dim all spans.
+---@field italic? boolean `markdown`: italicize inline spans.
+---@field inline? boolean `markdown`: format inline Markdown line by line without block parsing.
+---@field lang? string `code` and `file`: language name.
+---@field path? string `file`: path that picks the syntax without `lang`.
+
+--- Options of `smelt.layout.diff`.
+---@class smelt.layout.DiffOpts
+---@field old? string Text before the change. Defaults to empty.
+---@field new? string Text after the change. Defaults to empty.
+---@field path? string Path that picks the syntax without `lang`.
+---@field anchor? string Text that anchors the diff in the file. Defaults to `old`.
+---@field lang? string Language name.
+---@field full_file? boolean `old` is the complete file before the edit, so the preview stays the same after the write.
+
+--- Options of `smelt.layout.file_view`.
+---@class smelt.layout.FileViewOpts
+---@field path? string Path that picks the syntax without `lang`.
+---@field content? string Source text. Defaults to empty.
+---@field lang? string Language name.
+
+--- Options of `smelt.layout.group_children`.
+---@class smelt.layout.GroupChildrenOpts
+---@field part? smelt.layout.GroupPart Show only this part of each tool, without gaps, and skip other children.
+
+--- Options of `smelt.layout.gutter`.
+---@class smelt.layout.GutterOpts
+---@field text? string Prefix of each row. Defaults to two spaces.
+---@field styled? boolean Let row styles include the prefix. Defaults to false.
+
+--- Options of `smelt.layout.image`.
+---@class smelt.layout.ImageOpts
+---@field label? string Text shown when the snapshot cannot be decoded. Defaults to `[image]`.
+---@field source? string Text that copying the image yields.
+---@field max_rows? integer Fit the image to this many rows.
+
+--- Options of `smelt.layout.line`.
+---@class smelt.layout.LineOpts
+---@field style? string|smelt.Style Style under every span; span styles stack on top.
+
+--- Options of `smelt.layout.markdown`.
+---@class smelt.layout.MarkdownOpts
+---@field dim? boolean Dim all spans.
+---@field italic? boolean Italicize inline spans.
+---@field inline? boolean Format inline Markdown line by line without block parsing.
 
 --- Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
 ---@class smelt.layout.Node
+
+--- Options of `smelt.layout.panel`.
+---@class smelt.layout.PanelOpts
+---@field style? string|smelt.Style Panel style. The fill takes the background of `bg`, else of `hl_group`, else of `Normal`.
+---@field padding? integer Inner padding in cells and rows. Defaults to 1.
+
+--- Options of `smelt.layout.refresh`.
+---@class smelt.layout.RefreshOpts
+---@field after_ms integer Delay in milliseconds before the containing transcript node renders again. Must be positive.
+
+--- Options of `smelt.layout.row_prefix`.
+---@class smelt.layout.RowPrefixOpts
+---@field first? string|smelt.Span[] Prefix of the first row.
+---@field rest? string|smelt.Span[] Prefix of every later row. Defaults to `first`.
+
+--- Options of `smelt.layout.runs`.
+---@class smelt.layout.RunsOpts
+---@field style? string|smelt.Style Style under every span; span styles stack on top.
+---@field continuation_indent? integer Indent of soft-wrapped rows in cells. Defaults to 0.
+---@field max_rows? integer Show at most this many rows; the last one ends with `…` when the text needs more.
+---@field tail? string|smelt.Span[] Spans after the text that the cut never hides.
+---@field note? string|smelt.Span[] Spans after the tail. A field stays together if it fits on a fresh row; wider fields wrap at spaces.
+
+--- Options of `smelt.layout.separator`.
+---@class smelt.layout.SeparatorOpts
+---@field label? string|smelt.Span[] Text centered in the row.
+---@field style? string|smelt.Style Style of the fill and the label. Defaults to `{ dim = true }`.
+---@field selectable? boolean Make the row selectable and searchable. Defaults to false.
+
+--- Options of `smelt.layout.text`.
+---@class smelt.layout.TextOpts
+---@field style? string|smelt.Style Text style; dimmed without it.
+---@field ansi? boolean Parse ANSI escapes in the text.
 
 --- One column of a structured list row. Widths are in display cells.
 ---@class smelt.list.Cell
@@ -592,7 +871,7 @@
 
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
----@field name? string Opt into `smelt.list.extend` for this target.
+---@field name? string Lets `smelt.extend("list.<name>", ...)` wrap `render`. It runs before layout; when it returns nil or raises, the previous row shows. Treat the item as read-only.
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
 ---@field render fun(item: any, width: integer): smelt.list.Row Render a visible row once the window has a positive content width in cells.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
@@ -616,6 +895,22 @@
 ---@class smelt.list.SetItemsOpts
 ---@field key? fun(item: any): any Identity of an item. When given, the selection stays on the item with the same key if it is still visible.
 
+--- Options of `smelt.lsp.configure`.
+---@class smelt.lsp.Config
+---@field servers? table<string, smelt.lsp.ServerConfig> Language servers by name.
+
+--- How to start a language server and which files it serves.
+---@class smelt.lsp.ServerConfig
+---@field cmd string[] Command and arguments of the server.
+---@field extensions? string[] File extensions it serves, without the dot.
+---@field language_id? string LSP language id sent for opened documents.
+---@field root_markers? string[] Files or directories searched upward to find the project root.
+---@field init_timeout_ms? integer Time the server has to answer the initialize request.
+---@field request_timeout_ms? integer Time the server has to answer any other request.
+---@field startup_wait_ms? integer How long the first request waits for the server to start.
+---@field initialization_options? any JSON value sent in the initialize request.
+---@field settings? any JSON value sent as the workspace configuration.
+
 --- MCP server config accepted by `smelt.mcp.register`.
 ---@class smelt.mcp.Config
 ---@field type? string Server kind. Only `"local"` (the default) is supported.
@@ -623,15 +918,15 @@
 ---@field args? string[] Trailing arguments appended after `command`.
 ---@field description? string Human-readable description shown by `/mcp`.
 ---@field env? table<string, string> Extra environment variables to set on the child process.
----@field timeout? integer Request timeout in milliseconds. Defaults to `30000`.
+---@field timeout_ms? integer Request timeout in milliseconds. Defaults to `30000`.
 ---@field enabled? boolean Whether the server is enabled. Defaults to `true`.
 
 ---@class smelt.mode.Mode
----@field name string
----@field label string
----@field icon string
----@field hl_group string
----@field note string
+---@field name string Name that `smelt.mode.set` takes.
+---@field label string Name shown to the user.
+---@field icon string Prefix shown before the label.
+---@field hl_group string Highlight group of the icon and label.
+---@field note string What the agent is told when the mode starts.
 ---@field access smelt.permissions.Access The most a call may do without asking: "read", "write" (inside the workspace or the sandbox), or "full".
 ---@field above smelt.mode.Above What happens to calls that need more than `access`.
 
@@ -687,10 +982,10 @@
 
 --- Overlay handle returned by `smelt.overlay.new(opts)`.
 ---@class smelt.overlay.Overlay
----@field rect fun(): table? Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.
----@field set_layout fun(layout: smelt.ui.Node): boolean Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed.
----@field close fun(): nil Close the overlay. No-op if already closed.
----@field scope fun(name: string, actions: table?): nil Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.
+---@field rect fun(self: smelt.overlay.Overlay): table? Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.
+---@field set_layout fun(self: smelt.overlay.Overlay, layout: smelt.ui.Node): boolean Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed.
+---@field close fun(self: smelt.overlay.Overlay): nil Close the overlay. No-op if already closed.
+---@field scope fun(self: smelt.overlay.Overlay, name: string, actions: table?): nil Put the overlay in keymap scope `name`, with `actions` mapping the scope's action names to functions. Replaces its previous scope.
 
 --- Overlay resize configuration table. Use `true` for the floating default: left/right/bottom edges and corners, leaving the top chrome for drag.
 ---@class smelt.overlay.ResizeConfig
@@ -730,9 +1025,9 @@
 
 --- Screen-wide effect returned by smelt.paint.frame. Not a layout leaf and has no leaf events or rectangle.
 ---@class smelt.paint.Effect
----@field remove fun(): boolean Remove the effect. Returns false if already removed.
----@field invalidate fun(): boolean Request a frame. Returns false after removal.
----@field invalidate_after fun(ms: integer): boolean Request another frame after ms milliseconds. The earliest pending request wins; stops when the effect no longer asks.
+---@field remove fun(self: smelt.paint.Effect): boolean Remove the effect. Returns false if already removed.
+---@field invalidate fun(self: smelt.paint.Effect): boolean Request a frame. Returns false after removal.
+---@field invalidate_after fun(self: smelt.paint.Effect, ms: integer): boolean Request another frame after ms milliseconds. The earliest pending request wins; stops when the effect no longer asks.
 
 --- Options for `smelt.paint.frame`.
 ---@class smelt.paint.FrameOpts
@@ -749,11 +1044,11 @@
 
 --- Opaque handle returned by `smelt.paint.new`. Usable directly in `smelt.ui.leaf(handle, opts)` (it stands in for a Win in layout leaves).
 ---@class smelt.paint.Paint
----@field remove fun(): boolean Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.
----@field rect fun(): any Return the paint leaf's current screen rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.
----@field invalidate fun(): boolean Repaint on the next frame, for example after a timer or command changes what the callback draws. Returns `false` once the paint is removed.
----@field invalidate_after fun(ms: integer): boolean Repaint `ms` milliseconds after the current frame. Nothing repaints on its own, so an animated paint asks for its next frame here on every paint, and goes idle when it stops asking. The earliest pending request wins. Returns `false` once the paint is removed.
----@field on fun(event: smelt.paint.Event, func: fun(value: table)): smelt.Reg Subscribe `func` to `event` on this paint leaf. Returns a Reg handle whose `:remove()` undoes the subscription.
+---@field remove fun(self: smelt.paint.Paint): boolean Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.
+---@field rect fun(self: smelt.paint.Paint): any Return the paint leaf's current screen rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.
+---@field invalidate fun(self: smelt.paint.Paint): boolean Repaint on the next frame, for example after a timer or command changes what the callback draws. Returns `false` once the paint is removed.
+---@field invalidate_after fun(self: smelt.paint.Paint, ms: integer): boolean Repaint `ms` milliseconds after the current frame. Nothing repaints on its own, so an animated paint asks for its next frame here on every paint, and goes idle when it stops asking. The earliest pending request wins. Returns `false` once the paint is removed.
+---@field on fun(self: smelt.paint.Paint, event: smelt.paint.Event, func: fun(value: table)): smelt.Reg Subscribe `func` to `event` on this paint leaf. Returns a Reg handle whose `:remove()` undoes the subscription.
 
 --- Options for `slice:recolor`.
 ---@class smelt.paint.RecolorOpts
@@ -770,26 +1065,26 @@
 
 --- The area a paint callback draws into: its layout leaf, or the whole screen for `smelt.paint.frame`. Coordinates are `(x, y)` from the top-left, in cells, and may be negative or past the edge: writes outside the slice are dropped and reads outside it return `nil`. The slice already holds what was painted below it, so a callback can read cells and draw over them. Writes whose style leaves `bg` unset keep the background underneath; `bg = false` writes the terminal default instead.
 ---@class smelt.paint.Slice
----@field image fun(image: smelt.image.Image, zoom: integer?, x: number?, y: number?): table? Paint `image` centered, enlarging it to fit. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.
----@field width fun(): integer Return the slice width in cells.
----@field height fun(): integer Return the slice height in cells.
----@field get fun(x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the slice.
----@field set fun(x: integer, y: integer, ch: string?, style: smelt.Style | string?): nil Write one grapheme cluster (default a space) at `(x, y)`.
----@field put_str fun(x: integer, y: integer, text: string, style: smelt.Style | string?): integer Write `text` from `(x, y)`, dropping the graphemes outside the slice and stopping at the right edge. Returns the column after the text, at most the slice width.
----@field fill fun(x: integer, y: integer, w: integer, h: integer, ch: string?, style: smelt.Style | string?): nil Fill the part of a rectangle inside the slice with one grapheme cluster (default a space).
----@field patch_style fun(x: integer, y: integer, w: integer, h: integer, patch: smelt.Style | string): nil Change only the style of a rectangle, keeping its glyphs. Keys present in `patch` override the current style; `fg = false` / `bg = false` clear a color.
----@field map fun(f: fun(arg1: smelt.paint.Cell, arg2: integer, arg3: integer): smelt.paint.CellPatch?): nil Call `f(cell, x, y)` for every cell, skipping the right halves of wide glyphs. Return `nil` to keep the cell, or `{ ch?, style? }` to replace its glyph and/or patch its style. Omitted style fields preserve the existing cell.
----@field recolor fun(f: function, opts: smelt.paint.RecolorOpts?): nil Pass every color on the slice through `f(r, g, b, layer)`, where `layer` is `"fg"` or `"bg"` and the channels are 0-255 as the terminal shows them. Return new `r, g, b` (rounded and clamped), or `nil` to keep the color. `f` runs once per distinct color, not per cell, so screen-wide filters such as night shift or color-blind simulation stay cheap. Image cells keep their colors.
----@field snapshot fun(): smelt.paint.Snapshot Copy the slice into a `Snapshot` that stays valid after the callback, for example to keep the screen as it was before a change.
----@field blit fun(snapshot: smelt.paint.Snapshot, x: integer?, y: integer?): nil Draw `snapshot` with its top-left cell at `(x, y)` (default `0, 0`). Cells outside the slice are dropped.
----@field window fun(win: smelt.win.Win, f: fun(value: smelt.paint.Slice), area: smelt.paint.WindowArea?): boolean In a frame paint, call `f(view)` with a slice over `win`'s text as it shows on screen: `(0, 0)` is the first text cell of its first row on screen, and `area` narrows the view. Cells the window does not show, such as those under an overlay, read as `nil` and drop writes. Returns `false`, without calling `f`, when the window is not on screen.
----@field set_cursor fun(x: integer, y: integer): nil Move the hidden terminal cursor to `(x, y)`; outside the slice it stays put. Terminals anchor input-method text there, so an effect that moves the caret cell should move the cursor with it. The visible caret is an ordinary cell and moves with the cells.
+---@field image fun(self: smelt.paint.Slice, image: smelt.image.Image, zoom: integer?, x: number?, y: number?): table? Paint `image` centered, enlarging it to fit. Zoom is a percentage of fit (100-1600); x and y are percentages of the available pan range (default 50). Returns the unzoomed fit size `{ width, height }` in fractional cells, or nil if unavailable.
+---@field width fun(self: smelt.paint.Slice): integer Return the slice width in cells.
+---@field height fun(self: smelt.paint.Slice): integer Return the slice height in cells.
+---@field get fun(self: smelt.paint.Slice, x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the slice.
+---@field set fun(self: smelt.paint.Slice, x: integer, y: integer, ch: string?, style: smelt.Style | string?): nil Write one grapheme cluster (default a space) at `(x, y)`.
+---@field put_str fun(self: smelt.paint.Slice, x: integer, y: integer, text: string, style: smelt.Style | string?): integer Write `text` from `(x, y)`, dropping the graphemes outside the slice and stopping at the right edge. Returns the column after the text, at most the slice width.
+---@field fill fun(self: smelt.paint.Slice, x: integer, y: integer, w: integer, h: integer, ch: string?, style: smelt.Style | string?): nil Fill the part of a rectangle inside the slice with one grapheme cluster (default a space).
+---@field patch_style fun(self: smelt.paint.Slice, x: integer, y: integer, w: integer, h: integer, patch: smelt.Style | string): nil Change only the style of a rectangle, keeping its glyphs. Keys present in `patch` override the current style; `fg = false` / `bg = false` clear a color.
+---@field map fun(self: smelt.paint.Slice, f: fun(arg1: smelt.paint.Cell, arg2: integer, arg3: integer): smelt.paint.CellPatch?): nil Call `f(cell, x, y)` for every cell, skipping the right halves of wide glyphs. Return `nil` to keep the cell, or `{ ch?, style? }` to replace its glyph and/or patch its style. Omitted style fields preserve the existing cell.
+---@field recolor fun(self: smelt.paint.Slice, f: function, opts: smelt.paint.RecolorOpts?): nil Pass every color on the slice through `f(r, g, b, layer)`, where `layer` is `"fg"` or `"bg"` and the channels are 0-255 as the terminal shows them. Return new `r, g, b` (rounded and clamped), or `nil` to keep the color. `f` runs once per distinct color, not per cell, so screen-wide filters such as night shift or color-blind simulation stay cheap. Image cells keep their colors.
+---@field snapshot fun(self: smelt.paint.Slice): smelt.paint.Snapshot Copy the slice into a `Snapshot` that stays valid after the callback, for example to keep the screen as it was before a change.
+---@field blit fun(self: smelt.paint.Slice, snapshot: smelt.paint.Snapshot, x: integer?, y: integer?): nil Draw `snapshot` with its top-left cell at `(x, y)` (default `0, 0`). Cells outside the slice are dropped.
+---@field window fun(self: smelt.paint.Slice, win: smelt.win.Win, f: fun(value: smelt.paint.Slice), area: smelt.paint.WindowArea?): boolean In a frame paint, call `f(view)` with a slice over `win`'s text as it shows on screen: `(0, 0)` is the first text cell of its first row on screen, and `area` narrows the view. Cells the window does not show, such as those under an overlay, read as `nil` and drop writes. Returns `false`, without calling `f`, when the window is not on screen.
+---@field set_cursor fun(self: smelt.paint.Slice, x: integer, y: integer): nil Move the hidden terminal cursor to `(x, y)`; outside the slice it stays put. Terminals anchor input-method text there, so an effect that moves the caret cell should move the cursor with it. The visible caret is an ordinary cell and moves with the cells.
 
 --- A read-only copy of screen cells: `ctx.prev` in a frame paint with `history`, or the result of `slice:snapshot()`. Draw it back with `slice:blit`.
 ---@class smelt.paint.Snapshot
----@field width fun(): integer Return the snapshot width in cells.
----@field height fun(): integer Return the snapshot height in cells.
----@field get fun(x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the snapshot.
+---@field width fun(self: smelt.paint.Snapshot): integer Return the snapshot width in cells.
+---@field height fun(self: smelt.paint.Snapshot): integer Return the snapshot height in cells.
+---@field get fun(self: smelt.paint.Snapshot, x: integer, y: integer): smelt.paint.Cell? Return the cell at `(x, y)`, or `nil` outside the snapshot.
 
 --- Area for `slice:window`, in cells of the window's text from its top-left.
 ---@class smelt.paint.WindowArea
@@ -797,6 +1092,21 @@
 ---@field y? integer Top row, counted from the first row on screen. Default 0.
 ---@field width? integer Default: to the right edge of the text.
 ---@field height? integer Default: to the bottom edge of the text.
+
+--- Options of `smelt.path.icon`.
+---@class smelt.path.IconOpts
+---@field colors? boolean Return the color. Defaults to true.
+---@field light? boolean Use the color for light backgrounds. Defaults to false.
+
+--- A live session as `smelt.peers.list` returns it.
+---@class smelt.peers.Peer
+---@field id string Session ID, as `smelt.peers.message` takes it.
+---@field title? string Session title, once it has one.
+---@field cwd string Working directory.
+---@field branch string Empty outside Git.
+---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
+---@field control boolean The session also accepts local control.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
 
 ---@class smelt.permissions.Call
 ---@field tool string Tool name. An agent's call that shares a smelt tool's capability uses that tool's name and arguments.
@@ -809,8 +1119,8 @@
 
 --- An explicit session grant, independent of project membership.
 ---@class smelt.permissions.DirectoryGrant
----@field root string
----@field access smelt.permissions.DirectoryAccess
+---@field root string Granted directory.
+---@field access smelt.permissions.DirectoryAccess What tools may do below it.
 
 ---@class smelt.permissions.Path
 ---@field path string An absolute path the call reads or writes.
@@ -826,6 +1136,12 @@
 ---@field tool? string A tool name.
 ---@field path? string A path. `~` is the home directory and relative paths start at the project.
 
+--- Functions that find the matched text of a row, as sorted disjoint ranges:
+--- zero-based start and exclusive end bytes on grapheme boundaries.
+---@class smelt.picker.Highlight
+---@field label? fun(text: string): integer[][] Matches in the label.
+---@field description? fun(text: string): integer[][] Matches in the description, shown when the label has none.
+
 --- Row accepted by pickers. A bare string is treated as `{ label = string }`.
 ---@class smelt.picker.Item
 ---@field label string Primary text shown for this row.
@@ -835,6 +1151,16 @@
 ---@field prefix_style? string|smelt.Style Shared style for the prefix: a theme group or style table.
 ---@field label_style? string|smelt.Style Shared style for the label: a theme group or style table.
 ---@field search_terms? string Extra words that find this row when typed. Never shown.
+
+--- What a provider returns for one query. smelt asks again until neither
+--- `searching` nor `scanning` is set, and keeps stale rows meanwhile.
+---@class smelt.picker.Page
+---@field items table[] Ranked rows.
+---@field searching? boolean More rows may come for this query.
+---@field scanning? boolean The candidates are still being collected.
+---@field message? string Shown as the only row when there are none.
+---@field status? string Dimmed beside `message`.
+---@field highlight? smelt.picker.Highlight What the query matched.
 
 --- An open picker returned by `smelt.picker.new`.
 ---@class smelt.picker.Picker
@@ -858,9 +1184,9 @@
 ---@field name? string Stable target for `smelt.ui.source` panels above the list.
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
----@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.
+---@field provider? fun(query: string, limit: integer): smelt.picker.Page Async provider, called again while its page is unfinished.
 ---@field limit? integer Maximum rows requested from `provider`; defaults to 200.
----@field poll_ms? integer Refresh interval while provider returns `{ scanning = true }` or `{ searching = true }`.
+---@field poll_ms? integer Refresh interval while the provider's page is unfinished.
 ---@field loading_message? string Row shown while a provider loads; defaults to `"searching…"`.
 ---@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
 ---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
@@ -870,6 +1196,12 @@
 ---@field on_enter? fun(item: string|smelt.picker.Item, index: integer): nil Persistent-mode accept handler: Enter calls it and the picker stays open.
 ---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Replace the default ranking, which also highlights matches. Return 1-based indices in display order; invalid indices are ignored.
 ---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
+---@field item_key? fun(item: any): string Stable identity that keeps the selection when rows refresh. Defaults to the item's `id`, or its text.
+
+--- How a child ended.
+---@class smelt.process.Exit
+---@field code? integer Exit code, when the child exited.
+---@field signal? integer Signal number, when a signal ended the child.
 
 --- Options accepted by `smelt.process.list`.
 ---@class smelt.process.ListOpts
@@ -878,20 +1210,33 @@
 --- A child process started by `smelt.process.spawn`. It is also a `Reg`.
 ---@class smelt.process.Process
 ---@field pid fun(self: smelt.process.Process): integer? The process id, when the OS reports one.
----@field write fun(self: smelt.process.Process, data: string): boolean, string? Queue `data` for stdin without blocking. Returns `false, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
+---@field write fun(self: smelt.process.Process, data: string): true?, string? Queue `data` for stdin without blocking. Returns `nil, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
 ---@field close_stdin fun(self: smelt.process.Process) Close stdin once the queued data is written.
 ---@field kill fun(self: smelt.process.Process) SIGTERM its process group, then SIGKILL it after 2 s. `on_exit` follows.
 ---@field remove fun(self: smelt.process.Process): boolean Kill the process and stop calling its handlers. True the first time.
 
---- Options of `smelt.process.spawn`. Handlers run in one task, in the order
---- the events happen; a handler that yields delays the next events.
+--- Options of `smelt.process.run`.
+---@class smelt.process.RunOpts
+---@field cwd? string Working directory, relative to the runtime cwd. Defaults to it.
+---@field env? table<string, string> Extra environment variables.
+---@field timeout_ms? integer Kill the child after this many milliseconds and set `timed_out`.
+---@field stdin? string Text for the child's stdin.
+---@field max_output_bytes? integer Most bytes kept of each output stream. Defaults to 100 KB; at most 32 MB.
+---@field sandbox? boolean Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
+
+--- Options of `smelt.process.spawn_bg`.
+---@class smelt.process.SpawnBgOpts
+---@field notify_on_completion? boolean Keep the session waiting for the job and start a turn when it exits. Defaults to true; set false for detached services.
+---@field sandbox? boolean Inside a tool call the job runs in the call's sandbox; false runs it unconfined.
+
+--- Options of `smelt.process.spawn`. Handlers run in one task, in the order the events happen; a handler that yields delays the next events.
 ---@class smelt.process.SpawnOpts
 ---@field cwd? string Working directory, relative to the runtime cwd. Defaults to it.
 ---@field env? table<string, string> Extra environment variables.
 ---@field sandbox? boolean Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
----@field on_stdout? fun(data: string) Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
----@field on_stderr? fun(data: string) Error output, like `on_stdout`.
----@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
+---@field on_stdout? fun(value: string) Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
+---@field on_stderr? fun(value: string) Error output, like `on_stdout`.
+---@field on_exit? fun(value: smelt.process.Exit) Called once, after the last output.
 
 --- Options accepted by `smelt.program.new(argv, opts?)`.
 ---@class smelt.program.NewOpts
@@ -908,16 +1253,16 @@
 
 --- A program and its window, returned by `smelt.program.new`. The window either types into the program or, to scroll, search and copy, browses its output.
 ---@class smelt.program.Program
----@field win fun(): smelt.win.Win Return the window, to put in a layout, focus or close. Closing it ends the program. While keys go to the program, only bindings in Terminal mode (`"t"`) apply, such as those of a `win:scope`.
----@field status fun(): smelt.program.Status? How the program ended, or `nil` while it runs.
----@field title fun(): string The title the program set, or an empty string.
----@field text fun(): string The output so far without styles, scrollback included. Lines the terminal wrapped are joined. A full-screen program has only its screen.
----@field write fun(text: string): nil Send `text` to the program as if typed. Enter is `"\r"`.
----@field stop fun(): nil Hang up the terminal, which ends most programs, and kill the program if it still runs after two seconds. The window stays open.
----@field browse fun(): boolean Browse the output instead of typing into the program. Returns false when the window already does.
----@field resume fun(): boolean Type into the program again. Returns false when the window already does, or the program ended.
----@field browsing fun(): boolean Whether the window shows the output of the program rather than the program.
----@field on fun(event: smelt.program.Event, func: fun(value: table)): smelt.Reg Subscribe to `exit`, `title` or `mode`. Returns a Reg handle.
+---@field win fun(self: smelt.program.Program): smelt.win.Win Return the window, to put in a layout, focus or close. Closing it ends the program. While keys go to the program, only bindings in Terminal mode (`"t"`) apply, such as those of a `win:scope`.
+---@field status fun(self: smelt.program.Program): smelt.program.Status? How the program ended, or `nil` while it runs.
+---@field title fun(self: smelt.program.Program): string The title the program set, or an empty string.
+---@field text fun(self: smelt.program.Program): string The output so far without styles, scrollback included. Lines the terminal wrapped are joined. A full-screen program has only its screen.
+---@field write fun(self: smelt.program.Program, text: string): nil Send `text` to the program as if typed. Enter is `"\r"`.
+---@field stop fun(self: smelt.program.Program): nil Hang up the terminal, which ends most programs, and kill the program if it still runs after two seconds. The window stays open.
+---@field browse fun(self: smelt.program.Program): boolean Browse the output instead of typing into the program. Returns false when the window already does.
+---@field resume fun(self: smelt.program.Program): boolean Type into the program again. Returns false when the window already does, or the program ended.
+---@field browsing fun(self: smelt.program.Program): boolean Whether the window shows the output of the program rather than the program.
+---@field on fun(self: smelt.program.Program, event: smelt.program.Event, func: fun(value: table)): smelt.Reg Subscribe to `exit`, `title` or `mode`. Returns a Reg handle.
 
 --- How a program ended. One field is set.
 ---@class smelt.program.Status
@@ -931,24 +1276,32 @@
 ---@field end integer Exclusive end of the range; `start` for an insertion.
 ---@field text string The text that replaces the range.
 
---- Extend a named matches provider. Contributions run before rankers, in registration order.
+--- Contributions to a completer that uses `matches`. Set at least one.
 ---@class smelt.prompt.CompleterExtension
----@field extend string Provider name, e.g. `path` for manual Tab or `file` for workspace attachments.
 ---@field candidates? fun(before: string): {prefix: string, items: table[]}? Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor.
 ---@field rank? fun(items: table[], query: string) Reorder the merged list in place. Do not mutate the candidates.
 
---- Completer specification handed to `smelt.prompt.register_completer` for full candidate
---- sets ranked in Lua.
+--- A completer whose candidates open as a picker. Give `items` for a full set
+--- that smelt ranks by `query`, or `matches` for rows already filtered and ranked.
 ---@class smelt.prompt.CompleterSpec
----@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
----@field items fun(anchor: integer, text: string, cpos: integer): table[] Build a full candidate set for Lua-side ranking.
----@field query fun(text: string, anchor: integer, cpos: integer): string Query used for Lua-side ranking.
----@field accept fun(item: table, anchor: integer, action: string): nil Splice the accepted candidate into the prompt.
+---@field name? string Lets `smelt.prompt.extend_completer` target this provider.
+---@field input? "prompt"|"token"|"command" What `detect` reads. `token` is the word around the cursor, and `command` is the prompt while it starts with `/`; both spare long prompts a copy per keystroke. Defaults to `prompt`.
+---@field detect fun(text: string, cpos: integer): integer?, any? Return the 0-based byte offset where the completed text starts, or nil when the completer does not apply. Both offsets count from the start of `text`. A second value is passed on to `matches` and `accept` as `context`.
+---@field items? fun(anchor: integer, text: string, cpos: integer): table[] Build the full candidate set.
+---@field matches? fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]|smelt.picker.Page Return ranked rows, or a page for loading, empty or error states.
+---@field query? fun(text: string, anchor: integer, cpos: integer): string Text to rank `items` by, which require it. With `matches`, tells user edits from provider refreshes.
+---@field accept fun(item: table, anchor: integer, action: string, context?: any) Splice the accepted candidate into the prompt.
+---@field item_key? fun(item: table): string Stable identity for merging contributions and keeping the selection across refreshes. Defaults to the picker row identity.
 ---@field manual? boolean Whether Tab can open this completer when no picker is active.
----@field auto? boolean Set false to prevent text_changed from auto-opening this completer.
+---@field auto? boolean Set false to keep typing from opening this completer.
 ---@field accept_single? boolean Set false to keep a manual Tab picker open when there is exactly one match.
----@field on_select? fun(item: table): nil Live selection callback.
----@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
+---@field on_select? fun(item: table) Runs on every move of the selection.
+---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading or error rows.
+---@field prefix? string Text before the label of every row, such as `/`.
+---@field limit? integer Maximum rows requested from `matches`.
+---@field poll_ms? integer Refresh interval while `matches` returns an unfinished page.
+---@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
+---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
 
 --- On edits outside a picker, smelt tries providers in registration order.
 ---@class smelt.prompt.InlineCompleterSpec
@@ -961,31 +1314,37 @@
 ---@field end? integer Exclusive end of the range of `text()` that `style` styles.
 ---@field style? smelt.Style | string Style of the text or the range. Text defaults to `GhostText`.
 
---- Completer specification handed to `smelt.prompt.register_completer` for bounded,
---- already-ranked providers.
----@class smelt.prompt.MatchesCompleterSpec
----@field name? string Allow extensions to target this provider by name.
----@field item_key? fun(item: table): string Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity.
----@field detect fun(text: string, cpos: integer): integer?, any? Return the 0-based anchor byte offset and optional context for matches and accept.
----@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
----@field query? fun(text: string, anchor: integer, cpos: integer): string Query identity used to distinguish user edits from provider refreshes.
----@field accept fun(item: table, anchor: integer, action: string, context?: any): nil Splice the accepted candidate into the prompt.
----@field manual? boolean Whether Tab can open this completer when no picker is active.
----@field auto? boolean Set false to prevent text_changed from auto-opening this completer.
----@field accept_single? boolean Set false to keep a manual Tab picker open when there is exactly one match.
----@field limit? integer Maximum rows requested from `matches` providers.
----@field poll_ms? integer Refresh interval while `matches` returns `{ scanning = true }` or `{ searching = true }`.
----@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
----@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
----@field on_select? fun(item: table): nil Live selection callback.
----@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
+--- ── layout ──────────────────────────────────────────────────────────
+---@class smelt.prompt.NodeOpts
+---@field input_rows? integer Wanted height of the input. Defaults to 1.
+---@field max_rows? integer Fit the block in this many rows: the input shrinks first, to one row, then the queue folds, keeping at least one row.
 
 --- A suggestion for `smelt.prompt.suggest`.
 ---@class smelt.prompt.Suggestion
 ---@field text string The entire prompt text after accepting.
 ---@field cursor? integer Byte offset in the resulting text. Defaults to its end.
----@field partial? { text: string, cursor?: integer } The entire prompt and optional cursor after partial acceptance. Omit to leave Ctrl+Right unbound by the suggestion.
+---@field partial? smelt.prompt.Target|(fun(before: string, after: string): smelt.prompt.Target?) What Ctrl+Right accepts, which is left alone without it. A function gets `text` split at the prompt cursor. For inline completers it runs again as the user types into the suggestion, which stays acceptable meanwhile.
 ---@field on_end? fun(reason: "accept"|"partial"|"dismiss"|"replaced") Called once the suggestion stops showing, other than through its `Reg`: after an accept or a partial accept applied its edit, when the user dismissed it, or when another suggestion replaced it.
+
+--- The prompt after an edit.
+---@class smelt.prompt.Target
+---@field text string The entire prompt.
+---@field cursor? integer Byte offset in `text`. Defaults to its end.
+
+--- Options of `smelt.prompt.history.continuations`.
+---@class smelt.prompt.history.ContinuationOpts
+---@field limit? integer Maximum number of results, default 50.
+---@field max_bytes? integer Skip results longer than this many bytes.
+
+--- One distinct prompt in ranked history results.
+---@class smelt.prompt.history.Match
+---@field text string Original text of the latest occurrence, including whitespace.
+---@field index integer Latest 1-based position in `entries()` (larger is newer).
+---@field frequency integer Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording.
+---@field match smelt.prompt.history.MatchKind How the query matched this prompt.
+
+---@class smelt.prompt.history.MatchOpts
+---@field limit? integer Maximum number of results. Defaults to 50.
 
 --- Spec accepted by `smelt.provider.register`.
 ---@class smelt.provider.Config
@@ -1032,7 +1391,7 @@
 --- also a `Reg`.
 ---@class smelt.rpc.Client
 ---@field request fun(self: smelt.rpc.Client, method: string, params: any?): any, string? Send a request and wait for its answer; call it from a task. Returns the result, or `nil, err` with the error message. A request to a server that is gone fails at once. When the task is cancelled, the answer is dropped.
----@field notify fun(self: smelt.rpc.Client, method: string, params: any?): boolean, string? Send a notification. Returns `false, err` if the server is gone or the write queue is full.
+---@field notify fun(self: smelt.rpc.Client, method: string, params: any?): true?, string? Send a notification. Returns `nil, err` if the server is gone or the write queue is full.
 ---@field remove fun(self: smelt.rpc.Client): boolean Kill the server without calling `on_exit`; requests still waiting fail. True the first time.
 
 --- Options of `smelt.rpc.start`.
@@ -1043,26 +1402,62 @@
 ---@field on_request? table<string, fun(params: any): any> Handlers of the server's requests, by method. Each runs in its own task and may yield; what it returns is the result, and an error it raises answers with that error. A method without a handler answers "method not found".
 ---@field on_exit? fun(exit: { code?: integer, signal?: integer }, stderr: string) Called once when the server exits on its own, with the end of its error output. Requests still waiting fail first. Like `on_notification`, it runs in the reading task and must not yield.
 
---- One matching saved session.
----@class smelt.session.SearchMatch
----@field id string Saved session ID.
----@field history_idx integer Latest matching history item (zero-based), for `smelt.session.render_preview_into`.
----@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
+--- Summary and boundary of `smelt.session.checkpoint`.
+---@class smelt.session.CheckpointSpec
+---@field summary string Text that replaces the messages before the boundary.
+---@field first_live_message_index integer 1-based index of the first model-visible message kept word for word.
+---@field kind? string What made the checkpoint. Defaults to `compaction`.
+---@field tokens_before? integer Context tokens in use before the checkpoint.
+---@field guard? smelt.Guard Install the checkpoint only while this guard is alive.
+
+--- An event for `smelt.session.deliver`. A field that names events is required for them.
+---@class smelt.session.DeliverSpec
+---@field body string Text the model reads.
+---@field event smelt.session.DeliveryEvent What the event is.
+---@field topic? string `custom`: stable name that transcript selectors match.
+---@field label? string `custom`: title in the transcript.
+---@field from? string `agent_message`: who wrote.
+---@field process_id? string `monitor_event` and `process_ended`: id of the background process.
+---@field name? string `monitor_event`: name of the monitor.
+---@field agent_id? string `agent_waiting` and `agent_ended`: id of the agent.
+---@field title? string `agent_waiting` and `agent_ended`: title of the agent's task.
+---@field status? smelt.session.AgentStatus `agent_ended`: how the agent ended.
+---@field termination? smelt.session.JobTermination `process_ended`: how the process ended.
+---@field exit_code? integer `process_ended`: exit code, when it has one.
+
+--- Options of `smelt.session.fork_aside`.
+---@class smelt.session.ForkAsideOpts
+---@field messages? table Messages that follow the copied conversation, in the shape `smelt.engine.ask` takes.
+---@field title? string Replaces the copied title.
+
+--- Options of `smelt.session.messages` and `smelt.session.conversation`.
+---@class smelt.session.HistoryOpts
+---@field limit? integer Return only the last rows, read from the recent part of the history.
+
+--- Options of the `smelt.session` rewind functions.
+---@class smelt.session.RewindOpts
+---@field restore_vim_insert? boolean Enter Vim Insert mode after the rewind. Defaults to false.
 
 --- Options for `smelt.session.set_title`.
 ---@class smelt.session.SetTitleOpts
 ---@field slug? string Session slug. Defaults to one derived from the title.
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
 
---- A live session as `smelt.sessions.list` returns it.
----@class smelt.sessions.Row
----@field id string
----@field title? string
----@field cwd string
----@field branch string Empty outside Git.
----@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention"
----@field control boolean The session also accepts local control.
----@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
+--- Options of `smelt.sessions.render_preview`.
+---@class smelt.sessions.PreviewOpts
+---@field buf smelt.buf.Buf Buffer that receives the rows.
+---@field win? smelt.win.Win Window that shows the buffer. Wheel and scrollbar then page through the whole transcript.
+---@field width? integer Wrap width in cells. Defaults to 80.
+---@field height? integer Viewport height in rows. Defaults to 1.
+---@field updated_at_ms? integer Session revision, for the cache.
+---@field query? string Open at the last literal match of this text in history item `history_index`. Without it, a new binding opens at the tail.
+---@field history_index? integer History item of the match, as `smelt.sessions.search` returns it.
+
+--- One matching saved session.
+---@class smelt.sessions.SearchMatch
+---@field id string Saved session ID.
+---@field history_index integer Latest matching history item, for `smelt.sessions.render_preview`.
+---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
 
 --- A SQLite connection. Operations except close yield and raise on error.
 --- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
@@ -1087,6 +1482,21 @@
 ---@field update fun(self: smelt.state.Store, key: string, fn: fun(current: any): any): any Replace the value of `key` with what `fn` returns for the current one, and return it. Atomic across processes: when another one writes `key` meanwhile, `fn` runs again on the new value, so keep it free of side effects.
 ---@field on_change fun(self: smelt.state.Store, key: string, fn: fun(value: any)): smelt.Reg Call `fn` with the value of `key` each time it changes, by any process, this one included. Changes in quick succession can arrive as one. Returns a `Reg` whose `:remove()` ends it.
 
+---@class smelt.task.ExternalOpts
+---@field interactive? boolean The wait is on the user, such as a dialog: tool watchdog deadlines do not count that time.
+
+--- Options of `smelt.terminal.open_editor`.
+---@class smelt.terminal.EditorOpts
+---@field line? integer 1-based line to open at, passed as `+line path`, or `path:line` for Helix, VS Code, Sublime and Zed.
+
+--- Options of `smelt.terminal.osc9_notify`.
+---@class smelt.terminal.NotifyOpts
+---@field dcs_passthrough? boolean Wrap the notification for tmux passthrough. Defaults to false.
+
+--- Options of `smelt.terminal.run`.
+---@class smelt.terminal.RunOpts
+---@field cwd? string Working directory, relative to the session cwd. Defaults to it.
+
 --- Terminal size in cells.
 ---@class smelt.terminal.Size
 ---@field width integer Terminal width in cells.
@@ -1096,6 +1506,13 @@
 ---@class smelt.text.DiffRun
 ---@field op "keep"|"delete"|"insert" Whether the text is kept, deleted from the old text or inserted.
 ---@field text string The text of the run.
+
+--- Options of `smelt.text.fit`.
+---@class smelt.text.FitOpts
+---@field align? smelt.text.Align Defaults to `left`.
+---@field suffix? string Text put after a cut. Defaults to `…`.
+---@field fill? string Text that pads. Defaults to a space.
+---@field pad? boolean Pad short text to the full width. Defaults to true.
 
 ---@class smelt.text.Prediction
 ---@field suffix string Text to append to the draft.
@@ -1116,9 +1533,25 @@
 ---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
 ---@field tool? string Tool name for a tool field.
 
+--- Options of `smelt.text.references`.
+---@class smelt.text.ReferenceOpts
+---@field format? smelt.text.ReferenceFormat `markdown` also recognizes link destinations and inline identifiers. Defaults to `plain`.
+---@field limit? integer Maximum number of results, default 256.
+
+--- Options of `smelt.text.truncate`.
+---@class smelt.text.TruncateOpts
+---@field keep? smelt.text.Keep Side to keep. Defaults to `head`.
+---@field prefix? string Text put before a cut `tail`.
+---@field suffix? string Text put after a cut `head`.
+
 ---@class smelt.text.WordModel
 ---@field observe fun(self: smelt.text.WordModel, text: string) Learn prose from one sample, without prompt history filters.
 ---@field complete fun(self: smelt.text.WordModel, text: string): smelt.text.Prediction? Predict from observed words using the supplied text as context. Does not train the model.
+
+--- Options of `smelt.text.wrap_prefixed`.
+---@class smelt.text.WrapOpts
+---@field prefix? string Prefix of the first row.
+---@field cont_prefix? string Prefix of continuation rows. Defaults to spaces as wide as `prefix`.
 
 --- Color that depends on the terminal background.
 ---@class smelt.theme.ColorBranch
@@ -1155,7 +1588,7 @@
 
 --- Calendar fields of a time, as `smelt.time.date` returns them.
 ---@class smelt.time.Date
----@field year integer
+---@field year integer Full year, such as 2025.
 ---@field month integer 1 to 12.
 ---@field day integer Day of the month, 1 to 31.
 ---@field hour integer 0 to 23.
@@ -1166,9 +1599,9 @@
 
 --- Calendar fields `smelt.time.from_date` reads. Out-of-range fields carry over, so `day = 32` is the first of the next month.
 ---@class smelt.time.DateFields
----@field year integer
----@field month integer
----@field day integer
+---@field year integer Full year, such as 2025.
+---@field month integer January is 1.
+---@field day integer Day of the month, from 1.
 ---@field hour? integer Defaults to 0.
 ---@field min? integer Defaults to 0.
 ---@field sec? integer Defaults to 0.
@@ -1198,30 +1631,36 @@
 ---@field enabled? boolean Set false to hide this tool from Claude Code. Custom tools are visible by default.
 ---@field replaces? string[] Native tool names replaced by this tool, for example `{ "Bash" }`. Replaced native tools are disabled, not merely discouraged in the prompt.
 
+---@class smelt.tools.PathSummaryOpts
+---@field prefix? string Text before a path that shows.
+---@field suffix? string Text after a path that shows.
+
 --- Plugin tool definition passed to `smelt.tools.register`. `execute` is required; the remaining hooks are optional and are invoked at well-defined points during a tool turn - see the field docs for each callback's contract.
 ---@class smelt.tools.ToolDef
 ---@field name string Tool name; used as the engine-facing identifier.
 ---@field execute function Required handler: `execute(args, ctx)` - returns the tool result, a string or `{ content, is_error?, metadata?, display_content?, attachments? }`. Each attachment is `{ modality, mime, data_url, label? }`: a `"image"` or `"pdf"` file the model sees with the result, as a base64 data URL of its MIME type. Requests leave out, with a note, an attachment the model or provider cannot take. `ctx.prepared` contains this invocation's preparation snapshot, when provided.
 ---@field description? string Human-readable description shown to the model.
 ---@field parameters? table JSON-schema parameters table passed through to the model.
----@field access? any What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest access of its `paths` (see `smelt.permissions.Path`); a `"write"` call with no `paths` needs `"full"`.
+---@field access? smelt.permissions.Access|fun(args: table, mode: smelt.mode.Mode): smelt.permissions.Access What a call may change: `"read"`, `"write"` (the default), `"full"`, or `access(args, mode) -> smelt.permissions.Access` when it depends on the arguments. A call needs the highest access of its `paths` (see `smelt.permissions.Path`); a `"write"` call with no `paths` needs `"full"`.
 ---@field paths? function `paths(args, prepared) -> string[]` - the paths a `"read"` call reads, or that any other call changes. Relative paths resolve against the project cwd. `prepared` is the invocation's preparation snapshot, or nil if unavailable.
----@field modes? table Agent modes the tool is available in; nil means all modes.
----@field execution_mode? string `"concurrent"` (default) or `"sequential"`.
----@field summary? function `summary(args) -> string | styled_lines | nil` - styled label rendered in the transcript header AND confirm dialog body header. Plain string is auto-wrapped as one plain span; the styled-lines form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span shape as `buf:styled` plus optional `selectable = false` for chrome text and `title_suffix = true` for metadata rendered after the live tool timer.
+---@field modes? string[] Agent modes the tool is available in; nil means all modes.
+---@field execution_mode? smelt.tools.ExecutionMode Default: `"concurrent"`.
+---@field summary? function `summary(args) -> string | styled_lines | nil` - styled label rendered in the transcript header AND confirm dialog body header. Plain string is auto-wrapped as one plain span; the styled-lines form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span shape as `smelt.layout.runs` plus optional `selectable = false` for chrome text and `title_suffix = true` for metadata rendered after the live tool timer. Default: `smelt.tools.default_summary`.
 ---@field prepare? function `prepare(args) -> table?` - yielding, read-only preparation for this invocation. The returned snapshot is passed to preflight and preview callbacks. Use async APIs for file I/O; rendering callbacks must only format prepared data. A sequential tool can return `workspace_change = "attach"` or `"detach"` to request one membership change at its single declared write path.
 ---@field preflight? function `preflight(args, prepared) -> string?` - yielding validation hook; return an error string to reject execution. Errors and timeouts fail closed.
 ---@field preview? function `preview(args, prepared) -> smelt.layout` - pure pre-execute preview render. The confirm dialog renders the invocation's prepared snapshot without I/O.
 ---@field preview_output? function `preview_output(args, prepared) -> { content, is_error?, metadata?, display_content? }|nil` - immutable pending transcript output derived from final streamed arguments before execution. Growing display payloads belong in `display_content`, not JSON metadata.
----@field draft_preview? function `draft_preview(args, ctx, block, opts) -> smelt.layout|nil` - best-effort renderer for streamed partial arguments in the transcript.
----@field watchdog_timeout_ms? integer Outer watchdog deadline for this tool's coroutine, in milliseconds. This is separate from any timeout the tool implements internally.
----@field watchdog_max_timeout_ms? integer Maximum watchdog deadline accepted from tool arguments, in milliseconds.
----@field watchdog_timeout_arg? string Tool argument that controls the watchdog deadline. Defaults to `timeout_ms`.
----@field watchdog_timeout_arg_scale_ms? integer Multiplier that converts `watchdog_timeout_arg` values to milliseconds. Use `1000` for second-based arguments.
----@field watchdog_grace_ms? integer Extra time added when a tool argument sets the watchdog deadline, in milliseconds.
+---@field watchdog? smelt.tools.Watchdog Deadline after which smelt cancels a call.
 ---@field headless? boolean Whether the tool is available when running headless. Defaults to true. Set to false for tools that require a UI surface (dialogs, menus, managed worktree creation, cwd switching).
----@field override? boolean Replace a core tool of the same name.
 ---@field claude_code? smelt.tools.ClaudeCodePolicy Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected.
+
+--- The deadline after which smelt cancels a tool call. Separate from any timeout the tool implements itself.
+---@class smelt.tools.Watchdog
+---@field timeout_ms? integer Deadline of a call that does not set its own, in milliseconds. Default: 30000. Zero waits forever.
+---@field max_ms? integer Longest deadline a call may set, in milliseconds. Default: 600000.
+---@field arg? string Tool argument that sets the deadline. Default: `"timeout_ms"`.
+---@field arg_scale_ms? integer Milliseconds per unit of `arg`: `1000` when it is in seconds. Default: 1.
+---@field grace_ms? integer Extra time added to every deadline, so the tool's own timeout ends the call first.
 
 --- Opaque top-level string argument passed to transcript renderers. Complete field
 --- content remains in Rust and is available only through `smelt.layout.content`.
@@ -1237,7 +1676,7 @@
 --- Bounded semantic transcript metadata passed to the root renderer.
 ---@class smelt.transcript.Block
 ---@field id integer Stable block id within the session.
----@field index integer Zero-based block index in transcript order.
+---@field index integer Position of the block in the transcript.
 ---@field pending? boolean True for a note that waits to join history at the next request boundary, or a group of them. Pending blocks end the transcript and render dimmed; one joins as a new block.
 ---@field kind "user"|"assistant"|"thinking"|"tool"|"group"|"code"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview" Block kind.
 ---@field text? string User, mode, or delivery text.
@@ -1332,7 +1771,7 @@
 
 --- Visible transcript cursor position relative to the committed viewport.
 ---@class smelt.transcript.Cursor
----@field viewport_row integer Zero-based row inside the transcript viewport.
+---@field viewport_row integer Row inside the transcript viewport.
 
 --- Semantic transcript group snapshot passed to default renderer helpers.
 ---@class smelt.transcript.Group
@@ -1377,8 +1816,8 @@
 ---@field through? smelt.transcript.GroupSelector[] Blocks a run continues through, such as `{ { kind = "thinking" } }`. They join the group only between two matching blocks and do not count toward `min`.
 
 ---@class smelt.transcript.Header
----@field add fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil), opts?: { section?: "above"|"marker"|"prefix"|"tail"|"annotation"|"right", tool?: string, order?: number }): smelt.Reg Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source.
----@field remove fun(self: smelt.transcript.Header, name: string, opts?: { tool?: string }) Hide a source everywhere or for one tool.
+---@field add fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil), opts?: smelt.transcript.HeaderSourceOpts): smelt.Reg Add or replace a source. Removing the registration restores the previous source.
+---@field remove fun(self: smelt.transcript.Header, name: string, opts?: smelt.transcript.HeaderRemoveOpts) Hide a source everywhere or for one tool.
 ---@field clear fun(self: smelt.transcript.Header) Remove all sources, leaving the summary.
 ---@field builtin fun(self: smelt.transcript.Header, name: string): (fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil))? Original source, even after removal.
 
@@ -1395,6 +1834,14 @@
 ---@field hidden_lines integer Folded summary lines.
 ---@field refresh_after fun(ms: integer) Request another render; the earliest request wins.
 
+---@class smelt.transcript.HeaderRemoveOpts
+---@field tool? string Hide the source only for calls of this tool.
+
+---@class smelt.transcript.HeaderSourceOpts
+---@field section? "above"|"marker"|"prefix"|"tail"|"annotation"|"right" Built-ins keep their section by default; others use `annotation`.
+---@field tool? string Only for calls of this tool.
+---@field order? number Position in the section.
+
 --- Options for `smelt.transcript.move_block`.
 ---@class smelt.transcript.MoveBlockOpts
 ---@field forward? boolean Move to a following block instead of a preceding one. Defaults to false.
@@ -1410,10 +1857,6 @@
 ---@field limit? integer Maximum number of results, default 256, at most 1024.
 ---@field per_source? integer Maximum recent messages or blocks per source.
 
---- Options shared by renderer replacements and middleware.
----@class smelt.transcript.RendererOptions
----@field part? smelt.transcript.RendererPart Named renderer part; defaults to `root`.
-
 --- Viewport placement used when revealing a semantic transcript target.
 ---@class smelt.transcript.RevealOpts
 ---@field align? smelt.transcript.RevealAlign Target alignment within the transcript viewport. Currently only `top`.
@@ -1422,12 +1865,12 @@
 
 --- Transcript-shaped streaming renderer for plugin-owned buffers. Append model text deltas and it renders through the same incremental markdown block pipeline as the main transcript.
 ---@class smelt.transcript.Stream
----@field append fun(delta: string): nil Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it.
----@field finish fun(final_text: string?): nil Finalize the streaming block. If `final_text` is provided and differs from the streamed text, the final text is rendered instead.
----@field user fun(text: string): nil Finalize the current answer and append a user message, drawn as in the transcript. The next deltas stream into a new answer below it.
----@field discard fun(): nil Drop the answer being streamed and keep everything before it.
----@field reset fun(): nil Clear the stream and the target buffer.
----@field width fun(width: integer?): integer? Read or set the render width in terminal cells.
+---@field append fun(self: smelt.transcript.Stream, delta: string): nil Queue one received assistant text delta for grapheme-safe, frame-paced display. Callback delivery is immediate; finish drains pending text and reset discards it.
+---@field finish fun(self: smelt.transcript.Stream, final_text: string?): nil Finalize the streaming block. If `final_text` is provided and differs from the streamed text, the final text is rendered instead.
+---@field user fun(self: smelt.transcript.Stream, text: string): nil Finalize the current answer and append a user message, drawn as in the transcript. The next deltas stream into a new answer below it.
+---@field discard fun(self: smelt.transcript.Stream): nil Drop the answer being streamed and keep everything before it.
+---@field reset fun(self: smelt.transcript.Stream): nil Clear the stream and the target buffer.
+---@field width fun(self: smelt.transcript.Stream, width: integer?): integer? Read or set the render width in terminal cells.
 
 --- Rendering options for `smelt.transcript.stream`.
 ---@class smelt.transcript.StreamOpts
@@ -1494,6 +1937,16 @@
 ---@field at_top boolean Whether the committed viewport is at the transcript top.
 ---@field at_bottom boolean Whether the committed viewport is at the current transcript bottom.
 
+--- Options of `smelt.ui.vbox` and `smelt.ui.hbox`.
+---@class smelt.ui.BoxOpts
+---@field gap? integer Minimum cells between children. Defaults to 0.
+---@field justify? smelt.ui.Justify `space-between` puts surplus cells into the gaps. Defaults to `start`.
+
+--- A slot of a box. The size is a number of cells, `N%`, `fit` (the child's natural size), `fill` (default), `grow` (`fit`, then share free space like `fill`), `min:N`, `max:N` or `ratio:N/M`.
+---@class smelt.ui.Column
+---@field [1] smelt.ui.Node Child node.
+---@field width? integer|string|table Size along the box.
+
 --- Inputs for one layout stage. `required` names parts whose windows must
 --- stay connected, such as an input that owns keyboard navigation.
 ---@class smelt.ui.Composition
@@ -1501,6 +1954,22 @@
 ---@field parts? table<string, smelt.ui.Node>|fun(data: any): (table<string, smelt.ui.Node>, table<string, integer>?) Borrowed nodes, or a lazy builder returning nodes and optional row counts for the delegated data.
 ---@field required? string[] Parts that a replacement must keep.
 ---@field data? any Context passed to structural sources.
+
+---@class smelt.ui.DeclareOpts
+---@field panels? string[] Names of the default panels, in order.
+---@field host? smelt.ui.Host|string[] Standard host, or the presentation options the target supports.
+---@field destination? boolean Whether the slot can host independently opened viewers.
+
+--- Divider styles of a split.
+---@class smelt.ui.DividerOpts
+---@field normal smelt.Style | string Style of the divider.
+---@field active? smelt.Style | string Style while the divider is dragged. Defaults to the theme's `SmeltResizeHandle`.
+
+--- Options of `smelt.ui.frame`.
+---@class smelt.ui.FrameOpts
+---@field border? boolean|string|table Border of the frame. Defaults to none.
+---@field title? string|smelt.Span|(string|smelt.Span)[] Title in the border. A span with an `id` fires the framed window's `press` event with `title = id` when the frame directly wraps a leaf.
+---@field padding? integer Inset in cells on all sides, inside any border. Defaults to 0.
 
 --- A `{ key, label }` pair or an action resolved when the hint is drawn.
 ---@class smelt.ui.Hint
@@ -1511,16 +1980,42 @@
 ---@field scope? string Defaults to the host scope.
 ---@field mode? string Defaults to normal mode.
 
+--- Options of `smelt.ui.leaf`.
+---@class smelt.ui.LeafOpts
+---@field size? integer[]|smelt.ui.Sizer Natural size of the leaf. Without it, windows report their content size and paints report none.
+
 --- A panel in a slot or dialog. Only named factories are replaceable.
 ---@class smelt.ui.Panel
 ---@field [1] smelt.win.Win|smelt.ui.Node|(fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node) Use a factory so skipped panels allocate no resources.
 ---@field name? string Source name. Leave required controls unnamed.
 ---@field height? any A `ui.vbox` constraint such as `"fit"`, `"fill"` or `"grow"`. Defaults to `"fit"` except in fixed-height dialogs.
 
+---@class smelt.ui.PresentationOpts
+---@field placement? string `docked`, `center`, `page` or a destination such as `screen.right`.
+---@field width? integer|string Columns, or a percentage such as `"70%"`.
+---@field height? integer|string Rows, or a percentage such as `"40%"`.
+---@field window? smelt.win.Opts Picker window options.
+
+---@class smelt.ui.ProgressOpts
+---@field width? integer Inner cells, without the edges. Defaults to 20.
+---@field boxed? boolean Draw the edges. Defaults to true.
+---@field filled_style? smelt.Style|string Style of the filled cells.
+---@field empty_style? smelt.Style|string Style of the empty cells. Defaults to dim.
+
+--- A slot of a box. The size is a number of cells, `N%`, `fit` (the child's natural size), `fill` (default), `grow` (`fit`, then share free space like `fill`), `min:N`, `max:N` or `ratio:N/M`.
+---@class smelt.ui.Row
+---@field [1] smelt.ui.Node Child node.
+---@field height? integer|string|table Size along the box.
+
 --- Shareable natural-size handle returned by `smelt.ui.sizer`.
 ---@class smelt.ui.Sizer
 ---@field size fun(self: smelt.ui.Sizer): integer, integer Return the current natural width and height.
 ---@field set_size fun(self: smelt.ui.Sizer, w: integer, h: integer) Set the natural size. Leaves using this sizer resize on the next frame.
+
+---@class smelt.ui.SlotOpts
+---@field panels? smelt.ui.Panel[] Default panels.
+---@field data? any Context passed to panel factories.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
 
 --- A panel factory runs synchronously once per mount. Create fresh leaves and
 --- start asynchronous work with smelt.spawn. Registrations belong to the view
@@ -1539,6 +2034,10 @@
 ---@field next fun(data?: any): smelt.ui.Node? Delegate to earlier sources and the default. The first call determines the data and result for this invocation.
 ---@field on_select? fun(fn: fun(item: any)): smelt.Reg Subscribe to selection changes, including nil for no match. Pickers and browsers pass the selected item, files.preview and search.preview pass a path record, and resume.preview passes the session.
 
+---@class smelt.ui.SourceOpts
+---@field order? number Position among the panels.
+---@field height? integer|string A `vbox` constraint.
+
 --- Retained split handle. Compose new children with layout() without resetting user sizing. Identity, axis, minima, resize policy, and divider styles are immutable. Mount a handle only once at a time; persist size(), not the handle.
 ---@class smelt.ui.Split
 ---@field layout fun(self: smelt.ui.Split, first: smelt.ui.Node, second: smelt.ui.Node): smelt.ui.Node Compose two children with this handle. Rebuilding the children keeps the retained sizing. Wrap the result in smelt.ui.frame for a border, title or padding.
@@ -1550,13 +2049,13 @@
 
 --- Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.
 ---@class smelt.ui.SplitOpts
----@field pane? 'first' | 'second' Pane that size, persisted preferences and split:resize apply to. Defaults to first. Use second for a right or bottom panel.
----@field size? integer | string Initial size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%.
----@field key? string Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved.
----@field resize? 'cells' | 'proportional' How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane.
----@field min_first? integer Minimum first-pane size in cells; defaults to 1.
----@field min_second? integer Minimum second-pane size in cells; defaults to 1.
----@field divider? {normal: table, active?: table} Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active, used while the divider is dragged, defaults to the theme's SmeltResizeHandle. Omit divider for the theme's SmeltSeparator and SmeltResizeHandle.
+---@field pane? smelt.ui.SplitSide Pane that `size`, persisted preferences and `split:resize` apply to. Defaults to `first`. Use `second` for a right or bottom panel.
+---@field size? integer|string Initial size in cells, a percentage such as `30%`, or `ratio:N/M`. Defaults to `50%`.
+---@field key? string Remember the size under this name. The split starts at the size the user last dragged it to, else `smelt.settings.splits[key]`, else `size`. Each resize is saved.
+---@field resize? smelt.ui.SplitResize Defaults to `proportional`; `cells` keeps a fixed width or height for the configured pane.
+---@field min_first? integer Minimum first-pane size in cells. Defaults to 1.
+---@field min_second? integer Minimum second-pane size in cells. Defaults to 1.
+---@field divider? smelt.ui.DividerOpts Defaults to the theme's `SmeltSeparator` and `SmeltResizeHandle`.
 
 --- Give one content source: `text`, `markdown`, `lines` or `buf`.
 ---@class smelt.ui.TextOpts
@@ -1570,81 +2069,133 @@
 ---@field pad_left? integer Left padding in cells. Defaults to 1.
 ---@field pad_right? integer Right padding in cells. Defaults to 1.
 
+---@class smelt.ui.TitleOpts
+---@field pad? boolean Add a space on each side.
+
 --- Live literal search bound to its original document and cursor. Methods return false once replaced, confirmed or cancelled.
 ---@class smelt.vim.Search
----@field preview fun(query: string): boolean Preview matches from the original position. Supersedes older pending results.
----@field confirm fun(query: string): boolean Commit the final query and keep its highlights. An empty query cancels.
----@field cancel fun(): boolean Cancel pending work and restore the original view.
+---@field preview fun(self: smelt.vim.Search, query: string): boolean Preview matches from the original position. Supersedes older pending results.
+---@field confirm fun(self: smelt.vim.Search, query: string): boolean Commit the final query and keep its highlights. An empty query cancels.
+---@field cancel fun(self: smelt.vim.Search): boolean Cancel pending work and restore the original view.
 
 --- Handle returned by `Win:decorate(opts)` for a window-owned decoration.
 ---@class smelt.win.Decoration
----@field close fun(): nil Remove the decoration and any window leaves it owns.
+---@field close fun(self: smelt.win.Decoration): nil Remove the decoration and any window leaves it owns.
 
---- Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.Node`. `align` is one of `nw|n|ne|w|center|e|sw|s|se` and defaults to `center`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.
+--- Options accepted by `Win:decorate(opts)`. The required `layout` is a `smelt.ui.Node`. Width/height constraints use the same vocabulary as overlays but resolve against the owner window rect.
 ---@class smelt.win.DecorationOpts
 ---@field layout smelt.ui.Node Decoration layout tree.
----@field align? string Owner-relative alignment point; default `center`.
+---@field align? "nw"|"n"|"ne"|"w"|"center"|"e"|"sw"|"s"|"se" Owner-relative alignment point; default `center`.
 ---@field row_offset? integer Rows to offset after alignment.
 ---@field col_offset? integer Columns to offset after alignment.
 ---@field z? integer Owner-local stacking order.
 ---@field transparent? boolean Leave the decoration's rect uncleared, so the owner window shows through every cell its leaves do not draw.
----@field width? any Width constraint; defaults to `fit`.
----@field height? any Height constraint; defaults to `fit`.
----@field max_width? any Optional width cap.
----@field max_height? any Optional height cap.
----@field min_width? any Optional width floor.
----@field min_height? any Optional height floor.
+---@field width? integer|string|table Width constraint; defaults to `fit`.
+---@field height? integer|string|table Height constraint; defaults to `fit`.
+---@field max_width? integer|string|table Optional width cap.
+---@field max_height? integer|string|table Optional height cap.
+---@field min_width? integer|string|table Optional width floor.
+---@field min_height? integer|string|table Optional height floor.
 
---- Window-owned row background highlight. A range covers the inclusive 1-based rows `first` to `last`; `{ cursor = true }` follows the window cursor row. `mode` is `always` (default) or `focused`; `width` is `full` (default) or `content`.
+--- Options of `win:jump`. Set exactly one.
+---@class smelt.win.JumpOpts
+---@field older? integer Go back this many jumps.
+---@field newer? integer Go forward again this many jumps.
+---@field previous? boolean Toggle between the last two positions.
+
+--- Options of `smelt.win.new` and `win:configure`.
+---@class smelt.win.Opts
+---@field name? string Reuse the window across `/reload`. Only for a new window. While a window of that name is open, `smelt.win.new` returns it, declared by these options alone, and keeps its view when it already shows the buffer.
+---@field kind? "list" Make the window a navigable list in keymap scope `list`, whose actions move the selection and fire `submit`; `win:scope("list", actions)` replaces them. Only for a new window.
+---@field cursor? integer 1-based row a new list starts on. Defaults to 1.
+---@field surface? "editable_text"|"readonly_text"|"selectable_text"|"inert"|"list"|"list_inert" Interaction role. An `editable_text` window edits multi-line text as the prompt does, with the keys of keymap scope `editor` and undo up to the buffer's `undo` limit. Each edit fires `text_changed` with the text, and Enter outside Vim Insert mode fires `submit`.
+---@field wrap? boolean Soft-wrap long rows.
+---@field scrollbar? boolean Reserve the rightmost column for an overflow scrollbar. Defaults to true. The column counts toward `pad_right` even when the content fits: set `scrollbar = false` and `pad_right = 0` to use the last cell for text.
+---@field scroll_past_end? boolean Let overflowing content scroll until its last row is at the top. Tail-follow still keeps the last row at the bottom.
+---@field gutter? "line_numbers"|"none" `line_numbers` numbers every line of an `editable_text` window, and the rows a document stamps with line numbers elsewhere.
+---@field pad_left? integer Left inset of the content in cells.
+---@field pad_right? integer Right inset of the content in cells.
+---@field style? string|smelt.Style|false Base style of every row, padding included, layered over `Normal`. False clears it.
+---@field prefix? string|{ first?: string, rest?: string, style?: string|smelt.Style }|false Text painted into the left padding and clipped to it. False clears it.
+---@field placeholder? string|false Dim text shown while the buffer is empty. An undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one row. False or an empty string clears it.
+---@field cursor_line? boolean Highlight the cursor row.
+---@field selection_highlight? boolean Highlight the selection.
+---@field hide_cursor? boolean Hide the block caret but keep the window focusable.
+---@field vim_enabled? boolean Use Vim keys.
+---@field focus_on_click? smelt.win.Win|false Window that takes the focus on a click.
+
+--- Options of `win:reveal`.
+---@class smelt.win.RevealOpts
+---@field top_padding? integer Rows to keep above the target. Defaults to 0.
+---@field bottom_padding? integer Rows to keep below the target. Defaults to 0.
+---@field cursor? boolean Move the cursor to the row. Defaults to true.
+---@field jump? boolean First leave the current cursor in the window's jump list. Defaults to false.
+
+--- Window-owned row background highlight: a range of rows, or the cursor row.
 ---@class smelt.win.RowHighlight
 ---@field first? integer First 1-based row to highlight. Required unless `cursor = true`.
 ---@field last? integer Last 1-based row to highlight, inclusive. Defaults to `first`.
----@field cursor? boolean When true, highlight the current cursor row instead of a fixed range.
----@field style? smelt.Style Shared style painted over the rows. Default `CursorLine`.
----@field mode? "always"|"focused" Paint always or only while the window is focused. Default `always`.
----@field width? "full"|"content" Paint the full window row, including gutter and padding, or only the content region. Default `full`.
+---@field cursor? boolean Highlight the current cursor row instead of a fixed range.
+---@field style? smelt.Style | string Style painted over the rows. Defaults to `CursorLine`.
+---@field mode? smelt.win.RowHighlightMode Defaults to `always`.
+---@field width? smelt.win.RowHighlightWidth Defaults to `full`.
+
+--- Options of `win:scroll_by`.
+---@class smelt.win.ScrollOpts
+---@field duration_ms? integer Animate over this many milliseconds. Defaults to 0.
 
 --- Window handle returned by `smelt.win.new(buf, opts?)`. Handles to the same window compare equal with `==`. Most setters return the same handle for chaining; resize operations report whether a resizable owner exists.
 ---@class smelt.win.Win
----@field close fun(): nil Close the overlay leaf. No-op if the window is already closed.
----@field focus fun(): nil Move keyboard focus to this window. No-op if the window is not focusable.
----@field focused fun(): boolean Whether this window holds keyboard focus.
----@field resize fun(axis: string, delta: integer): boolean Grow this window along width or height by signed terminal cells; negative shrinks. Resizes the nearest split on that axis, or the containing overlay/docked dialog when no split applies. Shares mouse bounds and preserves focus and document state. Returns false if no resizable owner exists.
----@field equalize fun(): boolean Balance all enclosing split panes, respecting their minimum sizes. Does not change focus or document state. Returns false if the window is not in a resizable split.
----@field buf fun(): smelt.buf.Buf? Return the original backing Buf handle, including while a native document is attached, or `nil` if the window is gone.
----@field document fun(source: smelt.document.Document?): smelt.win.Win Attach a native indexed row source to a plugin window, or detach with nil. Each window owns private viewport-sized scratch storage and an independent highlighting subscription; the original backing buffer is retained unchanged and may be shared. Attachment resets view position, disables wrapping and makes text windows read-only, preserving list interaction. Detachment restores the original buffer, input state, surface, wrapping and scroll position. Navigation, selection and copy resolve against the entire source in bounded row batches; copying does not request highlighting. Built-in windows reject this call.
----@field pan fun(delta: integer): smelt.win.Win Pan an unwrapped window horizontally by delta terminal cells, as Vim `zl` and `zh` do. Negative pans left. The left column stays between 0 and the point where the widest row in view ends at the right edge. Does nothing before the window's first layout. Returns the handle.
----@field rect fun(): any Return the window's current viewport rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.
----@field content_width fun(): any Return the inner-content width in cells (gutter and pad_left/pad_right already subtracted), or `nil` until the first render lays it out. Use this instead of `rect().width` when fitting text into the window's actual content budget.
----@field decorate fun(opts: table): smelt.win.Decoration Attach a decoration to this window. Decorations are clipped to and painted with their owner pane, below later layout leaves and below global overlays.
----@field cursor fun(): integer? Return the 1-based cursor row, or `nil` if the window is gone.
----@field submit_row fun(): nil Fire the `submit` event with the 1-based cursor row as `index`. Only for custom windows.
----@field project_rows fun(total: integer, draw: fun(arg1: integer, arg2: integer)): nil Display a positive number of logical rows in a custom buffer window. `draw(first, last)` must replace the buffer with one line per requested row (1-based, inclusive). The range covers the viewport plus overscan. Cursor and scroll positions stay absolute. Call from `set_renderer` to refresh when scrolling leaves the materialized rows.
----@field set_cursor fun(row: integer): smelt.win.Win Move the cursor to 1-based `row`, clamped to the content. Returns the handle for chaining. The built-in prompt window ignores row-cursor writes; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.
----@field selection fun(): table? Return the rows of the active Vim Visual or VisualLine selection as `{ first, last }` (1-based, inclusive, `first <= last`), or `nil` when the window is not in a Visual mode. Rows are document rows for windows showing a native document.
----@field move_cursor fun(delta: integer): smelt.win.Win Move the cursor by `delta` rows (clamped to the buffer's line count). Returns the handle for chaining. The built-in prompt window ignores row-cursor moves; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.
----@field reveal fun(row: integer, opts: table?): smelt.win.Win Reveal 1-based row `row` and return the handle for chaining. By default this also moves the row cursor there. `opts.top_padding` reserves rows above the target after the jump; `opts.bottom_padding` reserves rows below it; `opts.cursor = false` scrolls without moving the cursor; `opts.jump = true` first leaves the current cursor in the window's jump list so `win:jump{ older = 1 }` or vim's `Ctrl-O` returns to it. This is a generic row reveal for ordinary windows and explicit row debugging; transcript message navigation should resolve a target from a committed `smelt.transcript.View` and pass it to `smelt.transcript.reveal`. The built-in prompt window ignores row reveals; use `smelt.prompt.set_cursor(byte_offset)` for prompt text cursor control.
----@field jump fun(opts: table): boolean Walk the window's jump list, the positions its vim jumps (`G`, `}`, `]u`, searches) left from; vim's `Ctrl-O`, `Ctrl-I` and `''`. Pass exactly one of `opts.older = n` (back `n` jumps), `opts.newer = n` (forward again) or `opts.previous = true` (toggle between the last two positions). Returns whether the cursor moved. The built-in prompt window has no jump list and returns false.
----@field scope fun(name: string, actions: table?): nil Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.
----@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.
----@field on fun(event: smelt.win.Event, func: fun(value: table): boolean?): smelt.Reg Subscribe to a window event. Return `true` from `dismiss` to handle Esc or Ctrl-C without closing the overlay. Call `:remove()` to unsubscribe.
----@field configure fun(opts: table): smelt.win.Win Atomically change live options, including on built-in windows. Unknown keys, wrong types and invalid enum values raise before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. `style` is a shared style value filling every row including padding; false clears it. `prefix` is a string or `{ first, rest?, style? }`, clipped to pad_left; false clears it. `focus_on_click` is a Win or false. `placeholder` is dim single-line text shown while the buffer is empty: a string, or false (or `""`) to clear. Typing does not destroy it: an undo back to an empty buffer shows it again. The prompt renders it as wrapped ghost text, other windows as one virtual-text row. Also accepts pad_left, pad_right, scrollbar, wrap, scroll_past_end, surface, cursor_line, selection_highlight, hide_cursor, vim_enabled and gutter. Prompt resize gestures are configured through smelt.prompt.set_resize_handle, not window options.
----@field set_row_highlights fun(specs: table): smelt.win.Win Replace window-owned row background highlights and return the handle. Specs are `smelt.win.RowHighlight` tables; `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.
----@field link_scroll fun(others: smelt.win.Win): smelt.win.Win Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.
----@field scroll fun(): table? Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.
----@field scroll_by fun(rows: integer, opts: table?): smelt.win.Win Scroll visual rows (+ down, - up) over `opts.duration_ms` (default 0, instant). Ignores wheel settings. Returns the handle for chaining.
----@field set_scroll fun(top: integer|"tail"): smelt.win.Win Scroll so 1-based row `top` is the first visible row, keeping the cursor on the same screen row, and clear the pin-to-tail flag. The literal string `"tail"` instead jumps the viewport to the buffer's tail the same way, then enables tail-follow. Returns the handle for chaining.
----@field set_renderer fun(renderer: fun(value: smelt.win.Win)?): smelt.win.Win Register a retained renderer for this window, or clear it with nil. Closing the window releases the renderer. While mounted, it runs before paint after registration, `invalidate`, a change in resolved content width or window bounds, or a scroll outside the range written by `project_rows`. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.
----@field invalidate fun(): smelt.win.Win Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.
----@field invalidate_after fun(ms: integer): smelt.Reg Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.
+---@field close fun(self: smelt.win.Win): nil Close the overlay leaf. No-op if the window is already closed.
+---@field focus fun(self: smelt.win.Win): nil Move keyboard focus to this window. No-op if the window is not focusable.
+---@field focused fun(self: smelt.win.Win): boolean Whether this window holds keyboard focus.
+---@field resize fun(self: smelt.win.Win, axis: string, delta: integer): boolean Grow this window along width or height by signed terminal cells; negative shrinks. Resizes the nearest split on that axis, or the containing overlay/docked dialog when no split applies. Shares mouse bounds and preserves focus and document state. Returns false if no resizable owner exists.
+---@field equalize fun(self: smelt.win.Win): boolean Balance all enclosing split panes, respecting their minimum sizes. Does not change focus or document state. Returns false if the window is not in a resizable split.
+---@field buf fun(self: smelt.win.Win): smelt.buf.Buf? Return the original backing Buf handle, including while a native document is attached, or `nil` if the window is gone.
+---@field document fun(self: smelt.win.Win, source: smelt.document.Document?): smelt.win.Win Attach a native indexed row source to a plugin window, or detach with nil. Each window owns private viewport-sized scratch storage and an independent highlighting subscription; the original backing buffer is retained unchanged and may be shared. Attachment resets view position, disables wrapping and makes text windows read-only, preserving list interaction. Detachment restores the original buffer, input state, surface, wrapping and scroll position. Navigation, selection and copy resolve against the entire source in bounded row batches; copying does not request highlighting. Built-in windows reject this call.
+---@field pan fun(self: smelt.win.Win, delta: integer): smelt.win.Win Pan an unwrapped window horizontally by delta terminal cells, as Vim `zl` and `zh` do. Negative pans left. The left column stays between 0 and the point where the widest row in view ends at the right edge. Does nothing before the window's first layout. Returns the handle.
+---@field rect fun(self: smelt.win.Win): any Return the window's current viewport rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.
+---@field content_width fun(self: smelt.win.Win): any Return the inner-content width in cells (gutter and pad_left/pad_right already subtracted), or `nil` until the first render lays it out. Use this instead of `rect().width` when fitting text into the window's actual content budget.
+---@field decorate fun(self: smelt.win.Win, opts: smelt.win.DecorationOpts): smelt.win.Decoration Attach a decoration to this window. Decorations are clipped to and painted with their owner pane, below later layout leaves and below global overlays.
+---@field cursor fun(self: smelt.win.Win): integer? Return the 1-based cursor row, or `nil` if the window is gone.
+---@field submit_row fun(self: smelt.win.Win): nil Fire the `submit` event with the 1-based cursor row as `index`. Only for custom windows.
+---@field project_rows fun(self: smelt.win.Win, total: integer, draw: fun(arg1: integer, arg2: integer)): nil Display a positive number of logical rows in a custom buffer window. `draw(first, last)` must replace the buffer with one line per requested row (1-based, inclusive). The range covers the viewport plus overscan. Cursor and scroll positions stay absolute. Call from `set_renderer` to refresh when scrolling leaves the materialized rows.
+---@field set_cursor fun(self: smelt.win.Win, row: integer): smelt.win.Win Move the cursor to 1-based `row`, clamped to the content. Returns the handle for chaining. Raises on the prompt window; use `smelt.prompt.set_cursor(byte_offset)` there.
+---@field selection fun(self: smelt.win.Win): table? Return the rows of the active Vim Visual or VisualLine selection as `{ first, last }` (1-based, inclusive, `first <= last`), or `nil` when the window is not in a Visual mode. Rows are document rows for windows showing a native document.
+---@field move_cursor fun(self: smelt.win.Win, delta: integer): smelt.win.Win Move the cursor by `delta` rows (clamped to the buffer's line count). Returns the handle for chaining. Raises on the prompt window; use `smelt.prompt.set_cursor(byte_offset)` there.
+---@field reveal fun(self: smelt.win.Win, row: integer, opts: smelt.win.RevealOpts?): smelt.win.Win Scroll 1-based row `row` into view and return the handle for chaining. By default this also moves the row cursor there. Raises on the prompt window; use `smelt.prompt.set_cursor(byte_offset)` there. To reveal a transcript message, use `smelt.transcript.reveal`.
+---@field jump fun(self: smelt.win.Win, opts: smelt.win.JumpOpts): boolean Walk the window's jump list, the positions its Vim jumps (`G`, `}`, `]u`, searches) left from; Vim's `Ctrl-O`, `Ctrl-I` and `''`. Returns whether the cursor moved. Raises on the prompt window, which has no jump list.
+---@field scope fun(self: smelt.win.Win, name: string, actions: table?): nil Put the window in keymap scope `name`, with `actions` mapping the scope's action names to functions. The window's scope comes before its dialog's or overlay's. Replaces its previous scope.
+---@field key fun(self: smelt.win.Win, chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on this window, before any keymap scope. Users cannot rebind it: prefer a scope action for keys a user may want to change. Returns a Reg handle whose `:remove()` undoes the binding. Raises on unknown chords.
+---@field on fun(self: smelt.win.Win, event: smelt.win.Event, func: fun(value: table): boolean?): smelt.Reg Subscribe to a window event. Return `true` from `dismiss` to handle Esc or Ctrl-C without closing the overlay. Call `:remove()` to unsubscribe.
+---@field configure fun(self: smelt.win.Win, opts: smelt.win.Opts): smelt.win.Win Atomically change live options, including on built-in windows. An unknown key, wrong type or invalid value raises before any change. Absent keys stay unchanged. Changes last for the Lua generation that made them: a reload starts built-in windows from their own options again, so a change a config stops making is undone. Returns the handle for chaining.
+---@field set_row_highlights fun(self: smelt.win.Win, specs: smelt.win.RowHighlight[]): smelt.win.Win Replace window-owned row background highlights and return the handle. `{}` clears them. Use this for selection/cursor backgrounds that belong to a window view rather than buffer text. Highlights last for the Lua generation that set them.
+---@field link_scroll fun(self: smelt.win.Win, others: smelt.win.Win): smelt.win.Win Link `scroll_top` between this window and the variadic `others`. Closing any member auto-removes it, and links last for the Lua generation that made them. Returns the handle for chaining.
+---@field scroll fun(self: smelt.win.Win): table? Return the window's scroll state `{ top, left, follow, total, viewport, max, overflow, at_top, at_bottom, needs_tail_repin }`, or `nil` if the window is gone. `top` is the 1-based first visible row and `max` the largest valid `top`; `left` is the 0-based horizontal cell offset; `total` is the line count; `viewport` is the leaf's height; `needs_tail_repin` means content overflows and the viewport is not already at bottom.
+---@field scroll_by fun(self: smelt.win.Win, rows: integer, opts: smelt.win.ScrollOpts?): smelt.win.Win Scroll visual rows (+ down, - up). Ignores wheel settings. Returns the handle for chaining.
+---@field set_scroll fun(self: smelt.win.Win, top: integer|"tail"): smelt.win.Win Scroll so 1-based row `top` is the first visible row, keeping the cursor on the same screen row, and clear the pin-to-tail flag. The literal string `"tail"` instead jumps the viewport to the buffer's tail the same way, then enables tail-follow. Returns the handle for chaining.
+---@field set_renderer fun(self: smelt.win.Win, renderer: fun(value: smelt.win.Win)?): smelt.win.Win Register a retained renderer for this window, or clear it with nil. Closing the window releases the renderer. While mounted, it runs before paint after registration, `invalidate`, a change in resolved content width or window bounds, or a scroll outside the range written by `project_rows`. Its backing buffer remains authoritative between runs. An unmounted window stays dirty and runs when a layout mounts it.
+---@field invalidate fun(self: smelt.win.Win): smelt.win.Win Mark this window's retained renderer dirty. It repaints during the next compositor frame in which the window is mounted. Returns the handle for chaining.
+---@field invalidate_after fun(self: smelt.win.Win, ms: integer): smelt.Reg Invalidate this window after ms milliseconds. Returns a cancellable one-shot registration; timers are allocated only when requested.
 
 --- A checkout in the session. Use `root` as identity, not the display label.
 ---@class smelt.workspace.Project
----@field root string
----@field name string
+---@field root string Checkout root.
+---@field name string Name of the root directory.
 ---@field label string Unique among the current checkouts, including linked worktrees.
----@field active boolean
----@field git boolean
+---@field active boolean Whether this is the session's current checkout.
+---@field git boolean Whether the checkout is a git repository.
+
+--- Options of `smelt.worktree.enter`.
+---@class smelt.worktree.EnterOpts
+---@field name string Worktree name, normalized to a safe folder and branch name.
+---@field base? string Revision a new worktree starts from. Defaults to main, master, or HEAD.
+
+--- What `smelt.extend` can wrap. Lists take part by name, as `"list.<name>"`.
+---@alias smelt.ExtensionPoint string|"permissions.check"|"confirm.open"|"dialog.defer"|"theme.tint_groups"|"transcript.root"|"transcript.group"|"transcript.group_header"|"transcript.group_preview"|"transcript.tool_preview"|"transcript.tool"|"transcript.tool_header"|"transcript.tool_header_content"|"transcript.user"|"transcript.user_content"|"transcript.assistant"|"transcript.thinking"|"transcript.exec"|"transcript.mode"|"transcript.delivery"|"transcript.compacted"|"transcript.compaction_preview"|"transcript.code"|"transcript.unknown"
+
+--- How a buffer turns its source into styled rows. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.
+---@alias smelt.buf.Mode "plain"|"ansi"|"markdown"|"code"
 
 --- Where a virtual-text chunk is rendered relative to the line.
 ---@alias smelt.buf.VirtTextPos "overlay"|"right_align"|"eol"
@@ -1658,10 +2209,28 @@
 --- What a file rule does: `"skip"` leaves a path out with everything beneath it, `"show"` looks at it even where Git ignores it.
 ---@alias smelt.files.Rule "skip"|"show"
 
---- Strongest matching tier. An empty query returns `recent`.
----@alias smelt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"
+--- Which files a search looks at.
+---@alias smelt.files.Source "workspace"|"git"|"directories"|"checkouts"
+
+--- How a search treats letter case. `smart` ignores case until the query has an uppercase letter.
+---@alias smelt.fuzzy.Casing "smart"|"ignore"|"respect"
+
+--- Output of `smelt.html.convert`. `text` is the visible text only.
+---@alias smelt.html.Format "markdown"|"text"
 
 ---@alias smelt.input.Event "change"|"submit"|"cancel"
+
+--- Rows that `smelt.layout.cap` keeps.
+---@alias smelt.layout.CapKeep "head"|"tail"|"head_tail"
+
+--- Where `smelt.layout.cap` says how many rows it hides.
+---@alias smelt.layout.CapMarker "above"|"below"|"middle"
+
+--- How `smelt.layout.content` renders its text.
+---@alias smelt.layout.ContentFormat "text"|"markdown"|"code"|"file"
+
+--- Part of each tool that `smelt.layout.group_children` shows.
+---@alias smelt.layout.GroupPart "tool_header"
 
 --- What happens to a call that needs more access than its mode allows.
 ---@alias smelt.mode.Above "ask"|"deny"
@@ -1686,17 +2255,43 @@
 
 ---@alias smelt.program.Event "exit"|"title"|"mode"
 
+--- Strongest matching tier. An empty query returns `recent`.
+---@alias smelt.prompt.history.MatchKind "recent"|"exact"|"prefix"|"word_start"|"substring"|"fuzzy"
+
+--- The state of an agent that works in the background.
+---@alias smelt.session.AgentStatus "queued"|"running"|"waiting"|"completed"|"blocked"|"failed"|"cancelled"
+
+--- What an event delivered with `smelt.session.deliver` is.
+---@alias smelt.session.DeliveryEvent "notice"|"custom"|"agent_message"|"monitor_event"|"agent_waiting"|"agent_ended"|"process_ended"
+
+--- How a background process ended.
+---@alias smelt.session.JobTermination "exited"|"signaled"|"oom"|"stopped"|"failed"
+
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
----@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_control"|"settings_control_approver"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"goal"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"notification_visible"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"prompt_suggestion"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_control"|"settings_control_approver"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+
+--- Side that padding keeps text on.
+---@alias smelt.text.Align "left"|"right"|"center"
+
+--- Side of a text that a cut keeps.
+---@alias smelt.text.Keep "head"|"tail"
+
+---@alias smelt.text.ReferenceFormat "plain"|"markdown"
 
 ---@alias smelt.text.ReferenceKind "path"|"name"|"url"|"email"|"code"
 
 --- Which side of a cell a color paints, for `smelt.theme.rgb`.
 ---@alias smelt.theme.Layer "fg"|"bg"
 
+--- Whether calls of a tool may run while other calls of the same turn do.
+---@alias smelt.tools.ExecutionMode "concurrent"|"sequential"
+
 ---@alias smelt.transcript.ReferenceSource "assistant"|"user"|"exec"|"delivery"|"tool_summary"|"tool_argument"|"tool_output"
 
---- Semantic stages in the bundled transcript composition pipeline.
+--- Semantic stages in the bundled transcript composition pipeline. `root` renders
+--- every block; the others render one kind of block or one piece of it. Wrap or
+--- replace one with `smelt.extend("transcript.<part>", ...)`. Return
+--- `smelt.layout.empty()` to hide content.
 ---@alias smelt.transcript.RendererPart "root"|"group"|"group_header"|"group_preview"|"tool_preview"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
 
 ---@alias smelt.transcript.RevealAlign "top"
@@ -1706,9 +2301,24 @@
 --- A standard host with built-in presentation options.
 ---@alias smelt.ui.Host "viewer"|"overlay"|"picker"
 
+--- How a box spreads surplus cells.
+---@alias smelt.ui.Justify "start"|"space-between"
+
+--- How a split keeps a user's size when the terminal changes size.
+---@alias smelt.ui.SplitResize "cells"|"proportional"
+
+--- Pane of a split.
+---@alias smelt.ui.SplitSide "first"|"second"
+
 --- Vim mode string literal.
 ---@alias smelt.vim.Mode "insert"|"normal"|"visual"|"visual_line"
 
 --- Window-event names accepted by `win:on(event, fn)`. Maps onto the internal `WinEvent` enum.
 ---@alias smelt.win.Event "open"|"close"|"focus"|"blur"|"selection_changed"|"submit"|"text_changed"|"dismiss"|"tick"|"press"|"release"|"drag"|"enter"|"leave"|"move"|"scrolled"|"cursor_moved"|"resized"
+
+--- When a row highlight paints.
+---@alias smelt.win.RowHighlightMode "always"|"focused"
+
+--- Cells that a row highlight paints. `full` includes the gutter and padding.
+---@alias smelt.win.RowHighlightWidth "full"|"content"
 

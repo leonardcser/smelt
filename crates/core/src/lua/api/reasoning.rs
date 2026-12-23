@@ -63,17 +63,5 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         },
     )?;
 
-    m.fn_(
-        "known_list",
-        "Return the reasoning-effort labels known by this smelt version. Models may advertise additional labels.",
-        &[],
-        |_, ()| -> LuaResult<Vec<String>> {
-            Ok(protocol::ReasoningEffort::KNOWN
-                .iter()
-                .map(|effort| effort.label().to_string())
-                .collect())
-        },
-    )?;
-
     Ok(())
 }

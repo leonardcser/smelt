@@ -3,8 +3,33 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::{LuaJson, LuaShared};
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::sync::Arc;
+
+/// Options of `smelt.auth.request`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.auth.RequestOpts")]
+struct RequestOpts {
+    /// Absolute path without a URL scheme.
+    path: String,
+    /// HTTP method. Defaults to `GET`.
+    method: Option<String>,
+    /// Request body bytes.
+    body: Option<mlua::LuaString>,
+}
+
+/// Options of `smelt.auth.redeem_usage_reset`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.auth.RedeemOpts")]
+struct RedeemOpts {
+    /// The `smelt.auth.usage_scope(provider)` the redemption must match.
+    scope: String,
+    /// Reuse it when retrying an uncertain outcome, to avoid a second redemption.
+    request_id: String,
+    /// Reset option to spend, when the report lists `reset_credits.options`.
+    credit_id: Option<String>,
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let auth = LuaMod::public(
@@ -37,7 +62,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     auth.private_live_only_fn(
         "__request",
         &["provider", "opts"],
-        move |_, (provider, opts): (String, mlua::Table)| -> LuaResult<u64> {
+        move |_, (provider, opts): (String, RequestOpts)| -> LuaResult<u64> {
             let req = parse_request(provider, opts)?;
             Ok(request.start_cancellable(async move {
                 let client = smelt_llm::http_client();
@@ -71,20 +96,18 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let redeem = Arc::clone(shared);
     auth.private_live_only_fn(
         "__redeem_usage_reset",
-        &["provider", "scope", "request_id", "credit_id"],
-        move |_,
-              (provider, scope, request_id, credit_id): (
-            String,
-            String,
-            String,
-            Option<String>,
-        )|
-              -> LuaResult<u64> {
+        &["provider", "opts"],
+        move |_, (provider, opts): (String, RedeemOpts)| -> LuaResult<u64> {
             let provider = parse_usage_provider(&provider)?;
             let reports = redeem.session.usage.clone();
             Ok(redeem.start_cancellable(async move {
                 reports
-                    .redeem(provider, &scope, credit_id.as_deref(), &request_id)
+                    .redeem(
+                        provider,
+                        &opts.scope,
+                        opts.credit_id.as_deref(),
+                        &opts.request_id,
+                    )
                     .await
             }))
         },
@@ -113,19 +136,12 @@ fn parse_provider(provider: &str) -> LuaResult<smelt_llm::auth::AuthProvider> {
     }
 }
 
-fn parse_request(provider: String, opts: mlua::Table) -> LuaResult<AuthRequest> {
+fn parse_request(provider: String, opts: RequestOpts) -> LuaResult<AuthRequest> {
     let provider = parse_provider(&provider)?;
-    let method = opts
-        .get::<Option<String>>("method")?
-        .unwrap_or_else(|| "GET".to_string());
-    let path = opts.get::<String>("path")?;
-    let body = opts
-        .get::<Option<mlua::LuaString>>("body")?
-        .map(|s| s.as_bytes().to_vec());
     Ok(AuthRequest {
         provider,
-        method,
-        path,
-        body,
+        method: opts.method.unwrap_or_else(|| "GET".to_string()),
+        path: opts.path,
+        body: opts.body.map(|body| body.as_bytes().to_vec()),
     })
 }

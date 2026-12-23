@@ -12,5 +12,5 @@ local function open(ctx)
   editor.open(smelt.path.join(dir, name .. ".md"), { label = name, mode = "edit", autosave = true })
 end
 
-smelt.cmd.register("scratch", open, { desc = "open your notes", busy = "run" })
-smelt.keymap.set("n", "<leader>bs", function() smelt.cmd.run("scratch") end, { desc = "open your notes" })
+smelt.cmd.register("scratch", open, { description = "open your notes", busy = "run" })
+smelt.keymap.set("n", "<leader>bs", function() smelt.cmd.run("scratch") end, { description = "open your notes" })

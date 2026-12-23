@@ -4,14 +4,13 @@
 smelt.settings.show_tips = false
 
 -- Let the test suite write build output in the sandbox without asking.
-local check = smelt.permissions.check
-smelt.permissions.check = function(call)
+smelt.extend("permissions.check", "my.policy", function(next, call)
   local command = call.tool == "bash" and call.args.command or ""
   if call.access == "write" and command:match("^cargo test") then
     return "allow"
   end
-  return check(call)
-end
+  return next(call)
+end)
 
 -- Let the agent work in a sibling checkout, and keep it out of the deploy keys.
 smelt.permissions.paths({
@@ -28,4 +27,4 @@ smelt.cmd.register("project-test", function()
       smelt.notify.warn("cargo test failed")
     end
   end)
-end, { desc = "run the project's test suite" })
+end, { description = "run the project's test suite" })

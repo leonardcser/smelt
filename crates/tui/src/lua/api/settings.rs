@@ -105,14 +105,16 @@ fn table_setting_decl(key: &str) -> Option<&'static TableSettingDecl> {
 fn commit_wheel(lua: &Lua, _: &SharedRef, table: mlua::Table) -> LuaResult<mlua::Table> {
     use crate::app::scroll::WheelSettings;
     let mut opts = smelt_core::lua::options::LuaOptions::new(table, "smelt.settings.wheel");
-    let lines = opts.integer::<u16>("lines")?.unwrap_or(1);
-    let max_lines = opts.integer::<u16>("max_lines")?.unwrap_or(3.max(lines));
+    let lines = opts.get::<Option<u16>>("lines")?.unwrap_or(1);
+    let max_lines = opts
+        .get::<Option<u16>>("max_lines")?
+        .unwrap_or(3.max(lines));
     if lines == 0 || max_lines < lines {
         return Err(LuaError::external(
             "smelt.settings.wheel: expected 1 <= lines <= max_lines",
         ));
     }
-    let smooth_ms = opts.integer::<u16>("smooth_ms")?.unwrap_or_default();
+    let smooth_ms = opts.get::<Option<u16>>("smooth_ms")?.unwrap_or_default();
     if smooth_ms > 1000 {
         return Err(LuaError::external(
             "smelt.settings.wheel.smooth_ms: maximum is 1000",

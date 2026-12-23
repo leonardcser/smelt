@@ -27,7 +27,7 @@ local is_open = false
 
 local function open()
   if is_open then return end
-  if __smelt_internal.history.count() == 0 then return end
+  if __smelt_internal.prompt.history.count() == 0 then return end
   is_open = true
   smelt.spawn(function()
     local ok, r = pcall(function()
@@ -38,17 +38,17 @@ local function open()
         limit = RESULT_LIMIT,
         provider = function(query, limit)
           find = search.history(query)
-          local hits = smelt.history.search(query, limit)
+          local hits = smelt.prompt.history.search(query, limit)
           -- Load only the entries the picker reads.
           local items = setmetatable({}, {
             __len = function() return #hits end,
             __index = function(rows, i)
               if not hits[i] then return end
-              rows[i] = { id = hits[i], label = smelt.history.entry(hits[i]) }
+              rows[i] = { id = hits[i], label = smelt.prompt.history.entry(hits[i]) }
               return rows[i]
             end,
           })
-          return { items = items, _highlight = { label = find } }
+          return { items = items, highlight = { label = find } }
         end,
         -- Label rows as displayed: a multiline prompt shows its best line.
         render = function(item) return { label = entry_label(item.label, find) } end,
@@ -64,4 +64,4 @@ smelt.keymap.set("", "c-r", function()
   open()
 end)
 
-smelt.cmd.register("history", open, { desc = "search prompt history" })
+smelt.cmd.register("history", open, { description = "search prompt history" })

@@ -9,31 +9,19 @@ local image = {}
 
 --- Decode an image off the main thread into a small display copy for
 --- `smelt.layout.image`. Returns `{ data, width, height }` with the source
---- dimensions, or `(nil, err)` when the file cannot be read or decoded.
+--- dimensions, or `nil, err` when the file cannot be read or decoded.
 ---@see smelt.layout.image
 ---@type fun(path: string): { data: string, width: integer, height: integer }?, string?
-image.display_snapshot_async = nil
-
---- Return `true` if `p` looks like an image file (matched by extension/sniffing).
----@type fun(p: string): boolean
-image.is_image_file = nil
-
---- Return `true` if image MIME type `mime` can be sent as a tool result image.
----@type fun(mime: string): boolean
-image.is_supported_image_tool_result_mime = nil
+image.display_snapshot = nil
 
 --- Return a display label for an image path.
 ---@type fun(p: string): string
 image.label_from_path = nil
 
---- Return the image MIME type inferred from `p`'s extension.
----@type fun(p: string): string
-image.mime_from_path = nil
-
 --- Read and base64-encode a file as a `data:` URL off the main thread. Without
 --- `mime`, the MIME type is sniffed from the image bytes, falling back to the
---- file extension. Returns `(url, nil)` or `(nil, err)`.
+--- file extension. Returns `nil, err` when the file cannot be read.
 ---@type fun(path: string, mime?: string): string?, string?
-image.read_as_data_url_async = nil
+image.read_as_data_url = nil
 
 return image

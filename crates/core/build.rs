@@ -2,7 +2,11 @@
 //! startup loads chunks instead of lexing and parsing them. The bytecode is
 //! produced by the same vendored Lua the runtime links, with debug info kept
 //! so tracebacks still carry file names and line numbers. Also embeds the
-//! bundled trees with a key of their content, so startup need not hash them.
+//! bundled trees with a key of their content, so startup need not hash them,
+//! and the schemas of the option tables that bundled Lua checks.
+
+#[path = "build_support/option_classes.rs"]
+mod option_classes;
 
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
@@ -23,6 +27,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let root = manifest_dir.join("../../runtime/lua/smelt");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build");
     for (_, path) in BUILTINS {
         println!("cargo:rerun-if-changed=../../{path}");
     }
@@ -53,6 +58,15 @@ fn main() {
     }
     index.push_str("];\n");
     std::fs::write(out_dir.join("embedded_bytecode.rs"), index).unwrap();
+    let sources: Vec<_> = files
+        .iter()
+        .map(|rel| std::fs::read_to_string(root.join(rel)).unwrap())
+        .collect();
+    std::fs::write(
+        out_dir.join("option_classes.rs"),
+        option_classes::generate(&sources),
+    )
+    .unwrap();
     std::fs::write(
         out_dir.join("builtins.rs"),
         embed_builtins(&manifest_dir.join("../..")),

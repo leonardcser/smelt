@@ -17,8 +17,8 @@ permissions.allow = nil
 permissions.allowed = nil
 
 --- Decide one tool call: "allow" runs it, "ask" prompts the user and "deny"
---- blocks it. Replace this function to change the policy, and call the
---- previous value to keep the default for everything else. Calls that touch
+--- blocks it. Change the policy with `smelt.extend("permissions.check", ...)`,
+--- and call `next` to keep the default for everything else. Calls that touch
 --- a `deny` path never reach it.
 ---@type fun(call: smelt.permissions.Call): "allow"|"ask"|"deny"
 permissions.check = nil
@@ -33,18 +33,18 @@ permissions.clear = nil
 ---@type fun(): smelt.permissions.DirectoryGrant[]
 permissions.directories = nil
 
---- Set read or write access to a directory without attaching a project.
+--- Set read or write access to a directory without attaching a project. Returns true, or `(nil, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(path: string, access: smelt.permissions.DirectoryAccess): boolean, string?
+---@type fun(path: string, access: smelt.permissions.DirectoryAccess): boolean?, string?
 permissions.grant_directory = nil
 
 --- Set path rules and return the rules of the layer. `rules` maps a path or glob to a rule, or to `false` to remove one. Each call merges into the rules already set, for every mode or only for `opts.modes`. `~` is the home directory, relative paths start at the project, and `*`, `?` and `**` make a glob (`**/x` matches anywhere). The rule that names the closest ancestor of a path wins; at the same depth a mode rule wins, then the longer pattern.
 ---@type fun(rules?: table<string, smelt.permissions.Rule|false>?, opts?: smelt.permissions.PathsOpts?): table<string, smelt.permissions.Rule>
 permissions.paths = nil
 
---- Remove an explicit session directory grant.
+--- Remove an explicit session directory grant. Returns true, or `(nil, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(path: string): boolean, string?
+---@type fun(path: string): boolean?, string?
 permissions.revoke_directory = nil
 
 --- Return the rule for `path` in `mode`, a mode or its name (default: the current mode), or nil when no rule names it. The workspace, the temp directories and the session artifacts are `"allow"`. Relative paths resolve against the project cwd.

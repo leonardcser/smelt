@@ -13,12 +13,10 @@ local fs = {}
 fs.copy = nil
 
 --- Find paths matching `pattern` under `path` (default: the session
---- directory), honouring `.gitignore`, newest first. `opts` accepts `max`
---- (default 200), `max_scanned` (default 100000) and `timeout_ms` (default
---- 30000). Returns `{ paths, scanned, truncated, scan_limit_hit, timed_out }`,
---- or `nil, err`. Inside a tool call, `paths` leaves out the files the call
---- may not read.
----@type fun(pattern: string, path: string?, opts: { max: integer?, max_scanned: integer?, timeout_ms: integer? }?): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
+--- directory), honouring `.gitignore`, newest first. Returns
+--- `{ paths, scanned, truncated, scan_limit_hit, timed_out }`, or `nil, err`.
+--- Inside a tool call, `paths` leaves out the files the call may not read.
+---@type fun(pattern: string, path: string?, opts?: smelt.fs.GlobOpts): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
 fs.glob = nil
 
 --- Create directory `path` and any missing parents. An existing directory is
@@ -26,10 +24,9 @@ fs.glob = nil
 ---@type fun(path: string): true?, string?
 fs.mkdir = nil
 
---- Read the text file at `path`. `opts.max_bytes` reads at most that many
---- bytes, cut at a character boundary, and replaces invalid UTF-8; without
---- it, a file that is not UTF-8 fails. Returns the text, or `nil, err`.
----@type fun(path: string, opts: { max_bytes: integer? }?): string?, string?
+--- Read the text file at `path`. Without `opts.max_bytes`, a file that is not
+--- UTF-8 fails. Returns the text, or `nil, err`.
+---@type fun(path: string, opts?: smelt.fs.ReadOpts): string?, string?
 fs.read = nil
 
 --- List entries directly under `path` in no particular order, or return
@@ -37,10 +34,9 @@ fs.read = nil
 ---@type fun(path: string): { path: string, kind: "file"|"dir"|"other" }[]?, string?
 fs.read_dir = nil
 
---- Delete the file, symlink or empty directory at `path`. With
---- `opts.recursive`, delete a directory and everything in it. Returns
---- `true`, or `nil, err`. Raises in a module body.
----@type fun(path: string, opts: { recursive: boolean? }?): true?, string?
+--- Delete the file, symlink or empty directory at `path`. Returns `true`, or
+--- `nil, err`. Raises in a module body.
+---@type fun(path: string, opts?: smelt.fs.RemoveOpts): true?, string?
 fs.remove = nil
 
 --- Rename or move `from` to `to`, replacing a file at `to`. Returns `true`,
@@ -58,11 +54,9 @@ fs.stat = nil
 --- Watch `path` for changes. Calls `handler(event)` for each event, where
 --- `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 --- `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).
---- `opts.recursive` defaults to true; set false to watch only the immediate
---- entries of a directory. `opts.name` reports only entries with that file
---- name, also ones that do not exist yet. Returns a `Reg` whose `:remove()` stops the
+--- Returns a `Reg` whose `:remove()` stops the
 --- watcher and cancels event delivery.
----@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts: { recursive: boolean?, name: string? }?): smelt.Reg
+---@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts?: smelt.fs.WatchOpts): smelt.Reg
 fs.watch = nil
 
 --- Write `contents` to the file at `path`, creating or replacing it. Returns

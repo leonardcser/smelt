@@ -132,7 +132,7 @@ local function decode_uri_path(path)
 end
 
 local function display_path(path)
-  if type(path) == "string" and smelt.path and smelt.path.display then
+  if type(path) == "string" then
     return smelt.path.display(path)
   end
   return path
@@ -496,14 +496,15 @@ local function register_tool(name, description, properties, required)
       return call_backend(name, ctx.prepared)
     end
   end
-  add_reg(smelt.tools.register(__smelt_internal.tools.with_watchdog(tool,
-    { default_ms = 125000, max_ms = 240000, grace_ms = 10000 })))
+  tool.watchdog = { timeout_ms = 125000, max_ms = 240000, grace_ms = 10000 }
+  add_reg(smelt.tools.register(tool))
 end
 
-local function patch_existing_tools()
-  add_reg(smelt.tools.patch("edit_file", {
-    description = "Perform exact string replacements in files after the target file content is known.",
-  }))
+local function adjust_edit_tool()
+  local tool = smelt.tools.get("edit_file")
+  if not tool then return end
+  tool.description = "Perform exact string replacements in files after the target file content is known."
+  add_reg(smelt.tools.register(tool))
 end
 
 local function add_guidance()
@@ -515,11 +516,9 @@ function M.setup(opts)
   opts = opts or {}
   clear_regs()
   state.servers = opts.servers or {}
-  if smelt.lsp and smelt.lsp.configure then
-    smelt.lsp.configure({ servers = state.servers })
-  end
+  smelt.lsp.configure({ servers = state.servers })
 
-  patch_existing_tools()
+  adjust_edit_tool()
   add_guidance()
   configure_transcript_defaults()
 

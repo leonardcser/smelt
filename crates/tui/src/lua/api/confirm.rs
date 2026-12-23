@@ -26,6 +26,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         visibility: visibility_for_type("smelt.confirm.Request"),
         doc: "One pending permission request. Only the opener receives this handle.",
         fields: smelt_core::class_methods! {
+            "smelt.confirm.Request";
             "info" => fn() -> mlua::Table, "A fresh copy of this request's snapshot: `handle_id`, `tool_name`, `summary`, `args`, `access`, `path`, `intent`, `protected` and `scope`. Later requests do not change it.",
             "preview" => fn(width: Option<u16>) -> Option<LuaBuf>, "Render a read-only tool preview at the given width or terminal width. Nil if unavailable or stale.",
             "resolve" => fn(decision: String, message: Option<String>) -> bool, "Decide once from the active blocking modal: `yes`, `no`, `session`, or `session_path` when a scope exists. False if invalid, guarded, covered, or stale.",
@@ -85,7 +86,7 @@ impl mlua::UserData for LuaRequest {
                 let width = width
                     .filter(|width| *width > 0)
                     .unwrap_or_else(|| smelt_view::term_width() as u16);
-                let id = super::buf::create_or_open(&preview_shared, None)?;
+                let id = super::buf::create_or_open(&preview_shared, Default::default())?;
                 crate::lua::with_app(|app| {
                     let ui = &mut app.ui;
                     let theme = ui.theme().clone();

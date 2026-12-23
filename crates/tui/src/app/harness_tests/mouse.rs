@@ -1,24 +1,21 @@
 use super::*;
 
 #[test]
-fn generic_win_cursor_setter_cannot_repark_prompt_cursor() {
+fn window_row_methods_reject_the_prompt_and_keep_its_cursor() {
     let mut app = TestApp::builder().with_vim(false).build();
     assert!(app.run_lua(r#"smelt.prompt.set_text("hel\nlo")"#));
     app.render();
-    assert!(app.run_lua("smelt.prompt.win:set_cursor(1)"));
+    app.run_lua_result(
+        r#"
+        for _, method in ipairs({ "set_cursor", "reveal" }) do
+            local ok, err = pcall(smelt.prompt.win[method], smelt.prompt.win, 1)
+            assert(not ok and tostring(err):find("smelt.prompt.set_cursor", 1, true), tostring(err))
+        end
+        "#,
+    )
+    .unwrap();
     app.type_text("!");
     assert_eq!(app.state().prompt_text, "hel\nlo!");
-}
-
-#[test]
-fn generic_win_reveal_cannot_repark_prompt_cursor() {
-    let mut app = TestApp::builder().with_vim(false).build();
-    assert!(app.run_lua(r#"smelt.prompt.set_text("hel\nlo")"#));
-    let before = app.prompt_cpos();
-
-    assert!(app.run_lua("smelt.prompt.win:reveal(1)"));
-
-    assert_eq!(app.prompt_cpos(), before);
 }
 
 #[test]
@@ -551,7 +548,7 @@ fn decorative_copy_owner_does_not_exclude_adjacent_content() {
     app.set_terminal_size(44, 18);
     assert!(app.run_lua(
         r#"
-        smelt.transcript.set_renderer(function(block)
+        smelt.extend("transcript.root", "test.replace", function(_, block)
           local l = smelt.layout
           return l.hbox({
             { l.line({ { text = "icon", selectable = false } }), cols = 5 },

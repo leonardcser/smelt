@@ -8540,7 +8540,7 @@ mod document_tests {
                     terminal = true,
                   },
                 })
-                smelt.transcript.extend_renderer("test.replacement_explore", function(next, node, ctx)
+                smelt.extend("transcript.root", "test.replacement_explore", function(next, node, ctx)
                   if node.kind ~= "group" or node.name ~= "replacement_explore" then
                     return next(node, ctx)
                   end

@@ -7,7 +7,7 @@ local IMAGE = smelt.ui.declare("image", { host = "overlay" })
 local viewer
 
 smelt.keymap.scope("image_viewer", {
-  desc = "Image viewer",
+  description = "Image viewer",
   actions = {
     zoom_in = "Zoom in", zoom_out = "Zoom out", fit = "Fit to screen",
     left = "Pan left", right = "Pan right", up = "Pan up", down = "Pan down",
@@ -111,7 +111,7 @@ local function view_transcript_image()
   return M.open(smelt.transcript.image_at_cursor())
 end
 
-smelt.keymap.set("", "<CR>", view_transcript_image, { scope = "transcript", desc = "view the image under the cursor" })
+smelt.keymap.set("", "<CR>", view_transcript_image, { scope = "transcript", description = "view the image under the cursor" })
 smelt.keymap.on_action("transcript", "view_image", view_transcript_image)
 smelt.keymap.on_action("prompt", "view_image", function()
   return M.open(smelt.prompt.attachment_at_cursor())

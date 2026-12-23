@@ -41,4 +41,4 @@ smelt.cmd.register("nightshift", function(ctx)
   end
   paint:invalidate()
   smelt.notify.info("night shift: " .. mode)
-end, { desc = "warm the screen at night", args = MODES })
+end, { description = "warm the screen at night", args = MODES })

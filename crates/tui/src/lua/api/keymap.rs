@@ -3,6 +3,7 @@
 //! registration; unknown values raise immediately.
 
 use crate::lua::LuaHandle;
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::keymaps::{ActionSpec, Binding, DefaultKey, Effective, ScopeSpec, Target};
@@ -50,12 +51,66 @@ fn valid_scope(api_name: &str, scope: &str) -> LuaResult<()> {
     Ok(())
 }
 
-/// The scope named by `opts.scope`, or `""` for the global scope.
-fn opts_scope(api_name: &str, opts: Option<&mlua::Table>) -> LuaResult<String> {
-    let scope = match opts {
-        Some(opts) => opts.get::<Option<String>>("scope")?,
-        None => None,
-    };
+/// Options of `smelt.keymap.set`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.keymap.SetOpts")]
+struct SetOpts {
+    /// Keymap scope of the binding. Defaults to global.
+    scope: Option<String>,
+    /// What the binding does, for help.
+    description: Option<String>,
+}
+
+/// Options of `smelt.keymap.unset` and `smelt.keymap.list`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.keymap.ScopeOpts")]
+struct ScopeOpts {
+    /// Keymap scope. `unset` defaults to global, `list` to every scope.
+    scope: Option<String>,
+}
+
+/// Options of `smelt.keymap.on_action`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.keymap.ActionOpts")]
+struct ActionOpts {
+    /// Run only when the scope's owner has no implementation of the action. Defaults to false.
+    fallback: Option<bool>,
+}
+
+/// A default key of a scope: `{ mode, chord, action }`.
+struct LuaScopeKey(String, String, String);
+
+impl smelt_core::lua::lua_type::LuaType for LuaScopeKey {
+    fn lua_type() -> String {
+        "{ [1]: string, [2]: string, [3]: string }".into()
+    }
+}
+
+impl FromLua for LuaScopeKey {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        let [mode, chord, action] = <[String; 3]>::from_lua(value, lua)?;
+        Ok(Self(mode, chord, action))
+    }
+}
+
+/// Spec of `smelt.keymap.scope`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.keymap.ScopeSpec")]
+struct LuaScopeSpec {
+    /// What the scope is, for help.
+    description: Option<String>,
+    /// Declared scope to inherit actions and bindings from. The scope's own defaults and user bindings override inherited ones, and containers in the scope implement the inherited actions too.
+    extends: Option<String>,
+    /// One-line description of each action, by name.
+    #[lua(default)]
+    actions: HashMap<String, String>,
+    /// Default keys as `{ mode, chord, action }` rows.
+    #[lua(default)]
+    keys: Vec<LuaScopeKey>,
+}
+
+/// A named scope, or `""` for the global scope.
+fn scope_or_global(api_name: &str, scope: Option<String>) -> LuaResult<String> {
     match scope {
         Some(scope) => {
             valid_scope(api_name, &scope)?;
@@ -110,7 +165,7 @@ fn row_table(lua: &Lua, scope: &str, row: &Effective<'_>) -> LuaResult<mlua::Tab
         t.set("action", action)?;
     }
     if let Some(desc) = row.description {
-        t.set("desc", desc)?;
+        t.set("description", desc)?;
     }
     t.set("source", row.source.name())?;
     Ok(t)
@@ -120,45 +175,31 @@ fn row_table(lua: &Lua, scope: &str, row: &Effective<'_>) -> LuaResult<mlua::Tab
 fn parse_scope_spec(
     shared: &Arc<LuaShared>,
     name: &str,
-    spec: &mlua::Table,
+    spec: LuaScopeSpec,
 ) -> LuaResult<ScopeSpec> {
     let api = "keymap.scope";
-    let mut actions = Vec::new();
-    if let Some(table) = spec.get::<Option<mlua::Table>>("actions")? {
-        for pair in table.pairs::<String, String>() {
-            let (action, description) = pair.map_err(|error| {
-                LuaError::RuntimeError(format!(
-                    "{api}: `actions` maps action names to descriptions: {error}"
-                ))
-            })?;
-            actions.push(ActionSpec {
-                name: action,
-                description,
-            });
-        }
-    }
-    let extends: Option<String> = spec.get("extends")?;
+    let mut actions: Vec<ActionSpec> = spec
+        .actions
+        .into_iter()
+        .map(|(name, description)| ActionSpec { name, description })
+        .collect();
+    let extends = spec.extends;
     let inherited: Vec<String> = extends
         .as_deref()
         .and_then(|parent| keymaps_mut(shared, |map| map.actions(parent)))
         .unwrap_or_default();
     let mut keys = Vec::new();
-    if let Some(table) = spec.get::<Option<mlua::Table>>("keys")? {
-        for entry in table.sequence_values::<mlua::Table>() {
-            let entry = entry?;
-            let (mode, chord, action): (String, String, String) =
-                (entry.get(1)?, entry.get(2)?, entry.get(3)?);
-            if !actions.iter().any(|spec| spec.name == action) && !inherited.contains(&action) {
-                return Err(LuaError::RuntimeError(format!(
-                    "{api}: key `{chord}` of scope `{name}` runs undeclared action `{action}`"
-                )));
-            }
-            keys.push(DefaultKey {
-                mode: canonical_mode(api, &mode)?,
-                chord: canonical_chord(shared, api, &chord)?,
-                action,
-            });
+    for LuaScopeKey(mode, chord, action) in spec.keys {
+        if !actions.iter().any(|spec| spec.name == action) && !inherited.contains(&action) {
+            return Err(LuaError::RuntimeError(format!(
+                "{api}: key `{chord}` of scope `{name}` runs undeclared action `{action}`"
+            )));
         }
+        keys.push(DefaultKey {
+            mode: canonical_mode(api, &mode)?,
+            chord: canonical_chord(shared, api, &chord)?,
+            action,
+        });
     }
     // Actions come in the order of their first default key, the order the
     // owner lists its keys in; actions without one follow by name.
@@ -169,7 +210,7 @@ fn parse_scope_spec(
     };
     actions.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.name.cmp(&b.name)));
     Ok(ScopeSpec {
-        description: spec.get("desc")?,
+        description: spec.description,
         extends,
         actions,
         keys,
@@ -293,11 +334,11 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "scope",
-            "Declare keymap scope `name`: `spec.desc` describes it, `spec.actions` maps its action names to one-line descriptions, and `spec.keys` lists its default keys as `{ mode, chord, action }` rows. `spec.extends` names a declared scope to inherit actions and bindings from; the scope's own defaults and user bindings override inherited ones, and containers in the scope implement the inherited actions too. Containers in the scope implement the actions (`win:scope`, `opts.scope` of overlays and dialogs). Declaring a scope again replaces its actions and defaults; user bindings stay.",
+            "Declare keymap scope `name`. Containers in the scope implement the actions (`win:scope`, `opts.scope` of overlays and dialogs). Declaring a scope again replaces its actions and defaults; user bindings stay.",
             &["name", "spec"],
-            move |_, (name, spec): (String, mlua::Table)| -> LuaResult<()> {
+            move |_, (name, spec): (String, LuaScopeSpec)| -> LuaResult<()> {
                 valid_scope("keymap.scope", &name)?;
-                let spec = parse_scope_spec(&s, &name, &spec)?;
+                let spec = parse_scope_spec(&s, &name, spec)?;
                 keymaps_mut(&s, |map| map.declare(&name, spec))
                     .unwrap_or(Ok(()))
                     .map_err(|error| LuaError::RuntimeError(format!("keymap.scope: {error}")))
@@ -309,14 +350,14 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "on_action",
-            "Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. With `{ fallback = true }`, run only when the scope owner supplies no implementation for this action. Call `:remove()` to unregister.",
+            "Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.",
             &["scope", "action", "handler", "opts"],
-            move |lua, (scope, action, handler, opts): (String, String, LuaCallback<mlua::Table, Option<bool>>, Option<mlua::Table>)| -> LuaResult<LuaReg> {
+            move |lua, (scope, action, handler, opts): (String, String, LuaCallback<mlua::Table, Option<bool>>, Option<ActionOpts>)| -> LuaResult<LuaReg> {
                 valid_scope("keymap.on_action", &scope)?;
                 if action.is_empty() {
                     return Err(LuaError::runtime("keymap.on_action: action must not be empty"));
                 }
-                let fallback = opts.map(|opts| opts.get::<bool>("fallback")).transpose()?.unwrap_or(false);
+                let fallback = opts.and_then(|opts| opts.fallback).unwrap_or(false);
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
                 let serial = keymaps_mut(&s, |map| map.on_action(&scope, &action, handle, fallback))
                     .ok_or_else(|| LuaError::runtime("keymap lock poisoned"))?;
@@ -331,24 +372,21 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "set",
-            "Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `\"n\"|\"i\"|\"v\"|\"t\"|\"\"` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `\"\"` leaves out: the program gets every key that is not bound in `\"t\"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.",
+            "Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `\"n\"|\"i\"|\"v\"|\"t\"|\"\"` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `\"\"` leaves out: the program gets every key that is not bound in `\"t\"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.",
             &["mode", "chord", "target", "opts"],
             move |lua,
                   (mode, chord, target, opts): (
                 String,
                 String,
                 mlua::Value,
-                Option<mlua::Table>,
+                Option<SetOpts>,
             )|
                   -> LuaResult<LuaReg> {
                 let api = "keymap.set";
                 let mode = canonical_mode(api, &mode)?;
                 let chord = canonical_chord(&s, api, &chord)?;
-                let scope = opts_scope(api, opts.as_ref())?;
-                let description = match &opts {
-                    Some(opts) => opts.get::<Option<String>>("desc")?,
-                    None => None,
-                };
+                let SetOpts { scope, description } = opts.unwrap_or_default();
+                let scope = scope_or_global(api, scope)?;
                 let target = match target {
                     mlua::Value::Function(func) => Target::Handler(LuaHandle::from_func(lua, func)?),
                     mlua::Value::String(action) if !scope.is_empty() => {
@@ -385,11 +423,11 @@ pub(super) fn register(
             "unset",
             "Drop the binding for `chord` in `mode`. With `opts.scope`, also hide that scope's default for the chord until a later `set`. `mode` accepts the same forms as `set`. Returns `true` if a binding was removed or hidden.",
             &["mode", "chord", "opts"],
-            move |_, (mode, chord, opts): (String, String, Option<mlua::Table>)| -> LuaResult<bool> {
+            move |_, (mode, chord, opts): (String, String, Option<ScopeOpts>)| -> LuaResult<bool> {
                 let api = "keymap.unset";
                 let mode = canonical_mode(api, &mode)?;
                 let chord = canonical_chord(&s, api, &chord)?;
-                let scope = opts_scope(api, opts.as_ref())?;
+                let scope = scope_or_global(api, opts.unwrap_or_default().scope)?;
                 Ok(keymaps_mut(&s, |map| {
                     if scope.is_empty() {
                         return map.remove(&scope, &mode, &chord);
@@ -417,13 +455,10 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "list",
-            "Return effective bindings as `{ scope, mode, chord, action?, desc?, source }` rows sorted by scope, mode and chord. `scope` is `\"\"` for global bindings and `source` is `\"default\"` or `\"user\"`. `mode` is the canonical short form and `chord` the display form. `opts.scope` lists only that scope.",
+            "Return effective bindings as `{ scope, mode, chord, action?, description?, source }` rows sorted by scope, mode and chord. `scope` is `\"\"` for global bindings and `source` is `\"default\"` or `\"user\"`. `mode` is the canonical short form and `chord` the display form.",
             &["opts"],
-            move |lua, opts: Option<mlua::Table>| -> LuaResult<mlua::Table> {
-                let only = match &opts {
-                    Some(opts) => opts.get::<Option<String>>("scope")?,
-                    None => None,
-                };
+            move |lua, opts: Option<ScopeOpts>| -> LuaResult<mlua::Table> {
+                let only = opts.and_then(|opts| opts.scope);
                 let out = lua.create_table()?;
                 let Ok(map) = s.keymaps.lock() else {
                     return Ok(out);
@@ -449,7 +484,7 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "scopes",
-            "Return declared keymap scopes as `{ name, desc?, extends?, actions = { { name, desc, keys } } }` rows sorted by name. `actions` lists the scope's own actions, in the order of their first default key, then the actions without one by name. `keys` lists the display chords that run the action now, user bindings included.",
+            "Return declared keymap scopes as `{ name, description?, extends?, actions = { { name, description, keys } } }` rows sorted by name. `actions` lists the scope's own actions, in the order of their first default key, then the actions without one by name. `keys` lists the display chords that run the action now, user bindings included.",
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
                 let out = lua.create_table()?;
@@ -460,13 +495,13 @@ pub(super) fn register(
                     let effective = map.effective(name);
                     let row = lua.create_table()?;
                     row.set("name", name)?;
-                    row.set("desc", spec.description.as_deref())?;
+                    row.set("description", spec.description.as_deref())?;
                     row.set("extends", spec.extends.as_deref())?;
                     let actions = lua.create_table()?;
                     for (j, action) in spec.actions.iter().enumerate() {
                         let entry = lua.create_table()?;
                         entry.set("name", action.name.as_str())?;
-                        entry.set("desc", action.description.as_str())?;
+                        entry.set("description", action.description.as_str())?;
                         let keys = lua.create_table()?;
                         for (k, key) in effective
                             .iter()
@@ -558,7 +593,7 @@ pub(super) fn register(
         let s = shared.clone();
         m.fn_(
             "prefixes",
-            "Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.",
+            "Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, description? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.",
             &["pending", "mode"],
             move |lua, (pending, mode): (String, Option<String>)| -> LuaResult<mlua::Table> {
                 let api = "keymap.prefixes";
@@ -603,7 +638,7 @@ pub(super) fn register(
                         .unwrap_or_default();
                     t.set("key", crate::lua::display_chord_sequence(key))?;
                     if let Some(desc) = row.description {
-                        t.set("desc", desc)?;
+                        t.set("description", desc)?;
                     }
                     out.set(i + 1, t)?;
                 }

@@ -23,15 +23,15 @@ or `nil, err`. Raises in a module body.
 ## `smelt.fs.glob`
 
 ```lua
-fun(pattern: string, path: string?, opts: { max: integer?, max_scanned: integer?, timeout_ms: integer? }?): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
+fun(pattern: string, path: string?, opts?: smelt.fs.GlobOpts): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
 ```
 
+Types: [`smelt.fs.GlobOpts`](types.md#smeltfsglobopts)
+
 Find paths matching `pattern` under `path` (default: the session
-directory), honouring `.gitignore`, newest first. `opts` accepts `max`
-(default 200), `max_scanned` (default 100000) and `timeout_ms` (default
-30000). Returns `{ paths, scanned, truncated, scan_limit_hit, timed_out }`,
-or `nil, err`. Inside a tool call, `paths` leaves out the files the call
-may not read.
+directory), honouring `.gitignore`, newest first. Returns
+`{ paths, scanned, truncated, scan_limit_hit, timed_out }`, or `nil, err`.
+Inside a tool call, `paths` leaves out the files the call may not read.
 
 ## `smelt.fs.mkdir`
 
@@ -45,12 +45,13 @@ not an error. Returns `true`, or `nil, err`. Raises in a module body.
 ## `smelt.fs.read`
 
 ```lua
-fun(path: string, opts: { max_bytes: integer? }?): string?, string?
+fun(path: string, opts?: smelt.fs.ReadOpts): string?, string?
 ```
 
-Read the text file at `path`. `opts.max_bytes` reads at most that many
-bytes, cut at a character boundary, and replaces invalid UTF-8; without
-it, a file that is not UTF-8 fails. Returns the text, or `nil, err`.
+Types: [`smelt.fs.ReadOpts`](types.md#smeltfsreadopts)
+
+Read the text file at `path`. Without `opts.max_bytes`, a file that is not
+UTF-8 fails. Returns the text, or `nil, err`.
 
 ## `smelt.fs.read_dir`
 
@@ -64,12 +65,13 @@ List entries directly under `path` in no particular order, or return
 ## `smelt.fs.remove`
 
 ```lua
-fun(path: string, opts: { recursive: boolean? }?): true?, string?
+fun(path: string, opts?: smelt.fs.RemoveOpts): true?, string?
 ```
 
-Delete the file, symlink or empty directory at `path`. With
-`opts.recursive`, delete a directory and everything in it. Returns
-`true`, or `nil, err`. Raises in a module body.
+Types: [`smelt.fs.RemoveOpts`](types.md#smeltfsremoveopts)
+
+Delete the file, symlink or empty directory at `path`. Returns `true`, or
+`nil, err`. Raises in a module body.
 
 ## `smelt.fs.rename`
 
@@ -94,17 +96,15 @@ milliseconds. Returns `nil, err` when nothing is there, so
 ## `smelt.fs.watch`
 
 ```lua
-fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts: { recursive: boolean?, name: string? }?): smelt.Reg
+fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts?: smelt.fs.WatchOpts): smelt.Reg
 ```
 
-Types: [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.fs.WatchOpts`](types.md#smeltfswatchopts), [`smelt.Reg`](types.md#smeltreg)
 
 Watch `path` for changes. Calls `handler(event)` for each event, where
 `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).
-`opts.recursive` defaults to true; set false to watch only the immediate
-entries of a directory. `opts.name` reports only entries with that file
-name, also ones that do not exist yet. Returns a `Reg` whose `:remove()` stops the
+Returns a `Reg` whose `:remove()` stops the
 watcher and cancels event delivery.
 
 ## `smelt.fs.write`

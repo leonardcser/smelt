@@ -16,11 +16,11 @@ local function bubble(body, hl, right)
   return L.hbox(right and { margin, gap, b } or { b, gap, margin })
 end
 
-transcript.set_renderer(function(block, ctx)
+smelt.extend("transcript.user", "my.user", function(_, block, ctx)
   local content = transcript.render_part("user_content", block, ctx)
   return bubble(L.style(content, { hl_group = "BubbleYou" }), "BubbleYou", true)
-end, { part = "user" })
+end)
 
-transcript.extend_renderer("bubbles", function(next, block, ctx)
+smelt.extend("transcript.assistant", "bubbles", function(next, block, ctx)
   return bubble(next(block, ctx), "BubbleSmelt", false)
-end, { part = "assistant" })
+end)

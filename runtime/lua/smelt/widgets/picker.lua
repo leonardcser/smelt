@@ -14,12 +14,12 @@ local ui = smelt.ui
 local compose = ui.composer("picker", { root = { "list", "header" } })
 
 smelt.keymap.scope("picker", {
-  desc = "Pickers", extends = "list.nav",
+  description = "Pickers", extends = "list.nav",
   actions = { submit = "Accept selection", dismiss = "Close picker" },
   keys = { { "", "<CR>", "submit" }, { "", "<Esc>", "dismiss" }, { "", "<C-c>", "dismiss" } },
 })
 smelt.keymap.scope("picker.prompt", {
-  desc = "Pickers filtering the prompt", extends = "picker",
+  description = "Pickers filtering the prompt", extends = "picker",
   actions = { complete = "Complete the selection" },
   keys = { { "", "<Tab>", "complete" } },
 })
@@ -33,6 +33,22 @@ smelt.keymap.scope("picker.prompt", {
 ---@field prefix_style? string|smelt.Style Shared style for the prefix: a theme group or style table.
 ---@field label_style? string|smelt.Style Shared style for the label: a theme group or style table.
 ---@field search_terms? string Extra words that find this row when typed. Never shown.
+
+--- What a provider returns for one query. smelt asks again until neither
+--- `searching` nor `scanning` is set, and keeps stale rows meanwhile.
+---@class smelt.picker.Page
+---@field items table[] Ranked rows.
+---@field searching? boolean More rows may come for this query.
+---@field scanning? boolean The candidates are still being collected.
+---@field message? string Shown as the only row when there are none.
+---@field status? string Dimmed beside `message`.
+---@field highlight? smelt.picker.Highlight What the query matched.
+
+--- Functions that find the matched text of a row, as sorted disjoint ranges:
+--- zero-based start and exclusive end bytes on grapheme boundaries.
+---@class smelt.picker.Highlight
+---@field label? fun(text: string): integer[][] Matches in the label.
+---@field description? fun(text: string): integer[][] Matches in the description, shown when the label has none.
 
 --- Accepted value returned by `picker:wait()`; dismissal returns `nil`.
 ---@class smelt.picker.Result
@@ -250,9 +266,9 @@ end
 ---@field name? string Stable target for `smelt.ui.source` panels above the list.
 ---@field items? (string|smelt.picker.Item)[] | fun(): (string|smelt.picker.Item)[] Eager list or lazy producer.
 ---@field placement? "center"|"bottom"|"cursor"|"prompt_docked" Picker placement. Ranking, providers, and persistent mode use `prompt_docked`.
----@field provider? fun(query: string, limit: integer): table Async provider returning `{ items, searching?, scanning?, message?, status? }`.
+---@field provider? fun(query: string, limit: integer): smelt.picker.Page Async provider, called again while its page is unfinished.
 ---@field limit? integer Maximum rows requested from `provider`; defaults to 200.
----@field poll_ms? integer Refresh interval while provider returns `{ scanning = true }` or `{ searching = true }`.
+---@field poll_ms? integer Refresh interval while the provider's page is unfinished.
 ---@field loading_message? string Row shown while a provider loads; defaults to `"searching…"`.
 ---@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
 ---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
@@ -262,6 +278,7 @@ end
 ---@field on_enter? fun(item: string|smelt.picker.Item, index: integer): nil Persistent-mode accept handler: Enter calls it and the picker stays open.
 ---@field rank? fun(items: (string|smelt.picker.Item)[], query: string): integer[] Replace the default ranking, which also highlights matches. Return 1-based indices in display order; invalid indices are ignored.
 ---@field on_dismiss? fun(): nil Fires on Esc/Ctrl-C.
+---@field item_key? fun(item: any): string Stable identity that keeps the selection when rows refresh. Defaults to the item's `id`, or its text.
 
 --- Open a picker and return it at once; `picker:wait()` yields for the
 --- choice. Static pickers use any placement. Prompt-docked pickers filter on
@@ -269,13 +286,7 @@ end
 --- lazy items, and persistent `on_enter`.
 ---@type fun(spec: smelt.picker.Spec): smelt.picker.Picker
 function smelt.picker.new(spec)
-  if type(spec) ~= "table" then
-    error("smelt.picker.new: expected table of options", 2)
-  end
-  if spec.render ~= nil and type(spec.render) ~= "function" then
-    error("smelt.picker.new: spec.render must be a function", 2)
-  end
-
+  spec = __smelt_internal.options("smelt.picker.Spec", spec)
   local picker = internal.controller(spec)
 
   local uses_prompt = spec.placement == "prompt_docked"

@@ -1,13 +1,13 @@
 -- Standalone inline completer specs. Requiring this module registers nothing.
 local M = {}
 
-local function next_word(text, suffix)
-  local word = suffix:match("^(%s*%S+)%s")
-  if word then return { text = text .. word } end
+local function next_word(before, after)
+  local word = after:match("^(%s*%S+)%s")
+  if word then return { text = before .. word } end
 end
 
 local function append(text, suffix)
-  return { text = text .. suffix, partial = next_word(text, suffix), _rebase_partial = next_word }
+  return { text = text .. suffix, partial = next_word }
 end
 
 local function eligible(text, cursor)
@@ -39,7 +39,7 @@ end
 
 ---@param opts? { min_confidence?: number }
 function M.history(opts)
-  return M.predict(function(text) return smelt.history.complete(text) end, opts)
+  return M.predict(function(text) return smelt.prompt.history.complete(text) end, opts)
 end
 
 -- Sort once. A prefix is unambiguous if only the lower bound matches.
@@ -125,8 +125,8 @@ function M.references(opts)
         smelt.reg.new(cancel),
         smelt.events.on({ "ready", "block_done", "turn_end" }, refresh),
         smelt.signal.on({ "session_epoch", "history_epoch" }, refresh),
-        smelt.prompt.register_completer({ extend = "path", candidates = function(before) return index:choices(before) end }),
-        smelt.prompt.register_completer({ extend = "file", rank = function(items, search) index:rank_files(items, search) end })
+        smelt.prompt.extend_completer("path", { candidates = function(before) return index:choices(before) end }),
+        smelt.prompt.extend_completer("file", { rank = function(items, search) index:rank_files(items, search) end })
       )
     end,
   }

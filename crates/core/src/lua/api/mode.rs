@@ -6,6 +6,8 @@ use super::permissions::LuaAccess;
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
+use crate::lua::reg::LuaReg;
+use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use crate::modes::{Above, Mode};
 use lua_doc_derive::{LuaAlias, LuaOpts};
@@ -96,9 +98,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "register",
-            "Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces it in place.",
+            "Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces that mode in place until the returned `Reg` is removed.",
             &["spec"],
-            move |_, spec: LuaModeSpec| {
+            move |_, spec: LuaModeSpec| -> LuaResult<LuaReg> {
                 crate::lua::require_local()?;
                 let name = protocol::AgentMode::parse(&spec.name).ok_or_else(|| {
                     LuaError::RuntimeError(format!(
@@ -120,12 +122,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     },
                     name,
                 };
-                shared
-                    .modes
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .register(mode, spec.after.as_deref());
-                Ok(())
+                let name = mode.name.to_string();
+                let token =
+                    lock(&shared.modes).register_after(&name, mode, spec.after.as_deref());
+                let shared = Arc::clone(&shared);
+                Ok(LuaReg::new(move || lock(&shared.modes).remove(&name, token)))
             },
         )?;
     }
@@ -148,13 +149,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Return the mode named `name`, or nil when none is registered.",
             &["name"],
             move |_, name: String| -> LuaResult<Option<LuaMode>> {
-                Ok(shared
-                    .modes
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .get(&name)
-                    .cloned()
-                    .map(LuaMode))
+                Ok(lock(&shared.modes).get(&name).cloned().map(LuaMode))
             },
         )?;
     }
@@ -165,14 +160,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Return the registered modes in cycle order.",
             &[],
             move |_, ()| -> LuaResult<Vec<LuaMode>> {
-                Ok(shared
-                    .modes
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .iter()
-                    .cloned()
-                    .map(LuaMode)
-                    .collect())
+                Ok(lock(&shared.modes).values().cloned().map(LuaMode).collect())
             },
         )?;
     }
@@ -186,11 +174,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let cycle = crate::host::try_with_core(|core| core.config.mode_cycle.clone())
                     .filter(|cycle| !cycle.is_empty())
                     .unwrap_or_else(|| {
-                        shared
-                            .modes
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .names()
+                        lock(&shared.modes)
+                            .values()
+                            .map(|mode| mode.name.clone())
+                            .collect()
                     });
                 Ok(cycle.iter().map(|mode| mode.as_str().to_string()).collect())
             },

@@ -144,4 +144,4 @@ smelt.cmd.register("donut", function()
   else
     handle = smelt.paint.frame(paint, { name = "smelt.donut" })
   end
-end, { desc = "spin a donut over everything" })
+end, { description = "spin a donut over everything" })

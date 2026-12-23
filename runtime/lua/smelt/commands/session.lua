@@ -17,10 +17,10 @@ smelt.cmd.register('control', function(ctx)
   end
   local active = smelt.session.control(enabled)
   smelt.notify.info('Local session control: ' .. (active and 'on' or 'off'))
-end, { desc = 'show or change local session control', args = { '[on|off]' } })
+end, { description = 'show or change local session control', args = { '[on|off]' } })
 
 smelt.keymap.scope("session.info", {
-  desc = "/session viewer",
+  description = "/session viewer",
   extends = "dialog.view",
   actions = {
     copy    = "Copy session metadata",
@@ -182,7 +182,7 @@ smelt.cmd.register("session", function()
       end,
     },
   })
-end, { desc = "show current session metadata" })
+end, { description = "show current session metadata" })
 
 smelt.cmd.register("retry-save", function()
   if smelt.session.retry_persistence() then
@@ -190,20 +190,20 @@ smelt.cmd.register("retry-save", function()
   else
     smelt.notify.info("session persistence is not blocked")
   end
-end, { desc = "retry blocked session persistence" })
+end, { description = "retry blocked session persistence" })
 
 smelt.cmd.register("clear", function()
   smelt.session.reset()
-end, { desc = "start new conversation" })
+end, { description = "start new conversation" })
 
 smelt.cmd.register("new", function()
   smelt.session.reset()
-end, { desc = "start new conversation" })
+end, { description = "start new conversation" })
 
 smelt.cmd.register("fork", function()
   smelt.session.fork()
-end, { desc = "fork current session", busy = "reject" })
+end, { description = "fork current session", busy = "reject" })
 
 smelt.cmd.register("branch", function()
   smelt.session.fork()
-end, { desc = "fork current session", busy = "reject" })
+end, { description = "fork current session", busy = "reject" })

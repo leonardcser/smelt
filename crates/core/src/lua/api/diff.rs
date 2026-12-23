@@ -6,24 +6,90 @@ use crate::lua::doc::{record_class, Tier};
 use crate::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
-use lua_doc_derive::LuaRecord;
+use lua_doc_derive::{LuaOpts, LuaRecord};
 use mlua::prelude::*;
 use smelt_transcript::diff::tree::{CommitList, DiffTree, TreeSection};
 use smelt_transcript::diff::{Diff, DiffView, Section};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The workspace directory and `paths` options of a `smelt.git` read.
-fn location(shared: &LuaShared, opts: &mlua::Table) -> LuaResult<(PathBuf, Pathspec)> {
-    let cwd = match opts.get::<Option<String>>("cwd")? {
-        Some(path) => shared.resolve_project_path(path),
-        None => shared.evaluation_cwd(),
-    };
-    let paths = opts
-        .get::<Option<Vec<String>>>("paths")?
-        .unwrap_or_default();
-    let paths = Pathspec::resolve(&cwd, &paths);
-    Ok((cwd, paths))
+/// Options of `smelt.git.diff`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.git.DiffOpts")]
+struct DiffOpts {
+    /// Directory in the repository. Defaults to the runtime workspace.
+    cwd: Option<String>,
+    /// Unchanged lines around each change. Defaults to 3.
+    context: Option<usize>,
+    /// Load this commit's first-parent patch instead of the working tree.
+    revision: Option<String>,
+    /// Compare the merge base of `base` and `revision` to `revision`.
+    base: Option<String>,
+    /// False only lists the changed files of the working tree. Defaults to true.
+    patches: Option<bool>,
+    /// Git pathspecs relative to `cwd`, such as `src` or `*.rs`.
+    #[lua(default)]
+    paths: Vec<String>,
+}
+
+/// Options of `smelt.git.repo`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.git.RepoOpts")]
+struct RepoOpts {
+    /// Directory in the repository. Defaults to the runtime workspace.
+    cwd: Option<String>,
+}
+
+/// Options of `smelt.git.history`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.git.HistoryOpts")]
+struct HistoryOpts {
+    /// Directory in the repository. Defaults to the runtime workspace.
+    cwd: Option<String>,
+    /// Start of the range for `branch`. Defaults to main, then master.
+    base: Option<String>,
+    /// List only `base..HEAD`.
+    branch: Option<bool>,
+    /// List from this commit. Pass the returned `head` for stable pagination.
+    head: Option<String>,
+    /// Commits to skip.
+    skip: Option<usize>,
+    /// Keep only commits that touch these pathspecs, relative to `cwd`.
+    #[lua(default)]
+    paths: Vec<String>,
+}
+
+/// Options of `smelt.git.stats`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.git.StatsOpts")]
+struct StatsOpts {
+    /// Directory in the repository. Defaults to the runtime workspace.
+    cwd: Option<String>,
+    /// Full or abbreviated hexadecimal commit IDs. Revision syntax is rejected.
+    commits: Vec<String>,
+    /// Count only lines within these pathspecs, relative to `cwd`.
+    #[lua(default)]
+    paths: Vec<String>,
+}
+
+/// Line totals of one commit.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.diff.Totals")]
+struct Totals {
+    additions: u64,
+    deletions: u64,
+    /// The commit changes a binary file.
+    #[lua(default)]
+    binary: bool,
+}
+
+/// Directory of a `smelt.git` read.
+fn repo_dir(shared: &LuaShared, cwd: Option<String>) -> PathBuf {
+    cwd.map_or_else(
+        || shared.evaluation_cwd(),
+        |cwd| shared.resolve_project_path(cwd),
+    )
 }
 
 /// One section's changed file metadata. Paths are repository-relative;
@@ -258,18 +324,20 @@ impl mlua::UserData for LuaDiffTree {
             Ok(this.0.commit_row(&id).map(lua_row))
         });
         methods.add_method("commits", |_, this, ()| Ok(this.0.commit_ids()));
-        methods.add_method("commit_totals", |_, this, totals: mlua::Table| {
-            for pair in totals.pairs::<String, mlua::Table>() {
-                let (id, totals) = pair?;
-                this.0.set_commit_totals(
-                    &id,
-                    totals.get("additions")?,
-                    totals.get("deletions")?,
-                    totals.get::<Option<bool>>("binary")?.unwrap_or(false),
-                );
-            }
-            Ok(())
-        });
+        methods.add_method(
+            "commit_totals",
+            |_, this, totals: HashMap<String, Totals>| {
+                for (id, totals) in totals {
+                    this.0.set_commit_totals(
+                        &id,
+                        totals.additions,
+                        totals.deletions,
+                        totals.binary,
+                    );
+                }
+                Ok(())
+            },
+        );
         methods.add_method("section_row", |_, this, section: AnySection| {
             Ok(this.0.section_row(section.0).map(lua_row))
         });
@@ -453,7 +521,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             LuaClassField { name: "collapsed", ty: "fun(self: smelt.diff.Tree): string[]".into(), optional: false, doc: "Opaque collapsed directory keys for restoring a new snapshot." },
             LuaClassField { name: "commit_row", ty: "fun(self: smelt.diff.Tree, id: string): integer?".into(), optional: false, doc: "Visible row of an unpushed or unpulled commit, or nil when the tree does not list it." },
             LuaClassField { name: "commits", ty: "fun(self: smelt.diff.Tree): string[]".into(), optional: false, doc: "IDs of the unpushed and unpulled commits the tree lists, in row order." },
-            LuaClassField { name: "commit_totals", ty: "fun(self: smelt.diff.Tree, totals: table<string, { additions: integer, deletions: integer, binary: boolean? }>)".into(), optional: false, doc: "Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored." },
+            LuaClassField { name: "commit_totals", ty: "fun(self: smelt.diff.Tree, totals: table<string, smelt.diff.Totals>)".into(), optional: false, doc: "Show line totals, such as those of `smelt.git.stats`, after the rows of the listed commits they name. An empty commit reads `empty`; one with binary files also reads `binary`. Commits the tree does not list are ignored." },
             LuaClassField { name: "section_row", ty: "fun(self: smelt.diff.Tree, section: 'unstaged'|'staged'|'changes'|'unpushed'|'unpulled'): integer?".into(), optional: false, doc: "Visible row of a section header. File sections always have one, even when empty; a commit section has one only when the tree lists it." },
             LuaClassField { name: "restore_group", ty: "fun(self: smelt.diff.Tree, previous: smelt.diff.Tree, row: integer): integer?".into(), optional: false, doc: "Restore a folder or section selection across snapshots by section and raw directory identity. Never expands folders. Returns the nearest visible ancestor if hidden, or its section header if the directory disappeared. Returns nil for a file, separator or invalid row. Directory lookup is logarithmic." },
         ],
@@ -496,14 +564,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     git.private_live_only_fn(
         "__history",
         &["opts"],
-        move |_, opts: mlua::Table| -> LuaResult<u64> {
-            let (cwd, paths) = location(&s, &opts)?;
+        move |_, opts: Option<HistoryOpts>| -> LuaResult<u64> {
+            let opts = opts.unwrap_or_default();
+            let cwd = repo_dir(&s, opts.cwd);
+            let paths = Pathspec::resolve(&cwd, &opts.paths);
             Ok(s.start(review::history(
                 cwd,
-                opts.get("base")?,
-                opts.get::<Option<bool>>("branch")?.unwrap_or(false),
-                opts.get("head")?,
-                opts.get::<Option<usize>>("skip")?.unwrap_or(0),
+                opts.base,
+                opts.branch.unwrap_or(false),
+                opts.head,
+                opts.skip.unwrap_or(0),
                 paths,
                 task_cancel(),
             )))
@@ -513,8 +583,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     git.private_live_only_fn(
         "__repo",
         &["opts"],
-        move |_, opts: mlua::Table| -> LuaResult<u64> {
-            let (cwd, _) = location(&s, &opts)?;
+        move |_, opts: Option<RepoOpts>| -> LuaResult<u64> {
+            let cwd = repo_dir(&s, opts.unwrap_or_default().cwd);
             Ok(s.start(crate::git::repo::repo(cwd, task_cancel())))
         },
     )?;
@@ -522,25 +592,26 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     git.private_live_only_fn(
         "__stats",
         &["opts"],
-        move |_, opts: mlua::Table| -> LuaResult<u64> {
-            let (cwd, paths) = location(&s, &opts)?;
-            let commits = opts.get("commits")?;
-            Ok(s.start(review::stats(cwd, commits, paths, task_cancel())))
+        move |_, opts: StatsOpts| -> LuaResult<u64> {
+            let cwd = repo_dir(&s, opts.cwd);
+            let paths = Pathspec::resolve(&cwd, &opts.paths);
+            Ok(s.start(review::stats(cwd, opts.commits, paths, task_cancel())))
         },
     )?;
     let s = Arc::clone(shared);
     git.private_live_only_fn(
         "__diff",
         &["opts"],
-        move |_, opts: mlua::Table| -> LuaResult<u64> {
-            let (cwd, paths) = location(&s, &opts)?;
-            let context = opts.get::<Option<usize>>("context")?.unwrap_or(3);
-            let revision = opts.get::<Option<String>>("revision")?;
-            let base = opts.get::<Option<String>>("base")?;
+        move |_, opts: Option<DiffOpts>| -> LuaResult<u64> {
+            let opts = opts.unwrap_or_default();
+            let cwd = repo_dir(&s, opts.cwd);
+            let paths = Pathspec::resolve(&cwd, &opts.paths);
+            let context = opts.context.unwrap_or(3);
+            let (revision, base) = (opts.revision, opts.base);
             if base.is_some() && revision.is_none() {
                 return Err(LuaError::external("base requires revision"));
             }
-            let detail = if opts.get::<Option<bool>>("patches")?.unwrap_or(true) {
+            let detail = if opts.patches.unwrap_or(true) {
                 crate::git::Detail::Patches { context }
             } else if revision.is_none() {
                 crate::git::Detail::Files

@@ -4,13 +4,11 @@
 -- space (which shows the dim arg placeholder when the command declared
 -- `args`); Enter dispatches the command with that text as its argument.
 
-if not (smelt.prompt and smelt.prompt.register_completer) then return end
-
 local search = require("smelt.widgets.search")
 
 smelt.prompt.register_completer({
   prefix = "/",
-  _input = __smelt_internal.prompt.__command_text,
+  input = "command",
   detect = function(text, cpos)
     if text == "" then return nil end
     if text:sub(1, 1) ~= "/" then return nil end

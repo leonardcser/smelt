@@ -15,7 +15,7 @@ local function report_callback_error(event, err)
 end
 
 smelt.keymap.scope("dialog", {
-  desc = "Docked dialogs",
+  description = "Docked dialogs",
   actions = {
     close  = "Close the dialog",
     expand = "Toggle the expanded dialog layout",
@@ -25,13 +25,13 @@ smelt.keymap.scope("dialog", {
 })
 
 smelt.keymap.scope("dialog.view", {
-  desc = "Read-only dialogs",
+  description = "Read-only dialogs",
   extends = "dialog",
   keys = { { "n", "q", "close" } },
 })
 
 smelt.keymap.scope("dialog.viewer", {
-  desc = "Read-only content viewers",
+  description = "Read-only content viewers",
   extends = "dialog.view",
 })
 
@@ -88,7 +88,7 @@ end
 --- the default resolves the dialog with `{ index, item }`.
 ---@type fun(items: (string|smelt.dialog.MenuItem)[], opts: smelt.dialog.MenuOpts?): smelt.dialog.Menu
 function smelt.dialog.menu(items, opts)
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.dialog.MenuOpts", opts)
   local function normalize(list)
     local out = {}
     for i, item in ipairs(list or {}) do
@@ -98,7 +98,7 @@ function smelt.dialog.menu(items, opts)
       else
         entry.label = tostring(item)
       end
-      entry.label, entry.desc = entry.label or "", entry.description
+      entry.label = entry.label or ""
       out[i] = entry
     end
     return out
@@ -153,6 +153,7 @@ local compose = smelt.ui.composer("dialog", { body = { "body" }, frame = { "head
 ---@field on_dismiss? fun(dialog: smelt.dialog.Dialog): any Called on Esc, Ctrl-C or an outside click. Defaults to closing the dialog.
 ---@field on_show? fun(dialog: smelt.dialog.Dialog): smelt.Reg? Runs when shown or restored. A returned registration is removed when hidden.
 ---@field on_close? fun(dialog: smelt.dialog.Dialog): any Runs once on close.
+---@field on_title_press? fun(x: integer) Runs on a click in the title, with the cell from its start.
 
 --- An open dialog returned by `smelt.dialog.new`.
 ---@class smelt.dialog.Dialog
@@ -303,7 +304,7 @@ local function compose_view(views, spec, place)
     body = views:expand(spec.layout)
   else
     local opts = { panels = spec.panels, fixed = place.height ~= "fit", data = spec.data, on_select = spec.on_select }
-    if spec.name then body = views:expand(smelt.ui.slot(spec.name, opts))
+    if spec.name then body = views:expand(__smelt_internal.ui.slot_node(spec.name, opts))
     else body = views:panels(nil, opts) end
   end
   -- Removing the last source collapses an embedded viewer like an empty slot.
@@ -366,11 +367,11 @@ local function bindings(dialog, spec)
   -- dialog-wide handlers register on every window.
   local function bind(win)
     win:on("focus", function() dialog._focused = win end)
-    if type(spec.on_submit) == "function" then
+    if spec.on_submit then
       win:on("submit", function(event) call("on_submit", spec.on_submit, event) end)
     end
     win:on("dismiss", function()
-      if type(spec.on_dismiss) == "function" then
+      if spec.on_dismiss then
         call("on_dismiss", spec.on_dismiss)
       else
         dialog:close()
@@ -445,7 +446,7 @@ end
 --- Use `smelt.ui.request` for agent questions and `smelt.ui.show` for optional views.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 function smelt.dialog.new(spec)
-  assert(type(spec) == "table", "smelt.dialog.new: expected table of options")
+  spec = __smelt_internal.options("smelt.dialog.Spec", spec)
   local place = placement.get(spec.kind, spec)
   assert(place.mode ~= "slot" and place.modal ~= false, "dialogs must be modal")
   local dialog = handle(spec)
@@ -458,17 +459,18 @@ function Dialog:detail(spec)
   assert(not self._resolved and (not host or host[#host] == self), "smelt.dialog: browser is not active")
   assert(not spec.blocks_agent, "blocking dialogs cannot be details")
   if not host then smelt.dialog.new(spec); return end
-  mount(handle(spec), host.place, host)
+  mount(handle(__smelt_internal.options("smelt.dialog.Spec", spec)), host.place, host)
 end
 
---- Return true to postpone an agent question or tool approval. This check
---- runs again while a request waits. Keep it fast and free of side effects.
---- A user-owned modal or focused viewer always keeps the keyboard.
+--- Whether to postpone an agent question or tool approval. Change the rule with
+--- `smelt.extend("dialog.defer", ...)`. The check runs again while a request
+--- waits, so keep it fast and free of side effects. A user-owned modal or focused
+--- viewer always keeps the keyboard.
 ---@type fun(): boolean
-function smelt.dialog.defer()
+smelt.dialog.defer = __smelt_internal.extension_point("dialog.defer", function()
   local idle = smelt.terminal.key_idle_ms()
   return idle ~= nil and idle < 1500 and not smelt.prompt.is_empty()
-end
+end)
 
 local function await_user()
   local internal, queued = __smelt_internal.dialog, nil
@@ -502,6 +504,7 @@ end
 --- factories so the view can open in a screen slot without taking focus.
 ---@type fun(spec: smelt.dialog.Spec): smelt.dialog.Dialog
 function smelt.ui.show(spec)
+  spec = __smelt_internal.options("smelt.dialog.Spec", spec)
   assert(type(spec.name) == "string" and spec.name ~= "", "ui.show requires a name")
   assert(not spec.blocks_agent, "blocking dialogs cannot be viewers")
   spec = smelt.ui.presentation(spec.name, spec)

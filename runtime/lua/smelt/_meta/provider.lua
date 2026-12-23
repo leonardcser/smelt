@@ -15,7 +15,7 @@ provider.agent = nil
 ---@type fun(): table
 provider.list = nil
 
---- Declare a provider named `name`. Re-registering replaces the previous entry of the same name. Returns a `Reg` whose `:remove()` drops the provider.
+--- Declare a provider named `name`. Registering an existing name replaces that provider until the returned `Reg` is removed.
 ---@type fun(name: string, cfg: smelt.provider.Config): smelt.Reg
 provider.register = nil
 

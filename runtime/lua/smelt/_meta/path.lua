@@ -39,8 +39,8 @@ path.expand = nil
 ---@type fun(p: string): string?
 path.extension = nil
 
---- Return `(glyph, color)` for `p`, using the bundled nvim-web-devicons mapping and a generic icon for unknown types. Color is a hex RGB string. Options: `{ colors = true, light = false }`; color is nil when colors are disabled. Does not access the filesystem or depend on the file_icons setting. Returns `(nil, nil)` when `p` has no file name.
----@type fun(p: string, opts: table?): string?, string?
+--- Return `(glyph, color)` for `p`, using the bundled nvim-web-devicons mapping and a generic icon for unknown types. Color is a hex RGB string. Does not access the filesystem or depend on the file_icons setting. Returns `(nil, nil)` when `p` has no file name.
+---@type fun(p: string, opts: smelt.path.IconOpts?): string?, string?
 path.icon = nil
 
 --- Return the absolute path to the user `init.lua` this session loads: the `--config` file, or `init.lua` in `config_dir()`. The file may not exist. Returns `nil` with `--clean`.

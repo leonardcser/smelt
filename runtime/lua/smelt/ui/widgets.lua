@@ -13,7 +13,7 @@
 --- Build a read-only window from plain text, markdown, styled lines or a live buffer.
 ---@type fun(opts: smelt.ui.TextOpts?): smelt.win.Win
 function smelt.ui.text(opts)
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.ui.TextOpts", opts)
   local buf = opts.buf
   if not buf then
     buf = smelt.buf.new({ mode = opts.markdown and "markdown" or nil, readonly = true })
@@ -52,15 +52,19 @@ local function title_span(span)
   return out
 end
 
---- Style a frame title like the built-in windows. Set `pad` to add a space on each side.
----@type fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
+---@class smelt.ui.TitleOpts
+---@field pad? boolean Add a space on each side.
+
+--- Style a frame title like the built-in windows.
+---@type fun(title: string|table, opts?: smelt.ui.TitleOpts): table|string|nil
 function smelt.ui.title(title, opts)
+  opts = __smelt_internal.options("smelt.ui.TitleOpts", opts)
   if title == nil or title == "" then return title end
   if type(title) == "string" or title.text then title = { title } end
   if #title == 0 then return title end
   local spans = {}
-  if opts and opts.pad then spans[1] = { text = " " } end
+  if opts.pad then spans[1] = { text = " " } end
   for _, span in ipairs(title) do spans[#spans + 1] = title_span(span) end
-  if opts and opts.pad then spans[#spans + 1] = { text = " " } end
+  if opts.pad then spans[#spans + 1] = { text = " " } end
   return spans
 end

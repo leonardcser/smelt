@@ -53,7 +53,7 @@ smelt.transcript.register_tool("write_file", {
   end,
 })
 
-local def = smelt.tools.builtin("write_file")
+local def = __smelt_internal.tools.native("write_file")
 def.summary = function(args, ctx)
   return smelt.tools.path_summary(args.file_path or "", ctx)
 end

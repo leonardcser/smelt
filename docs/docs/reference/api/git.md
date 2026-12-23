@@ -14,10 +14,10 @@ Asynchronous Git repository facts, history, read-only revision comparisons, expl
 ## `smelt.git.diff`
 
 ```lua
-fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]?, patches: boolean? }?): smelt.git.Snapshot?, string?
+fun(opts?: smelt.git.DiffOpts): smelt.git.Snapshot?, string?
 ```
 
-Types: [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
+Types: [`smelt.git.DiffOpts`](types.md#smeltgitdiffopts), [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
 
 Load separate unstaged (index to worktree) and staged (HEAD to index) changes
 without passing patch bodies through Lua. Yields inside `smelt.spawn`; cancellation terminates Git. `cwd`
@@ -45,18 +45,18 @@ fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }): true?,
 Types: [`smelt.diff.Diff`](types.md#smeltdiffdiff)
 
 Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
-as `smelt.git.index` chooses them, all in the unstaged section: tracked
+as `smelt.git.stage` chooses them, all in the unstaged section: tracked
 files return to their staged content and new files, untracked or added
 with `git add -N`, are deleted. Staged changes stay. Returns like
-`smelt.git.index`.
+`smelt.git.stage`.
 
 ## `smelt.git.history`
 
 ```lua
-fun(opts: { cwd: string?, base: string?, branch: boolean?, head: string?, skip: integer?, paths: string[]? }?): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
+fun(opts?: smelt.git.HistoryOpts): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
 ```
 
-Types: [`smelt.git.Commit`](types.md#smeltgitcommit)
+Types: [`smelt.git.HistoryOpts`](types.md#smeltgithistoryopts), [`smelt.git.Commit`](types.md#smeltgitcommit)
 
 Load up to 50 commits, including merge commits.
 `branch` restricts history to base..HEAD; base defaults to main, then master.
@@ -64,7 +64,20 @@ Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable 
 `more` indicates another page. No network operations are performed.
 `paths` keeps only commits that touch those pathspecs, relative to `cwd`.
 
-## `smelt.git.index`
+## `smelt.git.repo`
+
+```lua
+fun(opts?: smelt.git.RepoOpts): smelt.git.Repo?, string?
+```
+
+Types: [`smelt.git.RepoOpts`](types.md#smeltgitrepoopts), [`smelt.git.Repo`](types.md#smeltgitrepo)
+
+Read the repository that contains `cwd` (default: the runtime workspace):
+its root, branch, upstream, remotes with browser URLs, and default branch.
+Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
+runs. Returns `nil, err` outside a Git repository.
+
+## `smelt.git.stage`
 
 ```lua
 fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }, action: "stage"|"unstage"|"toggle"): true?, string?
@@ -88,24 +101,13 @@ change; a cancellation or timeout may need a refresh to verify the
 repository state. Snapshots never change: load a fresh one with
 `smelt.git.diff` to show the result.
 
-## `smelt.git.repo`
-
-```lua
-fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
-```
-
-Types: [`smelt.git.Repo`](types.md#smeltgitrepo)
-
-Read the repository that contains `cwd` (default: the runtime workspace):
-its root, branch, upstream, remotes with browser URLs, and default branch.
-Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
-runs. Returns `nil, err` outside a Git repository.
-
 ## `smelt.git.stats`
 
 ```lua
-fun(opts: { cwd: string?, commits: string[], paths: string[]? }): table<string, { additions: integer, deletions: integer, binary: boolean }>?, string?
+fun(opts: smelt.git.StatsOpts): table<string, smelt.diff.Totals>?, string?
 ```
+
+Types: [`smelt.git.StatsOpts`](types.md#smeltgitstatsopts)
 
 Line totals of commits against their first parent, keyed by full commit ID:
 `{ [id] = { additions, deletions, binary } }`. Git diffs every listed commit,

@@ -20,7 +20,7 @@ smelt.keymap.set("", "<Esc>", function()
   if not smelt.prompt.win:focused() then return false end
   -- Consume the key: the next Esc must not cancel the turn.
   return smelt.prompt.unqueue()
-end, { desc = "leave transcript / unqueue" })
+end, { description = "leave transcript / unqueue" })
 
 smelt.keymap.set("", "<Esc><Esc>", function(ctx)
   local restore_insert = ctx.vim_mode_at_chord_start == "insert"
@@ -52,7 +52,7 @@ smelt.keymap.set("", "<Esc><Esc>", function(ctx)
   else
     smelt.cmd.run("rewind", { "quiet" })
   end
-end, { desc = "unqueue / jump to latest / cancel work / rewind" })
+end, { description = "unqueue / jump to latest / cancel work / rewind" })
 
 -- ── pill hint ───────────────────────────────────────────────────────
 

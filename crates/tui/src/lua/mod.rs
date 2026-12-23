@@ -731,6 +731,40 @@ pub fn register_host_extensions(runtime: &mut smelt_core::lua::LuaRuntime) {
     }
 }
 
+/// Collect what `module` has and `other` lacks, below `path`. Tables without a
+/// metatable are modules; anything else that is not a function is a value.
+fn missing_names(
+    path: &str,
+    module: &mlua::Table,
+    other: Option<mlua::Table>,
+    out: &mut Vec<String>,
+) -> mlua::Result<()> {
+    for pair in module.pairs::<mlua::Value, mlua::Value>() {
+        let (mlua::Value::String(name), value) = pair? else {
+            continue;
+        };
+        let name = name.to_str()?.to_owned();
+        if name.starts_with('_') {
+            continue;
+        }
+        let existing = match &other {
+            Some(other) => other.raw_get(name.as_str())?,
+            None => mlua::Value::Nil,
+        };
+        let path = format!("{path}.{name}");
+        match value {
+            mlua::Value::Table(child) if child.metatable().is_none() => {
+                let existing = existing.as_table().cloned();
+                missing_names(&path, &child, existing, out)?;
+            }
+            _ if !existing.is_nil() => {}
+            mlua::Value::Function(_) => out.push(format!("{path}()")),
+            _ => out.push(path),
+        }
+    }
+    Ok(())
+}
+
 impl LuaRuntime {
     /// Attach TUI bindings to the VM that evaluated launch-time CLI declarations.
     pub fn from_core(core: smelt_core::lua::LuaRuntime) -> Self {
@@ -840,6 +874,27 @@ impl LuaRuntime {
             return Err(mlua::Error::external(error.to_string()));
         }
         Ok(())
+    }
+
+    /// Public names a runtime without a terminal UI lacks, a function's ending
+    /// in `()`. `gen-lua-docs` writes them for the headless stand-ins.
+    pub fn ui_only_api() -> mlua::Result<Vec<String>> {
+        let full = Self::new();
+        let mut headless = smelt_core::lua::LuaRuntime::new();
+        register_host_extensions(&mut headless);
+        headless.load_host_bootstrap();
+        if let Some(error) = full.load_error().or(headless.load_error()) {
+            return Err(mlua::Error::external(error.to_string()));
+        }
+        let mut out = Vec::new();
+        missing_names(
+            "smelt",
+            &full.lua().globals().get("smelt")?,
+            headless.lua.globals().get("smelt")?,
+            &mut out,
+        )?;
+        out.sort();
+        Ok(out)
     }
 
     /// Clone the VM-facing state needed to invoke Lua while the app owns the
@@ -2164,10 +2219,10 @@ mod tests {
                     return smelt.layout.text("body")
                 end,
             })
-            smelt.transcript.extend_renderer("resolved_title", function(next, tool, ctx)
+            smelt.extend("transcript.tool_header_content", "resolved_title", function(next, tool, ctx)
                 assert(tool.summary == "")
                 return next(tool, ctx)
-            end, { part = "tool_header_content" })
+            end)
         "#,
             )
             .exec()
@@ -2201,13 +2256,13 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                header_reg = smelt.transcript.extend_renderer("test.chrome", function(_, block, ctx)
+                header_reg = smelt.extend("transcript.tool_header", "test.chrome", function(_, block, ctx)
                     local content = smelt.transcript.render_part("tool_header_content", block, ctx)
                     return smelt.layout.row_prefix(content, {
                         first = { { text = "界 ", style = "SmeltAccent", selectable = false } },
                         rest = "   ",
                     })
-                end, { part = "tool_header" })
+                end)
                 "#,
             )
             .exec()
@@ -2218,9 +2273,9 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(block, ctx)
+                smelt.extend("transcript.tool_header", "test.replace", function(_, block, ctx)
                     return smelt.transcript.render_part("tool_header_content", block, ctx)
-                end, { part = "tool_header" })
+                end)
                 "#,
             )
             .exec()
@@ -2427,8 +2482,8 @@ mod tests {
                 local labels, descriptions = 0, 0
                 t.header:add("label", function() labels = labels + 1 end)
                 t.header:add("description", function() descriptions = descriptions + 1 end)
-                t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_header_content" })
-                t.set_renderer(function() return smelt.layout.text("custom") end, { part = "tool_preview" })
+                smelt.extend("transcript.tool_header_content", "test.replace", function(_) return smelt.layout.text("custom") end)
+                smelt.extend("transcript.tool_preview", "test.replace", function(_) return smelt.layout.text("custom") end)
                 local ctx = { view_state = "collapsed", width = 80 }
                 local child = { name = "bash", summary_text = "echo hi" }
                 t.render_part("tool_header", child, ctx)
@@ -2909,7 +2964,7 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(node, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, node, ctx)
                   if node.kind == "group" then
                     local items = {
                       smelt.layout.text("group:" .. ctx.view_state .. ":" .. tostring(ctx.now_ms)),
@@ -2923,7 +2978,7 @@ mod tests {
                     node.kind .. ":" .. ctx.view_state .. ":" .. tostring(ctx.now_ms)
                   )
                 end)
-                smelt.transcript.extend_renderer("composition_probe", function(next, node, ctx)
+                smelt.extend("transcript.root", "composition_probe", function(next, node, ctx)
                   return smelt.layout.gutter(next(node, ctx), { text = "> " })
                 end)
                 "#,
@@ -3016,7 +3071,7 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(node, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, node, ctx)
                   if node.id == 1 then
                     return ctx.render(node, { now_ms = 1 })
                   end
@@ -3129,15 +3184,14 @@ mod tests {
                     return l.gutter(next(block, ctx), { text = label })
                 end
             end
-            stale = t.extend_renderer("same", wrap("old"), { part = "user" })
-            current = t.extend_renderer("same", wrap("new"), { part = "user" })
+            smelt.extend("transcript.user", "test.replace", function() return l.text("base") end)
+            stale = smelt.extend("transcript.user", "same", wrap("old"))
+            current = smelt.extend("transcript.user", "same", wrap("new"))
             stale:remove()
-            root = t.extend_renderer("same", wrap("root"))
-            outer = t.extend_renderer("outer", wrap("outer"), { part = "user" })
-            t.set_renderer(function() return l.text("base") end, { part = "user" })
-            for _, opts in ipairs({ { part = "typo" }, { part = false }, "user" }) do
-                assert(not pcall(t.set_renderer, function() return l.empty() end, opts))
-                assert(not pcall(t.extend_renderer, "same", wrap("bad"), opts))
+            root = smelt.extend("transcript.root", "same", wrap("root"))
+            outer = smelt.extend("transcript.user", "outer", wrap("outer"))
+            for _, point in ipairs({ "transcript.typo", "user", "list.", false }) do
+                assert(not pcall(smelt.extend, point, "same", wrap("bad")))
             end
             assert(not pcall(t.render_part, "typo", {}, {}))
         "#,
@@ -3164,9 +3218,9 @@ mod tests {
         rt.lua
             .load(
                 r#"
-            dynamic = smelt.transcript.extend_renderer("dynamic", function(next, block, ctx)
+            dynamic = smelt.extend("transcript.tool_header_content", "dynamic", function(next, block, ctx)
                 return next(block, ctx)
-            end, { part = "tool_header_content" })
+            end)
         "#,
             )
             .exec()
@@ -3192,10 +3246,10 @@ mod tests {
             .load(
                 r#"
                 local transcript = require("smelt.transcript")
-                transcript.set_renderer(function(block, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, block, ctx)
                   return smelt.layout.text("base:" .. block.kind .. ":" .. tostring(ctx.renderer_generation ~= nil))
                 end)
-                _G.transcript_reg = transcript.extend_renderer("test_wrap", function(next, block, ctx)
+                _G.transcript_reg = smelt.extend("transcript.root", "test_wrap", function(next, block, ctx)
                   return smelt.layout.gutter(next(block, ctx), { text = "> " })
                 end)
             "#,
@@ -3250,7 +3304,7 @@ mod tests {
         };
 
         rt.lua
-            .load("require('smelt.transcript').set_renderer(function() error('boom') end)")
+            .load("smelt.extend('transcript.root', 'test.replace', function(_) error('boom') end)")
             .exec()
             .unwrap();
         let layout = render_transcript_block(&rt, &block, None);
@@ -3258,7 +3312,7 @@ mod tests {
         assert!(drain_errors(&rt).iter().any(|e| e.contains("boom")));
 
         rt.lua
-            .load("require('smelt.transcript').set_renderer(function() return nil end)")
+            .load("smelt.extend('transcript.root', 'test.replace', function(_) return nil end)")
             .exec()
             .unwrap();
         let layout = render_transcript_block(&rt, &block, None);
@@ -3266,7 +3320,7 @@ mod tests {
         assert!(drain_errors(&rt).iter().any(|e| e.contains("returned nil")));
 
         rt.lua
-            .load("require('smelt.transcript').set_renderer(function() return smelt.layout.empty() end)")
+            .load("smelt.extend('transcript.root', 'test.replace', function(_) return smelt.layout.empty() end)")
             .exec()
             .unwrap();
         let layout = render_transcript_block(&rt, &block, None);
@@ -3300,7 +3354,7 @@ mod tests {
         for row in rows.sequence_values::<mlua::Table>() {
             let row = row.unwrap();
             let chord: String = row.get("chord").unwrap();
-            let desc: Option<String> = row.get("desc").unwrap();
+            let desc: Option<String> = row.get("description").unwrap();
             if chord == "<C-g>" {
                 assert_eq!(
                     desc.as_deref(),
@@ -4896,7 +4950,7 @@ mod tests {
         rt.load_init(&init).expect("load init.lua");
 
         let shared = rt.shared.clone();
-        assert!(shared.commands.lock().unwrap().contains_key("plug_cmd"));
+        assert!(shared.commands.lock().unwrap().contains("plug_cmd"));
         let has_user_chord = |k: &smelt_core::lua::keymaps::Keymaps| {
             k.effective("").iter().any(|row| row.chord == "<F9>")
         };
@@ -4904,7 +4958,7 @@ mod tests {
 
         rt.retire();
 
-        assert!(!shared.commands.lock().unwrap().contains_key("plug_cmd"));
+        assert!(!shared.commands.lock().unwrap().contains("plug_cmd"));
         assert!(!has_user_chord(&shared.keymaps.lock().unwrap()));
     }
 
@@ -5168,7 +5222,7 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                    smelt.keymap.set("n", "gd", function() end, { desc = "go to definition" })
+                    smelt.keymap.set("n", "gd", function() end, { description = "go to definition" })
                     smelt.keymap.set("", "?", function() end)
                 "#,
             )
@@ -5185,7 +5239,7 @@ mod tests {
         for row in rows.sequence_values::<mlua::Table>() {
             let row = row.unwrap();
             let chord: String = row.get("chord").unwrap();
-            let desc: Option<String> = row.get("desc").unwrap();
+            let desc: Option<String> = row.get("description").unwrap();
             if chord == "gd" {
                 assert_eq!(desc.as_deref(), Some("go to definition"));
                 found_desc = true;
@@ -5206,9 +5260,9 @@ mod tests {
             .load(
                 r#"
                     smelt.keymap.set_leader("<space>")
-                    smelt.keymap.set("", "<leader>g", function() end, { desc = "global" })
-                    smelt.keymap.set("n", "<leader>r", function() end, { desc = "run" })
-                    smelt.keymap.set("i", "<leader>i", function() end, { desc = "insert" })
+                    smelt.keymap.set("", "<leader>g", function() end, { description = "global" })
+                    smelt.keymap.set("n", "<leader>r", function() end, { description = "run" })
+                    smelt.keymap.set("i", "<leader>i", function() end, { description = "insert" })
                 "#,
             )
             .exec()
@@ -5222,9 +5276,9 @@ mod tests {
         let first: mlua::Table = rows.get(1).unwrap();
         let second: mlua::Table = rows.get(2).unwrap();
         assert_eq!(first.get::<String>("suffix").unwrap(), "g");
-        assert_eq!(first.get::<String>("desc").unwrap(), "global");
+        assert_eq!(first.get::<String>("description").unwrap(), "global");
         assert_eq!(second.get::<String>("suffix").unwrap(), "r");
-        assert_eq!(second.get::<String>("desc").unwrap(), "run");
+        assert_eq!(second.get::<String>("description").unwrap(), "run");
         assert_eq!(rows.raw_len(), 2);
 
         let insert_rows: mlua::Table = rt
@@ -5270,8 +5324,8 @@ mod tests {
             .load(
                 r#"
                     smelt.keymap.set_leader("<space>")
-                    smelt.keymap.set("", "<leader>r", function() end, { desc = "global" })
-                    smelt.keymap.set("n", "<leader>r", function() end, { desc = "normal" })
+                    smelt.keymap.set("", "<leader>r", function() end, { description = "global" })
+                    smelt.keymap.set("n", "<leader>r", function() end, { description = "normal" })
                 "#,
             )
             .exec()
@@ -5287,7 +5341,7 @@ mod tests {
         assert_eq!(first.get::<String>("chord").unwrap(), "<space>r");
         assert_eq!(first.get::<String>("suffix").unwrap(), "r");
         assert_eq!(first.get::<String>("mode").unwrap(), "n");
-        assert_eq!(first.get::<String>("desc").unwrap(), "normal");
+        assert_eq!(first.get::<String>("description").unwrap(), "normal");
     }
 
     #[test]

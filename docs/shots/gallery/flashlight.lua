@@ -35,4 +35,4 @@ end, { name = "halloween.flashlight", pointer = true, order = 950 })
 smelt.cmd.register("flashlight", function()
   on = not on
   paint:invalidate()
-end, { desc = "lights out but for a flashlight" })
+end, { description = "lights out but for a flashlight" })

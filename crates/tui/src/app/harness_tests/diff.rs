@@ -942,7 +942,7 @@ fn open_folder_fixture(app: &mut TestApp) -> (WinId, WinId) {
         end
         smelt.git.diff = function() return {root = '.', diff = smelt.diff.parse(table.concat(patches))} end
         staged = {}
-        smelt.git.index = function(_, sel)
+        smelt.git.stage = function(_, sel)
             staged[#staged + 1] = sel.files[1] .. '-' .. sel.files[2]
             return true
         end
@@ -2818,7 +2818,7 @@ fn diff_preview_index_keys_act_on_hunks_but_not_through_pending_vim_input() {
     app.run_lua_result(
         r#"
         index_actions = {}
-        smelt.git.index = function(_, sel, action)
+        smelt.git.stage = function(_, sel, action)
           table.insert(index_actions, (sel.files and "files" or "hunks") .. ":" .. action)
           return true
         end
@@ -3228,8 +3228,8 @@ async fn diff_stage_with_failed_refresh_keeps_a_stale_view_until_refreshed() {
     app.set_terminal_size(110, 28);
     app.run_lua_result(
         r#"
-        local index = smelt.git.index
-        smelt.git.index = function(...)
+        local index = smelt.git.stage
+        smelt.git.stage = function(...)
             index_result, index_error = index(...)
             index_done = true
             return index_result, index_error
@@ -4936,9 +4936,9 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
     app.set_terminal_size(120, 30);
     app.run_lua_result(
         r#"
-        local index = smelt.git.index
+        local index = smelt.git.stage
         index_ranges = {}
-        smelt.git.index = function(diff, sel, action)
+        smelt.git.stage = function(diff, sel, action)
             index_ranges[#index_ranges + 1] = sel.files[1] .. "-" .. sel.files[2]
             if #index_ranges == 1 then smelt.sleep(100) end
             return index(diff, sel, action)
@@ -5047,7 +5047,7 @@ async fn diff_failed_stage_drops_the_changes_queued_after_it() {
     app.run_lua_result(
         r#"
         index_calls = 0
-        smelt.git.index = function()
+        smelt.git.stage = function()
             index_calls = index_calls + 1
             smelt.sleep(100)
             return nil, "fatal: index.lock exists"

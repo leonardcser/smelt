@@ -14,10 +14,10 @@ Single-line input handle constructor. `smelt.input.new(opts)` returns an `Input`
 ## `smelt.input.new`
 
 ```lua
-fun(opts: table?): smelt.input.Input?
+fun(opts: smelt.input.Opts?): smelt.input.Input?
 ```
 
-Types: [`smelt.input.Input`](types.md#smeltinputinput)
+Types: [`smelt.input.Opts`](types.md#smeltinputopts), [`smelt.input.Input`](types.md#smeltinputinput)
 
-Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is text shown dim while the input is empty. Inputs default to `surface = "editable_text"`, `wrap = false` and `scrollbar = false`.
+Create a single-line input and return an `Input` handle. Inputs default to `surface = "editable_text"`, `wrap = false` and `scrollbar = false`.
 

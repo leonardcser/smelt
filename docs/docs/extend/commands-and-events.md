@@ -13,7 +13,7 @@ Register `/hello` by name, without the slash. Names can't be empty or contain
 ```lua
 smelt.cmd.register("hello", function(ctx)
   smelt.notify.info("Hello, " .. (ctx.args[1] or "world"))
-end, { desc = "Say hello" })
+end, { description = "Say hello" })
 ```
 
 Type `/hello Ada Lovelace` or call `smelt.cmd.run("hello", { "Ada Lovelace" })`.
@@ -44,7 +44,7 @@ smelt.cmd.register("review", function()
   local turn = assert(smelt.session.submit("Review the changes"))
   local risk = assert(smelt.session.ask("What's the biggest risk?"))
   smelt.notify.info(risk)
-end, { desc = "Review changes and highlight risk", headless = true })
+end, { description = "Review changes and highlight risk", headless = true })
 ```
 
 - `submit` queues literal text and returns `{ turn, text }` in terminals and persistent headless sessions. Tools can't call it. Cancelling the wait leaves the turn alone.
@@ -156,8 +156,9 @@ Use [global keymaps](../customize/appearance.md#keymaps) for shortcuts and
 ```lua
 smelt.keymap.set("n", "<C-y>", function()
   if smelt.focus() == "transcript" then
-    smelt.transcript.loaded_text_expensive(function(text)
-      smelt.clipboard.write(text)
+    smelt.spawn(function()
+      local text = smelt.transcript.loaded_text()
+      if text then smelt.clipboard.write(text) end
     end)
   else
     smelt.clipboard.write(smelt.prompt.text())
@@ -165,9 +166,8 @@ smelt.keymap.set("n", "<C-y>", function()
 end)
 ```
 
-Pass a callback to `loaded_text_expensive` and `loaded_blocks_expensive` when a
-long session may need to load content first; without one they only see what is
-already loaded.
+`loaded_text` and `loaded_blocks` wait until the transcript has loaded, so call
+them in a task.
 
 See the [keymap reference](../reference/api/keymap.md) for handler context and
 binding options.

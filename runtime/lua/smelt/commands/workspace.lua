@@ -93,7 +93,7 @@ local function register(name, spec)
     local item = choose(items)
     if item and item.select then item.select() end
   end, {
-    desc = spec.desc, spec = { args = "ACTION PATH" }, complete = interactive and { [2] = complete } or nil,
+    description = spec.description, spec = { args = "ACTION PATH" }, complete = interactive and { [2] = complete } or nil,
     busy = "reject", headless = true, control = true,
   })
 end
@@ -104,7 +104,7 @@ local function switch(path)
 end
 
 register("workspace", {
-  desc = "switch between, add or remove projects in this session", usage = "add|remove",
+  description = "switch between, add or remove projects in this session", usage = "add|remove",
   rows = function()
     local rows = {}
     for i, project in ipairs(smelt.workspace.projects()) do
@@ -136,7 +136,7 @@ local function edit_grant(path, access)
 end
 
 register("access", {
-  desc = "manage session directory access without adding projects", usage = "add|read|remove",
+  description = "manage session directory access without adding projects", usage = "add|read|remove",
   rows = function()
     local rows = {}
     for _, project in ipairs(smelt.workspace.projects()) do

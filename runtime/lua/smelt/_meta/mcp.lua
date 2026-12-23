@@ -11,7 +11,7 @@ local mcp = {}
 ---@type fun(): table
 mcp.list = nil
 
---- Declare an MCP server named `name`. See `smelt.mcp.Config`. Returns a `Reg` whose `:remove()` drops the desired-state entry; the next `/reload` reconciles it away.
+--- Declare an MCP server named `name`. See `smelt.mcp.Config`. Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.
 ---@see smelt.mcp.Config
 ---@type fun(name: string, cfg: smelt.mcp.Config): smelt.Reg
 mcp.register = nil

@@ -7,8 +7,8 @@
 ---@class smelt.fuzzy
 local fuzzy = {}
 
---- Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text. `opts.casing` is `"smart"` (default: case-insensitive until `query` contains an uppercase letter), `"ignore"` or `"respect"`.
----@type fun(items: table, query: string, opts: table?): integer[]
+--- Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text.
+---@type fun(items: table, query: string, opts: smelt.fuzzy.RankOpts?): integer[]
 fuzzy.rank = nil
 
 return fuzzy

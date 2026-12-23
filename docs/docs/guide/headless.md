@@ -126,6 +126,15 @@ smelt.settings.autoupgrade = "off"
 smelt.permissions.paths({ ["/opt/ci-cache"] = "allow" })
 ```
 
+APIs that need the terminal UI raise an error here. Put UI setup, such as
+layouts, pickers and window options, behind a check:
+
+```lua
+if smelt.frontend.is_interactive() then
+  smelt.ui.configure("diff", { placement = "center" })
+end
+```
+
 In a live session, Lua callbacks can run commands marked `headless = true`,
 for example `smelt.cmd.run("reasoning", { "high" })`. External callers also
 need `control = true` on the command.

@@ -1,28 +1,14 @@
 -- Prompt-docked auto-completer engine.
 --
 -- One singleton orchestrator owns the prompt's `text_changed` subscription.
--- Inline providers return a suggestion from `inline(text, cpos)`. Picker
--- providers declare:
---   detect(text, cpos)             -> anchor_byte, context? | nil
---   items(anchor, text, cpos)?      -> { { label, description?, prefix_style?, prefix?, search_terms? }, ... }
---   matches(anchor, text, cpos, limit, context)? -> ranked rows or `{ items, status?, message?, searching?, scanning? }`
---   query(text, anchor, cpos)?     -> string (required with items; optional with matches)
---   accept(item, anchor, action, context) -- action ∈ "enter" | "tab"
---   on_select?(item)               -- fires on every navigation (live preview)
---   manual?                        -- true: Tab can open this completer when closed
---   auto?                          -- false: do not auto-open on text_changed
---   accept_single?                 -- false: keep picker open even when manual Tab has one match
---   prefix?                        -- picker row prefix glyph
---   prefix_style?                  -- shared style for the prefix glyph
---   label_style?                   -- shared style for the label
+-- `smelt.prompt.CompleterSpec` and `smelt.prompt.InlineCompleterSpec` below
+-- describe what providers declare.
 --
 -- Modality lock (`smelt.prompt.acquire`) blocks the orchestrator from
 -- auto-opening while another widget owns the prompt. The lock is released
 -- via the returned `Reg`; when the last lock drops, the orchestrator
 -- re-runs detect on the current prompt state so accept handlers that
 -- chain (e.g. slash → arg) land correctly without an extra keystroke.
-
-if not smelt.prompt then return {} end
 
 local M = {}
 
@@ -137,10 +123,18 @@ local function candidate_rows(match, text, show_message)
   return page.items, filter, page, tostring(query)
 end
 
--- Bundled detectors may request only the token. A match always carries
--- absolute offsets and the rows that triggered it, including on refresh.
+-- The text each `input` reads, and the offset it starts at. No text means
+-- the completer does not apply.
+local INPUTS = {
+  prompt = smelt.prompt.text,
+  token = __smelt_internal.prompt.__token,
+  command = __smelt_internal.prompt.__command_text,
+}
+
+-- A match always carries absolute offsets and the rows that triggered it,
+-- including on refresh.
 local function detect(spec, cpos)
-  local input, start = (spec._input or smelt.prompt.text)()
+  local input, start = INPUTS[spec.input or "prompt"]()
   if not input then return end
   start = start or 0
   local anchor, extras, context
@@ -331,9 +325,7 @@ function M._tab()
   return time("completer:tab", manual_tab_body)
 end
 
--- This mixed-tier file participates in Host bootstrap so headless user config can
--- declare `smelt.prompt.register_completer(...)`. Attach the listener only when this chunk
--- is running inside an active terminal UI scope.
+-- Attach the listeners only inside an active terminal UI scope.
 if __smelt_internal.__ui_host_available() then
   smelt.prompt.win:on("text_changed", function()
     M._recompute()
@@ -344,37 +336,27 @@ if __smelt_internal.__ui_host_available() then
   smelt.signal.on("prompt_suggestion", function() M._recompute() end)
 end
 
---- Completer specification handed to `smelt.prompt.register_completer` for full candidate
---- sets ranked in Lua.
+--- A completer whose candidates open as a picker. Give `items` for a full set
+--- that smelt ranks by `query`, or `matches` for rows already filtered and ranked.
 ---@class smelt.prompt.CompleterSpec
----@field detect fun(text: string, cpos: integer): integer? Detect the active trigger and return its 0-based anchor byte offset.
----@field items fun(anchor: integer, text: string, cpos: integer): table[] Build a full candidate set for Lua-side ranking.
----@field query fun(text: string, anchor: integer, cpos: integer): string Query used for Lua-side ranking.
----@field accept fun(item: table, anchor: integer, action: string): nil Splice the accepted candidate into the prompt.
+---@field name? string Lets `smelt.prompt.extend_completer` target this provider.
+---@field input? "prompt"|"token"|"command" What `detect` reads. `token` is the word around the cursor, and `command` is the prompt while it starts with `/`; both spare long prompts a copy per keystroke. Defaults to `prompt`.
+---@field detect fun(text: string, cpos: integer): integer?, any? Return the 0-based byte offset where the completed text starts, or nil when the completer does not apply. Both offsets count from the start of `text`. A second value is passed on to `matches` and `accept` as `context`.
+---@field items? fun(anchor: integer, text: string, cpos: integer): table[] Build the full candidate set.
+---@field matches? fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]|smelt.picker.Page Return ranked rows, or a page for loading, empty or error states.
+---@field query? fun(text: string, anchor: integer, cpos: integer): string Text to rank `items` by, which require it. With `matches`, tells user edits from provider refreshes.
+---@field accept fun(item: table, anchor: integer, action: string, context?: any) Splice the accepted candidate into the prompt.
+---@field item_key? fun(item: table): string Stable identity for merging contributions and keeping the selection across refreshes. Defaults to the picker row identity.
 ---@field manual? boolean Whether Tab can open this completer when no picker is active.
----@field auto? boolean Set false to prevent text_changed from auto-opening this completer.
+---@field auto? boolean Set false to keep typing from opening this completer.
 ---@field accept_single? boolean Set false to keep a manual Tab picker open when there is exactly one match.
----@field on_select? fun(item: table): nil Live selection callback.
----@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
-
---- Completer specification handed to `smelt.prompt.register_completer` for bounded,
---- already-ranked providers.
----@class smelt.prompt.MatchesCompleterSpec
----@field name? string Allow extensions to target this provider by name.
----@field item_key? fun(item: table): string Stable identity for merging contributions and preserving selection across refreshes. Defaults to the picker row identity.
----@field detect fun(text: string, cpos: integer): integer?, any? Return the 0-based anchor byte offset and optional context for matches and accept.
----@field matches fun(anchor: integer, text: string, cpos: integer, limit: integer, context?: any): table[]|table Return bounded already-filtered/ranked rows, or `{ items, status?, message? }` for providers with loading/empty/error states.
----@field query? fun(text: string, anchor: integer, cpos: integer): string Query identity used to distinguish user edits from provider refreshes.
----@field accept fun(item: table, anchor: integer, action: string, context?: any): nil Splice the accepted candidate into the prompt.
----@field manual? boolean Whether Tab can open this completer when no picker is active.
----@field auto? boolean Set false to prevent text_changed from auto-opening this completer.
----@field accept_single? boolean Set false to keep a manual Tab picker open when there is exactly one match.
----@field limit? integer Maximum rows requested from `matches` providers.
----@field poll_ms? integer Refresh interval while `matches` returns `{ scanning = true }` or `{ searching = true }`.
+---@field on_select? fun(item: table) Runs on every move of the selection.
+---@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading or error rows.
+---@field prefix? string Text before the label of every row, such as `/`.
+---@field limit? integer Maximum rows requested from `matches`.
+---@field poll_ms? integer Refresh interval while `matches` returns an unfinished page.
 ---@field loading_delay_ms? integer Delay before showing an initial loading row when there are no stale rows to keep.
 ---@field loading_poll_ms? integer Quiet polling interval before the initial loading row appears.
----@field on_select? fun(item: table): nil Live selection callback.
----@field render? fun(item: table): string|smelt.picker.Item Format a display row without changing the candidate passed to selection and acceptance callbacks. Not called for loading/error rows.
 
 --- On edits outside a picker, smelt tries providers in registration order.
 ---@class smelt.prompt.InlineCompleterSpec
@@ -391,8 +373,7 @@ end
 
 local function attach(spec)
   if type(spec) == "function" then spec = { inline = spec } end
-  assert(type(spec) == "table" and type(spec.inline) == "function", "expected an inline completer")
-  assert(not (spec.items or spec.matches or spec.extend), "inline completers cannot supply picker rows")
+  spec = __smelt_internal.options("smelt.prompt.InlineCompleterSpec", spec)
   local provider = { inline = spec.inline }
   if spec.attach and __smelt_internal.__ui_host_available() then
     provider.reg = spec.attach(function()
@@ -450,53 +431,59 @@ function __smelt_internal.prompt.inline_group()
   end
 end
 
---- Extend a named matches provider. Contributions run before rankers, in registration order.
----@class smelt.prompt.CompleterExtension
----@field extend string Provider name, e.g. `path` for manual Tab or `file` for workspace attachments.
----@field candidates? fun(before: string): {prefix: string, items: table[]}? Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor.
----@field rank? fun(items: table[], query: string) Reorder the merged list in place. Do not mutate the candidates.
-
---- Register a picker, inline provider or extension. Removing the returned registration detaches it.
----@tier host
----@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec|smelt.prompt.InlineCompleterSpec|smelt.prompt.CompleterExtension): smelt.Reg
-function smelt.prompt.register_completer(spec)
-  assert(type(spec) == "table", "smelt.prompt.register_completer: expected table")
-  local providers = registry
-  if spec.extend ~= nil then
-    assert(type(spec.extend) == "string" and spec.extend ~= "", "spec.extend must name a provider")
-    assert(not (spec.inline or spec.detect or spec.items or spec.matches), "extension cannot define a provider")
-    assert(spec.candidates or spec.rank, "extension requires candidates or rank")
-    if spec.candidates then assert(type(spec.candidates) == "function", "candidates must be a function") end
-    if spec.rank then assert(type(spec.rank) == "function", "rank must be a function") end
-    providers = extensions[spec.extend] or {}
-    extensions[spec.extend] = providers
-  elseif spec.inline ~= nil then
-    local reg = register_inline({ attach(spec) })
-    return reg
-  else
-    assert(type(spec.detect) == "function", "spec.detect required")
-    assert(type(spec.items) == "function" or type(spec.matches) == "function", "spec.items or spec.matches required")
-    if spec.items then assert(type(spec.query) == "function", "spec.query required with spec.items") end
-    if spec.item_key ~= nil then assert(type(spec.item_key) == "function", "spec.item_key must be a function") end
-    if spec.query then assert(type(spec.query) == "function", "spec.query must be a function") end
-    if spec.render ~= nil then assert(type(spec.render) == "function", "spec.render must be a function") end
-    assert(type(spec.accept) == "function", "spec.accept required")
-  end
-  table.insert(providers, spec)
+local function register(providers, entry, on_remove)
+  table.insert(providers, entry)
   return smelt.reg.new(function()
-    for i, s in ipairs(providers) do
-      if s == spec then
+    for i, candidate in ipairs(providers) do
+      if candidate == entry then
         table.remove(providers, i)
-        if spec.extend then
-          if #providers == 0 then extensions[spec.extend] = nil end
-          if current and current.spec.name == spec.extend then refilter() end
-        end
-        if pending_open and pending_open.spec == spec then cancel_pending_open() end
-        if current and current.spec == spec then close_current() end
+        on_remove()
         return true
       end
     end
     return false
+  end)
+end
+
+--- Register a completer whose candidates open as a picker. Removing the
+--- returned registration closes and detaches it.
+---@type fun(spec: smelt.prompt.CompleterSpec): smelt.Reg
+function smelt.prompt.register_completer(spec)
+  spec = __smelt_internal.options("smelt.prompt.CompleterSpec", spec)
+  assert((spec.items ~= nil) ~= (spec.matches ~= nil), "smelt.prompt.CompleterSpec: set either `items` or `matches`")
+  assert(spec.query or not spec.items, "smelt.prompt.CompleterSpec: `items` needs `query`")
+  return register(registry, spec, function()
+    if pending_open and pending_open.spec == spec then cancel_pending_open() end
+    if current and current.spec == spec then close_current() end
+  end)
+end
+
+--- Register a completer that suggests text inline, after the cursor. A function
+--- is short for `{ inline = fn }`. Removing the returned registration detaches it.
+---@type fun(spec: smelt.prompt.InlineCompleterSpec|(fun(text: string, cpos: integer): smelt.prompt.Suggestion?)): smelt.Reg
+function smelt.prompt.register_inline_completer(spec)
+  local reg = register_inline({ attach(spec) })
+  return reg
+end
+
+--- Contributions to a completer that uses `matches`. Set at least one.
+---@class smelt.prompt.CompleterExtension
+---@field candidates? fun(before: string): {prefix: string, items: table[]}? Manual providers only. Return the suffix to replace and literal rows. Bundled path completion supplies the current token before the cursor.
+---@field rank? fun(items: table[], query: string) Reorder the merged list in place. Do not mutate the candidates.
+
+--- Contribute to the completer called `name`, e.g. `path` for manual Tab or
+--- `file` for workspace attachments. Contributions run before rankers, in
+--- registration order. Removing the returned registration detaches it.
+---@type fun(name: string, extension: smelt.prompt.CompleterExtension): smelt.Reg
+function smelt.prompt.extend_completer(name, extension)
+  assert(type(name) == "string" and name ~= "", "smelt.prompt.extend_completer: name must be a non-empty string")
+  extension = __smelt_internal.options("smelt.prompt.CompleterExtension", extension)
+  assert(extension.candidates or extension.rank, "smelt.prompt.CompleterExtension: set `candidates` or `rank`")
+  local providers = extensions[name] or {}
+  extensions[name] = providers
+  return register(providers, extension, function()
+    if #providers == 0 then extensions[name] = nil end
+    if current and current.spec.name == name then refilter() end
   end)
 end
 

@@ -16,7 +16,7 @@ local WAITING_FRAME_MS = 350
 local FORK_TITLE_WIDTH = 60
 
 smelt.keymap.scope("btw", {
-  desc = "/btw dialog",
+  description = "/btw dialog",
   extends = "dialog.view",
   actions = {
     follow_up = "Move between the answers and the follow-up input",
@@ -92,6 +92,7 @@ local function open_chat(first_question)
   local model = smelt.model.preferred("btw") or smelt.signal.get("model")
 
   local closed, pending = false, false
+  local request
   -- The answered questions, as `{ question, response }`.
   local answered = {}
   -- How many of them the latest fork holds.
@@ -103,18 +104,14 @@ local function open_chat(first_question)
     notice.error(message)
   end
 
-  local function ask(question)
-    pending = true
-    stream:user(question)
-    notice.wait()
+  local function answer(question)
     local messages = {}
     for _, turn in ipairs(answered) do
       messages[#messages + 1] = { role = "user", content = build_question(turn.question) }
       messages[#messages + 1] = turn.response
     end
     messages[#messages + 1] = { role = "user", content = build_question(question) }
-    -- A request that cannot be sent raises, with a traceback below the message.
-    local sent, send_err = pcall(smelt.engine.ask, {
+    local response, err = smelt.engine.ask({
       inherit = true,
       with_history = true,
       text_only = true,
@@ -130,17 +127,21 @@ local function open_chat(first_question)
         notice.clear()
         stream:append(delta)
       end,
-      on_response = function(response, err)
-        if closed then return end
-        if err then return fail("error (" .. err.kind .. "): " .. err.message) end
-        pending = false
-        notice.clear()
-        stream:finish(response.content)
-        answered[#answered + 1] = { question = question, response = response }
-        hints.refresh()
-      end,
     })
-    if not sent then fail("error: " .. tostring(send_err):match("[^\n]*")) end
+    if closed then return end
+    if not response then return fail("error (" .. err.kind .. "): " .. err.message) end
+    pending = false
+    notice.clear()
+    stream:finish(response.content)
+    answered[#answered + 1] = { question = question, response = response }
+    hints.refresh()
+  end
+
+  local function ask(question)
+    pending = true
+    stream:user(question)
+    notice.wait()
+    request = smelt.spawn(function() answer(question) end)
   end
 
   local function follow_up()
@@ -204,6 +205,7 @@ local function open_chat(first_question)
     },
     on_close   = function()
       closed = true
+      request:remove()
       notice.clear()
       stream:reset()
     end,
@@ -230,4 +232,4 @@ smelt.cmd.register("btw", function(ctx)
     return
   end
   smelt.spawn(function() open_chat(question) end)
-end, { desc = "ask a side question", args = { "<question>" } })
+end, { description = "ask a side question", args = { "<question>" } })

@@ -3,6 +3,7 @@
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
+use smelt_core::lua::options::field;
 
 struct LuaDialogOpenOpts(mlua::Table);
 
@@ -136,8 +137,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             .map_err(mlua::Error::external)?;
             let min_height = optional_constraint(&opts, "min_height")?;
             let max_height = optional_constraint(&opts, "max_height")?;
-            let blocks_agent = opts.get::<bool>("blocks_agent").unwrap_or(false);
-            let resizable = opts.get::<Option<bool>>("resizable")?.unwrap_or(true);
+            let flag = |key| field::<Option<bool>, _>(&opts, key, "smelt.dialog");
+            let blocks_agent = flag("blocks_agent")?.unwrap_or(false);
+            let resizable = flag("resizable")?.unwrap_or(true);
             let (id, modal) = crate::lua::with_app(|app| {
                 app.open_docked_dialog(
                     layout,

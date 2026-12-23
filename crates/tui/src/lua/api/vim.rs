@@ -116,6 +116,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         visibility: visibility_for_type("smelt.vim.Search"),
         doc: "Live literal search bound to its original document and cursor. Methods return false once replaced, confirmed or cancelled.",
         fields: smelt_core::class_methods! {
+            "smelt.vim.Search";
             "preview" => fn(query: String) -> bool, "Preview matches from the original position. Supersedes older pending results.",
             "confirm" => fn(query: String) -> bool, "Commit the final query and keep its highlights. An empty query cancels.",
             "cancel" => fn() -> bool, "Cancel pending work and restore the original view.",

@@ -19,22 +19,31 @@ use tokio_util::sync::CancellationToken;
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct LspServerConfig {
     pub cmd: Vec<String>,
-    #[serde(default)]
     pub extensions: Vec<String>,
-    #[serde(default)]
     pub language_id: Option<String>,
-    #[serde(default)]
     pub root_markers: Vec<String>,
-    #[serde(default = "default_init_timeout_ms")]
     pub init_timeout_ms: u64,
-    #[serde(default = "default_request_timeout_ms")]
     pub request_timeout_ms: u64,
-    #[serde(default = "default_startup_wait_ms")]
     pub startup_wait_ms: u64,
-    #[serde(default)]
     pub initialization_options: Value,
-    #[serde(default)]
     pub settings: Value,
+}
+
+impl LspServerConfig {
+    /// A server started with `cmd` that serves no files yet.
+    pub fn new(cmd: Vec<String>) -> Self {
+        Self {
+            cmd,
+            extensions: Vec::new(),
+            language_id: None,
+            root_markers: Vec::new(),
+            init_timeout_ms: 120_000,
+            request_timeout_ms: 30_000,
+            startup_wait_ms: 5_000,
+            initialization_options: Value::Null,
+            settings: Value::Null,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize, serde::Serialize)]
@@ -429,18 +438,6 @@ fn progress_blocks_workspace(title: &str) -> bool {
     ["index", "load", "project", "scan", "workspace", "initializ"]
         .iter()
         .any(|word| title.contains(word))
-}
-
-fn default_init_timeout_ms() -> u64 {
-    120_000
-}
-
-fn default_request_timeout_ms() -> u64 {
-    30_000
-}
-
-fn default_startup_wait_ms() -> u64 {
-    5_000
 }
 
 pub async fn run_daemon(socket: PathBuf) -> Result<(), String> {
@@ -2525,15 +2522,9 @@ mod tests {
     fn test_server(cmd: &str, language_id: &str, extensions: &[&str]) -> ServerEntry {
         ServerEntry {
             config: LspServerConfig {
-                cmd: vec![cmd.into()],
                 extensions: extensions.iter().map(|ext| (*ext).into()).collect(),
                 language_id: Some(language_id.into()),
-                root_markers: Vec::new(),
-                init_timeout_ms: default_init_timeout_ms(),
-                request_timeout_ms: default_request_timeout_ms(),
-                startup_wait_ms: default_startup_wait_ms(),
-                initialization_options: Value::Null,
-                settings: Value::Null,
+                ..LspServerConfig::new(vec![cmd.into()])
             },
             clients: HashMap::new(),
         }

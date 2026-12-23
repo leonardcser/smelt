@@ -72,4 +72,4 @@ smelt.cmd.register("sidebar", function()
   if window and window:buf() then return window:focus() end
   focus_on_open = true
   if not panel then show() end
-end, { desc = "Show and focus project files", busy = "run" })
+end, { description = "Show and focus project files", busy = "run" })

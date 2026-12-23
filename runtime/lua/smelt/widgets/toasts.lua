@@ -126,9 +126,9 @@ end
 ---@tier ui_host
 ---@type smelt.Reg
 smelt.notify.toasts = smelt.reg.compose(
-  smelt.keymap.set("", "<Esc>", escape, { scope = "prompt", desc = "Dismiss notice" }),
+  smelt.keymap.set("", "<Esc>", escape, { scope = "prompt", description = "Dismiss notice" }),
   smelt.keymap.set("", "<Esc><Esc>", escape_chord, { scope = "prompt" }),
-  smelt.keymap.set("", "<Esc>", escape, { scope = "transcript", desc = "Dismiss notice" }),
+  smelt.keymap.set("", "<Esc>", escape, { scope = "transcript", description = "Dismiss notice" }),
   smelt.events.on("notice", receive),
   smelt.events.on("notice_invalidated", invalidate),
   smelt.events.on("ready", resume),

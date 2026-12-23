@@ -8,12 +8,13 @@
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
+use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::sync::Arc;
 
-/// Selector accepted by `smelt.builtins.disable` / `enable`. Each list
+/// Selector accepted by `smelt.builtins.disable`. Each list
 /// is a set of bundled module short-names - see the table below for the
 /// `smelt.<dotted>` form each one expands to.
 ///
@@ -81,77 +82,11 @@ removal, hold the `Reg` returned by `smelt.tools.register` or \
         let s = shared.clone();
         m.fn_(
             "disable",
-            "Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Returns the count of names marked. Call from `early.lua` for full effect.",
+            "Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Call from `early.lua` for full effect.",
             &["selector"],
-            move |_, sel: LuaBuiltinsSelector| -> LuaResult<usize> {
-                let names = expand(&sel);
-                let mut count = 0usize;
-                if let Ok(mut set) = s.disabled_modules.lock() {
-                    for n in names {
-                        if set.insert(n) {
-                            count += 1;
-                        }
-                    }
-                }
-                Ok(count)
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        m.fn_(
-            "enable",
-            "Undo a prior `disable` for the bundled modules in `selector`. Returns the count of names un-marked. Has no effect if the modules were never disabled.",
-            &["selector"],
-            move |_, sel: LuaBuiltinsSelector| -> LuaResult<usize> {
-                let names = expand(&sel);
-                let mut count = 0usize;
-                if let Ok(mut set) = s.disabled_modules.lock() {
-                    for n in names {
-                        if set.remove(&n) {
-                            count += 1;
-                        }
-                    }
-                }
-                Ok(count)
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        m.fn_(
-            "is_disabled",
-            "Return `true` if the dotted module name (e.g. `\"smelt.tools.web_search\"`) is currently in the disabled set.",
-            &["module"],
-            move |_, module: String| -> LuaResult<bool> {
-                Ok(s.disabled_modules
-                    .lock()
-                    .map(|set| set.contains(&module))
-                    .unwrap_or(false))
-            },
-        )?;
-    }
-
-    {
-        let s = shared.clone();
-        m.fn_(
-            "list",
-            "Return the sorted dotted module names that are currently disabled.",
-            &[],
-            move |lua, ()| -> LuaResult<mlua::Table> {
-                let mut names: Vec<String> = s
-                    .disabled_modules
-                    .lock()
-                    .map(|set| set.iter().cloned().collect())
-                    .unwrap_or_default();
-                names.sort();
-                let out = lua.create_table()?;
-                for (i, name) in names.iter().enumerate() {
-                    out.set(i + 1, name.as_str())?;
-                }
-                Ok(out)
+            move |_, sel: LuaBuiltinsSelector| -> LuaResult<()> {
+                lock(&s.disabled_modules).extend(expand(&sel));
+                Ok(())
             },
         )?;
     }

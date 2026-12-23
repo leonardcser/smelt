@@ -220,7 +220,6 @@ async fn lua_tool_evaluation_error_rejects_without_started_flash() {
         parameters: serde_json::json!({"type":"object","properties":{}}),
         modes: None,
         execution_mode: ToolExecutionMode::Concurrent,
-        override_core: false,
         headless: true,
         claude_code: None,
     };
@@ -318,7 +317,6 @@ async fn lua_tool_evaluation_responses_are_not_lost_while_classifying_parallel_c
                 parameters: serde_json::json!({"type":"object","properties":{}}),
                 modes: None,
                 execution_mode: ToolExecutionMode::Concurrent,
-                override_core: false,
                 headless: true,
                 claude_code: None,
             };
@@ -464,7 +462,6 @@ async fn approval_message_reaches_the_model_with_the_tool_result() {
             parameters: serde_json::json!({"type":"object","properties":{}}),
             modes: None,
             execution_mode: ToolExecutionMode::Concurrent,
-            override_core: false,
             headless: true,
             claude_code: None,
         }],

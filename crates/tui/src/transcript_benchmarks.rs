@@ -2065,8 +2065,8 @@ fn resume_dialog_open_benchmark_suite() {
         0,
         "settling the resume preview must not full-load the selected session"
     );
-    let preview_render_count = duration_count(&open_snapshot, "session:render_preview_into")
-        + duration_count(&preview_snapshot, "session:render_preview_into");
+    let preview_render_count = duration_count(&open_snapshot, "sessions:render_preview")
+        + duration_count(&preview_snapshot, "sessions:render_preview");
     assert!(
         preview_render_count > 0,
         "resume dialog did not render the selected session preview"

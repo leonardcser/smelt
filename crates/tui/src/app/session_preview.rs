@@ -544,7 +544,7 @@ impl super::TuiApp {
         }
         let cached = self.with_live_agent_output(&active.render.id, cached);
         smelt_perf::perf::record_value(
-            "session:render_preview_into:cache_hit",
+            "sessions:render_preview:cache_hit",
             u64::from(cached.is_some()),
         );
         if let Some(view) = cached {

@@ -43,7 +43,7 @@ fun(): table
 
 **Availability:** Everywhere, including headless mode.
 
-List registered commands by name. Each row has `{ name, desc, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.
+List registered commands by name. Each row has `{ name, description, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.
 
 ## `smelt.cmd.register`
 
@@ -55,27 +55,22 @@ Types: [`smelt.cmd.Context`](types.md#smeltcmdcontext), [`smelt.cmd.RegisterOpts
 
 **Availability:** Everywhere, including headless mode.
 
-Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.
+Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. Registering an existing name covers that command until the returned `Reg` is removed.
 
 ## `smelt.cmd.register_picker`
 
 ```lua
-fun(name: string, opts: table?): smelt.Reg
+fun(name: string, opts: smelt.cmd.PickerOpts): smelt.Reg
 ```
 
-Types: [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.cmd.PickerOpts`](types.md#smeltcmdpickeropts), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
 Register a slash command `name` that opens a prompt-docked picker when
-called without arguments, or invokes `opts.apply(arg)` directly when given
-one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer function),
-`selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
-`on_enter`, `on_dismiss`, `stay_open`,
-`busy`, `startup_ok`, `headless`, and `control`. Headless and
-controlled calls require an argument and use `apply` only. With `stay_open = true`, the item producer is
-re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
-unregisters the command.
+called without arguments, or runs `opts.apply(arg)` when given one. Headless
+and controlled calls need an argument and only use `apply`. Removing the
+returned `Reg` unregisters the command.
 
 ## `smelt.cmd.run`
 

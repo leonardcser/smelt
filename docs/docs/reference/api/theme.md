@@ -154,6 +154,6 @@ Types: [`smelt.Style`](types.md#smeltstyle)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Map the session accent to partial highlight styles. Replace this function to
-choose which groups `/color` affects.
+Map the session accent to partial highlight styles. Choose which groups
+`/color` affects with `smelt.extend("theme.tint_groups", ...)`.
 

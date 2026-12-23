@@ -12,11 +12,11 @@ local function next_in_cycle(list, current)
 end
 
 ---@class smelt.mode.Mode
----@field name string
----@field label string
----@field icon string
----@field hl_group string
----@field note string
+---@field name string Name that `smelt.mode.set` takes.
+---@field label string Name shown to the user.
+---@field icon string Prefix shown before the label.
+---@field hl_group string Highlight group of the icon and label.
+---@field note string What the agent is told when the mode starts.
 ---@field access smelt.permissions.Access The most a call may do without asking: "read", "write" (inside the workspace or the sandbox), or "full".
 ---@field above smelt.mode.Above What happens to calls that need more than `access`.
 

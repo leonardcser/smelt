@@ -129,14 +129,13 @@ impl TestApp {
         let question = lua_string_literal(question);
         let snippet = format!(
             r#"
-            smelt.engine.ask({{
-                system = "fuzz ask probe",
-                question = {question},
-                on_response = function(_message, _err) end,
-            }})
+            smelt.spawn(function()
+                smelt.engine.ask({{ system = "fuzz ask probe", question = {question} }})
+            end)
             "#,
         );
         self.run_probe_lua("engine ask probe", &snippet);
+        self.drive_lua_tasks();
         self.drain_cmd();
     }
 

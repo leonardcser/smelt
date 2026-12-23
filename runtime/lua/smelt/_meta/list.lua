@@ -7,36 +7,14 @@
 ---@class smelt.list
 local list = {}
 
---- Wrap a named list's row renderer. Later extensions run first. Delegate with
---- `next(item, width)` to edit the row before layout or return a replacement.
---- Treat the source item as read-only. Returning nil or raising an error falls
---- back to the previous renderer. Changes apply on the next render.
---- Reusing a name replaces that extension until the registration is removed.
----
---- Built-in lists and their cell names (some cells are conditional):
----
---- - `resume`: tree, title, project, worktree, age
---- - `messages`: icon, source, summary, count, age
---- - `skills`: name, origin, description
---- - `mcp`: icon, name, status, tools, description
---- - `ps`: icon, id, command, status
---- - `subagents`: tree, icon, title, activity, tokens, status
----@type fun(target: string, name: string, fn: fun(next: fun(item: any, width: integer): smelt.list.Row, item: any, width: integer): smelt.list.Row?): smelt.Reg
-list.extend = nil
-
 --- Actions of the `list.nav` scope. Each calls `move(delta)` with the rows it
 --- moves the selection by, the same steps `list` uses. Install them on
 --- an input that drives a list: `input:scope("list.nav", smelt.list.nav(move))`.
 ---@type fun(move: fun(delta: integer)): table<string, fun()>
 list.nav = nil
 
---- Build a structured list with its own buffer and list window.
---- `opts.render(item, width)` returns `cells`, `spans` or `text` for an
---- entry in `opts.items`. The optional `opts.filter(item)` runs
---- whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
---- row passes the filter. `opts.anchor = "bottom"` pads short result sets
---- above the rows so filtered pickers stay pinned to the bottom of their
---- viewport. Long rows clip instead of wrapping so each item stays one row.
+--- Build a structured list with its own buffer and list window. Long rows clip
+--- instead of wrapping, so each item stays one row.
 ---@type fun(opts: smelt.list.Opts): smelt.list.List
 list.new = nil
 

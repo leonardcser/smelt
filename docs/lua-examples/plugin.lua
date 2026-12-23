@@ -12,7 +12,7 @@ local function ping(ctx)
 end
 
 smelt.cmd.register("example-ping", ping, {
-  desc = "increment the example plugin counter",
+  description = "increment the example plugin counter",
   args = { "name?" },
 })
 

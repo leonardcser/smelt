@@ -63,7 +63,7 @@ smelt.transcript.register_tool("bash", {
   end,
 })
 
-local def = smelt.tools.builtin("bash")
+local def = __smelt_internal.tools.native("bash")
 def.access = M.access
 -- `summary` doubles as both the transcript header and the confirm dialog body.
 -- Returning styled-lines (same shape as `buf:set_lines(lines)`) lets us
@@ -92,6 +92,7 @@ def.summary = function(args)
   end
   return lines
 end
-smelt.tools.register(__smelt_internal.tools.with_watchdog(def, { default_ms = DEFAULT_TIMEOUT_MS, max_ms = MAX_TIMEOUT_MS, grace_ms = 5000 }))
+def.watchdog = { timeout_ms = DEFAULT_TIMEOUT_MS, max_ms = MAX_TIMEOUT_MS, grace_ms = 5000 }
+smelt.tools.register(def)
 
 return M

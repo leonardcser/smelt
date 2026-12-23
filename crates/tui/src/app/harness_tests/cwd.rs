@@ -40,7 +40,6 @@ fn relative_lua_cwd_change_resolves_from_runtime_cwd() {
         "#,
     ));
     assert!(app.cwd_change_pending());
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
     assert_eq!(app.core_probe().env.cwd(), expected);
@@ -65,7 +64,6 @@ fn tilde_lua_cwd_change_resolves_from_runtime_home() {
         "#,
     ));
     assert!(app.cwd_change_pending());
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
     assert_eq!(app.core_probe().env.cwd(), expected);
@@ -254,7 +252,6 @@ fn lua_switch_cwd_updates_runtime_state_and_engine_cwd() {
             assert(smelt.os.cwd() ~= _G.__switch_cwd_target)
         "#,
     ));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
     assert_eq!(app.workspace_probe().cwd(), expected);
@@ -725,7 +722,6 @@ fn direct_cwd_request_is_not_committed_by_unrelated_tool_completion() {
     )));
 
     app.discard_turn(crate::app::TurnEnd::Complete);
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
     assert_eq!(app.workspace_probe().cwd(), expected);
@@ -933,7 +929,6 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
     )
     .unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__first_cwd_target))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.toast().is_none());
 
@@ -944,7 +939,6 @@ fn cwd_change_replaces_workspace_but_preserves_application_notification() {
     )
     .unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__second_cwd_target))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.toast().is_some_and(|notification| {
         notification.scope == "application" && notification.summary == "application failure"
@@ -971,7 +965,6 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
         .unwrap();
 
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), original_cwd);
     assert_eq!(app.core_probe().env.cwd(), original_runtime_cwd);
@@ -988,7 +981,6 @@ fn failed_cwd_candidate_preserves_the_complete_project_context() {
     .unwrap();
     app.mark_project_trusted(target_dir.path()).unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__failed_cwd_target))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.workspace_probe().cwd(), expected);
     assert_eq!(app.core_probe().env.cwd(), target);
@@ -1089,7 +1081,6 @@ fn loading_session_restores_persisted_cwd() {
         )));
 
     app.load_session(session);
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
 
     assert_eq!(app.workspace_probe().cwd(), expected);
@@ -1160,7 +1151,6 @@ fn loading_session_restores_persisted_cwd() {
     app.set_lua_string_global("__fallback_cwd", fallback)
         .unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__fallback_cwd))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert!(app.toast().is_none());
     app.press(KeyCode::Enter);
@@ -1180,7 +1170,6 @@ fn a_replaced_cwd_change_reports_no_error() {
     app.tui.change_cwd(second.path().to_path_buf()).unwrap();
     assert!(app.toast().is_none());
 
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     assert_eq!(app.core_probe().env.cwd(), target);
     assert!(app.toast().is_none());
@@ -1209,7 +1198,6 @@ fn deleted_cwd_holds_turns_until_a_switch_succeeds() {
         app.set_lua_string_global("__target", path.to_string_lossy().into_owned())
             .unwrap();
         assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__target))"));
-        assert!(app.drain_idle_work());
         app.wait_for_workspace();
     };
     switch_to(&mut app, &worktree);

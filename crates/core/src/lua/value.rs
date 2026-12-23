@@ -281,7 +281,8 @@ pub(crate) fn tool_metadata(
     ToJson::new(lua, METADATA).convert(value, 0, ignored_root_keys)
 }
 
-/// Project JSON into Lua, mapping null to nil.
+/// Project JSON into Lua. Null members are absent, and null array items keep
+/// their place as the sentinel `smelt.json.null`.
 pub fn from_json(lua: &Lua, value: &Json) -> Result<Value> {
     from_json_with_null(lua, value, &Value::Nil)
 }
@@ -314,7 +315,11 @@ fn project(lua: &Lua, value: &Json, null: &Value, depth: usize) -> Result<Value>
         Json::Array(values) => {
             let table = new_array(lua)?;
             for (index, value) in values.iter().enumerate() {
-                table.raw_set(index + 1, project(lua, value, null, depth + 1)?)?;
+                let item = match value {
+                    Json::Null => Value::NULL,
+                    value => project(lua, value, null, depth + 1)?,
+                };
+                table.raw_set(index + 1, item)?;
             }
             Value::Table(table)
         }
@@ -390,13 +395,10 @@ mod tests {
     }
 
     #[test]
-    fn plain_projection_maps_null_to_nil() {
+    fn plain_projection_drops_null_members_and_keeps_array_positions() {
         let lua = Lua::new();
-        let Value::Table(table) = from_json(&lua, &json!({"a": null, "b": [null]})).unwrap() else {
-            panic!("expected a table");
-        };
-        assert!(table.raw_get::<Value>("a").unwrap().is_nil());
-        assert_eq!(table.raw_len(), 0);
+        let value = from_json(&lua, &json!({"a": null, "b": [1, null, {"c": null}]})).unwrap();
+        assert_eq!(to_json(&lua, &value).unwrap(), json!({"b": [1, null, {}]}));
     }
 
     #[test]

@@ -187,6 +187,6 @@ smelt.cmd.register("weather", function(ctx)
   target = next_kind and 1 or 0
   paint:invalidate()
 end, {
-  desc = "rain, snow, autumn leaves or spring petals over the conversation",
+  description = "rain, snow, autumn leaves or spring petals over the conversation",
   args = { "rain", "snow", "autumn", "spring", "off" },
 })

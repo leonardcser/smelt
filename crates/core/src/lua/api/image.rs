@@ -15,27 +15,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         Tier::Host,
     )?;
     m.fn_(
-        "is_image_file",
-        "Return `true` if `p` looks like an image file (matched by extension/sniffing).",
-        &["p"],
-        |_, p: String| Ok(protocol::image::is_image_file(&p)),
-    )?;
-
-    m.fn_(
-        "mime_from_path",
-        "Return the image MIME type inferred from `p`'s extension.",
-        &["p"],
-        |_, p: String| Ok(protocol::image::mime_from_path(&p).to_string()),
-    )?;
-
-    m.fn_(
-        "is_supported_image_tool_result_mime",
-        "Return `true` if image MIME type `mime` can be sent as a tool result image.",
-        &["mime"],
-        |_, mime: String| Ok(protocol::image::is_supported_image_tool_result_mime(&mime)),
-    )?;
-
-    m.fn_(
         "label_from_path",
         "Return a display label for an image path.",
         &["p"],

@@ -27,19 +27,19 @@ keymap.label = nil
 ---@type fun(): string
 keymap.leader = nil
 
---- Return effective bindings as `{ scope, mode, chord, action?, desc?, source }` rows sorted by scope, mode and chord. `scope` is `""` for global bindings and `source` is `"default"` or `"user"`. `mode` is the canonical short form and `chord` the display form. `opts.scope` lists only that scope.
----@type fun(opts: table?): table
+--- Return effective bindings as `{ scope, mode, chord, action?, description?, source }` rows sorted by scope, mode and chord. `scope` is `""` for global bindings and `source` is `"default"` or `"user"`. `mode` is the canonical short form and `chord` the display form.
+---@type fun(opts: smelt.keymap.ScopeOpts?): table
 keymap.list = nil
 
 --- Return the mode keys look bindings up in now: `"n"`, `"i"`, `"v"` or `"t"`. It is `"t"` while keys go to a program, else the Vim mode of the focused surface, or without Vim, `"i"` in a text input and `"n"` anywhere else.
 ---@type fun(): string
 keymap.mode = nil
 
---- Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. With `{ fallback = true }`, run only when the scope owner supplies no implementation for this action. Call `:remove()` to unregister.
----@type fun(scope: string, action: string, handler: fun(value: table): boolean?, opts: table?): smelt.Reg
+--- Intercept `action` in `scope` for both key presses and `keymap.run`. Handlers run newest first and receive `{ scope, action, mode }`. Only `false` passes control to the next handler or default action. Call `:remove()` to unregister.
+---@type fun(scope: string, action: string, handler: fun(value: table): boolean?, opts: smelt.keymap.ActionOpts?): smelt.Reg
 keymap.on_action = nil
 
---- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, desc? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
+--- Return effective bindings around focus that extend `pending` as `{ mode, chord, suffix, key, description? }` rows, inner scopes shadowing outer ones. `suffix` is the rest of `chord` after `pending` and `key` its first key, the one to press next. `pending` may be empty to list top-level bindings, otherwise it is canonicalized with the current leader. `mode` accepts the same forms as `set` and replaces the focused mode; outside an app, global bindings are listed in Normal mode.
 ---@type fun(pending: string, mode: string?): table
 keymap.prefixes = nil
 
@@ -47,16 +47,16 @@ keymap.prefixes = nil
 ---@type fun(action: string): boolean
 keymap.run = nil
 
---- Declare keymap scope `name`: `spec.desc` describes it, `spec.actions` maps its action names to one-line descriptions, and `spec.keys` lists its default keys as `{ mode, chord, action }` rows. `spec.extends` names a declared scope to inherit actions and bindings from; the scope's own defaults and user bindings override inherited ones, and containers in the scope implement the inherited actions too. Containers in the scope implement the actions (`win:scope`, `opts.scope` of overlays and dialogs). Declaring a scope again replaces its actions and defaults; user bindings stay.
----@type fun(name: string, spec: table): nil
+--- Declare keymap scope `name`. Containers in the scope implement the actions (`win:scope`, `opts.scope` of overlays and dialogs). Declaring a scope again replaces its actions and defaults; user bindings stay.
+---@type fun(name: string, spec: smelt.keymap.ScopeSpec): nil
 keymap.scope = nil
 
---- Return declared keymap scopes as `{ name, desc?, extends?, actions = { { name, desc, keys } } }` rows sorted by name. `actions` lists the scope's own actions, in the order of their first default key, then the actions without one by name. `keys` lists the display chords that run the action now, user bindings included.
+--- Return declared keymap scopes as `{ name, description?, extends?, actions = { { name, description, keys } } }` rows sorted by name. `actions` lists the scope's own actions, in the order of their first default key, then the actions without one by name. `keys` lists the display chords that run the action now, user bindings included.
 ---@type fun(): table
 keymap.scopes = nil
 
---- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|"t"|""` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `""` leaves out: the program gets every key that is not bound in `"t"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. `opts.desc` describes the binding for help UIs. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
----@type fun(mode: string, chord: string, target: any, opts: table?): smelt.Reg
+--- Bind `chord` in `mode` to `target`: a function, or with `opts.scope` the name of one of the scope's actions. `mode` is `"n"|"i"|"v"|"t"|""` (or the long form `normal`/`insert`/`visual`/`terminal`). Bindings follow the mode of the focused surface: its Vim mode, or without Vim, Insert in a text input and Normal anywhere else. While keys go to a program (see `smelt.program`), the mode is Terminal, which `""` leaves out: the program gets every key that is not bound in `"t"`. A function receives a context table with the binding's `scope`; returning `false` passes the key to what the binding overrides, such as the scope's default for the chord, then to the outer scopes. Binding the same `(scope, mode, chord)` again replaces it, and a scoped binding overrides that scope's default. Returns a `Reg` whose `:remove()` drops the binding.
+---@type fun(mode: string, chord: string, target: any, opts: smelt.keymap.SetOpts?): smelt.Reg
 keymap.set = nil
 
 --- Set the `<leader>` expansion for subsequent keymap registrations. `leader` must be one canonicalizable key token, e.g. `<space>` or a single backslash (`\`). Existing keymaps keep the expansion they were registered with.
@@ -68,7 +68,7 @@ keymap.set_leader = nil
 keymap.timeout = nil
 
 --- Drop the binding for `chord` in `mode`. With `opts.scope`, also hide that scope's default for the chord until a later `set`. `mode` accepts the same forms as `set`. Returns `true` if a binding was removed or hidden.
----@type fun(mode: string, chord: string, opts: table?): boolean
+---@type fun(mode: string, chord: string, opts: smelt.keymap.ScopeOpts?): boolean
 keymap.unset = nil
 
 return keymap

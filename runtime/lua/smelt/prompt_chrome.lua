@@ -600,19 +600,20 @@ end)
 
 -- ── layout ──────────────────────────────────────────────────────────
 
+---@class smelt.prompt.NodeOpts
+---@field input_rows? integer Wanted height of the input. Defaults to 1.
+---@field max_rows? integer Fit the block in this many rows: the input shrinks first, to one row, then the queue folds, keeping at least one row.
+
 --- The prompt block as one layout node: the auxiliary bar, the queue, the top
 --- bar, the input and the bottom bar, stacked. Returns the node and its rows.
---- `opts.input_rows` is the input's wanted height (default 1). With
---- `opts.max_rows`, the block fits in that many rows: the input shrinks first
---- (to one row), then the queue folds, keeping at least one row.
 ---@tier ui_host
----@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.Node, integer
+---@type fun(opts?: smelt.prompt.NodeOpts): smelt.ui.Node, integer
 function smelt.prompt.node(opts)
-  opts = opts or {}
-  local aux_node, aux_rows = aux:node()
-  local queue_node, queue_rows = queue:node()
-  local top_node, top_rows = top:node()
-  local bottom_node, bottom_rows = bottom:node()
+  opts = __smelt_internal.options("smelt.prompt.NodeOpts", opts)
+  local aux_node, aux_rows = aux:node(), aux:rows()
+  local queue_node, queue_rows = queue:node(), queue:rows()
+  local top_node, top_rows = top:node(), top:rows()
+  local bottom_node, bottom_rows = bottom:node(), bottom:rows()
   local fixed = aux_rows + top_rows + bottom_rows
   local input_rows = opts.input_rows or 1
   if opts.max_rows then

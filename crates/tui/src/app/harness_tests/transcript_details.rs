@@ -57,26 +57,26 @@ fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
             _G.lua_sparse_tail_text = nil
             _G.lua_sparse_tail_block_count = nil
             _G.lua_sparse_tail_last_row = nil
-            local immediate_text = smelt.transcript.loaded_text_expensive(function(text)
-                _G.lua_sparse_tail_text = text
+            smelt.spawn(function()
+                _G.lua_sparse_tail_text = assert(smelt.transcript.loaded_text())
             end)
-            local immediate_blocks = smelt.transcript.loaded_blocks_expensive(function(blocks)
+            smelt.spawn(function()
+                local blocks = assert(smelt.transcript.loaded_blocks())
                 _G.lua_sparse_tail_block_count = #blocks
                 _G.lua_sparse_tail_last_row = blocks[#blocks].first_row
             end)
-            assert(type(immediate_text) == "string")
-            assert(type(immediate_blocks) == "table")
             assert(lua_sparse_tail_text == nil)
             assert(lua_sparse_tail_block_count == nil)
         "#,
     )
     .expect("request sparse tail transcript details");
     app.render_silent();
+    app.drive_lua_tasks();
     app.run_lua_result(
         r#"
             assert(lua_sparse_tail_text:find("lua sparse tail exact marker", 1, true))
             assert(lua_sparse_tail_block_count > 0)
-            local rows = smelt.transcript.rows(lua_sparse_tail_last_row, 1)
+            local rows = smelt.transcript.rows(lua_sparse_tail_last_row, lua_sparse_tail_last_row)
             assert(type(rows) == "table")
         "#,
     )
@@ -103,13 +103,14 @@ fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
     app.run_lua_result(
         r#"
             _G.lua_sparse_early_text = nil
-            smelt.transcript.loaded_text_expensive(function(text)
-                _G.lua_sparse_early_text = text
+            smelt.spawn(function()
+                _G.lua_sparse_early_text = assert(smelt.transcript.loaded_text())
             end)
         "#,
     )
     .expect("request sparse early transcript text");
     app.render_silent();
+    app.drive_lua_tasks();
     app.run_lua_result(
         r#"
             assert(lua_sparse_early_text:find("lua sparse early exact marker", 1, true))
@@ -125,8 +126,9 @@ fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
 
     app.run_lua_result(
         r#"
-            smelt.transcript.loaded_text_expensive(function(_)
-                error("stale detail callback must not run")
+            smelt.spawn(function()
+                smelt.transcript.loaded_text()
+                error("a task from before the reload must not resume")
             end)
         "#,
     )
@@ -137,20 +139,5 @@ fn lua_transcript_detail_apis_load_sparse_windows_without_retaining_them() {
     assert_lua_detail_stays_in_one_window(
         &stale_snapshot,
         "stale Lua detail request retained more than its window",
-    );
-
-    app.run_lua_result(
-        r#"
-            smelt.transcript.loaded_text_expensive(function(_)
-                error("intentional transcript detail callback failure")
-            end)
-        "#,
-    )
-    .expect("request failing transcript detail callback");
-    app.render_silent();
-    let error_snapshot = app.conversation_probe().transcript().memory_snapshot();
-    assert_lua_detail_stays_in_one_window(
-        &error_snapshot,
-        "failed Lua detail callback retained more than its window",
     );
 }

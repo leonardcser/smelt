@@ -14,8 +14,10 @@ Generic stdio Language Server Protocol client. Used by the optional LSP tool plu
 ## `smelt.lsp.configure`
 
 ```lua
-fun(config: table): nil
+fun(config: smelt.lsp.Config): nil
 ```
 
-Configure available language servers. `servers` maps names to `{ cmd, language_id, extensions, root_markers }`.
+Types: [`smelt.lsp.Config`](types.md#smeltlspconfig)
+
+Replace the available language servers.
 

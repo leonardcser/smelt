@@ -1,6 +1,5 @@
 -- Row helpers for local candidates and async providers used by completers and prompt
--- pickers. A provider returns `{ items, searching?, scanning?, message?, status? }`
--- or a plain row list. Loading messages are caller-controlled so UIs can delay
+-- pickers. A provider returns a `smelt.picker.Page` or a plain row list. Loading messages are caller-controlled so UIs can delay
 -- them or keep stale rows.
 
 local M = {}
@@ -28,7 +27,7 @@ end
 -- True while a provider is still loading.
 function M.is_loading(result)
   return type(result) == "table"
-    and (result.scanning == true or result.searching == true or result.loading == true)
+    and (result.scanning == true or result.searching == true)
     or false
 end
 
@@ -100,7 +99,7 @@ end
 function M.open(picker, spec, rows, result, refresh, selected)
   -- Keep the page highlight with its results, including while a new query
   -- is pending. Callbacks and acceptance always receive the original items.
-  local options = setmetatable({ highlight = result and result._highlight }, { __index = spec })
+  local options = setmetatable({ highlight = result and result.highlight }, { __index = spec })
   local list = picker:_open(rows, "prompt_docked", options)
   -- Release the prompt last, after polling stops and any draft is restored.
   picker:_add(smelt.prompt.acquire())
@@ -158,7 +157,7 @@ function M.open(picker, spec, rows, result, refresh, selected)
       index = position(next_rows, rows[cursor], spec.item_key or M.item_key) or (keep_position and cursor) or 1
     end
     rows, self.query = next_rows, query
-    options.highlight = state and state._highlight
+    options.highlight = state and state.highlight
     picker:_set_items(rows, index)
     local action = self:waiting(query)
     self.queued = nil

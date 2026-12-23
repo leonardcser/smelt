@@ -626,7 +626,7 @@ fn visible_blocks_of_a_partly_loaded_session_report_where_they_show() {
           _G.__blocks = {}
           for _, block in ipairs(smelt.transcript.visible_blocks()) do
             local r = block.rect
-            if r and block.top == 0 then
+            if r and block.top == 1 then
               local text = {}
               for x = r.x, r.x + r.width - 1 do text[#text + 1] = slice:get(x, r.y).ch end
               table.insert(_G.__blocks, { first_line = block.first_line, text = table.concat(text) })

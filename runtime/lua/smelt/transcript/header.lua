@@ -8,7 +8,6 @@ local header = {}
 M.sources = header
 
 local builtins = {}
-local sections = { above = true, marker = true, prefix = true, tail = true, annotation = true, right = true }
 -- Resolve scopes on registration, not for every row in the transcript.
 local sources = Registry.new()
 local global, scoped
@@ -42,14 +41,10 @@ end
 
 function header:add(name, render, opts)
   assert(type(render) == "function", "header:add: expected a source function")
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.transcript.HeaderSourceOpts", opts)
   local key = source_key(name, opts.tool)
   local builtin = builtins[name]
   local section = opts.section or (builtin and builtin.section) or "annotation"
-  assert(sections[section], "header: unknown section " .. tostring(section))
-  for k in pairs(opts) do
-    assert(k == "section" or k == "tool" or k == "order", "header: unknown option " .. tostring(k))
-  end
   return sources:add({
     name = key, id = name, tool = opts.tool, render = render,
     section = section, order = opts.order or (builtin and builtin.order),
@@ -57,8 +52,7 @@ function header:add(name, render, opts)
 end
 
 function header:remove(name, opts)
-  for key in pairs(opts or {}) do assert(key == "tool", "header: unknown option " .. tostring(key)) end
-  local tool = opts and opts.tool
+  local tool = __smelt_internal.options("smelt.transcript.HeaderRemoveOpts", opts).tool
   local key = source_key(name, tool)
   if tool then
     sources:remove(key)

@@ -19,10 +19,6 @@ reasoning.cycle = nil
 ---@type fun(): string[]
 reasoning.cycle_list = nil
 
---- Return the reasoning-effort labels known by this smelt version. Models may advertise additional labels.
----@type fun(): string[]
-reasoning.known_list = nil
-
 --- Return `{ efforts, default }` for the active model. `efforts` contains supported native labels; an empty list means the supported levels are unknown. `default` is the model's default effort when known.
 ---@type fun(): table
 reasoning.options = nil

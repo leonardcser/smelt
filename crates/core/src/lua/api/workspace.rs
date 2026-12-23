@@ -9,11 +9,15 @@ use mlua::prelude::*;
 #[derive(LuaOpts)]
 #[lua(name = "smelt.workspace.Project")]
 struct Project {
+    /// Checkout root.
     root: String,
+    /// Name of the root directory.
     name: String,
     /// Unique among the current checkouts, including linked worktrees.
     label: String,
+    /// Whether this is the session's current checkout.
     active: bool,
+    /// Whether the checkout is a git repository.
     git: bool,
 }
 
@@ -43,7 +47,9 @@ enum DirectoryAccess {
 #[derive(LuaOpts)]
 #[lua(name = "smelt.permissions.DirectoryGrant")]
 struct DirectoryGrant {
+    /// Granted directory.
     root: String,
+    /// What tools may do below it.
     access: DirectoryAccess,
 }
 
@@ -56,9 +62,11 @@ impl IntoLua for DirectoryGrant {
     }
 }
 
-fn update(change: SessionChange) -> (bool, Option<String>) {
-    let result = control::apply(change);
-    (result.is_ok(), result.err())
+fn update(change: SessionChange) -> (Option<bool>, Option<String>) {
+    match control::apply(change) {
+        Ok(()) => (Some(true), None),
+        Err(error) => (None, Some(error)),
+    }
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
@@ -94,13 +102,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     workspace.live_only_fn(
         "attach",
-        "Include a project root in the session without loading its Lua.",
+        "Include a project root in the session without loading its Lua. Returns true, or `(nil, err)`.",
         &["path"],
         move |_, path: String| Ok(update(AttachProject { path: path.into() })),
     )?;
     workspace.live_only_fn(
         "detach",
-        "Remove an inactive project without revoking explicit directory access.",
+        "Remove an inactive project without revoking explicit directory access. Returns true, or `(nil, err)`.",
         &["path"],
         move |_, path: String| Ok(update(DetachProject { path: path.into() })),
     )?;
@@ -131,7 +139,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     permissions.live_only_fn(
         "grant_directory",
-        "Set read or write access to a directory without attaching a project.",
+        "Set read or write access to a directory without attaching a project. Returns true, or `(nil, err)`.",
         &["path", "access"],
         move |_, (path, access): (String, DirectoryAccess)| {
             Ok(update(GrantDirectory {
@@ -142,7 +150,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     permissions.live_only_fn(
         "revoke_directory",
-        "Remove an explicit session directory grant.",
+        "Remove an explicit session directory grant. Returns true, or `(nil, err)`.",
         &["path"],
         move |_, path: String| Ok(update(RevokeDirectory { path: path.into() })),
     )?;

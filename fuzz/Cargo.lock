@@ -2379,6 +2379,7 @@ dependencies = [
  "smelt-engine",
  "smelt-kernel",
  "smelt-llm",
+ "smelt-lua-cats",
  "smelt-lua-doc-derive",
  "smelt-mcp",
  "smelt-paths",
@@ -2539,6 +2540,10 @@ dependencies = [
  "webpki-root-certs",
  "zstd",
 ]
+
+[[package]]
+name = "smelt-lua-cats"
+version = "0.0.0-dev"
 
 [[package]]
 name = "smelt-lua-doc-derive"

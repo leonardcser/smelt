@@ -29,6 +29,7 @@ mod notebook;
 mod notify;
 mod os;
 mod path;
+mod peers;
 mod perf;
 pub(crate) mod permissions;
 mod phase;
@@ -39,7 +40,6 @@ mod reg;
 mod rpc;
 pub(crate) mod sandbox;
 mod session;
-mod sessions;
 mod shell;
 mod signal;
 mod skills;
@@ -52,7 +52,7 @@ mod time;
 mod timer;
 pub use timer::set_timer;
 mod model;
-mod tools;
+pub(crate) mod tools;
 mod transcript;
 mod transcript_groups;
 mod trust;
@@ -71,6 +71,7 @@ pub fn register_host_api(
 ) -> LuaResult<()> {
     let state_root = &paths.state_root;
     let cache_root = &paths.cache_root;
+    crate::lua::option_class::register(lua, &crate::lua::module::internal_api_root(lua)?)?;
     crate::lua::reg::register_class_doc();
     agent::register(lua, smelt)?;
     engine::register(lua, smelt, shared)?;
@@ -92,7 +93,7 @@ pub fn register_host_api(
     http::register(lua, smelt, shared, cache_root)?;
     image::register(lua, smelt, shared)?;
     #[cfg(unix)]
-    sessions::register(lua, smelt, shared)?;
+    peers::register(lua, smelt, shared)?;
     json::register(lua, smelt)?;
     layout::register(lua, smelt, shared)?;
     log::register(lua, smelt, shared)?;

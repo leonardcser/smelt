@@ -12,6 +12,6 @@ local function reload()
   smelt.reload()
 end
 
-smelt.cmd.register("reload", reload, { desc = "reload config and model context limit", busy = "run" })
+smelt.cmd.register("reload", reload, { description = "reload config and model context limit", busy = "run" })
 
 smelt.keymap.set("", "<F5>", reload)

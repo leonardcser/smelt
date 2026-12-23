@@ -6,15 +6,17 @@
 //! `"min:N"`, `"max:N"`, `"pct:N"`, `"ratio:N/M"`, or the long table form
 //! `{ kind = "...", n = N }`.
 
-use crate::lua::parse::LuaStyle;
+use crate::lua::parse::{LuaBorder, LuaConstraint, LuaStyle, LuaTitle};
 use crate::smelt_edit::layout::{
     Axis, Border, DividerStyles, Justify, Split, SplitOptions, SplitPane, SplitResizeMode,
     SplitSize,
 };
 use crate::smelt_edit::{Constraint, Natural, NaturalRef, StaticNatural};
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
+use smelt_core::lua::options::{field, LuaOptions};
 use std::sync::{Arc, Mutex};
 
 /// Never call Lua while the host or the callback registry is borrowed.
@@ -407,111 +409,98 @@ impl LuaType for LuaSplit {
     }
 }
 
-fn split_minimum(opts: Option<&mlua::Table>, key: &str) -> LuaResult<u16> {
-    match opts
-        .map(|opts| opts.get(key))
-        .transpose()?
-        .unwrap_or(mlua::Value::Nil)
-    {
-        mlua::Value::Nil => Ok(1),
-        mlua::Value::Integer(n) => u16::try_from(n)
-            .map_err(|_| LuaError::external(format!("{key} must be integer cells in 0..65535"))),
-        _ => Err(LuaError::external(format!(
-            "{key} must be integer cells in 0..65535"
-        ))),
+/// Pane of a split.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.ui.SplitSide", mirror = "SplitPane")]
+enum LuaSplitPane {
+    First,
+    Second,
+}
+
+/// How a split keeps a user's size when the terminal changes size.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.ui.SplitResize", mirror = "SplitResizeMode")]
+enum LuaSplitResize {
+    Cells,
+    Proportional,
+}
+
+/// Divider styles of a split.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.ui.DividerOpts")]
+struct DividerOpts {
+    /// Style of the divider.
+    normal: LuaStyle,
+    /// Style while the divider is dragged. Defaults to the theme's `SmeltResizeHandle`.
+    active: Option<LuaStyle>,
+}
+
+/// Size of a split pane.
+struct LuaSplitSize(SplitSize);
+
+impl LuaType for LuaSplitSize {
+    fn lua_type() -> String {
+        "integer|string".into()
     }
 }
 
-fn create_split(lua: &Lua, axis: Axis, opts: Option<&mlua::Table>) -> LuaResult<LuaSplit> {
-    let size = parse_split_size(
-        opts.map(|opts| opts.get("size"))
-            .transpose()?
-            .unwrap_or(mlua::Value::Nil),
-    )?;
-    let mode = opts
-        .map(|opts| opts.get::<Option<String>>("resize"))
-        .transpose()?
-        .flatten();
-    let resize_mode = match mode.as_deref() {
-        None | Some("proportional") => SplitResizeMode::Proportional,
-        Some("cells") => SplitResizeMode::Cells,
-        _ => {
-            return Err(LuaError::external(
-                "split resize must be cells or proportional",
-            ))
-        }
+impl FromLua for LuaSplitSize {
+    fn from_lua(value: mlua::Value, _: &Lua) -> LuaResult<Self> {
+        parse_split_size(value).map(Self)
+    }
+}
+
+/// Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.ui.SplitOpts")]
+struct SplitOpts {
+    /// Pane that `size`, persisted preferences and `split:resize` apply to. Defaults to `first`. Use `second` for a right or bottom panel.
+    pane: Option<LuaSplitPane>,
+    /// Initial size in cells, a percentage such as `30%`, or `ratio:N/M`. Defaults to `50%`.
+    size: Option<LuaSplitSize>,
+    /// Remember the size under this name. The split starts at the size the user last dragged it to, else `smelt.settings.splits[key]`, else `size`. Each resize is saved.
+    key: Option<String>,
+    /// Defaults to `proportional`; `cells` keeps a fixed width or height for the configured pane.
+    resize: Option<LuaSplitResize>,
+    /// Minimum first-pane size in cells. Defaults to 1.
+    min_first: Option<u16>,
+    /// Minimum second-pane size in cells. Defaults to 1.
+    min_second: Option<u16>,
+    /// Defaults to the theme's `SmeltSeparator` and `SmeltResizeHandle`.
+    divider: Option<DividerOpts>,
+}
+
+fn create_split(lua: &Lua, axis: Axis, opts: SplitOpts) -> LuaResult<LuaSplit> {
+    let size = match opts.size {
+        Some(size) => size.0,
+        None => parse_split_size(mlua::Value::Nil)?,
     };
-    let first = split_minimum(opts, "min_first")?;
-    let second = split_minimum(opts, "min_second")?;
     let styles = opts
-        .map(|opts| opts.get::<Option<mlua::Table>>("divider"))
-        .transpose()?
-        .flatten()
+        .divider
         .map(|styles| -> LuaResult<_> {
-            let normal: LuaStyle = styles.get("normal")?;
-            let active = match styles.get::<Option<LuaStyle>>("active")? {
+            let active = match styles.active {
                 Some(active) => active,
                 None => LuaStyle::from_lua("SmeltResizeHandle".into_lua(lua)?, lua)?,
             };
             Ok(DividerStyles {
-                normal: normal.resolve(),
+                normal: styles.normal.resolve(),
                 active: active.resolve(),
             })
         })
         .transpose()?;
-    let pane = match opts
-        .map(|opts| opts.get::<Option<String>>("pane"))
-        .transpose()?
-        .flatten()
-        .as_deref()
-    {
-        None | Some("first") => SplitPane::First,
-        Some("second") => SplitPane::Second,
-        _ => return Err(LuaError::external("split pane must be first or second")),
-    };
     let options = SplitOptions {
-        pane,
+        pane: opts.pane.map_or(SplitPane::First, Into::into),
         size,
-        minimum: [first, second],
-        resize_mode,
+        minimum: [opts.min_first.unwrap_or(1), opts.min_second.unwrap_or(1)],
+        resize_mode: opts
+            .resize
+            .map_or(SplitResizeMode::Proportional, Into::into),
         styles,
     };
-    let key = opts
-        .map(|opts| opts.get::<Option<String>>("key"))
-        .transpose()?
-        .flatten();
-    Ok(LuaSplit(match key {
+    Ok(LuaSplit(match opts.key {
         Some(key) => Split::keyed(axis, options, key),
         None => Split::new(axis, options),
     }))
-}
-
-struct SplitOpts(mlua::Table);
-
-impl FromLua for SplitOpts {
-    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
-        Ok(Self(mlua::Table::from_lua(value, lua)?))
-    }
-}
-
-impl LuaType for SplitOpts {
-    fn lua_type() -> String {
-        smelt_core::lua::doc::record_class(LuaClassDecl {
-            name: "smelt.ui.SplitOpts",
-            visibility: smelt_core::lua::doc::visibility_for_type("smelt.ui.SplitOpts"),
-            doc: "Options for a two-pane resizable layout. Sizes include each child's frame. If the terminal cannot fit both minima, they shrink proportionally without discarding the preferred split.",
-            fields: vec![
-                LuaClassField { name: "pane", ty: "'first' | 'second'".into(), optional: true, doc: "Pane that size, persisted preferences and split:resize apply to. Defaults to first. Use second for a right or bottom panel." },
-                LuaClassField { name: "size", ty: "integer | string".into(), optional: true, doc: "Initial size in cells, a percentage such as 30%, or ratio:N/M. Defaults to 50%." },
-                LuaClassField { name: "key", ty: "string".into(), optional: true, doc: "Remember the size under this name. The split starts at the size the user last dragged it to, else smelt.settings.splits[key], else size. Each resize is saved." },
-                LuaClassField { name: "resize", ty: "'cells' | 'proportional'".into(), optional: true, doc: "How user resizing is retained across terminal-size changes. Defaults to proportional; cells keeps a fixed width or height for the configured pane." },
-                LuaClassField { name: "min_first", ty: "integer".into(), optional: true, doc: "Minimum first-pane size in cells; defaults to 1." },
-                LuaClassField { name: "min_second", ty: "integer".into(), optional: true, doc: "Minimum second-pane size in cells; defaults to 1." },
-                LuaClassField { name: "divider", ty: "{normal: table, active?: table}".into(), optional: true, doc: "Explicit divider styles, using fg, bg, bold, dim, italic, underline, crossedout, and reverse. normal is required; active, used while the divider is dragged, defaults to the theme's SmeltResizeHandle. Omit divider for the theme's SmeltSeparator and SmeltResizeHandle." },
-            ],
-        });
-        "smelt.ui.SplitOpts".into()
-    }
 }
 
 impl LuaType for LuaUiLayout {
@@ -546,121 +535,142 @@ fn resolve_leaf_target(target: &mlua::Value) -> mlua::Result<u64> {
     }
 }
 
-/// Parse `opts.size`. Accepts:
-///   * `nil` - no override; the host's `LeafSizer` decides
-///   * `{ w, h }` array - fixed natural size
-///   * `smelt.ui.sizer(...)` userdata - shared mutable cell
-fn parse_size(opts: Option<&mlua::Table>, ctx: &str) -> mlua::Result<Option<NaturalRef>> {
-    let Some(t) = opts else { return Ok(None) };
-    let v: mlua::Value = match t.get("size") {
-        Ok(v) => v,
-        Err(_) => return Ok(None),
-    };
-    match v {
-        mlua::Value::Nil => Ok(None),
-        mlua::Value::Table(tbl) => {
-            let w: u16 = tbl
-                .get(1)
-                .map_err(|e| mlua::Error::external(format!("{ctx}: missing width: {e}")))?;
-            let h: u16 = tbl
-                .get(2)
-                .map_err(|e| mlua::Error::external(format!("{ctx}: missing height: {e}")))?;
-            Ok(Some(Arc::new(StaticNatural(w, h)) as NaturalRef))
-        }
-        mlua::Value::UserData(ud) => {
-            let m = ud.borrow::<LuaSizer>().map_err(|e| {
-                mlua::Error::external(format!("{ctx}: expected a Sizer or {{w, h}} table: {e}"))
-            })?;
-            Ok(Some(
-                Arc::new(LuaSizerNatural(m.inner.clone())) as NaturalRef
-            ))
-        }
-        other => Err(mlua::Error::external(format!(
-            "{ctx}: expected nil, {{w, h}}, or a Sizer; got {}",
-            other.type_name()
-        ))),
+/// Natural size of a leaf: `{ w, h }`, or a `smelt.ui.sizer(...)` that can change.
+struct LuaLeafSize(NaturalRef);
+
+impl LuaType for LuaLeafSize {
+    fn lua_type() -> String {
+        format!("integer[]|{}", LuaSizer::lua_type())
     }
 }
 
-/// Parse `smelt.ui.frame` options: `border`, `title` and `padding`.
-fn parse_frame_chrome(
-    lua: &Lua,
-    opts: Option<&mlua::Table>,
-    ctx: &str,
-) -> Result<FrameChrome, String> {
-    let Some(t) = opts else {
-        return Ok(FrameChrome::default());
+impl FromLua for LuaLeafSize {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        Ok(Self(match value {
+            mlua::Value::UserData(ud) => {
+                let sizer = ud
+                    .borrow::<LuaSizer>()
+                    .map_err(|_| LuaError::external("expected { w, h } or a smelt.ui.Sizer"))?;
+                Arc::new(LuaSizerNatural(sizer.inner.clone()))
+            }
+            value => {
+                let [w, h] = <[u16; 2]>::from_lua(value, lua)
+                    .map_err(|_| LuaError::external("expected { w, h } or a smelt.ui.Sizer"))?;
+                Arc::new(StaticNatural(w, h))
+            }
+        }))
+    }
+}
+
+/// Options of `smelt.ui.leaf`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.ui.LeafOpts")]
+struct LeafOpts {
+    /// Natural size of the leaf. Without it, windows report their content size and paints report none.
+    size: Option<LuaLeafSize>,
+}
+
+/// Options of `smelt.ui.frame`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.ui.FrameOpts")]
+struct FrameOpts {
+    /// Border of the frame. Defaults to none.
+    border: Option<LuaBorder>,
+    /// Title in the border. A span with an `id` fires the framed window's `press` event with `title = id` when the frame directly wraps a leaf.
+    title: Option<LuaTitle>,
+    /// Inset in cells on all sides, inside any border. Defaults to 0.
+    padding: Option<u16>,
+}
+
+/// How a box spreads surplus cells.
+#[derive(Clone, Copy, Default, LuaAlias)]
+#[lua(name = "smelt.ui.Justify")]
+enum LuaJustify {
+    #[default]
+    Start,
+    #[lua(rename = "space-between")]
+    SpaceBetween,
+}
+
+/// Options of `smelt.ui.vbox` and `smelt.ui.hbox`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.ui.BoxOpts")]
+struct BoxOpts {
+    /// Minimum cells between children. Defaults to 0.
+    gap: Option<u16>,
+    /// `space-between` puts surplus cells into the gaps. Defaults to `start`.
+    justify: Option<LuaJustify>,
+}
+
+/// A slot of a box: `{ node, width|height = <constraint> }`.
+struct BoxItem<const VERTICAL: bool>(LayoutItem);
+
+impl<const VERTICAL: bool> BoxItem<VERTICAL> {
+    const AXIS: &'static str = if VERTICAL { "height" } else { "width" };
+    const CLASS: &'static str = if VERTICAL {
+        "smelt.ui.Row"
+    } else {
+        "smelt.ui.Column"
     };
-    let border = match t.get::<mlua::Value>("border").map_err(|e| e.to_string())? {
-        mlua::Value::Nil => None,
-        value => crate::lua::parse::border(value).map_err(|e| format!("{ctx}.border: {e}"))?,
-    };
-    let title = crate::lua::parse::title(
-        t.get::<mlua::Value>("title").ok(),
-        &super::theme::groups(lua),
-    )
-    .map_err(|e| format!("{ctx}.title: {e}"))?;
-    let padding = t.get::<u16>("padding").unwrap_or(0);
-    Ok(FrameChrome {
-        region: None,
-        border,
-        title,
-        padding,
+}
+
+impl<const VERTICAL: bool> LuaType for BoxItem<VERTICAL> {
+    fn lua_type() -> String {
+        smelt_core::lua::doc::record_class(LuaClassDecl {
+            name: Self::CLASS,
+            visibility: smelt_core::lua::doc::visibility_for_type(Self::CLASS),
+            doc: "A slot of a box. The size is a number of cells, `N%`, `fit` (the child's natural size), `fill` (default), `grow` (`fit`, then share free space like `fill`), `min:N`, `max:N` or `ratio:N/M`.",
+            fields: vec![
+                LuaClassField { name: "[1]", ty: LuaUiLayout::lua_type(), optional: false, doc: "Child node." },
+                LuaClassField { name: Self::AXIS, ty: LuaConstraint::lua_type(), optional: true, doc: "Size along the box." },
+            ],
+        });
+        Self::CLASS.into()
+    }
+}
+
+impl<const VERTICAL: bool> FromLua for BoxItem<VERTICAL> {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        let table = mlua::Table::from_lua(value, lua)?;
+        let node = field::<LuaUiLayout, _>(&table, 1, Self::CLASS)?.0;
+        let mut opts = LuaOptions::new(table, Self::CLASS);
+        let constraint = opts
+            .get::<Option<LuaConstraint>>(Self::AXIS)?
+            .map_or(Constraint::Fill, |constraint| constraint.0);
+        opts.finish_after(1)?;
+        Ok(Self(LayoutItem { constraint, node }))
+    }
+}
+
+fn container<const VERTICAL: bool>(
+    items: Vec<BoxItem<VERTICAL>>,
+    opts: Option<BoxOpts>,
+) -> LuaUiLayout {
+    let opts = opts.unwrap_or_default();
+    LuaUiLayout(LayoutNode::Container {
+        kind: if VERTICAL {
+            ContainerKind::Vbox
+        } else {
+            ContainerKind::Hbox
+        },
+        items: items.into_iter().map(|item| item.0).collect(),
+        gap: opts.gap.unwrap_or(0),
+        justify: match opts.justify.unwrap_or_default() {
+            LuaJustify::Start => Justify::Start,
+            LuaJustify::SpaceBetween => Justify::SpaceBetween,
+        },
     })
-}
-
-/// Parse a box's `gap` and `justify` options.
-fn parse_box_opts(opts: Option<&mlua::Table>, ctx: &str) -> Result<(u16, Justify), String> {
-    let Some(t) = opts else {
-        return Ok((0, Justify::Start));
-    };
-    let gap = t.get::<u16>("gap").unwrap_or(0);
-    let justify = match t.get::<Option<String>>("justify").ok().flatten().as_deref() {
-        None | Some("start") => Justify::Start,
-        Some("space-between") | Some("space_between") => Justify::SpaceBetween,
-        Some(other) => {
-            return Err(format!(
-                "{ctx}.justify: unknown value '{other}' (expected start|space-between)"
-            ))
-        }
-    };
-    Ok((gap, justify))
-}
-
-/// Read `items = { { node, width|height = ... }, ... }`
-/// into a list of constrained slots. `axis_key` is `"width"` (hbox) or
-/// `"height"` (vbox).
-fn parse_items(t: &mlua::Table, axis_key: &str, ctx: &str) -> mlua::Result<Vec<LayoutItem>> {
-    let mut out = Vec::new();
-    for (i, pair) in t.sequence_values::<mlua::Table>().enumerate() {
-        let item = pair?;
-        // First positional element is the child node userdata.
-        let node_ud: mlua::AnyUserData = item.get(1).map_err(|e| {
-            mlua::Error::external(format!(
-                "{ctx}.items[{}]: expected layout userdata at index 1: {e}",
-                i + 1
-            ))
-        })?;
-        let node = node_ud.borrow::<LuaUiLayout>()?.0.clone();
-        let constraint = crate::lua::parse::constraint(
-            item.get::<mlua::Value>(axis_key).ok(),
-            &format!("{ctx}.items[{}].{axis_key}", i + 1),
-        )
-        .map_err(mlua::Error::external)?;
-        out.push(LayoutItem { constraint, node });
-    }
-    Ok(out)
 }
 
 /// Register the node constructors and helpers on the `smelt.ui` module.
 pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
     m.declaration_fn(
         "leaf",
-        "Wrap a Win or Paint handle into a leaf node. `opts.size` sets the leaf's natural size: a `{w, h}` table for a fixed size or a `smelt.ui.sizer(...)` handle the plugin can update live. Without it, windows report their content size and paints report none. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.",
+        "Wrap a Win or Paint handle into a leaf node. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.",
         &["win_or_paint", "opts"],
-        |_, (target, opts): (mlua::Value, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
+        |_, (target, opts): (mlua::Value, Option<LeafOpts>)| -> LuaResult<LuaUiLayout> {
             let raw_id = resolve_leaf_target(&target)?;
-            let natural = parse_size(opts.as_ref(), "smelt.ui.leaf")?;
+            let natural = opts.and_then(|opts| opts.size).map(|size| size.0);
             Ok(LuaUiLayout(LayoutNode::Leaf { raw_id, natural }))
         },
     )?;
@@ -680,11 +690,16 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
 
     m.declaration_fn(
         "frame",
-        "Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.",
+        "Wrap a subtree in a border, title and padding. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.",
         &["node", "opts"],
-        |lua, (node, opts): (LuaUiLayout, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
-            let chrome = parse_frame_chrome(lua, opts.as_ref(), "smelt.ui.frame")
-                .map_err(mlua::Error::external)?;
+        |_, (node, opts): (LuaUiLayout, Option<FrameOpts>)| -> LuaResult<LuaUiLayout> {
+            let opts = opts.unwrap_or_default();
+            let chrome = FrameChrome {
+                region: None,
+                border: opts.border.and_then(|border| border.0),
+                title: opts.title.and_then(|title| title.0),
+                padding: opts.padding.unwrap_or(0),
+            };
             Ok(LuaUiLayout(LayoutNode::Frame { child: Box::new(node.0), chrome }))
         },
     )?;
@@ -700,35 +715,19 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
 
     m.declaration_fn(
         "vbox",
-        "Vertical container. `items` is an array of `{ node, height = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
+        "Stack nodes top to bottom.",
         &["items", "opts"],
-        |_, (items_tbl, opts): (mlua::Table, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
-            let items = parse_items(&items_tbl, "height", "smelt.ui.vbox")?;
-            let (gap, justify) =
-                parse_box_opts(opts.as_ref(), "smelt.ui.vbox").map_err(mlua::Error::external)?;
-            Ok(LuaUiLayout(LayoutNode::Container {
-                kind: ContainerKind::Vbox,
-                items,
-                gap,
-                justify,
-            }))
+        |_, (items, opts): (Vec<BoxItem<true>>, Option<BoxOpts>)| -> LuaResult<LuaUiLayout> {
+            Ok(container(items, opts))
         },
     )?;
 
     m.declaration_fn(
         "hbox",
-        "Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `\"grow\"` asks for the child's natural size like `\"fit\"` but shares available space like `\"fill\"`. `opts` accepts `gap` (minimum cells between children) and `justify = \"space-between\"` (put surplus cells into gaps).",
+        "Lay nodes out left to right.",
         &["items", "opts"],
-        |_, (items_tbl, opts): (mlua::Table, Option<mlua::Table>)| -> LuaResult<LuaUiLayout> {
-            let items = parse_items(&items_tbl, "width", "smelt.ui.hbox")?;
-            let (gap, justify) =
-                parse_box_opts(opts.as_ref(), "smelt.ui.hbox").map_err(mlua::Error::external)?;
-            Ok(LuaUiLayout(LayoutNode::Container {
-                kind: ContainerKind::Hbox,
-                items,
-                gap,
-                justify,
-            }))
+        |_, (items, opts): (Vec<BoxItem<false>>, Option<BoxOpts>)| -> LuaResult<LuaUiLayout> {
+            Ok(container(items, opts))
         },
     )?;
 
@@ -840,7 +839,7 @@ pub(crate) fn register_layout_constructors(m: &LuaMod) -> LuaResult<()> {
                 "vertical" => Axis::Vertical,
                 _ => return Err(LuaError::external("split axis must be horizontal or vertical")),
             };
-            create_split(lua, axis, opts.as_ref().map(|opts| &opts.0))
+            create_split(lua, axis, opts.unwrap_or_default())
         })?;
 
     Ok(())

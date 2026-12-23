@@ -111,7 +111,7 @@ fn resume_matches_individual_fields_and_keeps_navigation_during_search() {
     app.set_terminal_size(40, 18);
     assert!(app.run_bundled_lua(
         r#"
-        smelt.session.list = function()
+        smelt.sessions.list = function()
           local function row(id, title, worktree, time)
             return { id = id, title = title, worktree = worktree, created_at_ms = time,
               updated_at_ms = time, project = { name = 'app', root = '/app', current = true } }
@@ -119,7 +119,7 @@ fn resume_matches_individual_fields_and_keeps_navigation_during_search() {
           return {row('a', 'redwood two', 'newer', 3), row('b', 'redwood one', 'older', 2),
                   row('c', 'red only', 'wood', 1)}
         end
-        smelt.session.search = function(q)
+        smelt.sessions.search = function(q)
           if q == 'redw' then smelt.task.external(function(id) waiting = id end) end
           return {}
         end
@@ -164,11 +164,11 @@ fn resume_custom_rows_preserve_delete_confirmation() {
     app.set_terminal_size(96, 18);
     app.run_lua_result(
         r#"
-        smelt.session.list = function()
+        smelt.sessions.list = function()
           return {{id = 'a', title = 'original', worktree = 'branch', created_at_ms = 1,
                    updated_at_ms = 1, project = {name = 'app', root = '/app', current = true}}}
         end
-        smelt.list.extend('resume', 'test.compact', function(next, session, width)
+        smelt.extend('list.resume', 'test.compact', function(next, session, width)
           local fields = {}
           for _, cell in ipairs(next(session, width).cells) do fields[cell.name] = cell end
           assert(not fields.title.style)
@@ -192,7 +192,7 @@ fn resume_places_the_best_match_next_to_the_input() {
     app.set_terminal_size(40, 20);
     assert!(app.run_bundled_lua(
         r#"
-        smelt.session.list = function()
+        smelt.sessions.list = function()
           local rows = {
             { title = 'Noise', subtitle = 'read some more', slug = 'rsm-other' },
             { title = 'Reply' },
@@ -208,9 +208,9 @@ fn resume_places_the_best_match_next_to_the_input() {
           end
           return rows
         end
-        smelt.session.search = function()
-          return { { id = 'Reply', history_idx = 1 }, { id = 'Prompt', history_idx = 0, user_match = true },
-                   { id = 'Old rsm fix', history_idx = 2 } }
+        smelt.sessions.search = function()
+          return { { id = 'Reply', history_index = 2 }, { id = 'Prompt', history_index = 1, user_match = true },
+                   { id = 'Old rsm fix', history_index = 3 } }
         end
         smelt.cmd.run('resume')
         "#,
@@ -296,10 +296,10 @@ fn resume_filter_finds_sessions_by_saved_conversation_text() {
     app.run_lua_result(
         r#"
         smelt.spawn(function()
-          local result = table.pack(smelt.session.search("QUOKKA"))
+          local result = table.pack(smelt.sessions.search("QUOKKA"))
           search_ok = result.n == 2 and result[2] == nil and #result[1] == 1
             and result[1][1].id == string.rep("a", 64)
-            and result[1][1].history_idx == 1 and result[1][1].user_match == false
+            and result[1][1].history_index == 2 and result[1][1].user_match == false
         end)
     "#,
     )

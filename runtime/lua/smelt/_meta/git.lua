@@ -23,16 +23,16 @@ local git = {}
 --- With `patches = false`, only list the changed files of the working tree,
 --- which is faster: no changed lines, line totals or commit lists, and a renamed
 --- file shows as a deleted and a new one.
----@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]?, patches: boolean? }?): smelt.git.Snapshot?, string?
+---@type fun(opts?: smelt.git.DiffOpts): smelt.git.Snapshot?, string?
 git.diff = nil
 
 --- Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
---- as `smelt.git.index` chooses them, all in the unstaged section: tracked
+--- as `smelt.git.stage` chooses them, all in the unstaged section: tracked
 --- files return to their staged content and new files, untracked or added
 --- with `git add -N`, are deleted. Staged changes stay. Returns like
---- `smelt.git.index`.
----@see smelt.git.index
----@see smelt.git.index
+--- `smelt.git.stage`.
+---@see smelt.git.stage
+---@see smelt.git.stage
 ---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }): true?, string?
 git.discard = nil
 
@@ -41,8 +41,15 @@ git.discard = nil
 --- Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable pagination.
 --- `more` indicates another page. No network operations are performed.
 --- `paths` keeps only commits that touch those pathspecs, relative to `cwd`.
----@type fun(opts: { cwd: string?, base: string?, branch: boolean?, head: string?, skip: integer?, paths: string[]? }?): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
+---@type fun(opts?: smelt.git.HistoryOpts): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
 git.history = nil
+
+--- Read the repository that contains `cwd` (default: the runtime workspace):
+--- its root, branch, upstream, remotes with browser URLs, and default branch.
+--- Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
+--- runs. Returns `nil, err` outside a Git repository.
+---@type fun(opts?: smelt.git.RepoOpts): smelt.git.Repo?, string?
+git.repo = nil
 
 --- Stage, unstage, or toggle part of a Git snapshot. `sel` picks either
 --- files, `{ files = { first, last? } }`, or the hunks of document rows,
@@ -61,21 +68,14 @@ git.history = nil
 --- `smelt.git.diff` to show the result.
 ---@see smelt.git.diff
 ---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }, action: "stage"|"unstage"|"toggle"): true?, string?
-git.index = nil
-
---- Read the repository that contains `cwd` (default: the runtime workspace):
---- its root, branch, upstream, remotes with browser URLs, and default branch.
---- Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
---- runs. Returns `nil, err` outside a Git repository.
----@type fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
-git.repo = nil
+git.stage = nil
 
 --- Line totals of commits against their first parent, keyed by full commit ID:
 --- `{ [id] = { additions, deletions, binary } }`. Git diffs every listed commit,
 --- so load a history page first and its totals after. `commits` are full or
 --- abbreviated hexadecimal IDs; revision syntax is rejected. `paths` counts
 --- only lines within those pathspecs, relative to `cwd`.
----@type fun(opts: { cwd: string?, commits: string[], paths: string[]? }): table<string, { additions: integer, deletions: integer, binary: boolean }>?, string?
+---@type fun(opts: smelt.git.StatsOpts): table<string, smelt.diff.Totals>?, string?
 git.stats = nil
 
 return git

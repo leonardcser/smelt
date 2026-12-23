@@ -14,7 +14,7 @@ end
 local prefix = "<C-w>"
 local bindings = { smelt.keymap.timeout(prefix, 750) }
 local function bind(key, desc, action)
-  bindings[#bindings + 1] = smelt.keymap.set("", prefix .. key, action, { desc = desc })
+  bindings[#bindings + 1] = smelt.keymap.set("", prefix .. key, action, { description = desc })
 end
 
 for key, pane in pairs({

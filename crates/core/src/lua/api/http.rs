@@ -2,6 +2,7 @@
 //! `smelt.http.get` and `smelt.http.post` over `__get` and `__post` below,
 //! which start the request and return the ID the calling task waits for.
 
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -30,8 +31,8 @@ pub(super) fn register(
     http.private_live_only_fn(
         "__get",
         &["url", "opts"],
-        move |_, (url, opts): (String, Option<mlua::Table>)| -> LuaResult<u64> {
-            let opts = parse_options(opts.as_ref())?;
+        move |_, (url, opts): (String, Option<RequestOpts>)| -> LuaResult<u64> {
+            let opts = opts.map(Into::into).unwrap_or_default();
             let client = Arc::clone(&get.session.http_client);
             Ok(get.start_cancellable(async move { response(client.get(&url, &opts).await) }))
         },
@@ -41,9 +42,9 @@ pub(super) fn register(
         "__post",
         &["url", "body", "opts"],
         move |_,
-              (url, body, opts): (String, Option<mlua::LuaString>, Option<mlua::Table>)|
+              (url, body, opts): (String, Option<mlua::LuaString>, Option<RequestOpts>)|
               -> LuaResult<u64> {
-            let opts = parse_options(opts.as_ref())?;
+            let opts = opts.map(Into::into).unwrap_or_default();
             let body = body.map(|s| s.as_bytes().to_vec()).unwrap_or_default();
             let client = Arc::clone(&post.session.http_client);
             Ok(post
@@ -74,28 +75,33 @@ fn response(result: Result<http::Response, http::Error>) -> Result<LuaJson, Stri
     LuaJson::new(response_to_json(&response))
 }
 
-fn parse_options(opts: Option<&mlua::Table>) -> LuaResult<http::Options> {
-    let Some(t) = opts else {
-        return Ok(http::Options::default());
-    };
+/// Options of `smelt.http.get` and `smelt.http.post`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.http.RequestOpts")]
+struct RequestOpts {
+    /// Request headers.
+    #[lua(default)]
+    headers: HashMap<String, String>,
+    /// Total time limit in milliseconds, retries included.
+    timeout_ms: Option<u64>,
+    /// Most redirects to follow.
+    max_redirects: Option<usize>,
+    /// Cut the body at this many bytes and set `truncated`.
+    max_response_bytes: Option<usize>,
+    /// Most times to try again after a transient failure.
+    max_retries: Option<usize>,
+}
 
-    let mut headers = HashMap::new();
-    if let Some(h) = t.get::<Option<mlua::Table>>("headers")? {
-        for pair in h.pairs::<String, String>() {
-            let (k, v) = pair?;
-            headers.insert(k, v);
+impl From<RequestOpts> for http::Options {
+    fn from(opts: RequestOpts) -> Self {
+        Self {
+            timeout: opts.timeout_ms.map(Duration::from_millis),
+            max_redirects: opts.max_redirects,
+            max_response_bytes: opts.max_response_bytes,
+            max_retries: opts.max_retries,
+            headers: opts.headers,
         }
     }
-
-    Ok(http::Options {
-        timeout: t
-            .get::<Option<u64>>("timeout_ms")?
-            .map(Duration::from_millis),
-        max_redirects: t.get::<Option<usize>>("max_redirects")?,
-        max_response_bytes: t.get::<Option<usize>>("max_response_bytes")?,
-        max_retries: t.get::<Option<usize>>("max_retries")?,
-        headers,
-    })
 }
 
 fn response_to_json(resp: &http::Response) -> serde_json::Value {

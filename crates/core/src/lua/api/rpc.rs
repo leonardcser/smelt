@@ -13,7 +13,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "JSON-RPC 2.0 with a child process over its stdin and stdout, each message framed with a `Content-Length` header as in LSP, for language servers and other stdio servers.",
         Tier::Host,
     )?;
-    crate::lua::module::internal_api_table(lua, "smelt.rpc")?.raw_set("null", mlua::Value::NULL)?;
     m.private_fn("decoder", &[], |lua, ()| {
         let mut decoder = crate::rpc_frame::Decoder::default();
         lua.create_function_mut(move |lua, chunk: mlua::LuaString| {

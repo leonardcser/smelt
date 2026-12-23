@@ -103,7 +103,7 @@ local function ask(show, questions, state, i, paged)
       if multiple then label = (st.selected[n] and "[x] " or "[ ] ") .. label end
       out[n] = {
         label = label,
-        desc = opt.description,
+        description = opt.description,
         mark = (not multiple and st.index == n) and check or nil,
       }
     end
@@ -111,7 +111,7 @@ local function ask(show, questions, state, i, paged)
       local count = #selected_labels(q, st)
       out[#out + 1] = {
         label = "done",
-        desc = count == 0 and "select at least one" or (count .. " selected"),
+        description = count == 0 and "select at least one" or (count .. " selected"),
         disabled = count == 0,
       }
     end
@@ -208,11 +208,11 @@ local function review(show, questions, state)
   for i, q in ipairs(questions) do
     local answer = state[i].answer
     complete = complete and answer ~= nil
-    items[i] = { label = title_of(q), desc = answer or "not answered" }
+    items[i] = { label = title_of(q), description = answer or "not answered" }
   end
   items[#items + 1] = {
     label = "submit answers",
-    desc = not complete and "answer every question first" or nil,
+    description = not complete and "answer every question first" or nil,
     disabled = not complete,
   }
   local choices = choice_kit.decision(items, {

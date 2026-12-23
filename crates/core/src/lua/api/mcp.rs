@@ -3,6 +3,7 @@
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::{LuaType, LuaTypeTuple};
 use crate::lua::module::LuaMod;
+use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
@@ -46,7 +47,7 @@ fn config_to_table(lua: &Lua, config: &McpServerConfig) -> LuaResult<mlua::Table
                 env_tbl.set(k.as_str(), v.as_str())?;
             }
             t.set("env", env_tbl)?;
-            t.set("timeout", *timeout)?;
+            t.set("timeout_ms", *timeout)?;
         }
     }
     Ok(t)
@@ -123,7 +124,7 @@ pub struct LuaMcpConfig {
     #[lua(default)]
     pub env: std::collections::HashMap<String, String>,
     /// Request timeout in milliseconds. Defaults to `30000`.
-    pub timeout: Option<u64>,
+    pub timeout_ms: Option<u64>,
     /// Whether the server is enabled. Defaults to `true`.
     pub enabled: Option<bool>,
 }
@@ -136,10 +137,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Config-time MCP server registration. Unknown fields raise errors.",
         Tier::Host,
     )?;
-    let shared_for_register = Arc::clone(shared);
+    let shared = Arc::clone(shared);
     m.fn_(
         "register",
-        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](types.md#smeltmcpconfig). Returns a `Reg` whose `:remove()` drops the desired-state entry; the next `/reload` reconciles it away.",
+        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](types.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.",
         &["name", "cfg"],
         move |_, (name, cfg): (String, LuaMcpConfig)| -> LuaResult<crate::lua::reg::LuaReg> {
             let kind = cfg.kind.as_deref().unwrap_or("local");
@@ -157,19 +158,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 transport: McpTransportConfig::Local {
                     command: full_cmd,
                     env: cfg.env,
-                    timeout: cfg.timeout.unwrap_or(30000),
+                    timeout: cfg.timeout_ms.unwrap_or(30000),
                 },
             };
-            if let Ok(mut map) = shared_for_register.mcp_configs.lock() {
-                map.insert(name.clone(), config);
-            }
-            let shared_for_reg = Arc::clone(&shared_for_register);
+            let token = lock(&shared.mcp_configs).register(&name, config);
+            let shared = Arc::clone(&shared);
             Ok(crate::lua::reg::LuaReg::new(move || {
-                shared_for_reg
-                    .mcp_configs
-                    .lock()
-                    .map(|mut m| m.remove(&name).is_some())
-                    .unwrap_or(false)
+                lock(&shared.mcp_configs).remove(&name, token)
             }))
         },
     )?;

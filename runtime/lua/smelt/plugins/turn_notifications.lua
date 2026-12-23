@@ -18,18 +18,10 @@ local function preferred_label()
   return ""
 end
 
-local function truncate(s, max)
-  if smelt.text and smelt.text.truncate then
-    return smelt.text.truncate(s, max, { keep = "head" })
-  end
-  if #s <= max then return s end
-  return s:sub(1, max - 1) .. "…"
-end
-
 local function notification_message()
   local label = preferred_label()
   if label == "" then return "smelt turn complete" end
-  return truncate("smelt turn complete: " .. label, 160)
+  return smelt.text.truncate("smelt turn complete: " .. label, 160)
 end
 
 smelt.events.on("turn_end", function(payload)

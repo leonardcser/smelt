@@ -1,6 +1,7 @@
 //! `smelt.text` - terminal-cell measurement and pure text formatting.
 //! These helpers do not access live UI state.
 
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_buffer::text::diff::{inline_diff, RunKind};
 use smelt_buffer::{cell_width, text};
@@ -24,26 +25,13 @@ fn tail_bytes(bytes: &[u8], max_bytes: usize) -> String {
     text::grapheme_suffix(&s, max_bytes).to_string()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Side of a text that a cut keeps.
+#[derive(Clone, Copy, Debug, Default, LuaAlias)]
+#[lua(name = "smelt.text.Keep")]
 enum Keep {
+    #[default]
     Head,
     Tail,
-}
-
-struct TruncateOptions {
-    keep: Keep,
-    prefix: String,
-    suffix: String,
-}
-
-impl Default for TruncateOptions {
-    fn default() -> Self {
-        Self {
-            keep: Keep::Head,
-            prefix: String::new(),
-            suffix: String::new(),
-        }
-    }
 }
 
 fn lua_string_lossy(s: mlua::LuaString) -> String {
@@ -51,48 +39,70 @@ fn lua_string_lossy(s: mlua::LuaString) -> String {
     lossy_utf8(bytes.as_ref())
 }
 
-fn table_string(t: &mlua::Table, key: &str) -> LuaResult<Option<String>> {
-    match t.get::<mlua::Value>(key)? {
-        mlua::Value::Nil => Ok(None),
-        mlua::Value::String(s) => Ok(Some(lua_string_lossy(s))),
-        other => Err(mlua::Error::FromLuaConversionError {
-            from: other.type_name(),
-            to: "string".into(),
-            message: Some(format!("smelt.text.truncate: opts.{key} must be a string")),
-        }),
+/// Text from Lua with invalid UTF-8 replaced.
+#[derive(Debug, Default)]
+struct LossyText(String);
+
+impl LuaType for LossyText {
+    fn lua_type() -> String {
+        "string".into()
     }
 }
 
-fn parse_truncate_options(opts: Option<mlua::Value>) -> LuaResult<TruncateOptions> {
-    match opts {
-        None | Some(mlua::Value::Nil) => Ok(TruncateOptions::default()),
-        Some(mlua::Value::Table(t)) => {
-            smelt_core::lua::options::validate_keys(
-                &t,
-                &["keep", "prefix", "suffix"],
-                "smelt.text.truncate",
-            )?;
-            let keep = match table_string(&t, "keep")?.as_deref() {
-                None | Some("head") => Keep::Head,
-                Some("tail") => Keep::Tail,
-                Some(_) => {
-                    return Err(mlua::Error::RuntimeError(
-                        "smelt.text.truncate: opts.keep must be 'head' or 'tail'".into(),
-                    ));
-                }
-            };
-            Ok(TruncateOptions {
-                keep,
-                prefix: table_string(&t, "prefix")?.unwrap_or_default(),
-                suffix: table_string(&t, "suffix")?.unwrap_or_default(),
-            })
-        }
-        Some(other) => Err(mlua::Error::FromLuaConversionError {
-            from: other.type_name(),
-            to: "table".into(),
-            message: Some("smelt.text.truncate: opts must be a table".into()),
-        }),
+impl FromLua for LossyText {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        mlua::LuaString::from_lua(value, lua).map(|text| Self(lua_string_lossy(text)))
     }
+}
+
+/// Options of `smelt.text.truncate`.
+#[derive(Debug, Default, LuaOpts)]
+#[lua(name = "smelt.text.TruncateOpts")]
+struct TruncateOptions {
+    /// Side to keep. Defaults to `head`.
+    #[lua(default)]
+    keep: Keep,
+    /// Text put before a cut `tail`.
+    #[lua(default)]
+    prefix: LossyText,
+    /// Text put after a cut `head`.
+    #[lua(default)]
+    suffix: LossyText,
+}
+
+/// Options of `smelt.text.wrap_prefixed`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.text.WrapOpts")]
+struct WrapOpts {
+    /// Prefix of the first row.
+    #[lua(default)]
+    prefix: String,
+    /// Prefix of continuation rows. Defaults to spaces as wide as `prefix`.
+    cont_prefix: Option<String>,
+}
+
+/// Side that padding keeps text on.
+#[derive(Clone, Copy, Default, LuaAlias)]
+#[lua(name = "smelt.text.Align")]
+enum TextAlign {
+    #[default]
+    Left,
+    Right,
+    Center,
+}
+
+/// Options of `smelt.text.fit`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.text.FitOpts")]
+struct FitOpts {
+    /// Defaults to `left`.
+    align: Option<TextAlign>,
+    /// Text put after a cut. Defaults to `…`.
+    suffix: Option<String>,
+    /// Text that pads. Defaults to a space.
+    fill: Option<String>,
+    /// Pad short text to the full width. Defaults to true.
+    pad: Option<bool>,
 }
 
 fn truncate_bytes(bytes: &[u8], max_bytes: usize, opts: &TruncateOptions) -> String {
@@ -101,14 +111,14 @@ fn truncate_bytes(bytes: &[u8], max_bytes: usize, opts: &TruncateOptions) -> Str
         Keep::Head => {
             let mut out = head_bytes(bytes, max_bytes);
             if truncated {
-                out.push_str(&opts.suffix);
+                out.push_str(&opts.suffix.0);
             }
             out
         }
         Keep::Tail => {
             let mut out = String::new();
             if truncated {
-                out.push_str(&opts.prefix);
+                out.push_str(&opts.prefix.0);
             }
             out.push_str(&tail_bytes(bytes, max_bytes));
             out
@@ -264,9 +274,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "truncate",
         "Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = \"head\"|\"tail\", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = \"tail\" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.",
         &["s", "max_bytes", "opts"],
-        |_, (s, max_bytes, opts): (mlua::LuaString, usize, Option<mlua::Value>)| -> LuaResult<String> {
+        |_, (s, max_bytes, opts): (mlua::LuaString, usize, Option<TruncateOptions>)| -> LuaResult<String> {
             let bytes = s.as_bytes();
-            let opts = parse_truncate_options(opts)?;
+            let opts = opts.unwrap_or_default();
             Ok(truncate_bytes(bytes.as_ref(), max_bytes, &opts))
         },
     )?;
@@ -275,16 +285,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Wrap `text` into rows with `opts.prefix` on the first row and `opts.cont_prefix` on continuation rows. Prefer word boundaries, omitting the separating space at a wrap; oversized words split only between graphemes. Explicit newlines start continuation rows. Uses terminal-cell width and returns an array of strings. `width = 0` disables width-based breaks, but still splits explicit newlines and preserves empty lines.",
         &["text", "width", "opts"],
         |_,
-         (text, width, opts): (String, usize, Option<mlua::Table>)|
+         (text, width, opts): (String, usize, Option<WrapOpts>)|
          -> LuaResult<Vec<String>> {
-            let prefix = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("prefix").ok().flatten())
-                .unwrap_or_default();
-            let cont_prefix = opts
-                .as_ref()
-                .and_then(|t| t.get::<Option<String>>("cont_prefix").ok().flatten())
-                .unwrap_or_else(|| " ".repeat(cell_width::text_width(&prefix)));
+            let WrapOpts { prefix, cont_prefix } = opts.unwrap_or_default();
+            let cont_prefix =
+                cont_prefix.unwrap_or_else(|| " ".repeat(cell_width::text_width(&prefix)));
             Ok(smelt_buffer::wrap::wrap_prefixed(&prefix, &text, &cont_prefix, width))
         },
     )?;
@@ -307,34 +312,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "fit",
-        "Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `\"…\"`), and pad when too short (with `opts.fill`, default `\" \"`) so the result is exactly `width` cells. `opts.align` is `\"left\"` (default), `\"right\"`, or `\"center\"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.",
+        "Fit `s` into `width` display cells: truncate when too long and pad when too short, so the result is exactly `width` cells. Handles multi-byte and wide characters.",
         &["s", "width", "opts"],
-        |_, (s, width, opts): (String, usize, Option<mlua::Table>)| -> LuaResult<String> {
-            if let Some(opts) = &opts {
-                smelt_core::lua::options::validate_keys(
-                    opts,
-                    &["align", "suffix", "fill", "pad"],
-                    "smelt.text.fit",
-                )?;
-            }
-            let opt = |key: &str, default: &str| -> LuaResult<String> {
-                Ok(match &opts {
-                    Some(t) => t.get::<Option<String>>(key)?,
-                    None => None,
-                }
-                .unwrap_or_else(|| default.into()))
-            };
-            let suffix = opt("suffix", "…")?;
-            let trimmed = truncate_to_cells(&s, width, &suffix);
-            let pad = match &opts {
-                Some(t) => t.get::<Option<bool>>("pad")?.unwrap_or(true),
-                None => true,
-            };
-            if !pad {
+        |_, (s, width, opts): (String, usize, Option<FitOpts>)| -> LuaResult<String> {
+            let opts = opts.unwrap_or_default();
+            let trimmed = truncate_to_cells(&s, width, opts.suffix.as_deref().unwrap_or("…"));
+            if opts.pad == Some(false) {
                 return Ok(trimmed);
             }
-            let align = opt("align", "left")?;
-            let fill = opt("fill", " ")?;
+            let fill = opts.fill.unwrap_or_else(|| " ".into());
             // Zero-width fill would never close the gap; reject early.
             let fill_w = cell_width::text_width(fill.as_str());
             if fill_w == 0 {
@@ -344,14 +330,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             }
             let body_width = cell_width::text_width(&trimmed);
             let gap = width.saturating_sub(body_width);
-            let out = match align.as_str() {
-                "right" => pad_left_to_cells(&trimmed, &fill, width),
-                "center" => {
+            let out = match opts.align.unwrap_or_default() {
+                TextAlign::Right => pad_left_to_cells(&trimmed, &fill, width),
+                TextAlign::Center => {
                     let with_left =
                         pad_left_to_cells(&trimmed, &fill, body_width + gap / 2);
                     pad_right_to_cells(&with_left, &fill, width)
                 }
-                _ => pad_right_to_cells(&trimmed, &fill, width),
+                TextAlign::Left => pad_right_to_cells(&trimmed, &fill, width),
             };
             debug_assert_eq!(cell_width::text_width(&out), width);
             Ok(out)

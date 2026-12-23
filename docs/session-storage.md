@@ -87,7 +87,7 @@ durable, finished blocks outside the window leave memory, in live sessions too.
 Transcript search reads the session's search text in block order and stops at its
 page limit. A record whose stored JSON lacks the JSON form of the query is skipped
 without decoding it. Finding sessions by their conversation text
-(`smelt.session.search`, used by `/resume`) queries the `search` index instead of
+(`smelt.sessions.search`, used by `/resume`) queries the `search` index instead of
 reading sessions; queries need at least three characters.
 
 ## Session operations

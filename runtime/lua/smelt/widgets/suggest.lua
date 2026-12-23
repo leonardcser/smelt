@@ -6,8 +6,6 @@
 -- The `prompt_suggestion` signal is true while a suggestion that still
 -- applies is shown; the completer leaves Tab to it then.
 
-if not smelt.prompt then return {} end
-
 local NS = smelt.ns("smelt.suggestion")
 local STYLES = {
   ghost = "GhostText",
@@ -17,11 +15,16 @@ local STYLES = {
 
 smelt.signal.new("prompt_suggestion", false)
 
+--- The prompt after an edit.
+---@class smelt.prompt.Target
+---@field text string The entire prompt.
+---@field cursor? integer Byte offset in `text`. Defaults to its end.
+
 --- A suggestion for `smelt.prompt.suggest`.
 ---@class smelt.prompt.Suggestion
 ---@field text string The entire prompt text after accepting.
 ---@field cursor? integer Byte offset in the resulting text. Defaults to its end.
----@field partial? { text: string, cursor?: integer } The entire prompt and optional cursor after partial acceptance. Omit to leave Ctrl+Right unbound by the suggestion.
+---@field partial? smelt.prompt.Target|(fun(before: string, after: string): smelt.prompt.Target?) What Ctrl+Right accepts, which is left alone without it. A function gets `text` split at the prompt cursor. For inline completers it runs again as the user types into the suggestion, which stays acceptable meanwhile.
 ---@field on_end? fun(reason: "accept"|"partial"|"dismiss"|"replaced") Called once the suggestion stops showing, other than through its `Reg`: after an accept or a partial accept applied its edit, when the user dismissed it, or when another suggestion replaced it.
 
 local shown, pending
@@ -38,6 +41,15 @@ local function check_target(target, name)
   assert(type(target.text) == "string", "smelt.prompt.suggest: " .. name .. ".text must be a string")
   assert(target.cursor == nil or math.type(target.cursor) == "integer",
     "smelt.prompt.suggest: " .. name .. ".cursor must be an integer")
+end
+
+-- What a partial accept takes while the prompt cursor is at `at`.
+local function partial_at(spec, at)
+  local partial = spec.partial
+  if type(partial) == "function" then partial = partial(spec.text:sub(1, at), spec.text:sub(at + 1)) end
+  if partial == nil then return end
+  check_target(partial, "partial")
+  return { text = partial.text, cursor = partial.cursor }
 end
 
 -- Return only the bytes inserted at the cursor, if nothing else changed.
@@ -160,20 +172,20 @@ end
 
 local function show(spec, owner)
   check_target(spec, "spec")
-  if spec.partial ~= nil then check_target(spec.partial, "partial") end
-  cancel_pending()
   local text, cursor = smelt.prompt.text(), smelt.prompt.cursor()
+  local partial = partial_at(spec, cursor)
+  cancel_pending()
   local runs = suggestion_runs(text, cursor, spec.text)
   local this = {
     text = text, cursor = cursor,
     runs = runs, target_cursor = spec.cursor or #spec.text,
-    partial = spec.partial and { text = spec.partial.text, cursor = spec.partial.cursor },
+    partial = partial,
     on_end = spec.on_end, owner = owner,
   }
   if owner and cursor == #text and spec.text:sub(1, cursor) == text then
     this.target = spec.text
     this.anchor = cursor
-    this.rebase_partial = spec._rebase_partial
+    this.rebase = type(spec.partial) == "function" and spec or nil
   end
   local replaced = shown
   smelt.prompt.clear_ns(NS)
@@ -191,7 +203,7 @@ end
 --- Returns a `Reg` whose `:remove()` removes only this suggestion.
 ---@type fun(spec: smelt.prompt.Suggestion): smelt.Reg
 function smelt.prompt.suggest(spec)
-  local this = show(spec)
+  local this = show(__smelt_internal.options("smelt.prompt.Suggestion", spec))
   return smelt.reg.new(function()
     if shown == this then hide() end
   end)
@@ -283,9 +295,9 @@ smelt.prompt.win:on("text_changed", function()
     local runs = insertion_runs(text, #text, suffix)
     -- Only sources that can recompute partial acceptance can keep Tab live
     -- without asking the provider again. Other previews stay display-only.
-    if shown.rebase_partial and #text >= shown.anchor then
+    if shown.rebase and #text >= shown.anchor then
       shown.text, shown.cursor, shown.runs = text, #text, runs
-      shown.partial = shown.rebase_partial(text, suffix)
+      shown.partial = partial_at(shown.rebase, #text)
     end
     draw(runs)
   else
@@ -298,13 +310,13 @@ smelt.prompt.win:on("cursor_moved", refresh)
 smelt.signal.on("session_epoch", smelt.prompt.dismiss_suggestion)
 
 smelt.keymap.set("i", "<Tab>", function() return smelt.prompt.accept_suggestion() end,
-  { scope = "prompt", desc = "Accept the suggestion" })
+  { scope = "prompt", description = "Accept the suggestion" })
 smelt.keymap.set("i", "<C-Right>", function() return smelt.prompt.accept_suggestion(true) end,
-  { scope = "prompt", desc = "Accept the next part of the suggestion" })
+  { scope = "prompt", description = "Accept the next part of the suggestion" })
 smelt.keymap.set("i", "<Esc>", function()
   smelt.prompt.dismiss_suggestion()
   return false
-end, { scope = "prompt", desc = "Dismiss the suggestion" })
+end, { scope = "prompt", description = "Dismiss the suggestion" })
 
 -- With Vim, Esc in Insert mode belongs to Vim, and leaving Insert mode
 -- dismisses: a suggestion is for the text being typed.

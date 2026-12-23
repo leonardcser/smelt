@@ -1,5 +1,5 @@
--- Built-in tool-approval dialog. Override `smelt.confirm.open` in init.lua to
--- swap the default UI. Tool `preview` callbacks live in each tool's Lua definition.
+-- Built-in tool-approval dialog. Extend `confirm.open` in init.lua to swap the
+-- default UI. Tool `preview` callbacks live in each tool's Lua definition.
 
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
@@ -9,7 +9,7 @@ local choices = require("smelt.widgets.choices")
 local TARGET = smelt.ui.declare("confirm")
 
 smelt.keymap.scope("confirm", {
-  desc = "Tool approval dialog",
+  description = "Tool approval dialog",
   extends = "dialog",
   actions = { cycle_mode = "Switch to the next agent mode and, once it settles, approve the calls it allows" },
   keys = { { "", "<S-Tab>", "cycle_mode" } },
@@ -97,11 +97,7 @@ local function header_lines(req)
   return lines
 end
 
---- Open a blocking modal for `confirm_requested`. Override this function to
---- replace the dialog. Use `request:resolve` from its actions. Returning without
---- a new blocking modal or closing without a decision denies the request.
----@type fun(request: smelt.confirm.Request): smelt.dialog.Dialog?
-function smelt.confirm.open(request)
+local function open(request)
   local req = request:info()
 
   local preview_buf = request:preview(frame.body_width("sheet", { blocks_agent = true }))
@@ -232,3 +228,10 @@ function smelt.confirm.open(request)
   end)
   return handle
 end
+
+--- Open a blocking modal that asks about a tool call. Replace it with
+--- `smelt.extend("confirm.open", ...)` and use `request:resolve` from its actions.
+--- Returning without a new blocking modal or closing without a decision denies
+--- the request.
+---@type fun(request: smelt.confirm.Request): smelt.dialog.Dialog?
+smelt.confirm.open = __smelt_internal.extension_point("confirm.open", open)

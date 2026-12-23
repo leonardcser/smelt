@@ -29,26 +29,26 @@ kinds to choose from as `options` of `{ id, label, refills, description, count, 
 ## `smelt.auth.redeem_usage_reset`
 
 ```lua
-fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
+fun(provider: string, opts: smelt.auth.RedeemOpts): string?, string?
 ```
 
+Types: [`smelt.auth.RedeemOpts`](types.md#smeltauthredeemopts)
+
 Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
-using credentials matching `opts.scope`, a `usage_scope(provider)` value.
-`opts.credit_id` names the reset option to spend when the report lists
-`reset_credits.options`. Reuse `opts.request_id` when retrying an uncertain
-outcome to avoid a second redemption. Returns the provider's message, or
+using credentials matching `opts.scope`. Returns the provider's message, or
 `nil, err`.
 
 ## `smelt.auth.request`
 
 ```lua
-fun(provider: string, opts: { path: string, method: string?, body: string? }): { status: integer, body: string }?, string?
+fun(provider: string, opts: smelt.auth.RequestOpts): { status: integer, body: string }?, string?
 ```
+
+Types: [`smelt.auth.RequestOpts`](types.md#smeltauthrequestopts)
 
 Run an authenticated request against a provider-owned endpoint using
 smelt-managed credentials. Credentials stay in Rust; Lua receives only
-the HTTP status and body. `opts.path` must be an absolute path without a
-URL scheme; `opts.method` defaults to `GET`.
+the HTTP status and body.
 
 ## `smelt.auth.usage_scope`
 

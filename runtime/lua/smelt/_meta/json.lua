@@ -11,13 +11,19 @@ local json = {}
 ---@type fun(): table
 json.array = nil
 
---- Decode JSON into a Lua value. Returns `(value, nil)` on success or `(nil, err_string)` on failure.
+--- Decode JSON into a Lua value. Returns nil and an error message when `text` is not valid JSON. Null object fields are absent; null array items are `smelt.json.null`.
+---@see smelt.json.null
 ---@type fun(text: string): any, string?
 json.decode = nil
 
---- Encode a Lua value as JSON. Pass `{ pretty = true }` to format with indentation. Tables with contiguous 1..N integer keys encode as arrays; other tables encode as objects. Use `smelt.json.array()` for an empty array. Raises an error for cycles, nesting deeper than 128 levels, functions and other non-data values, non-finite numbers, and strings that are not valid UTF-8.
+--- Encode a Lua value as JSON. Tables with contiguous 1..N integer keys encode as arrays; other tables encode as objects. Use `smelt.json.array()` for an empty array. Raises an error for cycles, nesting deeper than 128 levels, functions and other non-data values, non-finite numbers, and strings that are not valid UTF-8.
 ---@see smelt.json.array
----@type fun(value: any, opts: table?): string
+---@type fun(value: any, opts: smelt.json.EncodeOpts?): string
 json.encode = nil
+
+--- JSON `null`, for places where nil would leave no trace: an array item, or an object field that must be sent as `null`. `smelt.json.decode` returns it for null array items; null object fields are absent.
+---@see smelt.json.decode
+---@type lightuserdata
+json.null = nil
 
 return json

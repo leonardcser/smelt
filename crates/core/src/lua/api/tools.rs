@@ -1,11 +1,14 @@
 //! `smelt.tools` - register plugin tools and resolve their results to the engine.
 
+use super::permissions::LuaAccess;
 use crate::lua::doc::Tier;
+use crate::lua::lua_type::{LuaType, LuaTypeTuple};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
+use crate::lua::shared::lock;
 use crate::lua::value;
-use crate::lua::{LuaHandle, LuaShared, ToolHandles};
-use lua_doc_derive::LuaOpts;
+use crate::lua::{LuaHandle, LuaShared, RegisteredTool, ToolAccess, ToolWatchdog};
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -18,6 +21,59 @@ pub struct LuaClaudeCodePolicy {
     /// Native tool names replaced by this tool, for example `{ "Bash" }`. Replaced native tools are disabled, not merely discouraged in the prompt.
     #[lua(default)]
     pub replaces: Vec<String>,
+}
+
+/// Whether calls of a tool may run while other calls of the same turn do.
+#[derive(Clone, Copy, Debug, Default, LuaAlias)]
+#[lua(
+    name = "smelt.tools.ExecutionMode",
+    mirror = "protocol::ToolExecutionMode"
+)]
+pub enum LuaExecutionMode {
+    #[default]
+    Concurrent,
+    Sequential,
+}
+
+/// The deadline after which smelt cancels a tool call. Separate from any
+/// timeout the tool implements itself.
+#[derive(Debug, LuaOpts)]
+#[lua(name = "smelt.tools.Watchdog")]
+pub struct LuaToolWatchdog {
+    /// Deadline of a call that does not set its own, in milliseconds. Default: 30000. Zero waits forever.
+    pub timeout_ms: Option<u64>,
+    /// Longest deadline a call may set, in milliseconds. Default: 600000.
+    pub max_ms: Option<u64>,
+    /// Tool argument that sets the deadline. Default: `"timeout_ms"`.
+    pub arg: Option<String>,
+    /// Milliseconds per unit of `arg`: `1000` when it is in seconds. Default: 1.
+    pub arg_scale_ms: Option<u64>,
+    /// Extra time added to every deadline, so the tool's own timeout ends the call first.
+    pub grace_ms: Option<u64>,
+}
+
+/// What a call may change: a level, or a function that works it out.
+#[derive(Debug)]
+pub enum LuaToolAccess {
+    Fixed(LuaAccess),
+    Declared(mlua::Function),
+}
+
+impl LuaType for LuaToolAccess {
+    fn lua_type() -> String {
+        let access = LuaAccess::lua_type();
+        let mode = super::mode::LuaMode::lua_type();
+        format!("{access}|fun(args: table, mode: {mode}): {access}")
+    }
+}
+
+impl FromLua for LuaToolAccess {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        match value {
+            LuaValue::Function(declare) => Ok(Self::Declared(declare)),
+            value => LuaAccess::from_lua(value, lua).map(Self::Fixed),
+        }
+    }
 }
 
 /// Plugin tool definition passed to `smelt.tools.register`.
@@ -48,21 +104,22 @@ pub struct LuaToolDef {
     /// the arguments. A call needs the highest access of its `paths` (see
     /// `smelt.permissions.Path`); a `"write"` call with no `paths` needs
     /// `"full"`.
-    pub access: Option<mlua::Value>,
+    pub access: Option<LuaToolAccess>,
     /// `paths(args, prepared) -> string[]` - the paths a `"read"` call reads, or that
     /// any other call changes. Relative paths resolve against the project cwd.
     /// `prepared` is the invocation's preparation snapshot, or nil if unavailable.
     pub paths: Option<mlua::Function>,
     /// Agent modes the tool is available in; nil means all modes.
-    pub modes: Option<mlua::Table>,
-    /// `"concurrent"` (default) or `"sequential"`.
-    pub execution_mode: Option<String>,
+    pub modes: Option<Vec<String>>,
+    /// Default: `"concurrent"`.
+    pub execution_mode: Option<LuaExecutionMode>,
     /// `summary(args) -> string | styled_lines | nil` - styled label
     /// rendered in the transcript header AND confirm dialog body header.
     /// Plain string is auto-wrapped as one plain span; the styled-lines
     /// form is `{ { { text, syntax?, selectable?, title_suffix?, style? }, ... }, ... }` - same span
-    /// shape as `buf:styled` plus optional `selectable = false` for chrome text and
+    /// shape as `smelt.layout.runs` plus optional `selectable = false` for chrome text and
     /// `title_suffix = true` for metadata rendered after the live tool timer.
+    /// Default: `smelt.tools.default_summary`.
     pub summary: Option<mlua::Function>,
     /// `prepare(args) -> table?` - yielding, read-only preparation for this invocation.
     /// The returned snapshot is passed to preflight and preview callbacks. Use async
@@ -80,37 +137,174 @@ pub struct LuaToolDef {
     /// immutable pending transcript output derived from final streamed arguments before execution.
     /// Growing display payloads belong in `display_content`, not JSON metadata.
     pub preview_output: Option<mlua::Function>,
-    /// `draft_preview(args, ctx, block, opts) -> smelt.layout|nil` - best-effort
-    /// renderer for streamed partial arguments in the transcript.
-    pub draft_preview: Option<mlua::Function>,
-    /// Outer watchdog deadline for this tool's coroutine, in milliseconds.
-    /// This is separate from any timeout the tool implements internally.
-    pub watchdog_timeout_ms: Option<u64>,
-    /// Maximum watchdog deadline accepted from tool arguments, in milliseconds.
-    pub watchdog_max_timeout_ms: Option<u64>,
-    /// Tool argument that controls the watchdog deadline. Defaults to `timeout_ms`.
-    pub watchdog_timeout_arg: Option<String>,
-    /// Multiplier that converts `watchdog_timeout_arg` values to milliseconds.
-    /// Use `1000` for second-based arguments.
-    pub watchdog_timeout_arg_scale_ms: Option<u64>,
-    /// Extra time added when a tool argument sets the watchdog deadline, in milliseconds.
-    pub watchdog_grace_ms: Option<u64>,
+    /// Deadline after which smelt cancels a call.
+    pub watchdog: Option<LuaToolWatchdog>,
     /// Whether the tool is available when running headless. Defaults to true.
     /// Set to false for tools that require a UI surface (dialogs, menus,
     /// managed worktree creation, cwd switching).
     #[lua(default)]
     pub headless: Option<bool>,
-    /// Replace a core tool of the same name.
-    #[lua(rename = "override", default)]
-    pub override_core: bool,
     /// Claude Code backend policy. Bundled file/shell/search tools are hidden by default; use `replaces` to choose one owner for a native capability. Other backends are unaffected.
     pub claude_code: Option<LuaClaudeCodePolicy>,
 }
 
-fn tool_parameters_json(lua: &Lua, params: &mlua::Table) -> LuaResult<serde_json::Value> {
-    let mut json = value::table_to_json(lua, params)?;
-    reorder_schema_properties(&mut json);
-    Ok(json)
+/// A definition as Lua wrote it, checked against [`LuaToolDef`].
+struct ToolDefTable {
+    table: mlua::Table,
+    def: LuaToolDef,
+}
+
+impl FromLua for ToolDefTable {
+    fn from_lua(value: LuaValue, lua: &Lua) -> LuaResult<Self> {
+        let table = mlua::Table::from_lua(value.clone(), lua)?;
+        let def = LuaToolDef::from_lua(value, lua)?;
+        Ok(Self { table, def })
+    }
+}
+
+impl LuaTypeTuple for ToolDefTable {
+    const ARITY: usize = 1;
+    fn lua_param_list(param_names: &[&'static str]) -> String {
+        LuaToolDef::lua_param_list(param_names)
+    }
+}
+
+/// The definition of a registered tool, ready to register again.
+struct RegisteredToolDef(mlua::Table);
+
+impl LuaType for RegisteredToolDef {
+    fn lua_type() -> String {
+        LuaToolDef::lua_type()
+    }
+}
+
+impl IntoLua for RegisteredToolDef {
+    fn into_lua(self, _: &Lua) -> LuaResult<LuaValue> {
+        Ok(LuaValue::Table(self.0))
+    }
+}
+
+fn shallow_copy(lua: &Lua, table: &mlua::Table) -> LuaResult<mlua::Table> {
+    let copy = lua.create_table()?;
+    table.for_each(|key: LuaValue, value: LuaValue| copy.raw_set(key, value))?;
+    Ok(copy)
+}
+
+fn registered_tool(lua: &Lua, source: ToolDefTable) -> LuaResult<RegisteredTool> {
+    let ToolDefTable { table, def } = source;
+    let name = def.name;
+    let stash = |f: Option<mlua::Function>| -> LuaResult<Option<LuaHandle>> {
+        f.map(|f| LuaHandle::from_func(lua, f)).transpose()
+    };
+    let modes = def
+        .modes
+        .map(|modes| {
+            modes
+                .iter()
+                .map(|mode| {
+                    protocol::AgentMode::parse(mode).ok_or_else(|| {
+                        LuaError::RuntimeError(format!("tool `{name}`: invalid mode name `{mode}`"))
+                    })
+                })
+                .collect::<LuaResult<Vec<_>>>()
+        })
+        .transpose()?;
+    let mut parameters = match &def.parameters {
+        Some(parameters) => value::table_to_json(lua, parameters)?,
+        None => serde_json::json!({ "type": "object", "properties": {} }),
+    };
+    reorder_schema_properties(&mut parameters);
+    let access = match def.access {
+        None => ToolAccess::Fixed(crate::permissions::Access::Write),
+        Some(LuaToolAccess::Fixed(access)) => ToolAccess::Fixed(access.into()),
+        Some(LuaToolAccess::Declared(declare)) => {
+            ToolAccess::Declared(LuaHandle::from_func(lua, declare)?)
+        }
+    };
+    let watchdog = def.watchdog.map_or_else(ToolWatchdog::default, |watchdog| {
+        let default = ToolWatchdog::default();
+        ToolWatchdog {
+            timeout_ms: watchdog.timeout_ms.unwrap_or(default.timeout_ms),
+            max_ms: watchdog.max_ms.unwrap_or(default.max_ms),
+            arg: watchdog.arg.unwrap_or(default.arg),
+            arg_scale_ms: watchdog.arg_scale_ms.unwrap_or(default.arg_scale_ms),
+            grace_ms: watchdog.grace_ms.unwrap_or(default.grace_ms),
+        }
+    });
+    Ok(RegisteredTool {
+        definition: LuaHandle::new(lua, shallow_copy(lua, &table)?)?,
+        spec: protocol::ToolDef {
+            name,
+            description: def.description,
+            parameters,
+            modes,
+            execution_mode: def.execution_mode.unwrap_or_default().into(),
+            headless: def.headless.unwrap_or(true),
+            claude_code: def
+                .claude_code
+                .map(|policy| protocol::ClaudeCodeToolPolicy {
+                    enabled: policy.enabled.unwrap_or(true),
+                    replaces: policy.replaces,
+                }),
+        },
+        access,
+        watchdog,
+        execute: LuaHandle::from_func(lua, def.execute)?,
+        paths: stash(def.paths)?,
+        summary: stash(def.summary)?,
+        prepare: stash(def.prepare)?,
+        preflight: stash(def.preflight)?,
+        preview: stash(def.preview)?,
+        preview_output: stash(def.preview_output)?,
+    })
+}
+
+/// One line that tells what a call with `args` works on.
+pub(crate) fn default_summary(shared: &LuaShared, args: &mlua::Table) -> String {
+    if let Ok(Some(questions)) = args.get::<Option<mlua::Table>>("questions") {
+        let n = questions.raw_len();
+        if n > 0 {
+            let suffix = if n == 1 { "" } else { "s" };
+            return format!("{n} question{suffix}");
+        }
+    }
+    let field = |key: &str| {
+        args.get::<Option<String>>(key)
+            .ok()
+            .flatten()
+            .filter(|value| !value.is_empty())
+    };
+    let display_path = |path: &str| {
+        smelt_tools::path_display::display_path_from(
+            path,
+            &shared.evaluation_cwd(),
+            &shared.runtime_home(),
+        )
+    };
+    if let Some(pattern) = field("pattern") {
+        return match field("path").filter(|path| path != ".") {
+            Some(path) => format!("{pattern} in {}", display_path(&path)),
+            None => pattern,
+        };
+    }
+    for key in [
+        "command",
+        "file_path",
+        "notebook_path",
+        "path",
+        "url",
+        "query",
+        "name",
+        "id",
+    ] {
+        if let Some(value) = field(key) {
+            return match key {
+                "file_path" | "notebook_path" | "path" => display_path(&value),
+                _ => value,
+            };
+        }
+    }
+    String::new()
 }
 
 fn reorder_schema_properties(value: &mut serde_json::Value) {
@@ -160,174 +354,38 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "tools",
-        "Register, patch, call, and list plugin tools for the engine.",
+        "Register, call, and list tools for the model.",
         Tier::Host,
     )?;
     {
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register a plugin tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Returns a `Reg` whose `:remove()` unregisters the tool.",
+            "Register a tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Registering an existing name replaces that tool, built-in or not, until the returned `Reg` is removed.",
             &["def"],
-            move |lua, def: LuaToolDef| -> LuaResult<LuaReg> {
-                let name = def.name;
-                let execute_handle = LuaHandle::from_func(lua, def.execute)?;
-
-                let access = match def.access {
-                    None => mlua::Value::String(lua.create_string("write")?),
-                    Some(mlua::Value::String(access))
-                        if matches!(access.to_str()?.as_ref(), "read" | "write" | "full") =>
-                    {
-                        mlua::Value::String(access)
-                    }
-                    Some(access @ mlua::Value::Function(_)) => access,
-                    Some(_) => {
-                        return Err(LuaError::RuntimeError(format!(
-                            "tool `{name}`: access must be \"read\", \"write\", \"full\" or a function"
-                        )))
-                    }
-                };
-
-                let stash = |f: mlua::Function| -> LuaResult<LuaHandle> {
-                    LuaHandle::from_func(lua, f)
-                };
-                let preflight_handle = def.preflight.map(stash).transpose()?;
-                let prepare_handle = def.prepare.map(stash).transpose()?;
-                let preview_handle = def.preview.map(stash).transpose()?;
-                let preview_output_handle = def.preview_output.map(stash).transpose()?;
-                let has_draft_preview = def.draft_preview.is_some();
-                let execution_mode = match def.execution_mode.as_deref() {
-                    Some("sequential") => protocol::ToolExecutionMode::Sequential,
-                    _ => protocol::ToolExecutionMode::Concurrent,
-                };
-
-                let meta = lua.create_table()?;
-                meta.set("description", def.description)?;
-                if let Some(params) = def.parameters {
-                    let params_json = tool_parameters_json(lua, &params)?;
-                    if let Ok(json_str) = serde_json::to_string(&params_json) {
-                        meta.set("parameters_json", json_str)?;
-                    }
-                }
-                if let Some(modes) = def.modes {
-                    meta.set("modes", modes)?;
-                }
-                if let Some(mode_str) = def.execution_mode {
-                    meta.set("execution_mode", mode_str)?;
-                }
-                meta.set("access", access)?;
-                if let Some(paths) = def.paths {
-                    meta.set("paths", paths)?;
-                }
-                meta.set("hook_preview", preview_handle.is_some())?;
-                meta.set("hook_preview_output", preview_output_handle.is_some())?;
-                meta.set("hook_draft_preview", has_draft_preview)?;
-                meta.set("headless", def.headless.unwrap_or(true))?;
-                meta.set("override_core", def.override_core)?;
-                if let Some(policy) = def.claude_code {
-                    let policy = protocol::ClaudeCodeToolPolicy { enabled: policy.enabled.unwrap_or(true), replaces: policy.replaces };
-                    meta.set("claude_code_json", serde_json::to_string(&policy).map_err(mlua::Error::external)?)?;
-                }
-                if let Some(watchdog_timeout_ms) = def.watchdog_timeout_ms {
-                    meta.set("watchdog_timeout_ms", watchdog_timeout_ms)?;
-                }
-                if let Some(watchdog_max_timeout_ms) = def.watchdog_max_timeout_ms {
-                    meta.set("watchdog_max_timeout_ms", watchdog_max_timeout_ms)?;
-                }
-                if let Some(watchdog_timeout_arg) = def.watchdog_timeout_arg {
-                    meta.set("watchdog_timeout_arg", watchdog_timeout_arg)?;
-                }
-                if let Some(watchdog_timeout_arg_scale_ms) = def.watchdog_timeout_arg_scale_ms {
-                    meta.set(
-                        "watchdog_timeout_arg_scale_ms",
-                        watchdog_timeout_arg_scale_ms,
-                    )?;
-                }
-                if let Some(watchdog_grace_ms) = def.watchdog_grace_ms {
-                    meta.set("watchdog_grace_ms", watchdog_grace_ms)?;
-                }
-                if let Some(summary) = def.summary {
-                    meta.set("summary", summary)?;
-                }
-                lua.set_named_registry_value(&format!("__pt_meta_{name}"), meta)?;
-
-                if let Ok(mut map) = s.tools.lock() {
-                    map.insert(
-                        name.clone(),
-                        ToolHandles {
-                            execute: execute_handle,
-                            execution_mode,
-                            preflight: preflight_handle,
-                            prepare: prepare_handle,
-                            preview: preview_handle,
-                            preview_output: preview_output_handle,
-                        },
-                    );
-                }
-                let s_for_reg = s.clone();
-                Ok(LuaReg::new(move || {
-                    s_for_reg
-                        .tools
-                        .lock()
-                        .map(|mut m| m.remove(&name).is_some())
-                        .unwrap_or(false)
-                }))
+            move |lua, source: ToolDefTable| -> LuaResult<LuaReg> {
+                let tool = registered_tool(lua, source)?;
+                let name = tool.spec.name.clone();
+                let token = lock(&s.tools).register(name.clone(), tool);
+                let s = s.clone();
+                Ok(LuaReg::new(move || lock(&s.tools).remove(&name, token)))
             },
         )?;
     }
     {
+        let s = shared.clone();
         m.fn_(
-            "patch",
-            "Patch metadata for an already-registered tool without replacing its handler. Supports `description` and `parameters`. Returns a `Reg` whose `:remove()` restores the previous metadata.",
-            &["name", "patch"],
-            move |lua, (name, patch): (String, mlua::Table)| -> LuaResult<LuaReg> {
-                let key = format!("__pt_meta_{name}");
-                let meta = lua.named_registry_value::<mlua::Table>(&key).map_err(|_| {
-                    LuaError::RuntimeError(format!("tools.patch: no registered tool named `{name}`"))
-                })?;
-
-                let old_description: Option<String> = meta.get("description").ok();
-                let old_parameters_json: Option<String> = meta
-                    .get::<mlua::LuaString>("parameters_json")
-                    .ok()
-                    .map(|s| s.to_string_lossy().to_string());
-
-                if let Ok(Some(description)) = patch.get::<Option<String>>("description") {
-                    meta.set("description", description)?;
-                }
-                if let Ok(Some(parameters)) = patch.get::<Option<mlua::Table>>("parameters") {
-                    let parameters = tool_parameters_json(lua, &parameters)?;
-                    if let Ok(json_str) = serde_json::to_string(&parameters) {
-                        meta.set("parameters_json", json_str)?;
-                    }
-                }
-
-                let lua = lua.weak();
-                Ok(LuaReg::new(move || {
-                    let Some(lua) = lua.try_upgrade() else {
-                        return false;
-                    };
-                    let Ok(meta) = lua.named_registry_value::<mlua::Table>(&key) else {
-                        return false;
-                    };
-                    match old_description {
-                        Some(description) => {
-                            let _ = meta.set("description", description);
-                        }
-                        None => {
-                            let _ = meta.set("description", mlua::Value::Nil);
-                        }
-                    }
-                    match old_parameters_json {
-                        Some(parameters_json) => {
-                            let _ = meta.set("parameters_json", parameters_json);
-                        }
-                        None => {
-                            let _ = meta.set("parameters_json", mlua::Value::Nil);
-                        }
-                    }
-                    true
-                }))
+            "get",
+            "Return a copy of the definition of registered tool `name`, or nil. Change the copy and pass it to `smelt.tools.register` to adjust or wrap the tool.",
+            &["name"],
+            move |lua, name: String| -> LuaResult<Option<RegisteredToolDef>> {
+                let definition = lock(&s.tools)
+                    .get(&name)
+                    .map(|tool| lua.registry_value::<mlua::Table>(&tool.definition.key))
+                    .transpose()?;
+                definition
+                    .map(|definition| shallow_copy(lua, &definition).map(RegisteredToolDef))
+                    .transpose()
             },
         )?;
     }
@@ -335,66 +393,22 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "list",
-            "Return the names of every registered plugin tool, sorted.",
+            "Return the names of every registered tool, sorted.",
             &[],
-            move |lua, ()| -> LuaResult<mlua::Table> {
-                let mut names: Vec<String> = s
-                    .tools
-                    .lock()
-                    .map(|m| m.keys().cloned().collect())
-                    .unwrap_or_default();
+            move |_, ()| -> LuaResult<Vec<String>> {
+                let mut names: Vec<String> = lock(&s.tools).names().map(str::to_string).collect();
                 names.sort();
-                let table = lua.create_table()?;
-                for (i, name) in names.iter().enumerate() {
-                    table.set(i + 1, name.as_str())?;
-                }
-                Ok(table)
+                Ok(names)
             },
         )?;
     }
     let summary_context = Arc::clone(shared);
     m.fn_(
         "default_summary",
-        "Best-effort one-liner summary of a tool call's arguments. Picks a sensible field from `args` in priority order: `questions` (returns `\"N question(s)\"`), `pattern` (optionally suffixed with ` in <display path>`), then the first non-empty `command | file_path | notebook_path | path | url | query | name | id`. Returns `\"\"` if nothing matches. Used as the default `summary` field on tools registered via `smelt.tools.register`.",
+        "One line that tells what a tool call works on. Picks a field from `args` in priority order: `questions` (returns `\"N question(s)\"`), `pattern` (with ` in <display path>` when there is a `path`), then the first non-empty `command | file_path | notebook_path | path | url | query | name | id`. Returns `\"\"` if nothing matches. Tools registered without a `summary` use it.",
         &["args"],
         move |_, args: Option<mlua::Table>| -> LuaResult<String> {
-            let Some(args) = args else { return Ok(String::new()) };
-            if let Ok(Some(questions)) = args.get::<Option<mlua::Table>>("questions") {
-                let n = questions.raw_len();
-                if n > 0 {
-                    let suffix = if n == 1 { "" } else { "s" };
-                    return Ok(format!("{n} question{suffix}"));
-                }
-            }
-            let display_path = |path: &str| {
-                smelt_tools::path_display::display_path_from(
-                    path,
-                    &summary_context.evaluation_cwd(),
-                    &summary_context.runtime_home(),
-                )
-            };
-            if let Ok(Some(pattern)) = args.get::<Option<String>>("pattern") {
-                if !pattern.is_empty() {
-                    if let Ok(Some(path)) = args.get::<Option<String>>("path") {
-                        if !path.is_empty() && path != "." {
-                            return Ok(format!("{pattern} in {}", display_path(&path)));
-                        }
-                    }
-                    return Ok(pattern);
-                }
-            }
-            for key in ["command", "file_path", "notebook_path", "path", "url", "query", "name", "id"] {
-                if let Ok(Some(value)) = args.get::<Option<String>>(key) {
-                    if value.is_empty() {
-                        continue;
-                    }
-                    if matches!(key, "file_path" | "notebook_path" | "path") {
-                        return Ok(display_path(&value));
-                    }
-                    return Ok(value);
-                }
-            }
-            Ok(String::new())
+            Ok(args.map_or_else(String::new, |args| default_summary(&summary_context, &args)))
         },
     )?;
     register_builtins(&m, shared)?;
@@ -432,7 +446,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
-/// The private half of `smelt.tools.builtin`: what a built-in Rust tool
+/// The private half of `__smelt_internal.tools.native`: what a built-in Rust tool
 /// declares, and its preparation and calls run off the main thread.
 fn register_builtins(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
     m.private_fn(

@@ -234,6 +234,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Paint"),
         doc: "Opaque handle returned by `smelt.paint.new`. Usable directly in `smelt.ui.leaf(handle, opts)` (it stands in for a Win in layout leaves).",
         fields: smelt_core::class_methods! {
+            "smelt.paint.Paint";
             "remove" => fn() -> bool, "Drop the paint callback. Returns `true` if it was still registered. Subsequent paints of this id no-op.",
             "rect" => fn() -> mlua::Value, "Return the paint leaf's current screen rect as `{ x, y, width, height }`, or `nil` until the first render lays it out.",
             "invalidate" => fn() -> bool, "Repaint on the next frame, for example after a timer or command changes what the callback draws. Returns `false` once the paint is removed.",
@@ -247,6 +248,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.paint.Effect"),
         doc: "Screen-wide effect returned by smelt.paint.frame. Not a layout leaf and has no leaf events or rectangle.",
         fields: smelt_core::class_methods! {
+            "smelt.paint.Effect";
             "remove" => fn() -> bool, "Remove the effect. Returns false if already removed.",
             "invalidate" => fn() -> bool, "Request a frame. Returns false after removal.",
             "invalidate_after" => fn(ms: u64) -> bool, "Request another frame after ms milliseconds. The earliest pending request wins; stops when the effect no longer asks.",

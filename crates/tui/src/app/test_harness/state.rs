@@ -437,13 +437,12 @@ impl TestApp {
     pub fn require_tool_confirmation(&mut self, tool: &str) {
         let tool = serde_json::to_string(tool).expect("tool name serializes");
         self.run_lua_result(&format!(
-            "local check = smelt.permissions.check
-             smelt.permissions.check = function(call)
+            "smelt.extend('permissions.check', 'test.ask.' .. {tool}, function(next, call)
                if call.tool == {tool} then return 'ask' end
-               return check(call)
-             end"
+               return next(call)
+             end)"
         ))
-        .expect("wrap smelt.permissions.check");
+        .expect("extend the permission policy");
     }
 
     /// Approve every call to `tool` for the rest of the session.

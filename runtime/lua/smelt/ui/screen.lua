@@ -76,8 +76,8 @@ local function body(ctx)
 end
 
 local function root_parts(state)
-  local header, header_rows = smelt.headerline:node()
-  local status, status_rows = smelt.statusline:node()
+  local header, header_rows = smelt.headerline:node(), smelt.headerline:rows()
+  local status, status_rows = smelt.statusline:node(), smelt.statusline:rows()
   local inner = setmetatable({ term_h = math.max(0, state.term_h - header_rows - status_rows) }, { __index = state })
   return {
     top = top, headerline = header, statusline = status, bottom = bottom,
@@ -100,7 +100,7 @@ end
 -- A rejected composer must not hide a decision or its key hints. Use only
 -- retained leaves here, without mounting slots from the failed screen.
 function internal.fallback_screen(state)
-  local status, rows = smelt.statusline:node()
+  local status, rows = smelt.statusline:node(), smelt.statusline:rows()
   local body = state.dialog or ui.vbox({
     { ui.leaf(smelt.transcript.win), height = "fill" },
     { ui.leaf(smelt.prompt.win), height = state.prompt_input_rows },

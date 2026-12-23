@@ -15,7 +15,7 @@ smelt.cmd.register("handoff", function(ctx)
   end
   smelt.engine.submit_command({ name = "handoff", body = body, display = display })
 end, {
-  desc = "write a continuation handoff for another agent",
+  description = "write a continuation handoff for another agent",
   args = { "<focus>" },
   busy = "queue_request",
 })

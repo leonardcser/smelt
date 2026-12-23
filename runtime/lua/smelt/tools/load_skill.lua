@@ -9,7 +9,6 @@ smelt.transcript.register_tool("load_skill", {
 smelt.tools.register({
   name = "load_skill",
   description = "Load a listed skill by name when it matches the task.",
-  override = true,
   access = "read",
   parameters = {
     type = "object",

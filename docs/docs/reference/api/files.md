@@ -14,12 +14,14 @@ Workspace file search. Owns background indexing, filesystem watching, and recent
 ## `smelt.files.accept`
 
 ```lua
-fun(item: table, opts: table?): boolean, string?
+fun(item: table, opts: smelt.files.AcceptOpts?): boolean?, string?
 ```
+
+Types: [`smelt.files.AcceptOpts`](types.md#smeltfilesacceptopts)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Record a selected file result for recent-selection ranking. Options: `{ cwd? }`. Returns `(true, nil)` or `(false, err)`.
+Record a selected file result for recent-selection ranking. Returns true, or `(nil, err)`.
 
 ## `smelt.files.filter`
 
@@ -34,12 +36,12 @@ Choose which files searches list with a function. `filter` gets each path the ru
 ## `smelt.files.grep`
 
 ```lua
-fun(query: string, opts: table?): smelt.files.Grep?, string?
+fun(query: string, opts: smelt.files.GrepOpts?): smelt.files.Grep?, string?
 ```
 
-Types: [`smelt.files.Grep`](types.md#smeltfilesgrep)
+Types: [`smelt.files.GrepOpts`](types.md#smeltfilesgrepopts), [`smelt.files.Grep`](types.md#smeltfilesgrep)
 
-Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.
+Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order.
 
 ## `smelt.files.rules`
 
@@ -54,8 +56,10 @@ Set which files searches list, and return all rules. `rules` maps a pattern to `
 ## `smelt.files.search`
 
 ```lua
-fun(query: string, opts: table?): table
+fun(query: string, opts: smelt.files.SearchOpts?): table
 ```
 
-Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default), `git` (tracked files only), `directories` or `checkouts`. The last two list only directories, or only Git checkouts, up to six levels below each root.
+Types: [`smelt.files.SearchOpts`](types.md#smeltfilessearchopts)
+
+Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects.
 

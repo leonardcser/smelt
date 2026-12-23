@@ -16,6 +16,11 @@ fn fixture_app() -> (tempfile::TempDir, TestApp) {
 #[test]
 fn file_completion_detects_only_the_token_at_the_cursor() {
     let mut app = TestApp::builder().build();
+    let lua = app.tui.lua.lua();
+    let internal = smelt_core::lua::module::internal_api_root(lua).unwrap();
+    let prompt: mlua::Table = internal.get("prompt").unwrap();
+    let token: mlua::Function = prompt.get("__token").unwrap();
+    lua.globals().set("prompt_token", token).unwrap();
     app.run_lua_result(
         r#"
         local register = smelt.prompt.register_completer
@@ -24,6 +29,7 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
         package.loaded["smelt.completers.file"] = nil
         require("smelt.completers.file")
         smelt.prompt.register_completer = register
+        assert(file.input == "token")
         local cases = {
           { "", 0, false },
           { "@", 0, 0 },
@@ -41,7 +47,7 @@ fn file_completion_detects_only_the_token_at_the_cursor() {
         for _, case in ipairs(cases) do
           smelt.prompt.set_text(case[1])
           smelt.prompt.set_cursor(case[2])
-          local token, start = file._input()
+          local token, start = prompt_token()
           local anchor = file.detect(token, case[2] - start)
           assert((anchor and start + anchor or false) == case[3], case[1]:sub(-40))
         end
@@ -167,7 +173,7 @@ fn command_providers_follow_registration_and_keep_literal_file_names() {
     app.run_lua_result(
         r#"
         replacement = smelt.cmd.register('probe', function() end, {
-          override = true, spec = { args = 'INPUT' }, complete = { 'file' },
+          spec = { args = 'INPUT' }, complete = { 'file' },
         })
         old:remove()
         smelt.prompt.set_text('/probe ./rpt:2')
@@ -733,7 +739,7 @@ fn file_finder_search_errors_close_overlay_without_poll_leak() {
         r#"
         for _, source in ipairs({ 'bogus', false, 42, {} }) do
             local ok, err = pcall(smelt.files.search, '', { source = source })
-            assert(not ok and tostring(err):find('source must be', 1, true))
+            assert(not ok and tostring(err):find('smelt.files.SearchOpts.source: ', 1, true), tostring(err))
         end
         calls = 0
         smelt.files.search = function(_, opts)

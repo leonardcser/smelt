@@ -6,6 +6,8 @@ use crate::smelt_edit::layout::{Border, BorderStyle, Constraint, EdgeStyle, Titl
 use crate::smelt_edit::Corner;
 use crate::smelt_edit::{Span, Style};
 use mlua::prelude::*;
+use smelt_core::lua::lua_type::LuaType;
+use smelt_core::lua::options::field;
 use smelt_core::style::Color;
 
 // ── color ──────────────────────────────────────────────────────────────
@@ -303,7 +305,12 @@ fn style_patch(t: &mlua::Table, groups: Groups) -> Result<LuaStyle, String> {
         let (key, value) = pair.map_err(|e| e.to_string())?;
         let name = match &key {
             mlua::Value::String(name) => name.to_str().map_err(|e| e.to_string())?,
-            _ => return Err(format!("style: unknown option {key:?}")),
+            _ => {
+                return Err(format!(
+                    "style: unknown option {}",
+                    smelt_core::lua::options::option_name(&key)
+                ))
+            }
         };
         let flag = match &*name {
             "hl_group" => {
@@ -335,7 +342,12 @@ fn style_patch(t: &mlua::Table, groups: Groups) -> Result<LuaStyle, String> {
             "underline" => &mut patch.underline,
             "crossedout" => &mut patch.crossedout,
             "reverse" => &mut patch.reverse,
-            _ => return Err(format!("style: unknown option {key:?}")),
+            _ => {
+                return Err(format!(
+                    "style: unknown option {}",
+                    smelt_core::lua::options::option_name(&key)
+                ))
+            }
         };
         let mlua::Value::Boolean(value) = value else {
             return Err(format!("style.{name}: expected boolean"));
@@ -410,9 +422,7 @@ pub(crate) fn resolved_style(value: mlua::Value, groups: Groups) -> Result<Style
 }
 
 fn span(t: &mlua::Table, groups: Groups) -> Result<Span<'static>, String> {
-    let text: String = t
-        .get::<String>("text")
-        .map_err(|e| format!("span.text: {e}"))?;
+    let text = field::<String, _>(t, "text", "span").map_err(|e| e.to_string())?;
     let value = t.get::<mlua::Value>("style").map_err(|e| e.to_string())?;
     let resolved = resolved_style(value, groups)?;
     Ok(Span::styled(text, resolved))
@@ -436,9 +446,8 @@ pub(crate) fn title(v: Option<mlua::Value>, groups: Groups) -> Result<Option<Tit
             }),
             mlua::Value::Table(t) => Ok(TitleSpan {
                 span: span(&t, groups)?,
-                id: t
-                    .get::<Option<String>>("id")
-                    .map_err(|e| format!("title span id: {e}"))?
+                id: field::<Option<String>, _>(&t, "id", "title span")
+                    .map_err(|e| e.to_string())?
                     .map(Into::into),
             }),
             other => Err(format!(
@@ -602,7 +611,9 @@ pub(crate) fn border(value: mlua::Value) -> Result<Option<Border>, String> {
             }
         }
         mlua::Value::Table(t) => {
-            let style = match t.get::<Option<String>>("style").ok().flatten().as_deref() {
+            let style =
+                field::<Option<String>, _>(&t, "style", "border").map_err(|e| e.to_string())?;
+            let style = match style.as_deref() {
                 None | Some("single") => BorderStyle::Single,
                 Some("rounded") => BorderStyle::Rounded,
                 Some("double") => BorderStyle::Double,
@@ -720,6 +731,48 @@ pub(crate) fn align(
         )),
     }
 }
+
+/// Declare an argument type that `$parse` reads.
+macro_rules! parsed_argument {
+    ($(#[$doc:meta])* $name:ident($inner:ty), $ty:expr, |$value:ident, $lua:ident| $parse:expr) => {
+        $(#[$doc])*
+        #[derive(Clone, Debug)]
+        pub(crate) struct $name(pub(crate) $inner);
+
+        impl LuaType for $name {
+            fn lua_type() -> String {
+                $ty.into()
+            }
+        }
+
+        impl FromLua for $name {
+            fn from_lua($value: mlua::Value, $lua: &Lua) -> LuaResult<Self> {
+                $parse.map(Self).map_err(LuaError::external)
+            }
+        }
+    };
+}
+
+parsed_argument!(
+    /// A size along one axis; see `Constraint`.
+    LuaConstraint(Constraint),
+    "integer|string|table",
+    |value, _lua| constraint(Some(value), "size")
+);
+
+parsed_argument!(
+    /// A border preset, or a border table. `None` for `false`.
+    LuaBorder(Option<Border>),
+    "boolean|string|table",
+    |value, _lua| border(value)
+);
+
+parsed_argument!(
+    /// Title spans of a frame.
+    LuaTitle(Option<Title>),
+    "string|smelt.Span|(string|smelt.Span)[]",
+    |value, lua| title(Some(value), &crate::lua::api::theme::groups(lua))
+);
 
 #[cfg(test)]
 mod tests {

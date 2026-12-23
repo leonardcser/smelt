@@ -18,7 +18,7 @@ smelt.transcript.block_kind("t", { "tool" })
 local function move(kind, forward, desc, chord)
   smelt.keymap.set("", chord, function()
     return smelt.transcript.move_block(kind, { forward = forward })
-  end, { desc = desc })
+  end, { description = desc })
 end
 
 move("[", false, "previous block", "<A-Up>")
@@ -31,7 +31,7 @@ local transcript = smelt.transcript.win
 local function walk(chord, opts, desc)
   smelt.keymap.set("", chord, function()
     return transcript:focused() and smelt.vim.mode() == nil and transcript:jump(opts)
-  end, { desc = desc })
+  end, { description = desc })
 end
 
 walk("<C-o>", { older = 1 }, "back in the jump list")

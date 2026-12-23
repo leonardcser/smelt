@@ -35,14 +35,6 @@ fun(name: string): any
 
 Return the parsed value of the Lua-declared CLI flag `name`. Returns the declared default if the binary has not parsed argv yet (e.g. headless tests).
 
-## `smelt.cli.list`
-
-```lua
-fun(): table
-```
-
-Return the names of every Lua-declared CLI flag, in registration order.
-
 ## `smelt.cli.on_command`
 
 ```lua

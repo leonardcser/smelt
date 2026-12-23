@@ -11,7 +11,7 @@ description: "Image file detection and base64 data-URL loading. Lua API referenc
 
 Image file detection and base64 data-URL loading.
 
-## `smelt.image.display_snapshot_async`
+## `smelt.image.display_snapshot`
 
 ```lua
 fun(path: string): { data: string, width: integer, height: integer }?, string?
@@ -19,23 +19,7 @@ fun(path: string): { data: string, width: integer, height: integer }?, string?
 
 Decode an image off the main thread into a small display copy for
 `smelt.layout.image`. Returns `{ data, width, height }` with the source
-dimensions, or `(nil, err)` when the file cannot be read or decoded.
-
-## `smelt.image.is_image_file`
-
-```lua
-fun(p: string): boolean
-```
-
-Return `true` if `p` looks like an image file (matched by extension/sniffing).
-
-## `smelt.image.is_supported_image_tool_result_mime`
-
-```lua
-fun(mime: string): boolean
-```
-
-Return `true` if image MIME type `mime` can be sent as a tool result image.
+dimensions, or `nil, err` when the file cannot be read or decoded.
 
 ## `smelt.image.label_from_path`
 
@@ -45,15 +29,7 @@ fun(p: string): string
 
 Return a display label for an image path.
 
-## `smelt.image.mime_from_path`
-
-```lua
-fun(p: string): string
-```
-
-Return the image MIME type inferred from `p`'s extension.
-
-## `smelt.image.read_as_data_url_async`
+## `smelt.image.read_as_data_url`
 
 ```lua
 fun(path: string, mime?: string): string?, string?
@@ -61,5 +37,5 @@ fun(path: string, mime?: string): string?, string?
 
 Read and base64-encode a file as a `data:` URL off the main thread. Without
 `mime`, the MIME type is sniffed from the image bytes, falling back to the
-file extension. Returns `(url, nil)` or `(nil, err)`.
+file extension. Returns `nil, err` when the file cannot be read.
 

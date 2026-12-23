@@ -54,6 +54,23 @@ struct Options {
     per_source: Option<usize>,
 }
 
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.text.ReferenceFormat")]
+enum TextFormat {
+    Plain,
+    Markdown,
+}
+
+/// Options of `smelt.text.references`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.text.ReferenceOpts")]
+struct TextOptions {
+    /// `markdown` also recognizes link destinations and inline identifiers. Defaults to `plain`.
+    format: Option<TextFormat>,
+    /// Maximum number of results, default 256.
+    limit: Option<usize>,
+}
+
 impl From<Options> for Query {
     fn from(o: Options) -> Self {
         Query {
@@ -62,6 +79,21 @@ impl From<Options> for Query {
             limit: o.limit,
             per_source: o.per_source,
         }
+    }
+}
+
+/// A row documented as `smelt.text.Reference` in `bootstrap/async.lua`.
+struct ReferenceRow(LuaTable);
+
+impl LuaType for ReferenceRow {
+    fn lua_type() -> String {
+        "smelt.text.Reference".into()
+    }
+}
+
+impl IntoLua for ReferenceRow {
+    fn into_lua(self, lua: &Lua) -> LuaResult<LuaValue> {
+        self.0.into_lua(lua)
     }
 }
 
@@ -110,19 +142,20 @@ impl IntoLua for Rows {
 
 pub(super) fn register_text(lua: &Lua, smelt: &LuaTable) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("text")?, "smelt.text", Tier::Host);
-    m.private_fn(
-        "__references",
-        &["text", "format", "limit"],
-        |lua, (text, format, limit): (String, Option<String>, Option<usize>)| {
-            let format = match format.as_deref() {
-                None | Some("plain") => Format::Plain,
-                Some("markdown") => Format::Markdown,
-                _ => return Err(LuaError::runtime("expected 'plain' or 'markdown'")),
+    m.fn_(
+        "references",
+        "Recognize paths, filenames, domains, HTTP(S) links and email addresses without opening files. URLs with credentials are skipped. Filter `has_query` and `has_fragment` before displaying links in pickers.",
+        &["text", "opts"],
+        |lua, (text, opts): (String, Option<TextOptions>)| -> LuaResult<Vec<ReferenceRow>> {
+            let opts = opts.unwrap_or_default();
+            let format = match opts.format {
+                None | Some(TextFormat::Plain) => Format::Plain,
+                Some(TextFormat::Markdown) => Format::Markdown,
             };
-            extract(&text, format, limit.unwrap_or(256))
+            extract(&text, format, opts.limit.unwrap_or(256))
                 .into_iter()
-                .map(|r| row(lua, r))
-                .collect::<LuaResult<Vec<_>>>()
+                .map(|reference| row(lua, reference).map(ReferenceRow))
+                .collect()
         },
     )
 }

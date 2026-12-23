@@ -18,24 +18,19 @@ cmd.command_line = nil
 ---@type fun(text: string): nil
 cmd.ex = nil
 
---- List registered commands by name. Each row has `{ name, desc, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.
+--- List registered commands by name. Each row has `{ name, description, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.
 ---@type fun(): table
 cmd.list = nil
 
---- Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.
+--- Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. Registering an existing name covers that command until the returned `Reg` is removed.
 ---@type fun(name: string, handler: fun(value: smelt.cmd.Context), opts: smelt.cmd.RegisterOpts?): smelt.Reg
 cmd.register = nil
 
 --- Register a slash command `name` that opens a prompt-docked picker when
---- called without arguments, or invokes `opts.apply(arg)` directly when given
---- one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer function),
---- `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
---- `on_enter`, `on_dismiss`, `stay_open`,
---- `busy`, `startup_ok`, `headless`, and `control`. Headless and
---- controlled calls require an argument and use `apply` only. With `stay_open = true`, the item producer is
---- re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
---- unregisters the command.
----@type fun(name: string, opts: table?): smelt.Reg
+--- called without arguments, or runs `opts.apply(arg)` when given one. Headless
+--- and controlled calls need an argument and only use `apply`. Removing the
+--- returned `Reg` unregisters the command.
+---@type fun(name: string, opts: smelt.cmd.PickerOpts): smelt.Reg
 cmd.register_picker = nil
 
 --- Schedule a registered command by name and optional array of argument words. Runs after this callback, retaining control restrictions. Detached work cannot request approval. Execution errors appear as notices.

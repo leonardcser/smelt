@@ -40,7 +40,7 @@ smelt.events.on("session_ended", function(id)
 end)
 
 appearance_picker("color", {
-  desc      = "set or clear session color",
+  description      = "set or clear session color",
   items     = items,
   apply     = choose,
   on_select = function(item) tint(item.label) end,

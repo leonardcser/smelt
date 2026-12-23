@@ -14,8 +14,10 @@ Convert HTML documents to markdown or plain text.
 ## `smelt.html.convert`
 
 ```lua
-fun(source: string, opts: table?): table
+fun(source: string, opts: smelt.html.ConvertOpts?): table
 ```
 
-Convert the HTML document `source` to `{ title?, content, links }`. `opts.format` is `"markdown"` (default) or `"text"` for the visible text only. `links` lists the anchor targets, resolved against `opts.base` when given.
+Types: [`smelt.html.ConvertOpts`](types.md#smelthtmlconvertopts)
+
+Convert the HTML document `source` to `{ title?, content, links }`. `links` lists the anchor targets.
 

@@ -146,13 +146,11 @@ fn lua_config_session_and_transcript_contracts_are_available() {
             assert(type(info.worktree) == "table")
 
             assert(smelt.transcript.is_empty() == false)
-            local text = smelt.transcript.loaded_text_expensive()
-            assert(text:find("hello from lua api test", 1, true))
-            local blocks = smelt.transcript.loaded_blocks_expensive()
-            assert(#blocks >= 1)
-            assert(type(blocks[1].record_index) == "number")
-            assert(type(blocks[1].role) == "string")
-            assert(type(smelt.transcript.rows(0, 2)) == "table")
+            smelt.spawn(function()
+                _G.loaded_text = assert(smelt.transcript.loaded_text())
+                _G.loaded_blocks = assert(smelt.transcript.loaded_blocks())
+            end)
+            assert(type(smelt.transcript.rows(1, 2)) == "table")
 
             local defaults = require("smelt.transcript.defaults")
             assert(defaults.display_count_text({ output = { metadata = { display_count = { value = 0, unit = "file" } } } }) == "0 files")
@@ -161,6 +159,19 @@ fn lua_config_session_and_transcript_contracts_are_available() {
             assert(defaults.display_count_text({}, { unit = "file" }) == "0 files")
         "#,
     ));
+    for _ in 0..2 {
+        app.render_silent();
+        app.drive_lua_tasks();
+    }
+    app.run_lua_result(
+        r#"
+            assert(loaded_text:find("hello from lua api test", 1, true))
+            assert(#loaded_blocks >= 1)
+            assert(type(loaded_blocks[1].record_index) == "number")
+            assert(type(loaded_blocks[1].role) == "string")
+        "#,
+    )
+    .expect("loaded transcript text and blocks");
 }
 
 #[test]
@@ -502,12 +513,144 @@ fn lua_picker_permissions_notify_engine_and_ui_contracts_are_available() {
             assert(limit:remove() == true, "context hook remove")
             local response = smelt.engine.on_response(function(message) return message end)
             assert(response:remove() == true, "response hook remove")
-            assert(not pcall(function() smelt.engine.ask({ system = "" }) end), "ask validates system")
-            assert(not pcall(function() smelt.engine.ask({ inherit = true, system = "x" }) end), "inherit replaces system")
-            assert(not pcall(function() smelt.engine.ask({ system = "x", with_history = true }) end), "history needs inherit")
         "#,
     )
     .expect("lua picker/permissions/notify/engine/ui contracts");
+}
+
+#[test]
+fn option_tables_reject_unknown_fields_and_wrong_types() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_task(
+        r#"
+        local buf = smelt.buf.new()
+        local calls = {
+            ["smelt.session.set_title"] = function(o) smelt.session.set_title("t", o) end,
+            ["smelt.keymap.set"] = function(o) smelt.keymap.set("n", "<C-y>", function() end, o) end,
+            ["smelt.win"] = function(o) smelt.win.new(buf, o) end,
+            ["smelt.fs.read"] = function(o) smelt.fs.read("missing", o) end,
+            ["smelt.ui.configure"] = function(o) smelt.ui.configure("diff", o) end,
+            ["smelt.ui.declare"] = function(o) smelt.ui.declare("contract", o) end,
+            ["smelt.session.deliver"] = function(o)
+                o.body, o.event = "text", "notice"
+                smelt.session.deliver(o)
+            end,
+        }
+        for api, call in pairs(calls) do
+            local ok, err = pcall(call, { no_such_option = 1 })
+            assert(not ok and tostring(err):find("unknown option", 1, true), api .. ": " .. tostring(err))
+        end
+        for api, call in pairs({
+            ["smelt.fs.read"] = function() smelt.fs.read("missing", { max_bytes = "many" }) end,
+            ["smelt.ui.configure"] = function() smelt.ui.configure("diff", { placement = 4 }) end,
+            ["smelt.session.set_title"] = function() smelt.session.set_title("t", { slug = {} }) end,
+        }) do
+            assert(not pcall(call), api .. " accepted a wrong type")
+        end
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn removing_a_registration_brings_back_the_one_below_it() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local function command(name)
+            for _, cmd in ipairs(smelt.cmd.list()) do
+                if cmd.name == name then return cmd.description end
+            end
+        end
+        local kinds = {
+            mode = {
+                register = function(text) return smelt.mode.register({ name = "read", label = text }) end,
+                read = function() return smelt.mode.get("read").label end,
+            },
+            command = {
+                register = function(text)
+                    return smelt.cmd.register("help", function() end, { description = text })
+                end,
+                read = function() return command("help") end,
+            },
+            tool = {
+                register = function(text)
+                    return smelt.tools.register({ name = "read_file", description = text, execute = function() end })
+                end,
+                read = function() return smelt.tools.get("read_file").description end,
+            },
+        }
+        for kind, it in pairs(kinds) do
+            local original = assert(it.read(), kind)
+            local first, second = it.register("first"), it.register("second")
+            assert(it.read() == "second", kind)
+            assert(first:remove() and it.read() == "second", kind)
+            assert(second:remove() and it.read() == original, kind)
+            assert(not second:remove(), kind)
+        end
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn invalid_ask_specs_raise() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_task(
+        r#"
+        assert(not pcall(smelt.engine.ask, { system = "" }), "ask validates system")
+        assert(not pcall(smelt.engine.ask, { inherit = true, system = "x" }), "inherit replaces system")
+        assert(not pcall(smelt.engine.ask, { system = "x", with_history = true }), "history needs inherit")
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn ask_returns_the_answer_and_cancelling_its_task_cancels_the_request() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_task(
+        r#"
+        answer, failure = smelt.engine.ask({ system = "test", question = "one" })
+        "#,
+    )
+    .unwrap();
+    let id = app.pending_ask_id().expect("pending ask");
+    app.feed_one(SourceEvent::engine(
+        protocol::EngineEvent::EngineAskResponse {
+            id,
+            message: Some(protocol::Message::assistant(
+                Some(protocol::Content::text("done")),
+                None,
+                None,
+            )),
+            error: None,
+        },
+    ));
+    app.drive_lua_tasks();
+    app.run_lua_result("assert(answer.content == 'done' and failure == nil)")
+        .unwrap();
+
+    app.run_lua_result(
+        r#"
+        task = smelt.spawn(function()
+            local ok, err = pcall(smelt.engine.ask, { system = "test", question = "two" })
+            cancelled = not ok and err.kind
+        end)
+        "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    let id = app.pending_ask_id().expect("pending ask");
+    app.drain_engine_sends();
+    app.run_lua_result("task:remove()").unwrap();
+    app.drive_lua_tasks();
+    assert!(app.drain_engine_sends().iter().any(
+        |command| matches!(command, protocol::UiCommand::CancelAsk { id: sent } if *sent == id)
+    ));
+    assert!(app.pending_ask_id().is_none());
+    app.run_lua_result("assert(cancelled == 'cancelled')")
+        .unwrap();
 }
 
 #[test]
@@ -515,7 +658,7 @@ fn inherited_ask_sends_history_with_messages_only_when_asked() {
     let mut app = TestApp::builder().build();
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("live")));
     let mut ask = |fields: &str| -> Vec<String> {
-        app.run_lua_result(&format!("smelt.engine.ask({{ inherit = true, {fields} }})"))
+        app.run_lua_task(&format!("smelt.engine.ask({{ inherit = true, {fields} }})"))
             .unwrap();
         let (_, messages) = ask_messages(app.drain_engine_sends()).remove(0);
         messages
@@ -834,7 +977,7 @@ fn lua_tool_watchdog_timeout_is_reported_only_as_tool_result() {
             name = "watchdog_timeout_probe",
             description = "wait past the tool watchdog",
             parameters = { type = "object", properties = {} },
-            watchdog_timeout_ms = 100,
+            watchdog = { timeout_ms = 100 },
             execute = function()
                 smelt.sleep(1000)
                 return "unexpected completion"
@@ -877,4 +1020,100 @@ fn lua_tool_watchdog_timeout_is_reported_only_as_tool_result() {
         "tool timeout also opened a notification: {:?}",
         app.toast()
     );
+}
+
+fn lua_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            if !path.ends_with("_meta") {
+                lua_sources(&path, out);
+            }
+        } else if path.extension().is_some_and(|ext| ext == "lua") {
+            let source = std::fs::read_to_string(&path).unwrap();
+            out.push((path.display().to_string(), source));
+        }
+    }
+}
+
+/// `smelt.extend` accepts every documented point, so one that nothing declares
+/// would never run.
+#[test]
+fn bundled_lua_declares_every_extension_point() {
+    let app = TestApp::builder().build();
+    let internal = smelt_core::lua::module::internal_api_root(app.tui.lua.lua()).unwrap();
+    let literals = |alias: &str| -> Vec<String> {
+        let read: mlua::Function = internal.get("literals").unwrap();
+        read.call(alias).unwrap()
+    };
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut sources = Vec::new();
+    lua_sources(&root.join("runtime/lua/smelt"), &mut sources);
+    let mut points: Vec<String> = sources
+        .iter()
+        .flat_map(|(_, source)| source.split("extension_point(\"").skip(1))
+        .filter_map(|rest| rest.split_once("\",").map(|(name, _)| name.to_owned()))
+        .chain(
+            literals("smelt.transcript.RendererPart")
+                .iter()
+                .map(|part| format!("transcript.{part}")),
+        )
+        .collect();
+    let mut documented = literals("smelt.ExtensionPoint");
+    points.sort();
+    documented.sort();
+    assert_eq!(points, documented);
+}
+
+/// A misspelled or moved name is nil, which Lua only reports when that line
+/// runs.
+#[test]
+fn bundled_lua_names_only_functions_that_exist() {
+    let app = TestApp::builder().build();
+    let lua = app.tui.lua.lua();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut sources = Vec::new();
+    lua_sources(&root.join("runtime/lua/smelt"), &mut sources);
+    lua_sources(&root.join("docs/lua-examples"), &mut sources);
+    let internal = smelt_core::lua::module::internal_api_root(lua).unwrap();
+    let missing: Vec<String> = lua
+        .load(
+            r#"
+            local sources, internal = ...
+            local roots = { smelt = smelt, __smelt_internal = internal }
+            local missing = {}
+            for _, source in ipairs(sources) do
+                local path, text = source[1], source[2]
+                text = text:gsub('"[^"\n]*"', '""'):gsub("%-%-[^\n]*", ""):gsub("'[^'\n]*'", "''")
+                -- `local ui = smelt.ui` at the top of a file.
+                local aliases = {}
+                for alias, name in ("\n" .. text):gmatch("\nlocal ([%w_]+) = ([%w_]+[%w_.]*)%s*%f[\n%z]") do
+                    if roots[name:match("^[^.]+")] then aliases[alias] = name end
+                end
+                for used in text:gmatch("%f[%w_.][%w_]+%.[%w_.]+") do
+                    local first, rest = used:match("^([^.]+)(.*)$")
+                    local name = (aliases[first] or first) .. rest
+                    local value = roots[name:match("^[^.]+")]
+                    -- A setting without a default is nil until it is set.
+                    if value and not name:find("^smelt%.settings%.") then
+                        for part in name:gmatch("%.([%w_]+)") do
+                            if type(value) ~= "table" then break end
+                            value = value[part]
+                        end
+                        if value == nil then missing[#missing + 1] = path .. ": " .. used end
+                    end
+                end
+            end
+            return missing
+            "#,
+        )
+        .call((
+            sources
+                .into_iter()
+                .map(|(path, source)| vec![path, source])
+                .collect::<Vec<_>>(),
+            internal,
+        ))
+        .unwrap();
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }

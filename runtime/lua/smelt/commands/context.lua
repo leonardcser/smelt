@@ -145,4 +145,4 @@ smelt.cmd.register("context", function()
     end, name = "grid" } },
     scope = "dialog.view",
   })
-end, { desc = "show context usage as a colored grid" })
+end, { description = "show context usage as a colored grid" })

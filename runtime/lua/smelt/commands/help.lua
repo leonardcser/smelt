@@ -14,7 +14,7 @@ local FOOTER = declare("help.footer")
 declare("help", { host = "viewer", panels = { "body" } })
 
 smelt.keymap.scope("help", {
-  desc = "Keys",
+  description = "Keys",
   extends = "dialog.viewer",
   actions = { toggle_all = "Switch between the focused surface's keys and all keys" },
   keys = { { "n", "<Tab>", "toggle_all" } },
@@ -30,15 +30,15 @@ local MODE_NAMES = { n = "normal", i = "insert", v = "visual", t = "terminal" }
 local TYPING = {
   title = "typing",
   entries = {
-    { keys = { "/" }, desc = "run a command" },
-    { keys = { "@" }, desc = "attach a file or URL" },
-    { keys = { "!" }, desc = "run a shell command" },
+    { keys = { "/" }, description = "run a command" },
+    { keys = { "@" }, description = "attach a file or URL" },
+    { keys = { "!" }, description = "run a shell command" },
   },
 }
 
 -- `Editable text: plugin editor windows, and the prompt` reads `editable text`.
 local function short_desc(scope)
-  local desc = scope and scope.desc or ""
+  local desc = scope and scope.description or ""
   desc = desc:gsub(":.*$", ""):gsub("^The ", ""):gsub("^/", "/")
   return hud.lower_first(desc)
 end
@@ -84,12 +84,12 @@ local function entries_for(by_name, scope, mode, skip)
   local ranks = scope ~= "" and actions_of(by_name, scope) or {}
   local entries, by_target = {}, {}
   for _, row in ipairs(smelt.keymap.list({ scope = scope })) do
-    local wanted = row.desc and (vim or row.mode == "" or row.mode == mode or row.mode == "t")
+    local wanted = row.description and (vim or row.mode == "" or row.mode == mode or row.mode == "t")
     if wanted and not (row.action and skip and skip(row.action)) then
       local target = row.action or row.chord
       local entry = by_target[target]
       if not entry then
-        entry = { desc = hud.lower_first(row.desc), keys = {}, seen = {}, rank = ranks[row.action] or math.huge, seq = #entries + 1 }
+        entry = { description = hud.lower_first(row.description), keys = {}, seen = {}, rank = ranks[row.action] or math.huge, seq = #entries + 1 }
         by_target[target] = entry
         entries[#entries + 1] = entry
       end
@@ -158,7 +158,7 @@ local function sections(at, all)
       if #entries > 0 then out[#out + 1] = { title = short_desc(by_name[name]), entries = entries } end
     end
   end
-  return out, short_desc(by_name[active[1]] or { desc = "prompt" })
+  return out, short_desc(by_name[active[1]] or { description = "prompt" })
 end
 
 -- ── Layout ───────────────────────────────────────────────────────────
@@ -215,7 +215,7 @@ end
 local function entry_rows(entry, key_w, desc_w, rows, brief)
   local keys = key_lines(entry.keys, key_w - 2)
   if brief then keys = { { table.unpack(keys[1]) } } end
-  local desc = wrap(entry.desc, math.max(8, desc_w))
+  local desc = wrap(entry.description, math.max(8, desc_w))
   for i = 1, math.max(#keys, #desc) do
     local k, d = keys[i] or {}, desc[i] or ""
     rows[#rows + 1] = { spans = function()
@@ -299,7 +299,7 @@ end
 
 smelt.cmd.register("help", function(ctx)
   M.toggle(ctx.args[1] == "all")
-end, { desc = "show keybindings", args = { "[all]" } })
-smelt.keymap.set("", "<F1>", function() M.toggle() end, { desc = "Show keys" })
+end, { description = "show keybindings", args = { "[all]" } })
+smelt.keymap.set("", "<F1>", function() M.toggle() end, { description = "Show keys" })
 
 return M

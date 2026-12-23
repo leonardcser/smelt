@@ -24,4 +24,4 @@ smelt.cmd.register("docs", function()
   else
     copy_fallback(opened.reason or "browser auto-open unavailable")
   end
-end, { desc = "open the smelt documentation in your browser" })
+end, { description = "open the smelt documentation in your browser" })

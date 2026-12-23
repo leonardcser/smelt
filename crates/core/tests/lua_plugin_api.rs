@@ -439,11 +439,10 @@ fn wrapped_permission_check_overrides_the_default() {
                 access = "read",
                 execute = function() return "ok" end,
             })
-            local check = smelt.permissions.check
-            smelt.permissions.check = function(call)
+            smelt.extend("permissions.check", "test.policy", function(next, call)
               if call.args.secret then return "deny" end
-              return check(call)
-            end
+              return next(call)
+            end)
             "#,
         )
         .exec()
@@ -462,49 +461,62 @@ fn wrapped_permission_check_overrides_the_default() {
 }
 
 #[test]
-fn tools_patch_updates_and_restores_metadata() {
+fn headless_config_meets_every_ui_name_and_gets_a_clear_error_from_it() {
+    let env =
+        smelt_core::env::RuntimeEnv::snapshot().with_user_config(smelt_paths::UserConfig::Clean);
+    let mut rt = LuaRuntime::new_for_runtime(&env, smelt_core::FrontendKind::Headless, None, None);
+    rt.set_cli_lua(vec![r#"
+        assert(not smelt.frontend.is_interactive())
+        for api, call in pairs({
+            ["smelt.dialog.new"] = function() smelt.dialog.new({}) end,
+            ["smelt.prompt.set_text"] = function() smelt.prompt.set_text("hi") end,
+            ["smelt.ui.configure"] = function() smelt.ui.configure("diff", { width = 60 }) end,
+            ["smelt.statusline"] = function() smelt.statusline:add("clock", function() end) end,
+        }) do
+            local ok, err = pcall(call)
+            assert(not ok and tostring(err):find(api .. " requires an active terminal UI", 1, true),
+                api .. ": " .. tostring(err))
+        end
+        "#
+    .into()]);
+    let cwd = tempfile::tempdir().unwrap();
+    assert_eq!(rt.load_host(cwd.path()), Ok(()));
+}
+
+#[test]
+fn a_changed_copy_of_a_tool_layers_over_the_original() {
     let rt = fresh();
     rt.lua
         .load(
             r#"
-            smelt.tools.register({
-                name = "patchable_tool",
+            local original = smelt.tools.register({
+                name = "adjustable_tool",
                 description = "before",
-                parameters = { type = "object", properties = {} },
+                access = "read",
+                headless = false,
                 execute = function() return "ok" end,
             })
-            reg = smelt.tools.patch("patchable_tool", {
-                description = "after",
-                parameters = {
-                    type = "object",
-                    properties = { query = { type = "string" } },
-                    required = { "query" },
-                },
-            })
+            local def = smelt.tools.get("adjustable_tool")
+            def.description = "after"
+            def.headless = nil
+            adjusted = smelt.tools.register(def)
+            assert(smelt.tools.get("missing") == nil)
+            original:remove()
             "#,
         )
         .exec()
-        .expect("patch tool metadata");
+        .unwrap();
+    let description = |rt: &LuaRuntime| {
+        rt.tool_defs(ToolVisibility::Headless)
+            .into_iter()
+            .find(|def| def.name == "adjustable_tool")
+            .map(|def| def.description)
+    };
+    assert_eq!(description(&rt).as_deref(), Some("after"));
 
-    let defs = rt.tool_defs(ToolVisibility::Interactive);
-    let def = defs
-        .iter()
-        .find(|def| def.name == "patchable_tool")
-        .expect("patched tool def");
-    assert_eq!(def.description, "after");
-    assert!(def.parameters["properties"].get("query").is_some());
-
-    rt.lua
-        .load("reg:remove()")
-        .exec()
-        .expect("restore tool metadata");
-    let defs = rt.tool_defs(ToolVisibility::Interactive);
-    let def = defs
-        .iter()
-        .find(|def| def.name == "patchable_tool")
-        .expect("restored tool def");
-    assert_eq!(def.description, "before");
-    assert!(def.parameters["properties"].get("query").is_none());
+    rt.lua.load("adjusted:remove()").exec().unwrap();
+    assert_eq!(description(&rt), None);
+    assert!(!rt.has_tool("adjustable_tool"));
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -671,6 +683,8 @@ fn tool_invocation_context_survives_a_yield() {
 
 #[test]
 fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
+    // Only a deadlock takes this long, however busy the machine is.
+    const STALLED: Duration = Duration::from_secs(30);
     #[derive(Debug)]
     enum Msg {
         ReturnedPending,
@@ -720,7 +734,7 @@ fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
             }
         }
 
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + STALLED;
         while Instant::now() < deadline {
             rt.pump_task_events();
             for out in rt.drive_tasks(Instant::now()) {
@@ -744,7 +758,7 @@ fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
         }
     });
 
-    match rx.recv_timeout(Duration::from_millis(500)) {
+    match rx.recv_timeout(STALLED) {
         Ok(Msg::ReturnedPending) => {}
         Ok(Msg::ReturnedImmediate) => panic!("unexpected immediate result from execute_tool"),
         Ok(Msg::Completed(content, is_error)) => {
@@ -753,7 +767,7 @@ fn execute_tool_does_not_hold_task_mutex_while_stepping_handler() {
         Err(_) => panic!("execute_tool did not return; likely held task mutex across Lua resume"),
     }
 
-    match rx.recv_timeout(Duration::from_secs(1)) {
+    match rx.recv_timeout(STALLED) {
         Ok(Msg::Completed(content, is_error)) => {
             assert!(!is_error, "tool completed with error: {content}");
             assert_eq!(content, "a,b");
@@ -1780,10 +1794,7 @@ fn tool_watchdog_uses_explicit_timeout_arg_metadata() {
             r#"
             smelt.tools.register({
                 name = "seconds_timeout_tool",
-                watchdog_timeout_arg = "deadline",
-                watchdog_timeout_arg_scale_ms = 1000,
-                watchdog_grace_ms = 5,
-                watchdog_max_timeout_ms = 2000,
+                watchdog = { arg = "deadline", arg_scale_ms = 1000, grace_ms = 5, max_ms = 2000 },
                 execute = function()
                     smelt.sleep(5000)
                     return "too late"

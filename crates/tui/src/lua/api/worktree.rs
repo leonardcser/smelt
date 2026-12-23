@@ -1,11 +1,22 @@
 //! `smelt.worktree` - managed git worktrees: where they live, listing them and
 //! entering one. `enter` and `list` are yielding wrappers in `bootstrap/async.lua`.
 
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::LuaJson;
 use std::sync::Arc;
+
+/// Options of `smelt.worktree.enter`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.worktree.EnterOpts")]
+struct EnterOpts {
+    /// Worktree name, normalized to a safe folder and branch name.
+    name: String,
+    /// Revision a new worktree starts from. Defaults to main, master, or HEAD.
+    base: Option<String>,
+}
 
 pub(super) fn register(
     lua: &Lua,
@@ -37,15 +48,20 @@ pub(super) fn register(
     let enter = Arc::clone(&shared.core);
     m.private_live_only_fn(
         "__enter",
-        &["name", "base"],
-        move |_, (name, base): (String, Option<String>)| -> LuaResult<u64> {
+        &["opts"],
+        move |_, opts: EnterOpts| -> LuaResult<u64> {
             let (cwd, root) = crate::lua::with_app(|app| app.worktree_paths())?;
             Ok(enter.start_blocking(move || {
+                let name = opts.name.trim();
+                if name.is_empty() {
+                    return Err("worktree name is required".into());
+                }
+                let base = opts.base.as_deref().map(str::trim);
                 let info = smelt_worktree::enter_or_create(
                     &cwd,
                     smelt_worktree::WorktreeSpec {
-                        name: Some(&name),
-                        base: base.as_deref(),
+                        name: Some(name),
+                        base: base.filter(|base| !base.is_empty()),
                         root: Some(&root),
                     },
                 )?;

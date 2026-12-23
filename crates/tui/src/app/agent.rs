@@ -2484,7 +2484,7 @@ mod tests {
             .expect("install source session id");
         let release = app.pause_persistence();
 
-        let result = app.run_lua_result("assert(smelt.session.delete(SOURCE_SESSION_ID))");
+        let result = app.run_lua_result("assert(smelt.sessions.delete(SOURCE_SESSION_ID))");
 
         release.send(()).expect("resume persistence actor");
         assert!(result.is_ok(), "{result:?}");
@@ -2518,7 +2518,7 @@ mod tests {
         app.set_lua_string_global("TARGET_SESSION_ID", target_id.clone())
             .expect("install target session id");
 
-        app.run_lua_result("smelt.session.load(TARGET_SESSION_ID)")
+        app.run_lua_result("smelt.sessions.load(TARGET_SESSION_ID)")
             .expect("request session load through the user-facing API");
         app.wait_for_session_lifecycle();
 
@@ -2560,7 +2560,7 @@ mod tests {
         save_record_backed_session(&app, &target, "resume destination");
         app.set_lua_string_global("TARGET_SESSION_ID", target_id.clone())
             .unwrap();
-        app.run_lua_result("smelt.session.load(TARGET_SESSION_ID)")
+        app.run_lua_result("smelt.sessions.load(TARGET_SESSION_ID)")
             .unwrap();
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -2638,7 +2638,7 @@ mod tests {
                 .unwrap();
             smelt_perf::perf::clear();
             smelt_perf::perf::set_enabled(true);
-            app.run_lua_result("smelt.session.load(TARGET_SESSION_ID)")
+            app.run_lua_result("smelt.sessions.load(TARGET_SESSION_ID)")
                 .unwrap();
             wait_for_session_load_result(&mut app);
             wait_for_source_close(&mut app);
@@ -2905,12 +2905,12 @@ mod tests {
         app.set_lua_string_global("LATEST_SESSION_ID", latest_id.clone())
             .expect("install latest session id");
 
-        app.run_lua_result("smelt.session.load(FIRST_SESSION_ID)")
+        app.run_lua_result("smelt.sessions.load(FIRST_SESSION_ID)")
             .expect("request first session load");
         started
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("first session load did not take a worker slot");
-        app.run_lua_result("smelt.session.load(LATEST_SESSION_ID)")
+        app.run_lua_result("smelt.sessions.load(LATEST_SESSION_ID)")
             .expect("request latest session load");
         assert_eq!(app.tui.conversation.session().id, current_id);
 

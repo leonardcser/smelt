@@ -3,6 +3,7 @@
 
 use super::document::LuaDocument;
 use crate::lua::doc::{record_class, Tier};
+use crate::lua::index::LuaIndex;
 use crate::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
@@ -149,16 +150,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let search_context = Arc::clone(shared);
     files.fn_(
         "search",
-        "Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects. Options: `{ limit?, offset?, include_dirs?, cwd?, source? }`. Source is `workspace` (default), `git` (tracked files only), `directories` or `checkouts`. The last two list only directories, or only Git checkouts, up to six levels below each root.",
+        "Search workspace files by fuzzy path or by whitespace-separated words anywhere in the path, in any order. Returns `{ items, total_matched, total_files, total_dirs, scanned, scanning, searching, ready, status, message, root }`. `root` is nil for multiple roots. Items are `{ id, root, label, path, insert_text, kind, score }`. Use each item's root and relative path for file operations. A project label followed by `/` scopes the query to that project. With no `cwd`, searches all attached projects.",
         &["query", "opts"],
-        move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Table> {
+        move |lua, (query, opts): (String, Option<SearchOpts>)| -> LuaResult<mlua::Table> {
             let _perf = smelt_perf::perf::begin("files:search");
-            let opts = SearchOpts::from_lua(opts)?;
-            let scope = opts.scope(lua, &search_context);
+            let opts = opts.unwrap_or_default();
+            let source = search_source(opts.source);
+            let scope = search_scope(lua, &search_context, opts.cwd.as_deref(), source);
             let response = crate::host::try_with_core(|core| {
                 core.workspace_files.search_interactive(SearchRequest {
-                    query, scope: scope.unwrap_or_default(), limit: opts.limit, offset: opts.offset,
-                    include_dirs: opts.include_dirs, source: opts.source,
+                    query, scope: scope.unwrap_or_default(), limit: opts.limit.unwrap_or(200), offset: opts.offset.unwrap_or(0),
+                    include_dirs: opts.include_dirs.unwrap_or(true), source,
                 })
             });
             match response {
@@ -175,17 +177,29 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let grep_context = Arc::clone(shared);
     files.fn_(
         "grep",
-        "Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order. Options: `{ cwd?, source?, limit?, regex?, reverse?, icons? }`. `limit` caps kept lines (default 10000); counting continues past it. `reverse` puts the first match on the last row and fills short lists with blank rows above (see `fill`). `icons = { colors?, light? }` adds file icons before paths.",
+        "Search the contents of workspace files and stream matching lines. Returns a `smelt.files.Grep`, or `(nil, err)` for an invalid pattern. The query is literal unless `opts.regex`, and case-insensitive unless it has an uppercase letter. Files come from the same index as `files.search`; binary files are skipped. Files are searched in parallel and results arrive in path order.",
         &["query", "opts"],
-        move |lua, (query, opts): (String, Option<mlua::Table>)| -> LuaResult<(Option<LuaGrep>, Option<String>)> {
-            let GrepOpts { search, regex, limit, presentation } = GrepOpts::from_lua(opts)?;
-            let pattern = match Pattern::new(&query, regex) {
+        move |lua, (query, opts): (String, Option<GrepOpts>)| -> LuaResult<(Option<LuaGrep>, Option<String>)> {
+            let opts = opts.unwrap_or_default();
+            let presentation = Presentation {
+                reverse: opts.reverse.unwrap_or(false),
+                icons: opts.icons.map(|icons| {
+                    smelt_transcript::content::file_icons::FileIconOptions::new(
+                        true,
+                        icons.colors.unwrap_or(true),
+                        icons.light.unwrap_or(false),
+                        None,
+                    )
+                }),
+            };
+            let source = search_source(opts.source);
+            let pattern = match Pattern::new(&query, opts.regex.unwrap_or(false)) {
                 Ok(pattern) => pattern,
                 Err(err) => return Ok((None, Some(err))),
             };
-            let scope = search.scope(lua, &grep_context);
+            let scope = search_scope(lua, &grep_context, opts.cwd.as_deref(), source);
             let list = crate::host::try_with_core(|core| {
-                core.workspace_files.project_files(&scope.unwrap_or_default(), search.source)
+                core.workspace_files.project_files(&scope.unwrap_or_default(), source)
             });
             match list {
                 Some(Ok((groups, indexing))) => Ok((
@@ -193,7 +207,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         search: Arc::new(Search::start(
                             groups,
                             pattern,
-                            limit,
+                            opts.limit.unwrap_or(10_000),
                             presentation,
                             Some(grep_context.waker().as_wake()),
                         )),
@@ -263,26 +277,26 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let accept_context = Arc::clone(shared);
     files.live_only_fn(
         "accept",
-        "Record a selected file result for recent-selection ranking. Options: `{ cwd? }`. Returns `(true, nil)` or `(false, err)`.",
+        "Record a selected file result for recent-selection ranking. Returns true, or `(nil, err)`.",
         &["item", "opts"],
-        move |_, (item, opts): (mlua::Table, Option<mlua::Table>)| -> LuaResult<(bool, Option<String>)> {
-            let opts = AcceptOpts::from_lua(opts)?;
+        move |_, (item, opts): (mlua::Table, Option<AcceptOpts>)| -> LuaResult<(Option<bool>, Option<String>)> {
+            let cwd = opts.and_then(|opts| opts.cwd).map(PathBuf::from);
             let path = item
                 .get::<Option<String>>("path")?
                 .or_else(|| item.get::<Option<String>>("label").ok().flatten())
                 .unwrap_or_default();
             if path.is_empty() {
-                return Ok((false, Some("files.accept: item.path is required".to_string())));
+                return Err(LuaError::runtime("smelt.files.accept: item.path is required"));
             }
             let root = item.get::<Option<String>>("root")?.map(PathBuf::from);
             let result = crate::host::try_with_core(|core| {
-                let cwd = session_cwd(&accept_context, core, opts.cwd.or(root));
+                let cwd = session_cwd(&accept_context, core, cwd.or(root));
                 core.workspace_files.accept(AcceptRequest { cwd, path })
             });
             match result {
-                Some(Ok(())) => Ok((true, None)),
-                Some(Err(err)) => Ok((false, Some(err))),
-                None => Ok((false, Some("files.accept: no app context".to_string()))),
+                Some(Ok(())) => Ok((Some(true), None)),
+                Some(Err(err)) => Ok((None, Some(err))),
+                None => Ok((None, Some("files.accept: no app context".to_string()))),
             }
         },
     )?;
@@ -332,7 +346,7 @@ impl mlua::UserData for LuaGrep {
                 return Ok(None);
             };
             let table = lua.create_table()?;
-            table.set("index", index + 1)?;
+            table.set("index", LuaIndex(index))?;
             let Some((group, path)) = this.search.file(found.file) else {
                 return Ok(None);
             };
@@ -347,7 +361,7 @@ impl mlua::UserData for LuaGrep {
             Ok(index
                 .checked_sub(1)
                 .and_then(|index| this.search.row_of(index))
-                .map(|row| row + 1))
+                .map(LuaIndex))
         });
         methods.add_method("fill", |_, this, rows: usize| Ok(this.search.fill(rows)));
         methods.add_method("root", |_, this, ()| {
@@ -363,15 +377,6 @@ impl mlua::UserData for LuaGrep {
     }
 }
 
-/// Optional field `key` of `opts`. A value of the wrong type is an error.
-pub(super) fn field<T: mlua::FromLua>(
-    opts: &Option<mlua::Table>,
-    key: &str,
-) -> LuaResult<Option<T>> {
-    opts.as_ref()
-        .map_or(Ok(None), |opts| opts.get::<Option<T>>(key))
-}
-
 /// `cwd` against the project, or the cwd a call without one runs in.
 fn session_cwd(shared: &LuaShared, core: &crate::runtime::Core, cwd: Option<PathBuf>) -> PathBuf {
     cwd.map(|cwd| shared.resolve_project_path(cwd))
@@ -384,102 +389,90 @@ fn session_cwd(shared: &LuaShared, core: &crate::runtime::Core, cwd: Option<Path
         })
 }
 
-#[derive(Clone)]
+/// Which files a search looks at.
+#[derive(Clone, Copy, Debug, LuaAlias)]
+#[lua(name = "smelt.files.Source", mirror = "SearchSource")]
+enum LuaSearchSource {
+    /// All files the rules leave.
+    Workspace,
+    /// Files that Git tracks.
+    Git,
+    /// Directories up to six levels below each root.
+    Directories,
+    /// Git checkouts up to six levels below each root.
+    Checkouts,
+}
+
+/// Options of `smelt.files.search`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.files.SearchOpts")]
 struct SearchOpts {
-    limit: usize,
-    offset: usize,
-    include_dirs: bool,
-    source: SearchSource,
-    cwd: Option<PathBuf>,
+    /// Most items to return. Defaults to 200.
+    limit: Option<usize>,
+    /// Items to skip. Defaults to 0.
+    offset: Option<usize>,
+    /// Include directories. Defaults to true.
+    include_dirs: Option<bool>,
+    /// Search this directory instead of the attached projects.
+    cwd: Option<String>,
+    /// Defaults to `workspace`.
+    source: Option<LuaSearchSource>,
 }
 
-impl SearchOpts {
-    /// Where to search, with the files there judged. `None` outside a
-    /// session.
-    fn scope(&self, lua: &Lua, shared: &LuaShared) -> Option<SearchScope> {
-        let scope = crate::host::try_with_core(|core| match &self.cwd {
-            Some(cwd) => SearchScope::directory(shared.resolve_project_path(cwd)),
-            None if shared.is_live() => SearchScope::workspace(&core.projects, self.source),
-            None => SearchScope::directory(shared.evaluation_cwd()),
-        })?;
-        judge_files(lua, shared, &scope, self.source);
-        Some(scope)
-    }
-
-    fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {
-        let source = match field::<LuaValue>(&opts, "source")? {
-            None => Some(SearchSource::Workspace),
-            Some(LuaValue::String(value)) => match value.as_bytes().as_ref() {
-                b"workspace" => Some(SearchSource::Workspace),
-                b"git" => Some(SearchSource::Git),
-                b"directories" => Some(SearchSource::Directories),
-                b"checkouts" => Some(SearchSource::Checkouts),
-                _ => None,
-            },
-            Some(_) => None,
-        }
-        .ok_or_else(|| {
-            mlua::Error::runtime(
-                "files.search: source must be 'workspace', 'git', 'directories' or 'checkouts'",
-            )
-        })?;
-        Ok(Self {
-            source,
-            limit: field::<u64>(&opts, "limit")?
-                .map(|n| n as usize)
-                .unwrap_or(200),
-            offset: field::<u64>(&opts, "offset")?
-                .map(|n| n as usize)
-                .unwrap_or(0),
-            include_dirs: field::<bool>(&opts, "include_dirs")?.unwrap_or(true),
-            cwd: field::<String>(&opts, "cwd")?.map(PathBuf::from),
-        })
-    }
+/// File icons of `smelt.files.GrepOpts`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.files.IconOpts")]
+struct GrepIconOpts {
+    /// Color the icons. Defaults to true.
+    colors: Option<bool>,
+    /// Use the colors for light backgrounds. Defaults to false.
+    light: Option<bool>,
 }
 
+/// Options of `smelt.files.grep`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.files.GrepOpts")]
 struct GrepOpts {
-    search: SearchOpts,
-    regex: bool,
-    limit: usize,
-    presentation: Presentation,
+    /// Search this directory instead of the attached projects.
+    cwd: Option<String>,
+    /// Defaults to `workspace`.
+    source: Option<LuaSearchSource>,
+    /// Most lines to keep; counting continues past it. Defaults to 10000.
+    limit: Option<usize>,
+    /// Read the query as a regular expression. Defaults to false.
+    regex: Option<bool>,
+    /// Put the first match on the last row and fill short lists with blank rows above (see `fill`).
+    reverse: Option<bool>,
+    /// Add file icons before paths.
+    icons: Option<GrepIconOpts>,
 }
 
-impl GrepOpts {
-    fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {
-        let icons = field::<mlua::Table>(&opts, "icons")?
-            .map(|icons| {
-                let icons = Some(icons);
-                LuaResult::Ok(smelt_transcript::content::file_icons::FileIconOptions::new(
-                    true,
-                    field::<bool>(&icons, "colors")?.unwrap_or(true),
-                    field::<bool>(&icons, "light")?.unwrap_or(false),
-                    None,
-                ))
-            })
-            .transpose()?;
-        Ok(Self {
-            regex: field::<bool>(&opts, "regex")?.unwrap_or(false),
-            limit: field::<u64>(&opts, "limit")?.map_or(10_000, |n| n as usize),
-            presentation: Presentation {
-                reverse: field::<bool>(&opts, "reverse")?.unwrap_or(false),
-                icons,
-            },
-            search: SearchOpts::from_lua(opts)?,
-        })
-    }
-}
-
-#[derive(Clone)]
+/// Options of `smelt.files.accept`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.files.AcceptOpts")]
 struct AcceptOpts {
-    cwd: Option<PathBuf>,
+    /// Directory the item was searched from. Defaults to the item's root.
+    cwd: Option<String>,
 }
 
-impl AcceptOpts {
-    fn from_lua(opts: Option<mlua::Table>) -> LuaResult<Self> {
-        Ok(Self {
-            cwd: field::<String>(&opts, "cwd")?.map(PathBuf::from),
-        })
-    }
+fn search_source(source: Option<LuaSearchSource>) -> SearchSource {
+    source.map_or(SearchSource::Workspace, Into::into)
+}
+
+/// The files to search, already judged. `None` outside a session.
+fn search_scope(
+    lua: &Lua,
+    shared: &LuaShared,
+    cwd: Option<&str>,
+    source: SearchSource,
+) -> Option<SearchScope> {
+    let scope = crate::host::try_with_core(|core| match cwd {
+        Some(cwd) => SearchScope::directory(shared.resolve_project_path(cwd)),
+        None if shared.is_live() => SearchScope::workspace(&core.projects, source),
+        None => SearchScope::directory(shared.evaluation_cwd()),
+    })?;
+    judge_files(lua, shared, &scope, source);
+    Some(scope)
 }
 
 fn response_to_lua(lua: &Lua, response: SearchResponse) -> LuaResult<mlua::Table> {

@@ -2,6 +2,7 @@
 
 use super::command_line::{CommandArgs, CommandSpec, FlagSpec, FlagValue};
 use super::hooks::HookRegistry;
+use super::registry::Registry;
 use super::{LuaHandle, LuaHandleLedger, LuaTaskRuntime, TaskEvent};
 use crate::messages::Notice;
 use smelt_tools::file_rules::FileRules;
@@ -85,7 +86,6 @@ impl CommandBusyBehavior {
 
 pub struct RegisteredCommand {
     pub handle: LuaHandle,
-    pub token: u64,
     pub description: Option<String>,
     pub args: Vec<String>,
     pub args_fn: Option<LuaHandle>,
@@ -116,20 +116,73 @@ pub struct RegisteredWinRenderer {
     pub rendered_geometry: Option<[u16; 5]>,
 }
 
-pub struct ToolHandles {
+/// One tool registered with `smelt.tools.register`.
+pub struct RegisteredTool {
+    /// The definition table as registered, for `smelt.tools.get`.
+    pub definition: LuaHandle,
+    /// What the engine and the model see.
+    pub spec: protocol::ToolDef,
+    pub access: ToolAccess,
+    pub watchdog: ToolWatchdog,
     pub execute: LuaHandle,
-    pub execution_mode: protocol::ToolExecutionMode,
-    pub preflight: Option<LuaHandle>,
+    pub paths: Option<LuaHandle>,
+    /// Without one, `smelt.tools.default_summary` describes a call.
+    pub summary: Option<LuaHandle>,
     pub prepare: Option<LuaHandle>,
+    pub preflight: Option<LuaHandle>,
     pub preview: Option<LuaHandle>,
     pub preview_output: Option<LuaHandle>,
+}
+
+/// What a call of a tool may change.
+pub enum ToolAccess {
+    Fixed(crate::permissions::Access),
+    /// `access(args, mode)`, for tools whose arguments decide it.
+    Declared(LuaHandle),
+}
+
+/// When a tool call that has not finished is cancelled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolWatchdog {
+    pub timeout_ms: u64,
+    pub max_ms: u64,
+    /// The argument that sets the deadline of a call.
+    pub arg: String,
+    pub arg_scale_ms: u64,
+    pub grace_ms: u64,
+}
+
+impl Default for ToolWatchdog {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 30_000,
+            max_ms: 600_000,
+            arg: "timeout_ms".into(),
+            arg_scale_ms: 1,
+            grace_ms: 0,
+        }
+    }
+}
+
+impl ToolWatchdog {
+    /// The deadline of a call with `args`, or `None` when it may run forever.
+    pub fn deadline_ms(&self, args: &HashMap<String, serde_json::Value>) -> Option<u64> {
+        let timeout_ms = args
+            .get(&self.arg)
+            .and_then(serde_json::Value::as_u64)
+            .map_or(self.timeout_ms, |requested| {
+                requested.saturating_mul(self.arg_scale_ms.max(1))
+            })
+            .min(self.max_ms.max(1))
+            .saturating_add(self.grace_ms);
+        (timeout_ms > 0).then_some(timeout_ms)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptGroupSpec {
     pub name: String,
     pub priority: i64,
-    pub registration_order: u64,
     pub min: usize,
     /// None keeps the group off until settings give it a view.
     pub default_view: Option<ViewState>,
@@ -157,34 +210,6 @@ pub struct TranscriptGroupFieldMatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TranscriptGroupBucket {
     pub fields: Vec<String>,
-}
-
-pub struct RegisteredTranscriptGroup {
-    pub spec: TranscriptGroupSpec,
-    pub token: u64,
-}
-
-#[derive(Default)]
-pub struct TranscriptGroupRegistry {
-    pub entries: HashMap<String, RegisteredTranscriptGroup>,
-    pub next_order: u64,
-}
-
-impl TranscriptGroupRegistry {
-    pub fn specs(&self) -> Vec<TranscriptGroupSpec> {
-        let mut specs: Vec<_> = self
-            .entries
-            .values()
-            .map(|entry| entry.spec.clone())
-            .collect();
-        specs.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| a.registration_order.cmp(&b.registration_order))
-                .then_with(|| a.name.cmp(&b.name))
-        });
-        specs
-    }
 }
 
 pub const MAX_LUA_WORK_PER_PUMP: usize = 256;
@@ -225,7 +250,7 @@ impl Drop for LuaWorkGuard {
 
 /// All shared state between Lua closures and the app loop.
 pub struct LuaShared {
-    pub commands: Mutex<HashMap<String, RegisteredCommand>>,
+    pub commands: Mutex<Registry<RegisteredCommand>>,
     /// Send+Sync mirror of `commands`' key set. Host code can recognize a
     /// command without touching the `!Send` Lua handler stored with it.
     pub command_names: crate::commands::CommandNames,
@@ -240,10 +265,10 @@ pub struct LuaShared {
     /// Set when Lua may have changed what windows show, until the host
     /// schedules the frame that paints it.
     frame_requested: AtomicBool,
-    pub tools: Mutex<HashMap<String, ToolHandles>>,
+    pub tools: Mutex<Registry<RegisteredTool>>,
     pub(crate) tool_preparations: Mutex<HashMap<protocol::InvocationId, ToolPreparation>>,
     pub transcript_renderer: Mutex<Option<LuaHandle>>,
-    pub transcript_groups: Mutex<TranscriptGroupRegistry>,
+    pub transcript_groups: Mutex<Registry<TranscriptGroupSpec>>,
     /// Default views that tool presentations declare, by tool name.
     pub transcript_tool_views: Mutex<HashMap<String, ViewState>>,
     /// Transcript block roles bound to each vim block-motion key (`[u`, `]u`).
@@ -261,7 +286,6 @@ pub struct LuaShared {
     /// Generation-local follow-up or pause recovery, scoped by session and continuation token.
     /// Separate from busy work so the scheduler can still observe idle time.
     pub scheduled_continuation: Mutex<Option<(String, u64)>>,
-    pub next_registry_token: AtomicU64,
     /// Lives on the shared arc (not `LuaTaskRuntime`) so a coroutine inside `drive_tasks`
     /// can mint an id without re-entering the `tasks` mutex.
     next_external_id: AtomicU64,
@@ -276,9 +300,9 @@ pub struct LuaShared {
     jobs_in_flight: Arc<AtomicUsize>,
     /// Wakes the main loop when a coroutine resume payload is queued.
     waker: Waker,
-    pub providers: Mutex<Vec<crate::config::ProviderConfig>>,
+    pub providers: Mutex<Registry<crate::config::ProviderConfig>>,
     /// Agent modes registered with `smelt.mode.register`.
-    pub modes: Mutex<crate::modes::Modes>,
+    pub modes: Mutex<Registry<crate::modes::Mode>>,
     /// Path rules set with `smelt.permissions.paths`.
     pub path_rules: Mutex<crate::permissions::RuleSet>,
     /// What searches look at, set with `smelt.files.rules`.
@@ -286,7 +310,7 @@ pub struct LuaShared {
     /// The sandbox of each running tool call: the commands it starts run in
     /// it. Released with the call's preparation.
     pub(crate) call_sandboxes: Mutex<HashMap<protocol::InvocationId, CallSandbox>>,
-    pub mcp_configs: Mutex<HashMap<String, smelt_mcp::McpServerConfig>>,
+    pub mcp_configs: Mutex<Registry<smelt_mcp::McpServerConfig>>,
     /// Generation-local desired LSP declaration. Loading Lua never mutates the
     /// stable manager; the app applies this value only after commit.
     pub lsp_config: Mutex<crate::lsp::LspConfig>,
@@ -504,10 +528,9 @@ impl LuaShared {
     /// The agent that provider `name` runs: by its registered type, or else by
     /// the type its name spells, as for the providers smelt adds itself.
     pub fn agent_of_provider(&self, name: &str) -> Option<smelt_llm::AgentKind> {
-        let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        let providers = lock(&self.providers);
         let provider_type = providers
-            .iter()
-            .find(|provider| provider.name.as_deref() == Some(name))
+            .get(name)
             .and_then(|provider| provider.provider_type.as_deref())
             .unwrap_or(name);
         smelt_llm::BackendKind::agent_of(provider_type)
@@ -515,9 +538,9 @@ impl LuaShared {
 
     /// Registered providers that run an agent, with the agent.
     pub fn agent_providers(&self) -> Vec<(String, smelt_llm::AgentKind)> {
-        let providers = self.providers.lock().unwrap_or_else(|e| e.into_inner());
+        let providers = lock(&self.providers);
         providers
-            .iter()
+            .values()
             .filter_map(|provider| {
                 let agent = smelt_llm::BackendKind::agent_of(provider.provider_type.as_deref()?)?;
                 Some((provider.name.clone()?, agent))
@@ -530,23 +553,22 @@ impl LuaShared {
     pub fn new(session: &SessionServices) -> Self {
         Self {
             session: session.clone(),
-            commands: Mutex::new(HashMap::new()),
+            commands: Mutex::default(),
             command_names: Arc::new(Mutex::new(HashSet::new())),
             keymaps: Mutex::default(),
             keymap_leader: Mutex::new("\\".to_string()),
             win_renderers: Mutex::new(HashMap::new()),
             frame_requested: AtomicBool::new(false),
-            tools: Mutex::new(HashMap::new()),
+            tools: Mutex::default(),
             tool_preparations: Mutex::new(HashMap::new()),
             transcript_renderer: Mutex::new(None),
-            transcript_groups: Mutex::new(TranscriptGroupRegistry::default()),
+            transcript_groups: Mutex::default(),
             transcript_tool_views: Mutex::new(HashMap::new()),
             transcript_block_kinds: Mutex::new(HashMap::new()),
             transcript_top_inset: AtomicU64::new(0),
             callbacks: Mutex::new(HashMap::new()),
             ask_callbacks: Mutex::new(HashMap::new()),
             scheduled_continuation: Mutex::new(None),
-            next_registry_token: AtomicU64::new(1),
             next_external_id: AtomicU64::new(1),
             tasks: Mutex::new(LuaTaskRuntime::new()),
             work_quota: Mutex::new(None),
@@ -554,12 +576,12 @@ impl LuaShared {
             resume_inbox: Arc::new(Mutex::new(VecDeque::new())),
             jobs_in_flight: Arc::new(AtomicUsize::new(0)),
             waker: Waker::default(),
-            providers: Mutex::new(Vec::new()),
-            modes: Mutex::new(crate::modes::Modes::default()),
+            providers: Mutex::default(),
+            modes: Mutex::default(),
             path_rules: Mutex::new(crate::permissions::RuleSet::default()),
             file_rules: Mutex::new(FileRuleSets::default()),
             call_sandboxes: Mutex::new(HashMap::new()),
-            mcp_configs: Mutex::new(HashMap::new()),
+            mcp_configs: Mutex::default(),
             lsp_config: Mutex::new(crate::lsp::LspConfig {
                 servers: HashMap::new(),
             }),
@@ -1025,54 +1047,24 @@ impl LuaShared {
         self.phase.store(p as u8, Ordering::Release);
     }
 
-    fn next_registry_token(&self) -> u64 {
-        self.next_registry_token.fetch_add(1, Ordering::Relaxed)
-    }
-
+    /// Register `/name`, and return the token that removes it.
     pub fn register_command(
         &self,
         name: String,
-        mut command: RegisteredCommand,
-        override_existing: bool,
+        command: RegisteredCommand,
     ) -> Result<u64, String> {
         if name.is_empty() || name.contains(['/', '\0']) || name.contains(char::is_whitespace) {
             return Err("expected a nonempty command name without /, whitespace or NUL".into());
         }
-        let token = self.next_registry_token();
-        command.token = token;
-        let mut commands = self
-            .commands
-            .lock()
-            .map_err(|_| "command registry unavailable".to_string())?;
-        if !override_existing && commands.contains_key(&name) {
-            return Err(format!(
-                "command `{name}` is already registered; pass override = true to replace it"
-            ));
-        }
-        commands.insert(name.clone(), command);
-        if let Ok(mut set) = self.command_names.lock() {
-            set.insert(name);
-        }
-        Ok(token)
+        lock(&self.command_names).insert(name.clone());
+        Ok(lock(&self.commands).register(name, command))
     }
 
-    pub fn unregister_command_token(&self, name: &str, token: u64) -> bool {
-        let removed = self
-            .commands
-            .lock()
-            .map(|mut commands| {
-                if commands.get(name).is_some_and(|cmd| cmd.token == token) {
-                    commands.remove(name);
-                    true
-                } else {
-                    false
-                }
-            })
-            .unwrap_or(false);
-        if removed {
-            if let Ok(mut set) = self.command_names.lock() {
-                set.remove(name);
-            }
+    pub fn remove_command(&self, name: &str, token: u64) -> bool {
+        let mut commands = lock(&self.commands);
+        let removed = commands.remove(name, token);
+        if !commands.contains(name) {
+            lock(&self.command_names).remove(name);
         }
         removed
     }

@@ -189,15 +189,14 @@ local tabs = smelt.bar.new({ name = "tabs", bg = "SmeltStatusBg", min_rows = 0 }
 tabs:add("sessions", function() return { text = " main " } end)
 
 smelt.ui.source("screen", "body", function(ctx)
-  local node, rows = tabs:node()
   return smelt.ui.vbox({
-    { node, height = rows },
+    { tabs:node(), height = tabs:rows() },
     { ctx.next(), height = "fill" },
   })
 end)
 ```
 
-`bar:node()` also returns the requested row count. Constructor `sources` become
+`bar:rows()` is how many rows the bar wants. Constructor `sources` become
 available through `builtin(name)`; `add_builtin(name, source)` supplies a
 reusable source to an existing bar. See [`Opts`](../reference/api/types.md#smeltbaropts).
 

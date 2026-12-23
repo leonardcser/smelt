@@ -32,6 +32,7 @@ pub struct LuaFromDateOpts {
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.time.Date")]
 pub struct LuaDate {
+    /// Full year, such as 2025.
     pub year: i64,
     /// 1 to 12.
     pub month: i64,
@@ -69,8 +70,11 @@ impl mlua::IntoLua for LuaDate {
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.time.DateFields")]
 pub struct LuaDateFields {
+    /// Full year, such as 2025.
     pub year: i64,
+    /// January is 1.
     pub month: i64,
+    /// Day of the month, from 1.
     pub day: i64,
     /// Defaults to 0.
     pub hour: Option<i64>,

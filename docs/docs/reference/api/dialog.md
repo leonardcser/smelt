@@ -28,9 +28,10 @@ or viewer even when embedded in a screen slot and not focused.
 fun(): boolean
 ```
 
-Return true to postpone an agent question or tool approval. This check
-runs again while a request waits. Keep it fast and free of side effects.
-A user-owned modal or focused viewer always keeps the keyboard.
+Whether to postpone an agent question or tool approval. Change the rule with
+`smelt.extend("dialog.defer", ...)`. The check runs again while a request
+waits, so keep it fast and free of side effects. A user-owned modal or focused
+viewer always keeps the keyboard.
 
 ## `smelt.dialog.menu`
 

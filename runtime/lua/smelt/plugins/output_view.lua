@@ -10,7 +10,7 @@ local M = {}
 local TARGET = smelt.ui.declare("output", { host = "viewer", panels = { "body" } })
 
 smelt.keymap.scope("output", {
-  desc = "Output viewer",
+  description = "Output viewer",
   extends = "dialog.view",
   actions = { copy = "Copy the whole output" },
   keys = { { "n", "y", "copy" } },
@@ -54,6 +54,6 @@ end
 smelt.keymap.set("n", "O", function()
   if not smelt.transcript.win:focused() then return false end
   M.open()
-end, { desc = "open the full output of the block under the cursor" })
+end, { description = "open the full output of the block under the cursor" })
 
 return M

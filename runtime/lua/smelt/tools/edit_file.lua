@@ -124,7 +124,7 @@ smelt.transcript.register_tool("edit_file", {
   end,
 })
 
-local def = smelt.tools.builtin("edit_file")
+local def = __smelt_internal.tools.native("edit_file")
 def.summary = function(args, ctx)
   return smelt.tools.path_summary(args.file_path or "", ctx)
 end

@@ -1,4 +1,4 @@
-//! Prompt-history search behind `smelt.history.search`.
+//! Prompt-history search behind `smelt.prompt.history.search`.
 //!
 //! Literal matches require every query word. Exact entries and complete
 //! prefixes lead, followed by word starts (including partial prefixes),

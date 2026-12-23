@@ -168,9 +168,9 @@ pub enum LuaOp {
     KeyPress { chord_slot: u8 },
 
     /// Call one of the recently-added read-only Lua APIs: `win:scroll()`
-    /// getter, `paint:rect()`, `smelt.transcript.loaded_blocks_expensive()`,
+    /// getter, `paint:rect()`, `smelt.transcript.loaded_blocks()`,
     /// `smelt.text.fit(s, w)`, `win:content_width()`,
-    /// `smelt.session.text(id)`, `smelt.session.search(query)`.
+    /// `smelt.sessions.text(id)`, `smelt.sessions.search(query)`.
     /// `kind % 7` picks the probe. These surfaces aren't reached by the
     /// lifecycle ops above - exercising them keeps the new
     /// render-pipeline and session-search accessors honest under fuzz.
@@ -794,13 +794,8 @@ fn emit_cmd_register(out: &mut String, name_slot: u8, handler_kind: u8) {
         // Re-entrant: read+write state, then invoke another command.
         _ => "function() local s = smelt.state.get(\"fuzz.cmd_reentry\"); s.depth = (s.depth or 0) + 1; if (s.depth or 0) < 4 then pcall(smelt.cmd.run, \"fuzz.cmd.\" .. ((s.depth or 0) % 6)) end; s.depth = (s.depth or 1) - 1 end",
     };
-    let opts = if (handler_kind / 6).is_multiple_of(2) {
-        "nil"
-    } else {
-        "{ override = true }"
-    };
     out.push_str(&format!(
-        "pcall(smelt.cmd.register, \"fuzz.cmd.{n}\", {body}, {opts})\n"
+        "pcall(smelt.cmd.register, \"fuzz.cmd.{n}\", {body})\n"
     ));
 }
 
@@ -966,7 +961,7 @@ end))
     local s = smelt.state.get("fuzz.recipe.cmd")
     s.count = (s.count or 0) + 1
     smelt.text.fit("recipe", 4)
-  end, { override = true })
+  end)
   smelt.cmd.run("fuzz.recipe.cmd")
   smelt.keymap.set("i", "<C-r>", function() smelt.cmd.run("fuzz.recipe.cmd") end)
 end))
@@ -982,15 +977,14 @@ end))
         ),
         _ => out.push_str(
             r#"assert(pcall(function()
-  local check = smelt.permissions.check
-  smelt.permissions.check = function(call)
+  local policy = smelt.extend("permissions.check", "fuzz.recipe", function(next, call)
     if call.tool == "danger" then return "deny" end
-    return check(call)
-  end
+    return next(call)
+  end)
   smelt.permissions.check({
     tool = "danger", args = {}, access = "read", paths = {}, mode = smelt.mode.get("write"),
   })
-  smelt.permissions.check = check
+  policy:remove()
 end))
 "#,
         ),
@@ -1050,11 +1044,11 @@ fn emit_api_probe(out: &mut String, fn_idx: u16, arg_kind: u8, api_metas: &[(&st
 /// `kind % 7` picks one of the recently-added read-only APIs:
 /// 0: `win:scroll()` (getter) on a tracked win
 /// 1: `paint:rect()` on a tracked paint handle
-/// 2: `smelt.transcript.loaded_blocks_expensive()`
+/// 2: `smelt.transcript.loaded_blocks()`
 /// 3: `smelt.text.fit(string, width)`
 /// 4: `win:content_width()` on a tracked win
-/// 5: `smelt.session.text(id)` against a missing id (sidecar fallback path)
-/// 6: `smelt.session.search(query)` full-text session search
+/// 5: `smelt.sessions.text(id)` against a missing id (sidecar fallback path)
+/// 6: `smelt.sessions.search(query)` full-text session search
 /// All wrapped in `pcall` so a missing handle or an API regression
 /// surfaces as a fuzz-visible failure (panic) rather than a silent miss.
 fn emit_probe_read(out: &mut String, kind: u8, target_idx: u8) {
@@ -1071,9 +1065,7 @@ fn emit_probe_read(out: &mut String, kind: u8, target_idx: u8) {
             ));
         }
         2 => {
-            out.push_str(
-                "pcall(function() return smelt.transcript and smelt.transcript.loaded_blocks_expensive and smelt.transcript.loaded_blocks_expensive() end)\n",
-            );
+            out.push_str("smelt.spawn(function() smelt.transcript.loaded_blocks() end)\n");
         }
         3 => {
             out.push_str(
@@ -1087,12 +1079,12 @@ fn emit_probe_read(out: &mut String, kind: u8, target_idx: u8) {
         }
         5 => {
             out.push_str(
-                "pcall(function() return smelt.session and smelt.session.text and smelt.session.text(\"__fuzz_missing\") end)\n",
+                "pcall(function() return smelt.session and smelt.sessions.text and smelt.sessions.text(\"__fuzz_missing\") end)\n",
             );
         }
         _ => {
             out.push_str(
-                "pcall(function() return smelt.session and smelt.session.search and smelt.session.search(\"fuzz \\\"quoted\\\" query\") end)\n",
+                "pcall(function() return smelt.session and smelt.sessions.search and smelt.sessions.search(\"fuzz \\\"quoted\\\" query\") end)\n",
             );
         }
     }

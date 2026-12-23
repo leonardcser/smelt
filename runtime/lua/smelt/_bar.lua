@@ -75,7 +75,7 @@ local RULE_MIN_CELLS = 4
 ---@field id? string Layout-leaf border titles only: pressing the span fires the framed window's `press` event with `title = id`.
 ---@field syntax? string Buffer lines, transcript layout and tool summaries only: highlight the text as this language.
 ---@field title_suffix? boolean Tool summaries only: transient pending-state metadata shown after the live timer.
----@field image? integer User messages only: marks the label of an image by its index in the message's labels, from 0, so opening the label shows the image.
+---@field image? integer User messages only: marks the label of an image by its position in the message's labels, so opening the label shows the image.
 
 -- ── rows ────────────────────────────────────────────────────────────
 
@@ -587,12 +587,17 @@ local LOOK = {
 ---@field sources? { [1]: string, [2]: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)) }[] Built-in sources added in order; `bar:builtin(name)` returns them.
 ---@field win_opts? table Extra window options, such as focus_on_click or padding.
 
+---@class smelt.bar.SourceOpts
+---@field row? integer Row of the source's items.
+---@field align_right? boolean Place the items at the right edge.
+---@field priority? integer Which items to drop first when space runs out.
+
 --- A bar: named sources whose items lay out in a strip or a rule. It owns a
 --- window and its renderer; `bar:node()` places it in a layout.
 ---@class smelt.bar.Bar
 ---@field name string The name given to `smelt.bar.new`.
 ---@field win smelt.win.Win? Source-rendering window. Overlay bars have none while unmounted or using a replacement view.
----@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: { row?: integer, align_right?: boolean, priority?: integer }): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
+---@field add fun(self: smelt.bar.Bar, name: string, handler: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil)), opts?: smelt.bar.SourceOpts): smelt.Reg Add or replace a named source. Its signals update this bar; removal removes subscriptions. Placement overrides do not modify returned items. Errors skip the source and notify. Removing the Reg restores the previous source and its subscriptions unless another replacement is active.
 ---@field add_builtin fun(self: smelt.bar.Bar, name: string, source: smelt.bar.Source|(fun(ctx: smelt.bar.Context): (smelt.bar.Item|smelt.bar.Item[]|nil))): smelt.Reg Add a default source retrievable with builtin(name). Prefer constructor sources for a new bar.
 ---@field remove fun(self: smelt.bar.Bar, name: string) Remove every source named `name`.
 ---@field clear fun(self: smelt.bar.Bar) Remove every source, built-in ones included.
@@ -604,7 +609,7 @@ local LOOK = {
 ---@field invalidate_after fun(self: smelt.bar.Bar, ms: integer) Repaint after `ms` milliseconds. An animated source asks for its next frame on every paint; the earliest pending request wins.
 ---@field rows fun(self: smelt.bar.Bar): integer Rows the bar wants: 0 while hidden, the view rows when a view replaces it, 1 for a rule, otherwise one per distinct item `row` and at least `min_rows`.
 ---@field highlight fun(self: smelt.bar.Bar, style: smelt.Style|string?) Paint the rule and the separators with `style` until called with nil, for example while the bar is dragged. The look stays as configured.
----@field node fun(self: smelt.bar.Bar): smelt.ui.Node, integer The bar's layout node and rows, for layout composers.
+---@field node fun(self: smelt.bar.Bar): smelt.ui.Node The bar's layout node. Give it `bar:rows()` rows.
 ---@field set_view fun(self: smelt.bar.Bar, factory: (fun(ctx: smelt.bar.Context): smelt.ui.Node)?) Build a measured replacement view with fresh leaves. The bar releases its resources and registrations on replacement or host teardown; failed construction preserves the current view. Names inside a factory are local to that view. Give Paint leaves a size. nil restores source rendering.
 
 local Bar = {}
@@ -708,14 +713,14 @@ function Bar:highlight(style)
   if self.win then self.win:invalidate() end
 end
 
--- The layout composer calls this, so the rows it returns are the rows
--- `invalidate` compares against.
+-- The layout composer calls this, so `invalidate` compares against the rows
+-- the bar wants now.
 function Bar:node()
   local view = self.presentation
-  if not view then return smelt.ui.vbox({}), 0 end
+  if not view then return smelt.ui.vbox({}) end
   self.shown_rows = self:rows()
   if not view.owner and not self.hosted then view.sizer:set_size(0, self.shown_rows) end
-  return view.node, self.shown_rows
+  return view.node
 end
 
 local function clear_press(view)
@@ -880,14 +885,9 @@ function Bar:add(name, handler, opts)
     error(self.name .. ":add: source must be a function or { render, signals }", 2)
   end
   local entry = { name = name, handler = render, order = 0, signals = type(handler) == "table" and handler.signals }
-  for key, value in pairs(opts or {}) do
-    if key == "row" or key == "priority" then
-      assert(math.type(value) == "integer", "bar source " .. key .. ": expected integer")
-    elseif key == "align_right" then
-      assert(type(value) == "boolean", "bar source " .. key .. ": expected boolean")
-    else error("bar source: unknown option " .. tostring(key), 2) end
-    entry.presentation = entry.presentation or {}
-    entry.presentation[key] = value
+  opts = __smelt_internal.options("smelt.bar.SourceOpts", opts)
+  if next(opts) then
+    entry.presentation = { row = opts.row, align_right = opts.align_right, priority = opts.priority }
   end
   return self.sources:add(entry)
 end
@@ -1085,9 +1085,8 @@ function Bar:_default_view()
 end
 
 local function new_bar(opts, hosted)
-  if type(opts) ~= "table" or type(opts.name) ~= "string" or opts.name == "" then
-    error("smelt.bar.new: opts.name must be a non-empty string", 2)
-  end
+  opts = __smelt_internal.options("smelt.bar.Opts", opts)
+  assert(opts.name ~= "", "smelt.bar.new: name must not be empty")
   local defaults = {}
   for key in pairs(LOOK) do defaults[key] = opts[key] end
   defaults.layout = defaults.layout or "strip"

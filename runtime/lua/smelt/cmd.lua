@@ -1,20 +1,22 @@
--- Register a slash-command that opens a prompt-docked picker when called
--- without arguments, or calls `apply(arg)` directly when given one.
---
--- `opts`:
---   desc       string                      - completion description.
---   args       table                       - completion args; defaults to `items[*].label`.
---   args_fn    function() → table          - live completion args; errors fall back to `args`.
---   items      table | function() → table  - picker entries. A function re-evaluates after each
---                                             `on_enter` when `stay_open = true`, so the picker
---                                             reflects mutated state (toggles, edits, etc.).
---   selected   integer | function() → integer - initial selected row (1-based).
---   apply      function(arg)               - direct dispatch.
---   prepare    function()                  - runs once before opening.
---   on_select  function(item)              - fires on every navigation.
---   on_enter   function(item, idx)         - Enter accept.
---   on_dismiss function()                  - Esc dismiss.
---   stay_open  bool                        - keep picker open after Enter (persistent mode).
+-- Slash commands that open a prompt-docked picker.
+
+--- Options of `smelt.cmd.register_picker`.
+---@class smelt.cmd.PickerOpts
+---@field description? string Completion description.
+---@field items? table[]|fun(): table[] Picker entries. With `stay_open`, a function runs again after each `on_enter`, so the picker shows toggles and edits.
+---@field selected? integer|fun(): integer Initial 1-based row.
+---@field args? string[] Completion arguments. Defaults to the labels of an `items` list.
+---@field args_fn? fun(): string[] Live completion arguments. An error falls back to `args`.
+---@field apply? fun(arg: string) Run instead of the picker when the command has an argument.
+---@field prepare? fun() Runs once before the picker opens.
+---@field on_select? fun(item: table) Runs on every move of the selection.
+---@field on_enter? fun(item: table, index: integer) Accept an item.
+---@field on_dismiss? fun() Runs when the picker closes without a choice.
+---@field stay_open? boolean Keep the picker open after Enter.
+---@field busy? "run"|"reject"|"queue_request"|"queue_command" What the command does during a turn. Defaults to `run`.
+---@field startup_ok? boolean Whether the command may run before the session starts.
+---@field headless? boolean Whether the command also runs without a terminal UI.
+---@field control? boolean Whether a local controller may run the command.
 
 local function report_picker_error(event, err)
   local msg = tostring(err)
@@ -78,20 +80,15 @@ local function run_picker(name, opts)
   end
 end
 
--- Register a slash command `name` that opens a prompt-docked picker when
--- called without arguments, or invokes `opts.apply(arg)` directly when given
--- one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer function),
--- `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
--- `on_enter`, `on_dismiss`, `stay_open`,
--- `busy`, `startup_ok`, `headless`, and `control`. Headless and
--- controlled calls require an argument and use `apply` only. With `stay_open = true`, the item producer is
--- re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
--- unregisters the command.
----@type fun(name: string, opts: table?): smelt.Reg
+--- Register a slash command `name` that opens a prompt-docked picker when
+--- called without arguments, or runs `opts.apply(arg)` when given one. Headless
+--- and controlled calls need an argument and only use `apply`. Removing the
+--- returned `Reg` unregisters the command.
+---@type fun(name: string, opts: smelt.cmd.PickerOpts): smelt.Reg
 function smelt.cmd.register_picker(name, opts)
+  opts = __smelt_internal.options("smelt.cmd.PickerOpts", opts)
   local interactive = smelt.frontend.is_interactive()
   if interactive then smelt.ui.declare(name, { host = "picker" }) end
-  opts = opts or {}
 
   local args = opts.args
   if not args and type(opts.items) == "table" then
@@ -113,12 +110,12 @@ function smelt.cmd.register_picker(name, opts)
     if opts.prepare then opts.prepare() end
     run_picker(name, opts)
   end, {
-    headless   = opts.headless,
-    control    = opts.control,
-    desc       = opts.desc,
-    args       = args,
-    args_fn    = opts.args_fn,
-    busy       = opts.busy,
+    description = opts.description,
+    headless = opts.headless,
+    control = opts.control,
+    args = args,
+    args_fn = opts.args_fn,
+    busy = opts.busy,
     startup_ok = opts.startup_ok,
   })
 end

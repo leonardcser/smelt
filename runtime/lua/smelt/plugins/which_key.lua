@@ -28,7 +28,7 @@ local function entries(pending)
       list[#list + 1] = entry
     end
     if row.suffix == row.key then
-      entry.desc = hud.lower_first(row.desc or "keymap")
+      entry.description = hud.lower_first(row.description or "keymap")
     else
       entry.longer = entry.longer + 1
     end
@@ -53,9 +53,9 @@ local function entry_spans(entry, key_w, w)
   local out = { { text = entry.label, style = { fg = false, bold = true } } }
   out[#out + 1] = { text = string.rep(" ", key_w - width(entry.label)) }
   local rest = {}
-  if entry.desc then rest[#rest + 1] = { text = entry.desc } end
+  if entry.description then rest[#rest + 1] = { text = entry.description } end
   if entry.longer > 0 then
-    rest[#rest + 1] = { text = (entry.desc and "  " or "") .. glyphs.more .. plural(entry.longer, "key"), style = { fg = "Comment" } }
+    rest[#rest + 1] = { text = (entry.description and "  " or "") .. glyphs.more .. plural(entry.longer, "key"), style = { fg = "Comment" } }
   end
   for _, s in ipairs(spans.cut(rest, w - key_w)) do out[#out + 1] = s end
   return out

@@ -1,6 +1,6 @@
 ---
 title: "smelt.tools: Lua API reference"
-description: "Register, patch, call, and list plugin tools for the engine. Lua API reference for smelt.tools in smelt, the Lua-scriptable terminal coding agent."
+description: "Register, call, and list tools for the model. Lua API reference for smelt.tools in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.tools`
@@ -9,25 +9,12 @@ description: "Register, patch, call, and list plugin tools for the engine. Lua A
 
 **Availability:** Everywhere, including headless mode.
 
-Register, patch, call, and list plugin tools for the engine.
-
-## `smelt.tools.builtin`
-
-```lua
-fun(name: string): smelt.tools.ToolDef
-```
-
-Types: [`smelt.tools.ToolDef`](types.md#smelttoolstooldef)
-
-The definition of built-in tool `name`, ready for `smelt.tools.register`.
-Its `execute`, `access`, `paths` and, for tools that prepare, `prepare`
-and `preflight` run the built-in. Add presentation fields such as
-`summary`, or wrap `execute`, before registering it.
+Register, call, and list tools for the model.
 
 ## `smelt.tools.call`
 
 ```lua
-fun(name: string, args: table?): { content: string, is_error: boolean }
+fun(name: string, args?: table): { content: string, is_error: boolean }
 ```
 
 Call MCP tool `name` from within `execute` and wait for its result.
@@ -39,31 +26,33 @@ Cancelling the calling tool cancels the call.
 fun(args: table?): string
 ```
 
-Best-effort one-liner summary of a tool call's arguments. Picks a sensible field from `args` in priority order: `questions` (returns `"N question(s)"`), `pattern` (optionally suffixed with ` in <display path>`), then the first non-empty `command | file_path | notebook_path | path | url | query | name | id`. Returns `""` if nothing matches. Used as the default `summary` field on tools registered via `smelt.tools.register`.
+One line that tells what a tool call works on. Picks a field from `args` in priority order: `questions` (returns `"N question(s)"`), `pattern` (with ` in <display path>` when there is a `path`), then the first non-empty `command | file_path | notebook_path | path | url | query | name | id`. Returns `""` if nothing matches. Tools registered without a `summary` use it.
+
+## `smelt.tools.get`
+
+```lua
+fun(name: string): smelt.tools.ToolDef?
+```
+
+Types: [`smelt.tools.ToolDef`](types.md#smelttoolstooldef)
+
+Return a copy of the definition of registered tool `name`, or nil. Change the copy and pass it to `smelt.tools.register` to adjust or wrap the tool.
 
 ## `smelt.tools.list`
 
 ```lua
-fun(): table
+fun(): string[]
 ```
 
-Return the names of every registered plugin tool, sorted.
-
-## `smelt.tools.patch`
-
-```lua
-fun(name: string, patch: table): smelt.Reg
-```
-
-Types: [`smelt.Reg`](types.md#smeltreg)
-
-Patch metadata for an already-registered tool without replacing its handler. Supports `description` and `parameters`. Returns a `Reg` whose `:remove()` restores the previous metadata.
+Return the names of every registered tool, sorted.
 
 ## `smelt.tools.path_summary`
 
 ```lua
-fun(path: string, ctx?: { final: boolean }, opts?: { prefix: string?, suffix: string? }): string
+fun(path: string, ctx?: { final: boolean }, opts?: smelt.tools.PathSummaryOpts): string
 ```
+
+Types: [`smelt.tools.PathSummaryOpts`](types.md#smelttoolspathsummaryopts)
 
 Format a path for a tool summary. During argument streaming, paths that may
 collapse to the current working directory or home directory return an empty
@@ -77,5 +66,5 @@ fun(def: smelt.tools.ToolDef): smelt.Reg
 
 Types: [`smelt.tools.ToolDef`](types.md#smelttoolstooldef), [`smelt.Reg`](types.md#smeltreg)
 
-Register a plugin tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Returns a `Reg` whose `:remove()` unregisters the tool.
+Register a tool. See [`smelt.tools.ToolDef`](types.md#smelttoolstooldef) for every supported field; only `name` and `execute` are required. Registering an existing name replaces that tool, built-in or not, until the returned `Reg` is removed.
 

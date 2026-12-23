@@ -531,13 +531,12 @@ fn structured_list_extensions_compose_before_layout_and_restore_on_removal() {
     let mut app = TestApp::builder().build();
     app.run_lua_result(
         r#"
-        local extend = smelt.list.extend
-        extend('test.list', 'prefix', function(next, item, width)
+        smelt.extend('list.test.list', 'prefix', function(next, item, width)
             local row = next(item, width)
             table.insert(row.cells, 1, {text = 'before'})
             return row
         end)
-        extend('test.list', 'suffix', function(next, item, width)
+        smelt.extend('list.test.list', 'suffix', function(next, item, width)
             local row = next(item, width)
             table.insert(row.cells, {text = 'after', flex = true, align = 'right'})
             return row
@@ -560,7 +559,7 @@ fn structured_list_extensions_compose_before_layout_and_restore_on_removal() {
     }
     app.run_lua_result(
         r#"
-        local replacement = smelt.list.extend('test.list', 'prefix', function(_, item)
+        local replacement = smelt.extend('list.test.list', 'prefix', function(_, item)
             return {cells = {{text = item}}}
         end)
         results:redraw()
@@ -585,15 +584,15 @@ fn structured_list_recovers_from_broken_extensions() {
         r#"
         reports = 0
         smelt.notify.error = function(message)
-            assert(message:find('example.broken', 1, true))
+            assert(message:find('list.example.broken', 1, true))
             reports = reports + 1
         end
-        smelt.list.extend('example', 'broken', function(next, item, width)
+        smelt.extend('list.example', 'broken', function(next, item, width)
             local row = next(item, width)
             row.text = 'partial'
             error('bad row')
         end)
-        smelt.list.extend('example', 'outer', function(next, item, width)
+        smelt.extend('list.example', 'outer', function(next, item, width)
             return {text = 'outer ' .. next(item, width).text}
         end)
         local list = smelt.list.new({name = 'example', items = {'one', 'two'},
@@ -2017,11 +2016,10 @@ fn request_permission_recheck_sees_the_native_origin() {
     install_confirm_test_permissions(&mut app);
     app.run_lua_result(
         r#"
-        local check = smelt.permissions.check
-        smelt.permissions.check = function(call)
+        smelt.extend("permissions.check", "test.policy", function(next, call)
           if call.origin == "claude-code" and call.native_tool == "NativeProbe" then return "ask" end
-          return check(call)
-        end
+          return next(call)
+        end)
         "#,
     )
     .expect("wrap policy");
@@ -2678,7 +2676,7 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
     app.run_lua_result(
         r#"
         requests = {}
-        function smelt.confirm.open(request)
+        smelt.extend('confirm.open', 'test', function(_, request)
             local info = request:info()
             assert(info.handle_id == smelt.signal.get('confirm_requested').handle_id)
             info.args.changed = true
@@ -2696,7 +2694,7 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
                 assert(not request:resolve('no'))
                 dialog:close()
             end)
-        end
+        end)
     "#,
     )
     .unwrap();
@@ -2735,8 +2733,10 @@ fn missing_or_broken_permission_dialog_denies_without_stranding_the_engine() {
     install_confirm_test_permissions(&mut app);
     app.start_turn(1);
     for body in ["return", "error('broken approval UI')"] {
-        app.run_lua_result(&format!("function smelt.confirm.open() {body} end"))
-            .unwrap();
+        app.run_lua_result(&format!(
+            "smelt.extend('confirm.open', 'test', function() {body} end)"
+        ))
+        .unwrap();
         dispatch_confirm_request(&mut app, confirm_req(43), &mut Vec::new());
         assert_eq!(
             permission_decisions(app.drain_engine_sends()),
@@ -2874,7 +2874,7 @@ fn broken_interruption_preference_does_not_block_questions_or_approvals() {
     app.start_turn(1);
     app.run_lua_result(
         r#"
-        function smelt.dialog.defer() error('bad preference') end
+        smelt.extend('dialog.defer', 'test', function() error('bad preference') end)
         smelt.spawn(function()
             smelt.ui.request(function() opened = true end)
         end)
@@ -2897,10 +2897,10 @@ fn plugin_can_postpone_permission_even_with_an_empty_prompt() {
     app.run_lua_result(
         r#"
         local attempts = 0
-        function smelt.dialog.defer()
+        smelt.extend('dialog.defer', 'test', function()
             attempts = attempts + 1
             return attempts ~= 2
-        end
+        end)
     "#,
     )
     .unwrap();
@@ -4441,6 +4441,7 @@ fn btw_follow_up_continues_the_answered_questions() {
 
     respond_pending_ask_with_text(&mut app, "first side answer");
     app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
     let second = ask_messages(app.drain_engine_sends()).remove(0).1;
     assert_eq!(second[..first.len()], first);
     let texts: Vec<_> = second[first.len()..]

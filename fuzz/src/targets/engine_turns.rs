@@ -1027,7 +1027,6 @@ fn sim_tools() -> Vec<ToolDef> {
         parameters: json!({"type": "object", "properties": {}}),
         modes: None,
         execution_mode,
-        override_core: false,
         headless: true,
         claude_code: None,
     };

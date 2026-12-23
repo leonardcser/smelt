@@ -547,12 +547,12 @@ smelt.cmd.register("upgrade", function(ctx)
     return
   end
   if action == "check" then check_updates(false, true) else request("start", true) end
-end, { desc = "start or follow an upgrade", args = { "check", "status" } })
+end, { description = "start or follow an upgrade", args = { "check", "status" } })
 
 -- ── /changelog ────────────────────────────────────────────────────────
 
 smelt.keymap.scope("changelog", {
-  desc = "Changelog",
+  description = "Changelog",
   extends = "dialog.view",
   actions = { upgrade = "Install the newest release" },
   keys = { { "n", "u", "upgrade" } },
@@ -620,4 +620,4 @@ smelt.cmd.register("changelog", function()
     if show(false) then show(true) end
     refreshing = false
   end)
-end, { desc = "show release notes of recent smelt releases" })
+end, { description = "show release notes of recent smelt releases" })

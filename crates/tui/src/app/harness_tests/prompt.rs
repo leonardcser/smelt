@@ -5,7 +5,7 @@ use protocol::TurnEvent;
 fn slash_completion_tab_accepts_command_name() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
-        r#"smelt.cmd.register("tab-accept-regression", function() end, { desc = "tab regression" })"#
+        r#"smelt.cmd.register("tab-accept-regression", function() end, { description = "tab regression" })"#
     ));
 
     app.type_text("/tab-accept-regression");
@@ -19,8 +19,8 @@ fn slash_completion_prefers_a_name_to_a_description() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(
         r#"
-        smelt.cmd.register("alpha-example", function() end, {desc = "quartz"})
-        smelt.cmd.register("open-quartz", function() end, {desc = "choose"})
+        smelt.cmd.register("alpha-example", function() end, {description = "quartz"})
+        smelt.cmd.register("open-quartz", function() end, {description = "choose"})
     "#,
     )
     .unwrap();
@@ -110,7 +110,7 @@ fn slash_completion_stays_within_a_prompt_narrowed_by_a_sidebar() {
     assert!(app.run_lua(
         r#"
         smelt.cmd.register("zzsidebar", function() end, {
-            desc = "a description far too long to fit beside the sidebar at all",
+            description = "a description far too long to fit beside the sidebar at all",
         })
         local side = smelt.buf.new({ readonly = true })
         local rows = {}
@@ -146,7 +146,7 @@ fn prompt_picker_and_notification_stay_under_a_floating_window() {
     // A game over everything above the prompt chrome, the way snake floats.
     assert!(app.run_lua(
         r#"
-        smelt.cmd.register("zzunder", function() end, { desc = "UNDER" })
+        smelt.cmd.register("zzunder", function() end, { description = "UNDER" })
         local game = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 18 do rows[i] = "GAME" end
@@ -232,7 +232,7 @@ fn prompt_chrome_stays_right_of_a_left_sidebar() {
     app.set_terminal_size(80, 24);
     assert!(app.run_lua(
         r#"
-        smelt.cmd.register("zzleft", function() end, { desc = "PICKER row" })
+        smelt.cmd.register("zzleft", function() end, { description = "PICKER row" })
         local side = smelt.buf.new({ readonly = true })
         local rows = {}
         for i = 1, 40 do rows[i] = "SIDE" end
@@ -2810,8 +2810,9 @@ fn statusline_built_ins_are_separate_sources() {
 #[test]
 fn rewind_to_slash_text_then_enter_closes_picker() {
     let mut app = TestApp::builder().build();
-    assert!(app
-        .run_lua(r#"smelt.cmd.register("rwcmd", function() end, { desc = "rewind regression" })"#));
+    assert!(app.run_lua(
+        r#"smelt.cmd.register("rwcmd", function() end, { description = "rewind regression" })"#
+    ));
     app.start_submitted_turn("/rwcmd");
     app.cancel();
     app.press(KeyCode::Esc);
@@ -3321,16 +3322,16 @@ fn lua_history_entries_and_search_return_sequences() {
 
     assert!(app.run_lua(
         r#"
-            local entries = smelt.history.entries()
+            local entries = smelt.prompt.history.entries()
             assert(#entries >= 2)
             assert(entries[#entries] == "second search target")
-            local matches = smelt.history.search("target")
+            local matches = smelt.prompt.history.search("target")
             assert(#matches == 1)
             assert(entries[matches[1]] == "second search target")
-            local bun_matches = smelt.history.search("bun")
+            local bun_matches = smelt.prompt.history.search("bun")
             assert(#bun_matches == 2)
             assert(entries[bun_matches[1]] == "newer bun prompt")
-            assert(#smelt.history.search("", 2) == 2)
+            assert(#smelt.prompt.history.search("", 2) == 2)
         "#,
     ));
 }
@@ -3349,7 +3350,7 @@ fn typing_renders_while_history_lookup_is_pending() {
     });
     app.run_lua_result(
         r#"smelt.spawn(function()
-            _G.hits = smelt.history.continuations("check ")
+            _G.hits = smelt.prompt.history.continuations("check ")
         end)"#,
     )
     .unwrap();
@@ -3383,7 +3384,7 @@ fn lua_history_continuations_rank_distinct_prefixes_off_thread() {
     }
     assert!(app.run_lua(
         r#"smelt.spawn(function()
-            local complete = smelt.history.continuations
+            local complete = smelt.prompt.history.continuations
             _G.hits = complete("  Run  T", { max_bytes = 12 })
             _G.top = complete("run t", { limit = 1 })
             _G.none = complete("run t ")
@@ -3441,7 +3442,7 @@ fn autocomplete_sources_use_first_match_without_loading_history_or_transcript() 
         r#"
         local ac = require('smelt.plugins.autocomplete')
         _G.reads = 0
-        smelt.history.complete = function() reads = reads + 1 end
+        smelt.prompt.history.complete = function() reads = reads + 1 end
         smelt.transcript.references = function() reads = reads + 1; return {} end
         ac.setup({ sources = {
           function(text, cursor)
@@ -3485,8 +3486,8 @@ fn standalone_reference_sources_keep_independent_indexes() {
         local sources = require('smelt.completers.sources')
         _G.first = sources.references({include = function(r) return r.path == 'src/first.rs' end})
         _G.second = sources.references({include = function(r) return r.path == 'src/second.rs' end})
-        _G.first_reg = smelt.prompt.register_completer(first)
-        _G.second_reg = smelt.prompt.register_completer(second)
+        _G.first_reg = smelt.prompt.register_inline_completer(first)
+        _G.second_reg = smelt.prompt.register_inline_completer(second)
     "#,
     )
     .unwrap();
@@ -3517,7 +3518,7 @@ fn standalone_reference_removal_stops_reads_and_detaches_picker() {
           return { { kind = 'name', text = 'docs.md', source = 'assistant' },
                    { kind = 'name', text = 'docs.txt', source = 'assistant' } }
         end
-        _G.refs = smelt.prompt.register_completer(sources.references())
+        _G.refs = smelt.prompt.register_inline_completer(sources.references())
     "#,
     )
     .unwrap();
@@ -3599,7 +3600,7 @@ fn local_word_models_learn_independently_and_work_as_inline_sources() {
         local hit = assert(model:complete('deploy st'))
         assert(hit.suffix == 'aging' and hit.confidence > 0 and hit.confidence <= 1)
         assert(not smelt.text.word_model():complete('deploy st'))
-        smelt.prompt.register_completer(sources.model(model))
+        smelt.prompt.register_inline_completer(sources.model(model))
         smelt.prompt.set_text('deploy st')
     "#,
     )
@@ -3617,7 +3618,7 @@ fn autocomplete_setup_preserves_provider_priority_and_unrelated_previews() {
     }
     app.run_lua_result(r#"
         local ac = require('smelt.plugins.autocomplete')
-        smelt.prompt.register_completer({ inline = function(text) return { text = text .. 'fallback' } end })
+        smelt.prompt.register_inline_completer({ inline = function(text) return { text = text .. 'fallback' } end })
         smelt.prompt.suggest({ text = 'unrelated' })
         ac.setup({ sources = { ac.history() } })
         assert(smelt.prompt.accept_suggestion() and smelt.prompt.text() == 'unrelated')
@@ -3834,9 +3835,9 @@ fn completer_extensions_merge_rank_and_remove_independently() {
     app.set_terminal_size(80, 24);
     app.run_lua_result(
         r#"
-        local register = smelt.prompt.register_completer
+        local extend = smelt.prompt.extend_completer
         local function provider(label)
-          return register({ extend = 'path', candidates = function(before)
+          return extend('path', { candidates = function(before)
             if before == 'lib.' then
               calls = calls + 1
               return { prefix = 'lib.', items = { {label = label} } }
@@ -3847,7 +3848,7 @@ fn completer_extensions_merge_rank_and_remove_independently() {
         _G.first = provider('lib.alpha')
         _G.second = provider('lib.beta')
         _G.duplicate = provider('lib.beta')
-        _G.ranker = register({ extend = 'path', rank = function(rows, query)
+        _G.ranker = extend('path', { rank = function(rows, query)
           assert(query == 'lib.' and #rows <= 2)
           if #rows == 2 then rows[1], rows[2] = rows[2], rows[1] end
         end })
@@ -3878,6 +3879,7 @@ fn completer_extensions_rank_custom_rows_using_the_typed_query() {
     app.run_lua_result(
         r#"
         local register = smelt.prompt.register_completer
+        local extend = smelt.prompt.extend_completer
         local rows = { { value = 'alpha' }, { value = 'beta' } }
         register({ name = 'custom', manual = true, auto = false,
           detect = function(text) if text == 'pick b' then return 5 end end,
@@ -3885,7 +3887,7 @@ fn completer_extensions_rank_custom_rows_using_the_typed_query() {
           render = function(row) return row.value end,
           accept = function(row) smelt.prompt.set_text(row.value) end,
         })
-        register({ extend = 'custom', rank = function(items, query)
+        extend('custom', { rank = function(items, query)
           assert(query == 'b' and items ~= rows)
           items[1], items[2] = items[2], items[1]
         end })
@@ -3904,6 +3906,7 @@ fn completer_item_key_keeps_selection_when_extensions_change() {
     app.run_lua_result(
         r#"
         local register = smelt.prompt.register_completer
+        local extend = smelt.prompt.extend_completer
         register({ name = 'projects', manual = true, auto = false,
           detect = function(text) if text == 'proj' then return 0 end end,
           matches = function() return {{ value = 'one' }, { value = 'two' }} end,
@@ -3911,7 +3914,7 @@ fn completer_item_key_keeps_selection_when_extensions_change() {
           render = function(row) return row.value end,
           accept = function(row) smelt.prompt.set_text(row.value) end,
         })
-        _G.ranker = register({ extend = 'projects', rank = function(rows)
+        _G.ranker = extend('projects', { rank = function(rows)
           rows[1], rows[2] = rows[2], rows[1]
         end })
     "#,
@@ -3929,7 +3932,7 @@ fn inline_completion_notifies_once_when_provider_stops_suggesting() {
     let mut app = TestApp::builder().with_vim(false).build();
     app.run_lua_result(r#"
         _G.ended = {}
-        smelt.prompt.register_completer({ inline = function(text)
+        smelt.prompt.register_inline_completer({ inline = function(text)
           if text == 'a' then return {text = 'apple', on_end = function(why) table.insert(ended, why) end} end
         end })
     "#).unwrap();
@@ -4040,7 +4043,7 @@ fn inline_completers_fall_through_and_respect_other_suggestions() {
     let mut app = TestApp::builder().with_vim(false).build();
     assert!(app.run_lua(
         r#"
-        local register = smelt.prompt.register_completer
+        local register = smelt.prompt.register_inline_completer
         register({ inline = function(text, cursor)
           if text == 'a' then return { text = 'alpha' } end
         end })
@@ -4114,7 +4117,7 @@ fn inline_completion_previews_backspace_while_rechecking_the_shorter_prefix() {
     app.set_terminal_size(60, 24);
     app.run_lua_result(
         r#"
-        smelt.prompt.register_completer({ inline = function(text)
+        smelt.prompt.register_inline_completer({ inline = function(text)
           if text == 'café' then return { text = 'café tests' } end
           smelt.task.external(function(id) _G.waiting = id end)
         end })
@@ -4141,7 +4144,7 @@ fn inline_completion_keeps_typed_through_preview_until_provider_replies() {
     app.set_terminal_size(60, 24);
     assert!(app.run_lua(
         r#"
-        smelt.prompt.register_completer({ inline = function(text)
+        smelt.prompt.register_inline_completer({ inline = function(text)
           if text == 'a' then return { text = 'alphabet' } end
           smelt.task.external(function(id) _G.waiting = id end)
         end })
@@ -4164,7 +4167,7 @@ fn removing_an_inline_provider_preserves_other_pending_providers() {
     let mut app = TestApp::builder().with_vim(false).build();
     assert!(app.run_lua(
         r#"
-        local register = smelt.prompt.register_completer
+        local register = smelt.prompt.register_inline_completer
         _G.first = register({ inline = function() end })
         register({ inline = function()
           smelt.task.external(function(id) _G.waiting = id end)
@@ -4186,7 +4189,7 @@ fn dismissing_pending_inline_completion_prevents_late_preview() {
     let mut app = TestApp::builder().with_vim(false).build();
     assert!(app.run_lua(
         r#"
-        smelt.prompt.register_completer({ inline = function(text)
+        smelt.prompt.register_inline_completer({ inline = function(text)
           smelt.task.external(function(id) _G.waiting = id end)
           return { text = text .. 'late' }
         end })
@@ -4209,7 +4212,7 @@ fn lua_history_matches_default_to_a_page_but_search_lists_all_indices() {
     }
     assert!(app.run_lua(
         r#"
-        local h = smelt.history
+        local h = smelt.prompt.history
         assert(#h.matches("") == 50 and #h.matches("page test", {}) == 50)
         assert(#h.matches("page test", {limit = 55}) == 55)
         assert(#h.search("page test") == 60)
@@ -4230,7 +4233,7 @@ fn lua_history_matches_keep_latest_original_prompt_and_stored_frequency() {
     }
     assert!(app.run_lua(
         r#"
-        local h = smelt.history
+        local h = smelt.prompt.history
         local rows = h.matches("run the", { limit = 1 })
         assert(#rows == 1)
         local row = rows[1]

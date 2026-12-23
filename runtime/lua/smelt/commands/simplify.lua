@@ -15,7 +15,7 @@ smelt.cmd.register("simplify", function(ctx)
   end
   smelt.engine.submit_command({ name = "simplify", body = body, display = display })
 end, {
-  desc = "review changed code for reuse, quality, and efficiency",
+  description = "review changed code for reuse, quality, and efficiency",
   args = { "<focus>" },
   busy = "queue_request",
 })

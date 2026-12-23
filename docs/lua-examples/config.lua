@@ -195,18 +195,17 @@ smelt.settings.transcript = {
 --   description = "Read and write files under /tmp via MCP.",
 --   command = { "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp" },
 --   env = {},
---   timeout = 30000,
+--   timeout_ms = 30000,
 --   enabled = true,
 -- })
 
 -- Permissions
 -- Each mode allows calls up to its access level and asks above it.
--- Wrap smelt.permissions.check to customize. Uncomment to try.
--- local check = smelt.permissions.check
--- smelt.permissions.check = function(call)
+-- Extend permissions.check to customize. Uncomment to try.
+-- smelt.extend("permissions.check", "my.policy", function(next, call)
 --   if call.tool == "bash" and call.args.command:match("^git status") then return "allow" end
---   return check(call)
--- end
+--   return next(call)
+-- end)
 
 -- Theme
 -- smelt.theme.apply("default")

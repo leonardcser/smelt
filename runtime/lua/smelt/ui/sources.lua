@@ -51,20 +51,24 @@ local function register(target, name, fn, opts)
   return groups[target]:add({ name = name, fn = fn, order = opts and opts.order, height = opts and opts.height })
 end
 
+---@class smelt.ui.SourceOpts
+---@field order? number Position among the panels.
+---@field height? integer|string A `vbox` constraint.
+
 --- Add or replace a panel. Panels sort by `order`, then registration time.
 --- Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
---- order and height. `height` accepts `vbox` constraints. Returning `nil` or
---- raising an error falls back to the previous factory.
+--- order and height. Returning `nil` or raising an error falls back to the
+--- previous factory.
 ---
 --- Screen slots update on the next layout. Other slots update when their host
 --- opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
 --- `center` using existing nodes. `ctx.data` gives `term_w`, `term_h`,
 --- `prompt_input_rows` and `dialog`. Include an active dialog exactly once.
 --- Create windows, timers and subscriptions in slots.
----@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
+---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: smelt.ui.SourceOpts): smelt.Reg
 function smelt.ui.source(target, name, fn, opts)
   assert(type(fn) == "function", "smelt.ui.source: expected a function")
-  return register(target, name, fn, opts)
+  return register(target, name, fn, __smelt_internal.options("smelt.ui.SourceOpts", opts))
 end
 
 --- Hide earlier sources and the built-in until the returned registration is removed.
@@ -87,14 +91,19 @@ end
 ---@field name? string Source name. Leave required controls unnamed.
 ---@field height? any A `ui.vbox` constraint such as `"fit"`, `"fill"` or `"grow"`. Defaults to `"fit"` except in fixed-height dialogs.
 
+---@class smelt.ui.SlotOpts
+---@field panels? smelt.ui.Panel[] Default panels.
+---@field data? any Context passed to panel factories.
+---@field on_select? fun(fn: fun(item: any)): smelt.Reg Selection subscription passed to panel factories as `ctx.on_select`.
+
 --- Declare a vertical stack of contributions in a screen, overlay or dialog.
 --- An empty slot takes no space in a box. Optional host panels use the same
---- named factories as dialogs. Pass host-specific context with `data`.
----@type fun(target: string, opts?: { panels?: smelt.ui.Panel[], data?: any, on_select?: fun(fn: fun(item: any)): smelt.Reg }): smelt.ui.Node
+--- named factories as dialogs.
+---@type fun(target: string, opts?: smelt.ui.SlotOpts): smelt.ui.Node
 function smelt.ui.slot(target, opts)
   check_name(target)
   assert(not (catalog[target] and catalog[target].stages), target .. " stages cannot be mounted as panels")
-  return internal.slot_node(target, opts)
+  return internal.slot_node(target, __smelt_internal.options("smelt.ui.SlotOpts", opts))
 end
 
 local function keys(t)
@@ -305,6 +314,8 @@ local function unchanged(previous, slot, opts)
   return true
 end
 
+-- `opts` are `smelt.ui.SlotOpts`. `fixed` leaves panels without a height to
+-- share the space of a fixed-height host.
 function Views:panels(target, opts)
   local previous = self.previous and self.previous.slots[target]
   if self.current then
@@ -344,10 +355,11 @@ function Views:panels(target, opts)
   if #out == 0 then return end
   if #out == 1 and not out[1].height then return out[1][1] end
   table.sort(out, before)
-  if not opts.fixed then
-    for _, item in ipairs(out) do item.height = item.height or "fit" end
+  local rows = {}
+  for i, item in ipairs(out) do
+    rows[i] = { item[1], height = item.height or (not opts.fixed and "fit" or nil) }
   end
-  return ui.vbox(out)
+  return ui.vbox(rows)
 end
 
 local resolving = {}

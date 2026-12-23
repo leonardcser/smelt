@@ -21,7 +21,7 @@ end
 
 if smelt.frontend.is_interactive() then
   smelt.cmd.register("thinking", thinking, {
-    desc = "set thinking block view state", args = { "open", "close", "peek", "toggle" },
+    description = "set thinking block view state", args = { "open", "close", "peek", "toggle" },
   })
 end
 
@@ -30,7 +30,7 @@ smelt.cmd.register("mode", function(ctx)
   if #ctx.args ~= 1 then error("usage: /mode NAME", 0) end
   smelt.mode.set(arg)
 end, {
-  desc = "select agent mode", args = { "NAME" }, args_fn = smelt.mode.cycle_list,
+  description = "select agent mode", args = { "NAME" }, args_fn = smelt.mode.cycle_list,
   headless = true, control = true, busy = "reject",
 })
 
@@ -56,7 +56,7 @@ smelt.cmd.register("fast", function(ctx)
 
   smelt.model.set_fast(enabled)
   smelt.notify.info("fast mode: " .. (enabled and "on" or "off"))
-end, { headless = true, control = true, desc = "toggle accelerated inference", args = { "on", "off", "toggle" } })
+end, { headless = true, control = true, description = "toggle accelerated inference", args = { "on", "off", "toggle" } })
 
 -- `/reasoning` - select a native effort supported by the active model.
 local function reasoning_items()
@@ -79,7 +79,7 @@ local function set_reasoning(effort)
 end
 
 smelt.cmd.register_picker("reasoning", {
-  desc = "select reasoning effort", headless = true, control = true, args = { "LEVEL" },
+  description = "select reasoning effort", headless = true, control = true, args = { "LEVEL" },
   args_fn = function() return smelt.reasoning.options().efforts end,
   items = reasoning_items,
   apply = set_reasoning,

@@ -335,7 +335,7 @@ pub(crate) fn open_overlay(
             ));
         }
     }
-    let z = opts.integer("z")?.unwrap_or(Overlay::DEFAULT_Z);
+    let z = opts.get::<Option<_>>("z")?.unwrap_or(Overlay::DEFAULT_Z);
     let draggable = parse_drag_config(opts.get("draggable")?)?;
     let resizable = parse_resize_config(opts.get("resizable")?)?;
     // The mouse passes through a transparent overlay, so it cannot be held
@@ -451,9 +451,9 @@ pub(crate) fn open_decoration(
         })?;
     let align = crate::lua::parse::align(opts.string("align")?.as_deref(), Align::Center)
         .map_err(LuaError::external)?;
-    let row_offset = opts.integer("row_offset")?.unwrap_or(0);
-    let col_offset = opts.integer("col_offset")?.unwrap_or(0);
-    let z = opts.integer("z")?.unwrap_or(0);
+    let row_offset = opts.get::<Option<_>>("row_offset")?.unwrap_or(0);
+    let col_offset = opts.get::<Option<_>>("col_offset")?.unwrap_or(0);
+    let z = opts.get::<Option<_>>("z")?.unwrap_or(0);
     let transparent = opts.boolean("transparent")?.unwrap_or(false);
     let size = parse_size(&mut opts, "decoration")?;
     opts.finish()?;
@@ -577,7 +577,7 @@ fn parse_overlay_anchor(opts: &mut LuaOptions) -> mlua::Result<Anchor> {
     };
     match opts.string("anchor")?.as_deref() {
         Some("dock_bottom") | None => Ok(Anchor::ScreenBottom {
-            above_rows: opts.integer("above_rows")?.unwrap_or(0),
+            above_rows: opts.get::<Option<_>>("above_rows")?.unwrap_or(0),
         }),
         Some("dock_top" | "dock_left") => Ok(Anchor::ScreenInset {
             row: 0,
@@ -592,12 +592,12 @@ fn parse_overlay_anchor(opts: &mut LuaOptions) -> mlua::Result<Anchor> {
         Some("center") => Ok(Anchor::ScreenCenter),
         Some("cursor") => Ok(Anchor::Cursor {
             corner: crate::lua::parse::corner(opts.string("corner")?.as_deref())?,
-            row_offset: opts.integer("row_offset")?.unwrap_or(0),
-            col_offset: opts.integer("col_offset")?.unwrap_or(0),
+            row_offset: opts.get::<Option<_>>("row_offset")?.unwrap_or(0),
+            col_offset: opts.get::<Option<_>>("col_offset")?.unwrap_or(0),
         }),
         Some("screen_at") => Ok(Anchor::ScreenInset {
-            row: opts.integer("row")?.unwrap_or(0),
-            col: opts.integer("col")?.unwrap_or(0),
+            row: opts.get::<Option<_>>("row")?.unwrap_or(0),
+            col: opts.get::<Option<_>>("col")?.unwrap_or(0),
             corner: crate::lua::parse::corner(opts.string("corner")?.as_deref())?,
         }),
         Some(kind @ ("region" | "popup")) => {
@@ -614,8 +614,8 @@ fn parse_overlay_anchor(opts: &mut LuaOptions) -> mlua::Result<Anchor> {
         Some("win") => Ok(Anchor::Win {
             target: PaintId::from(parse_win_target(opts.get("target")?)?),
             attach: attach(opts)?,
-            row_offset: opts.integer("row_offset")?.unwrap_or(0),
-            col_offset: opts.integer("col_offset")?.unwrap_or(0),
+            row_offset: opts.get::<Option<_>>("row_offset")?.unwrap_or(0),
+            col_offset: opts.get::<Option<_>>("col_offset")?.unwrap_or(0),
         }),
         Some(other) => Err(LuaError::external(format!(
             "overlay anchor: unknown '{other}' (expected dock_bottom|dock_top|dock_left|dock_right|center|cursor|screen_at|win|region|popup)"

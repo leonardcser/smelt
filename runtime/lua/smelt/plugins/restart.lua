@@ -216,7 +216,7 @@ smelt.cmd.register("restart", function(ctx)
   if not action then return smelt.notify.warn("usage: /restart [now|all|cancel]", "restart") end
   action()
 end, {
-  desc = "restart into the installed smelt and resume this session",
+  description = "restart into the installed smelt and resume this session",
   args = { "now", "all", "cancel" },
 })
 

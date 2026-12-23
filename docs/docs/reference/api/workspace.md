@@ -14,22 +14,22 @@ Projects attached to the current session.
 ## `smelt.workspace.attach`
 
 ```lua
-fun(path: string): boolean, string?
+fun(path: string): boolean?, string?
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Include a project root in the session without loading its Lua.
+Include a project root in the session without loading its Lua. Returns true, or `(nil, err)`.
 
 ## `smelt.workspace.detach`
 
 ```lua
-fun(path: string): boolean, string?
+fun(path: string): boolean?, string?
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Remove an inactive project without revoking explicit directory access.
+Remove an inactive project without revoking explicit directory access. Returns true, or `(nil, err)`.
 
 ## `smelt.workspace.projects`
 

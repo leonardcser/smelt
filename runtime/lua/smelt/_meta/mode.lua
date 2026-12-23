@@ -27,8 +27,8 @@ mode.get = nil
 ---@type fun(): smelt.mode.Mode[]
 mode.list = nil
 
---- Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces it in place.
----@type fun(spec: smelt.mode.Spec): nil
+--- Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces that mode in place until the returned `Reg` is removed.
+---@type fun(spec: smelt.mode.Spec): smelt.Reg
 mode.register = nil
 
 --- Select a registered agent mode for this session.

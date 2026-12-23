@@ -23,7 +23,7 @@ local glyphs = require("smelt.chrome.glyphs")
 local finder = require("smelt.widgets.finder")("resume")
 
 smelt.keymap.scope("resume", {
-  desc = "/resume session picker",
+  description = "/resume session picker",
   actions = {
     open             = "Resume the selected session",
     close            = "Close the picker",
@@ -119,7 +119,7 @@ smelt.events.on("ready", function(ctx)
   if v == "" then
     smelt.cmd.run("resume")
   else
-    __smelt_internal.session.__load_now(v)
+    __smelt_internal.sessions.__load_now(v)
   end
 end)
 
@@ -130,7 +130,7 @@ smelt.cmd.register("resume", function()
   if loading then return end
   loading = true
   smelt.spawn(function()
-    local entries, err = smelt.session.list()
+    local entries, err = smelt.sessions.list()
     loading = false
     if not entries then
       smelt.notify.error(err)
@@ -278,7 +278,7 @@ smelt.cmd.register("resume", function()
       local width, height = preview_size()
       local hit = content_matches[e.id]
       preview:render(e.id, { width = width, height = height, updated_at_ms = e.updated_at_ms,
-        query = query, history_idx = hit and hit.history_idx })
+        query = query, history_index = hit and hit.history_index })
     end
 
     local function refilter(keep)
@@ -300,7 +300,7 @@ smelt.cmd.register("resume", function()
       -- that happened while this particular search was in flight.
       local initial = list:selected()
       content_search = smelt.spawn(function()
-        local matches = smelt.session.search(q)
+        local matches = smelt.sessions.search(q)
         if resolved or q ~= query then return end
         for _, hit in ipairs(matches or {}) do content_matches[hit.id] = hit end
         local current = list:selected()
@@ -348,7 +348,7 @@ smelt.cmd.register("resume", function()
 
     local function delete_session(e)
       if resolved then return end
-      local deleted, err = smelt.session.delete(e.id)
+      local deleted, err = smelt.sessions.delete(e.id)
       if not deleted then
         smelt.notify.error(err)
         return
@@ -428,6 +428,6 @@ smelt.cmd.register("resume", function()
     refilter()
 
     local picked = smelt.task.external(function(id) task_id = id end)
-    if picked then smelt.session.load(picked.id) end
+    if picked then smelt.sessions.load(picked.id) end
   end)
-end, { desc = "resume saved session", busy = "reject", startup_ok = true })
+end, { description = "resume saved session", busy = "reject", startup_ok = true })

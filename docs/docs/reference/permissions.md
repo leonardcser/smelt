@@ -199,19 +199,18 @@ It returns `"allow"`, `"ask"` or `"deny"`.
 Calls that touch a `"deny"` path never reach it. The default allows a call
 when its access is within the mode, or the user approved the tool, or every
 path above the mode is beneath an approved directory; otherwise it returns
-`mode.above`. Wrap it in `init.lua`:
+`mode.above`. Extend it in `init.lua`:
 
 ```lua
-local check = smelt.permissions.check
-smelt.permissions.check = function(call)
+smelt.extend("permissions.check", "my.policy", function(next, call)
   if call.tool == "web_fetch" and call.args.url:find("example.com", 1, true) then
     return "deny"
   end
   if call.origin == "claude-code" and call.native_tool == "WebSearch" then
     return "ask"
   end
-  return check(call)
-end
+  return next(call)
+end)
 ```
 
 ## Tool declarations

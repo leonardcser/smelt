@@ -1,9 +1,10 @@
 //! `smelt.session` bindings - current session metadata, turn list,
 //! message reads, rewind, list / load / delete persisted sessions.
 
-use lua_doc_derive::LuaOpts;
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
+use smelt_core::lua::index::LuaIndex;
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::LuaJson;
 use std::sync::Arc;
@@ -33,6 +34,119 @@ async fn run_rewind_page_read(
     })
     .await
     .map_err(|error| format!("rewind page worker failed: {error}"))?
+}
+
+/// What an event delivered with `smelt.session.deliver` is.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.session.DeliveryEvent")]
+enum DeliveryEventKind {
+    Notice,
+    Custom,
+    AgentMessage,
+    MonitorEvent,
+    AgentWaiting,
+    AgentEnded,
+    ProcessEnded,
+}
+
+/// How a background process ended.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(
+    name = "smelt.session.JobTermination",
+    mirror = "protocol::JobTermination"
+)]
+enum LuaJobTermination {
+    Exited,
+    Signaled,
+    #[lua(rename = "oom")]
+    OutOfMemory,
+    Stopped,
+    Failed,
+}
+
+/// The state of an agent that works in the background.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.session.AgentStatus", mirror = "protocol::AgentStatus")]
+enum LuaAgentStatus {
+    Queued,
+    Running,
+    Waiting,
+    Completed,
+    Blocked,
+    Failed,
+    Cancelled,
+}
+
+/// An event for `smelt.session.deliver`. A field that names events is
+/// required for them.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.session.DeliverSpec")]
+struct DeliverSpec {
+    /// Text the model reads.
+    body: String,
+    /// What the event is.
+    event: DeliveryEventKind,
+    /// `custom`: stable name that transcript selectors match.
+    topic: Option<String>,
+    /// `custom`: title in the transcript.
+    label: Option<String>,
+    /// `agent_message`: who wrote.
+    from: Option<String>,
+    /// `monitor_event` and `process_ended`: id of the background process.
+    process_id: Option<String>,
+    /// `monitor_event`: name of the monitor.
+    name: Option<String>,
+    /// `agent_waiting` and `agent_ended`: id of the agent.
+    agent_id: Option<String>,
+    /// `agent_waiting` and `agent_ended`: title of the agent's task.
+    title: Option<String>,
+    /// `agent_ended`: how the agent ended.
+    status: Option<LuaAgentStatus>,
+    /// `process_ended`: how the process ended.
+    termination: Option<LuaJobTermination>,
+    /// `process_ended`: exit code, when it has one.
+    exit_code: Option<i32>,
+}
+
+impl DeliverSpec {
+    fn into_note(self) -> LuaResult<protocol::HistoryNote> {
+        use protocol::DeliveryEvent;
+        fn need<T>(value: Option<T>, field: &str) -> LuaResult<T> {
+            value.ok_or_else(|| {
+                LuaError::external(format!("smelt.session.DeliverSpec.{field}: required"))
+            })
+        }
+        let event = match self.event {
+            DeliveryEventKind::Notice => DeliveryEvent::Notice,
+            DeliveryEventKind::Custom => DeliveryEvent::Custom {
+                topic: need(self.topic, "topic")?,
+                label: need(self.label, "label")?,
+            },
+            DeliveryEventKind::AgentMessage => DeliveryEvent::AgentMessage {
+                from: need(self.from, "from")?,
+            },
+            DeliveryEventKind::MonitorEvent => DeliveryEvent::MonitorEvent {
+                process_id: need(self.process_id, "process_id")?,
+                name: need(self.name, "name")?,
+            },
+            DeliveryEventKind::AgentWaiting => DeliveryEvent::AgentWaiting {
+                agent_id: need(self.agent_id, "agent_id")?,
+                title: need(self.title, "title")?,
+            },
+            DeliveryEventKind::AgentEnded => DeliveryEvent::AgentEnded {
+                agent_id: need(self.agent_id, "agent_id")?,
+                title: need(self.title, "title")?,
+                status: need(self.status, "status")?.into(),
+                ended_at_ms: None,
+            },
+            DeliveryEventKind::ProcessEnded => DeliveryEvent::process_ended(
+                need(self.process_id, "process_id")?,
+                self.exit_code,
+                need(self.termination, "termination")?.into(),
+            ),
+        };
+        delivery_note(event, self.body)
+    }
 }
 
 fn delivery_note(event: protocol::DeliveryEvent, body: String) -> LuaResult<protocol::HistoryNote> {
@@ -79,7 +193,7 @@ pub struct SetTitleOpts {
 /// `limit` scans back through.
 const HISTORY_TAIL_MAX_BYTES: usize = 1024 * 1024;
 
-/// A saved session as `smelt.session.list` returns it.
+/// A saved session as `smelt.sessions.list` returns it.
 #[derive(serde::Serialize)]
 struct SessionEntry {
     id: String,
@@ -128,13 +242,6 @@ impl SessionEntry {
             created_at_ms: meta.created_at_ms,
             size_bytes: meta.text_bytes,
         }
-    }
-}
-
-fn opt_field<T: mlua::FromLua>(table: &Option<mlua::Table>, key: &str) -> LuaResult<Option<T>> {
-    match table {
-        Some(table) => table.get::<Option<T>>(key),
-        None => Ok(None),
     }
 }
 
@@ -278,6 +385,52 @@ impl HistoryRequest {
 struct HistoryTask(Option<HistoryRequest>);
 impl mlua::UserData for HistoryTask {}
 
+/// Options of `smelt.session.fork_aside`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.session.ForkAsideOpts")]
+struct ForkAsideOpts {
+    /// Messages that follow the copied conversation, in the shape `smelt.engine.ask` takes.
+    messages: Option<mlua::Table>,
+    /// Replaces the copied title.
+    title: Option<String>,
+}
+
+/// Options of `smelt.session.messages` and `smelt.session.conversation`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.session.HistoryOpts")]
+struct HistoryOpts {
+    /// Return only the last rows, read from the recent part of the history.
+    limit: Option<usize>,
+}
+
+/// Options of the `smelt.session` rewind functions.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.session.RewindOpts")]
+struct RewindOpts {
+    /// Enter Vim Insert mode after the rewind. Defaults to false.
+    restore_vim_insert: Option<bool>,
+}
+
+/// Options of `smelt.sessions.render_preview`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.sessions.PreviewOpts")]
+struct PreviewOpts {
+    /// Buffer that receives the rows.
+    buf: super::buf::LuaBuf,
+    /// Window that shows the buffer. Wheel and scrollbar then page through the whole transcript.
+    win: Option<super::win::LuaWin>,
+    /// Wrap width in cells. Defaults to 80.
+    width: Option<u16>,
+    /// Viewport height in rows. Defaults to 1.
+    height: Option<u16>,
+    /// Session revision, for the cache.
+    updated_at_ms: Option<u64>,
+    /// Open at the last literal match of this text in history item `history_index`. Without it, a new binding opens at the tail.
+    query: Option<String>,
+    /// History item of the match, as `smelt.sessions.search` returns it.
+    history_index: Option<LuaIndex>,
+}
+
 /// Capture a history read for `rows`. A read with `opts.limit` scans back
 /// through at most `HISTORY_TAIL_MAX_BYTES` of history and keeps the last
 /// `limit` rows; without one it reads the whole history. Returns the result
@@ -285,9 +438,9 @@ impl mlua::UserData for HistoryTask {}
 fn prepare_history(
     lua: &Lua,
     rows: HistoryRows,
-    opts: Option<mlua::Table>,
+    opts: Option<HistoryOpts>,
 ) -> LuaResult<mlua::Value> {
-    let limit = opt_field::<usize>(&opts, "limit")?.map(|limit| limit.max(1));
+    let limit = opts.and_then(|opts| opts.limit).map(|limit| limit.max(1));
     let history = crate::lua::with_app(|app| match limit {
         Some(_) => app
             .conversation
@@ -324,6 +477,13 @@ pub(super) fn register(
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
+    let saved = LuaMod::public(
+        lua,
+        smelt,
+        "sessions",
+        "Saved sessions: list, search, preview, open and delete them. `smelt.session` is the current one. UiHost-only.",
+        Tier::UiHost,
+    )?;
     m.live_only_fn(
         "control",
         "Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.",
@@ -335,7 +495,7 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "accept_messages",
-        "Accept messages that other local agents send with `smelt.sessions.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.",
+        "Accept messages that other local agents send with `smelt.peers.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.",
         &["accept"],
         |_, accept: bool| -> LuaResult<()> {
             smelt_core::lua::require_local()?;
@@ -359,22 +519,22 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "deliver",
-        "Queue an event for the next model request, starting a turn if idle. Returns `true` or `false, reason`.\n\nPass `body` and `event` with the matching fields:\n\n- `custom`: `topic`, `label`\n- `agent_message`: `from`\n- `monitor_event`: `process_id`, `name`\n- `agent_waiting` or `agent_ended`: `agent_id`, `title`, plus `status` for `agent_ended`\n- `process_ended`: `process_id`, `termination`, optional `exit_code`. Only the transcript shows the output.\n- `notice`: no extra fields",
+        "Queue an event for the next model request, starting a turn if idle. Only the transcript shows the output of `process_ended`. Returns true, or `(nil, err)`.",
         &["spec"],
-        |lua, spec: LuaTable| -> LuaResult<(bool, Option<String>)> {
-            let body: String = spec.get("body")?;
-            let json = smelt_core::lua::value::table_to_json(lua, &spec)?;
-            let event = serde_json::from_value(json).map_err(LuaError::external)?;
-            let note = delivery_note(event, body)?;
+        |_, spec: DeliverSpec| -> LuaResult<(Option<bool>, Option<String>)> {
+            let note = spec.into_note()?;
             let result = crate::lua::with_app(|app| app.enqueue_delivery(note))?;
-            Ok((result.is_ok(), result.err().map(str::to_owned)))
+            Ok(match result {
+                Ok(()) => (Some(true), None),
+                Err(error) => (None, Some(error.to_owned())),
+            })
         },
     )?;
     m.live_only_fn(
         "context_note",
         "Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.",
-        &["name", "text", "opts"],
-        |_, (name, text, _opts): (String, Option<String>, Option<mlua::Table>)| -> LuaResult<()> {
+        &["name", "text"],
+        |_, (name, text): (String, Option<String>)| -> LuaResult<()> {
             let name = smelt_buffer::text::trim_whitespace(&name).to_owned();
             if name.is_empty() {
                 return Err(LuaError::RuntimeError(
@@ -469,12 +629,12 @@ pub(super) fn register(
     m.private_live_only_fn(
         "__prepare_messages",
         &["opts"],
-        |lua, opts: Option<mlua::Table>| prepare_history(lua, HistoryRows::Messages, opts),
+        |lua, opts: Option<HistoryOpts>| prepare_history(lua, HistoryRows::Messages, opts),
     )?;
     m.private_live_only_fn(
         "__prepare_conversation",
         &["opts"],
-        |lua, opts: Option<mlua::Table>| prepare_history(lua, HistoryRows::Conversation, opts),
+        |lua, opts: Option<HistoryOpts>| prepare_history(lua, HistoryRows::Conversation, opts),
     )?;
     let history = Arc::clone(&shared.core);
     m.private_live_only_fn(
@@ -499,7 +659,8 @@ pub(super) fn register(
     m.private_live_only_fn(
         "__prepare_turns",
         &["before"],
-        |lua, before: Option<usize>| -> LuaResult<mlua::Value> {
+        |lua, before: Option<LuaIndex>| -> LuaResult<mlua::Value> {
+            let before = before.map(|index| index.0);
             let request = crate::lua::with_app(|app| app.rewind_page_request(before))?;
             if request.needs_storage() {
                 Ok(mlua::Value::UserData(
@@ -507,7 +668,7 @@ pub(super) fn register(
                 ))
             } else {
                 let page = request.read().map_err(mlua::Error::RuntimeError)?;
-                smelt_core::lua::serde_to_lua(lua, &page)
+                smelt_core::lua::serde_to_lua(lua, &page.to_json())
             }
         },
     )?;
@@ -533,31 +694,31 @@ pub(super) fn register(
                     request.read_cancellable(&|| cancel.is_cancelled())
                 })
                 .await?;
-                LuaJson::new(page)
+                LuaJson::new(page.to_json())
             }))
         },
     )?;
     m.live_only_fn(
         "rewind_to",
-        "Rewind the session to the user turn at `history_idx`, a `turns()` coordinate, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.",
-        &["history_idx", "opts"],
-        |_, (history_idx, opts): (usize, Option<mlua::Table>)| -> LuaResult<()> {
+        "Rewind the session to the user turn at `history_index`, as `turns()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.",
+        &["history_index", "opts"],
+        |_, (history_index, opts): (LuaIndex, Option<RewindOpts>)| -> LuaResult<()> {
             let restore_vim_insert = opts
-                .and_then(|t| t.get::<bool>("restore_vim_insert").ok())
+                .and_then(|opts| opts.restore_vim_insert)
                 .unwrap_or(false);
             crate::lua::with_app(|app| {
-                app.rewind_to_history_index(Some(history_idx), restore_vim_insert);
+                app.rewind_to_history_index(Some(history_index.0), restore_vim_insert);
             })?;
             Ok(())
         },
     )?;
     m.live_only_fn(
         "rewind_active_turn_if_clean",
-        "Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted. `opts.restore_vim_insert = true` re-enters Vim Insert mode.",
+        "Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted.",
         &["opts"],
-        |_, opts: Option<mlua::Table>| -> LuaResult<bool> {
+        |_, opts: Option<RewindOpts>| -> LuaResult<bool> {
             let restore_vim_insert = opts
-                .and_then(|t| t.get::<bool>("restore_vim_insert").ok())
+                .and_then(|opts| opts.restore_vim_insert)
                 .unwrap_or(false);
             crate::lua::with_app(|app| {
                 app.rewind_active_user_turn_if_no_output(restore_vim_insert)
@@ -565,7 +726,7 @@ pub(super) fn register(
         },
     )?;
     let list = Arc::clone(&shared.core);
-    m.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
+    saved.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
         let (storage, current_id, (cwd, root)) = crate::lua::with_app(|app| {
             (
                 app.conversation.open().sessions().clone(),
@@ -597,18 +758,18 @@ pub(super) fn register(
             )
         },
     )?;
-    m.live_only_fn(
+    saved.live_only_fn(
         "load",
         "Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.",
         &["id"],
         |_, id: String| -> LuaResult<()> { crate::lua::with_app(|app| app.request_session_load(&id)) },
     )?;
-    m.private_fn("__load_now", &["id"], |_, id: String| -> LuaResult<()> {
+    saved.private_fn("__load_now", &["id"], |_, id: String| -> LuaResult<()> {
         crate::lua::with_app(|app| {
             app.load_session_by_id(&id);
         })
     })?;
-    m.fn_(
+    saved.fn_(
         "text",
         "Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.",
         &["id"],
@@ -617,68 +778,67 @@ pub(super) fn register(
         },
     )?;
     let search = Arc::clone(&shared.core);
-    m.private_live_only_fn(
+    saved.private_live_only_fn(
         "__search",
         &["query"],
         move |_, query: String| -> LuaResult<u64> {
             let storage = crate::lua::with_app(|app| app.conversation.open().sessions().clone())?;
             Ok(search.start_blocking(move || {
-                let matches = storage
+                let matches: Vec<_> = storage
                     .search_matches(&query)
-                    .map_err(|error| error.to_string())?;
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|hit| {
+                        serde_json::json!({
+                            "id": hit.id,
+                            "history_index": LuaIndex(hit.history_idx as usize),
+                            "user_match": hit.user_match,
+                        })
+                    })
+                    .collect();
                 LuaJson::new(matches)
             }))
         },
     )?;
-    m.live_only_fn(
+    saved.live_only_fn(
         "clear_preview",
-        "Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.",
+        "Cancel a pending session preview and release the viewport bound by `smelt.sessions.render_preview` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.",
         &["win"],
         |_, (win,): (super::win::LuaWin,)| {
             crate::lua::with_app(|app| app.clear_session_preview(win.id))
         },
     )?;
-    m.fn_(
-        "render_preview_into",
-        "Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail, or at the last literal `opts.query` match in history item `opts.history_idx` (zero-based). Resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
+    saved.fn_(
+        "render_preview",
+        "Show saved session `id` as a virtualized transcript preview. Resize refreshes preserve its viewport. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.",
         &["id", "opts"],
-        |lua, (id, opts): (String, mlua::Table)| -> LuaResult<Option<mlua::Table>> {
-            let _perf = smelt_perf::perf::begin("session:render_preview_into");
-            let buf: super::buf::LuaBuf = opts.get("buf")?;
-            let win = opts.get::<Option<super::win::LuaWin>>("win").ok().flatten();
-            let width = opts
-                .get::<u16>("width")
-                .ok()
-                .filter(|w| *w > 0)
-                .unwrap_or(80);
-            let height = opts
-                .get::<u16>("height")
-                .ok()
-                .filter(|h| *h > 0)
-                .unwrap_or(1);
-            let cache_key_hint = opts
-                .get::<u64>("updated_at_ms")
-                .ok()
-                .map(|ts| format!("{id}:{ts}"));
-
-            let mut cache_key = cache_key_hint.unwrap_or_else(|| id.clone());
-            let search = opts.get::<Option<usize>>("history_idx")?
-                .zip(opts.get::<Option<String>>("query")?)
+        |lua, (id, opts): (String, PreviewOpts)| -> LuaResult<Option<mlua::Table>> {
+            let _perf = smelt_perf::perf::begin("sessions:render_preview");
+            let width = opts.width.filter(|w| *w > 0).unwrap_or(80);
+            let height = opts.height.filter(|h| *h > 0).unwrap_or(1);
+            let mut cache_key = match opts.updated_at_ms {
+                Some(ts) => format!("{id}:{ts}"),
+                None => id.clone(),
+            };
+            let search = opts
+                .history_index
+                .map(|index| index.0)
+                .zip(opts.query)
                 .filter(|(_, query)| !query.is_empty());
             // Keep the tail and at most one search window per session revision.
             if search.is_some() {
                 cache_key.push_str(":match");
             }
             let outcome = crate::lua::with_app(|app| {
-                let _perf = smelt_perf::perf::begin("session:render_preview_into:app");
+                let _perf = smelt_perf::perf::begin("sessions:render_preview:app");
                 app.render_session_preview(crate::app::session_preview::SessionPreviewRender {
                         id,
                         cache_key,
                         search,
                         width,
                         height,
-                        buffer: buf.id,
-                        window: win.map(|win| win.id),
+                        buffer: opts.buf.id,
+                        window: opts.win.map(|win| win.id),
                     })
             })?;
             let out = lua.create_table()?;
@@ -695,7 +855,7 @@ pub(super) fn register(
                 }
                 crate::app::session_preview::SessionPreviewRenderOutcome::Unavailable => {
                     smelt_perf::perf::record_value(
-                        "session:render_preview_into:pending_without_request",
+                        "sessions:render_preview:pending_without_request",
                         1,
                     );
                     out.set("status", "unavailable")?;
@@ -705,7 +865,7 @@ pub(super) fn register(
             Ok(Some(out))
         },
     )?;
-    m.live_only_fn(
+    saved.live_only_fn(
         "delete",
         "Delete the saved session with `id`. Returns `true`, or `nil, err` when the session cannot be deleted, such as the current one.",
         &["id"],
@@ -727,10 +887,9 @@ pub(super) fn register(
     let fork_sink = shared.core.resume_sink();
     m.private_live_only_fn(
         "__start_fork_aside",
-        &["task_id", "messages", "title"],
-        move |lua,
-              (task_id, messages, title): (u64, Option<mlua::Table>, Option<String>)|
-              -> LuaResult<()> {
+        &["task_id", "opts"],
+        move |lua, (task_id, opts): (u64, Option<ForkAsideOpts>)| -> LuaResult<()> {
+            let ForkAsideOpts { messages, title } = opts.unwrap_or_default();
             let messages: Vec<protocol::Message> = messages
                 .iter()
                 .flat_map(|messages| messages.sequence_values::<mlua::Value>())

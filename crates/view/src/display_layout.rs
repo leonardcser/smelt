@@ -2564,7 +2564,7 @@ mod tests {
         lua.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(node)
+                smelt.extend("transcript.root", "test.replace", function(_, node)
                   local view = smelt.layout.text(node.text)
                   if node.text == "dynamic" then
                     return smelt.layout.refresh(view, { after_ms = 100 })
@@ -2637,7 +2637,7 @@ mod tests {
         lua.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(node, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, node, ctx)
                   if node.text == "wide" then
                     assert(ctx.width >= 40, "too narrow")
                     return smelt.layout.line(string.rep("=", ctx.width))

@@ -3,7 +3,25 @@
 use crate::fuzzy::{label, respects_case, CaseMatching};
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
+
+/// How a search treats letter case. `smart` ignores case until the query has an uppercase letter.
+#[derive(Clone, Copy, LuaAlias)]
+#[lua(name = "smelt.fuzzy.Casing", mirror = "CaseMatching")]
+enum Casing {
+    Smart,
+    Ignore,
+    Respect,
+}
+
+/// Options of `smelt.fuzzy.rank`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.fuzzy.RankOpts")]
+struct RankOpts {
+    /// Defaults to `smart`.
+    casing: Option<Casing>,
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
@@ -15,10 +33,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "rank",
-        "Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text. `opts.casing` is `\"smart\"` (default: case-insensitive until `query` contains an uppercase letter), `\"ignore\"` or `\"respect\"`.",
+        "Rank `items` by fuzzy match against `query`. Returns 1-based indices, best first. Empty query → identity order. Items may be strings or tables with `label`/`description`/`search_terms`, matched as one text.",
         &["items", "query", "opts"],
-        |_, (items, query, opts): (mlua::Table, String, Option<mlua::Table>)| -> LuaResult<Vec<usize>> {
-            let casing = casing(opts.as_ref())?;
+        |_, (items, query, opts): (mlua::Table, String, Option<RankOpts>)| -> LuaResult<Vec<usize>> {
+            let casing = opts
+                .and_then(|opts| opts.casing)
+                .map_or(CaseMatching::Smart, Into::into);
             let len = items.raw_len();
             if query.is_empty() {
                 return Ok((1..=len).collect());
@@ -110,67 +130,4 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
 
 fn ranges(hits: Vec<std::ops::Range<usize>>) -> Vec<[usize; 2]> {
     hits.into_iter().map(|hit| [hit.start, hit.end]).collect()
-}
-
-fn casing(opts: Option<&mlua::Table>) -> LuaResult<CaseMatching> {
-    let Some(name) = opts
-        .map(|t| t.get::<Option<String>>("casing"))
-        .transpose()?
-        .flatten()
-    else {
-        return Ok(CaseMatching::Smart);
-    };
-    match name.as_str() {
-        "smart" => Ok(CaseMatching::Smart),
-        "ignore" => Ok(CaseMatching::Ignore),
-        "respect" => Ok(CaseMatching::Respect),
-        other => Err(LuaError::runtime(format!(
-            "smelt.fuzzy: invalid casing {other:?}, expected \"smart\", \"ignore\" or \"respect\""
-        ))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn opts(lua: &Lua, casing: &str) -> mlua::Table {
-        let table = lua.create_table().unwrap();
-        table.set("casing", casing).unwrap();
-        table
-    }
-
-    #[test]
-    fn casing_defaults_to_smart() {
-        let lua = Lua::new();
-        assert_eq!(casing(None).unwrap(), CaseMatching::Smart);
-        assert_eq!(
-            casing(Some(&lua.create_table().unwrap())).unwrap(),
-            CaseMatching::Smart
-        );
-    }
-
-    #[test]
-    fn casing_parses_every_mode() {
-        let lua = Lua::new();
-        assert_eq!(
-            casing(Some(&opts(&lua, "smart"))).unwrap(),
-            CaseMatching::Smart
-        );
-        assert_eq!(
-            casing(Some(&opts(&lua, "ignore"))).unwrap(),
-            CaseMatching::Ignore
-        );
-        assert_eq!(
-            casing(Some(&opts(&lua, "respect"))).unwrap(),
-            CaseMatching::Respect
-        );
-    }
-
-    #[test]
-    fn casing_rejects_unknown_modes() {
-        let lua = Lua::new();
-        let err = casing(Some(&opts(&lua, "loud"))).unwrap_err().to_string();
-        assert!(err.contains("invalid casing \"loud\""), "{err}");
-    }
 }

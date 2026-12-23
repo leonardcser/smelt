@@ -20,40 +20,32 @@ process.list = nil
 ---@type fun(id: string): table?, string?
 process.output = nil
 
---- Run `cmd` with `args` off the main thread. Yields the calling
---- coroutine until the child exits; must be called from inside
---- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `cwd`, `env`,
---- `timeout_ms`, `stdin`, `max_output_bytes` (default 100 KB, maximum
---- 32 MB) and `sandbox`. Inside a tool call the child runs in the call's
---- sandbox (see `smelt.sandbox`); `sandbox = false` runs it unconfined.
---- Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
---- `(nil, err)` on spawn failure. If the calling coroutine is cancelled
---- (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
---- the child process is killed (SIGTERM to its process group) and
---- this call raises `{ kind = "cancelled" }` - same as every
---- other yielding API.
+--- Run `cmd` with `args` off the main thread and wait until it exits. Must run
+--- in a yieldable task. Inside a tool call the child runs in the call's
+--- sandbox (see `smelt.sandbox`). Returns `nil, err` when it cannot start.
+--- Cancelling the task (e.g. by `smelt.task.timeout` or `:remove()` on the
+--- parent spawn) kills the child's process group and raises
+--- `{ kind = "cancelled" }`, like every other yielding function.
 ---@see smelt.task.timeout
----@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
+---@type fun(cmd: string, args?: string[], opts?: smelt.process.RunOpts): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 process.run = nil
 
 --- Start `cmd` with `args` as a long-lived child with pipes, for servers
 --- that talk over stdin and stdout. Unlike `smelt.process.run`, it returns
 --- at once and does not yield. The child runs in its own process group and
 --- belongs to the Lua generation that started it: `/reload`, shutdown and
---- `:remove()` kill it. Returns `(process, nil)`, or `(nil, err)` when it
+--- `:remove()` kill it. Handlers run in one task, in the order the events
+--- happen; a handler that yields delays the next events. Returns `(process, nil)`, or `(nil, err)` when it
 --- cannot start.
 ---@see smelt.process.run
----@type fun(cmd: string, args: string[]?, opts: smelt.process.SpawnOpts?): smelt.process.Process?, string?
+---@type fun(cmd: string, args?: string[], opts?: smelt.process.SpawnOpts): smelt.process.Process?, string?
 process.spawn = nil
 
 --- Spawn `command` as a contained background shell job. Yields while smelt
 --- selects and verifies the containment backend, then returns an opaque job ID.
---- `opts.notify_on_completion` defaults to true. Set false for detached services
---- that should neither keep the session waiting nor start a turn when they exit.
 --- Inside a tool call the job runs in the call's sandbox (see
---- `smelt.sandbox`); `opts.sandbox = false` runs it unconfined. Must be
---- called from inside `smelt.spawn(fn)` or a `tool.execute`.
----@type fun(command: string, opts?: { notify_on_completion?: boolean, sandbox?: boolean }): string
+--- `smelt.sandbox`). Must run in a yieldable task.
+---@type fun(command: string, opts?: smelt.process.SpawnBgOpts): string
 process.spawn_bg = nil
 
 --- Request a stop and return immediately. The job leaves `list()` but stays in `list({ finished = true })`. A failed or unanswered request triggers an error notification. No effect without a host.

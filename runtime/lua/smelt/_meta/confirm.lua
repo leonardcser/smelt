@@ -7,9 +7,10 @@
 ---@class smelt.confirm
 local confirm = {}
 
---- Open a blocking modal for `confirm_requested`. Override this function to
---- replace the dialog. Use `request:resolve` from its actions. Returning without
---- a new blocking modal or closing without a decision denies the request.
+--- Open a blocking modal that asks about a tool call. Replace it with
+--- `smelt.extend("confirm.open", ...)` and use `request:resolve` from its actions.
+--- Returning without a new blocking modal or closing without a decision denies
+--- the request.
 ---@type fun(request: smelt.confirm.Request): smelt.dialog.Dialog?
 confirm.open = nil
 

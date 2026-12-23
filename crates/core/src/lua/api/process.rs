@@ -13,6 +13,7 @@ use crate::child_process::ChildProcess;
 use crate::lua::children::ChildEntry;
 use crate::lua::doc::Tier;
 use crate::lua::event_stream::EventStream;
+use crate::lua::lua_type::LuaCallback;
 use crate::lua::module::LuaMod;
 use crate::lua::shared::lock;
 use crate::lua::{LuaJson, LuaShared};
@@ -27,17 +28,104 @@ pub struct LuaListOpts {
     pub finished: Option<bool>,
 }
 
+/// Options of `smelt.process.spawn_bg`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.process.SpawnBgOpts")]
+struct SpawnBgOpts {
+    /// Keep the session waiting for the job and start a turn when it exits. Defaults to true; set false for detached services.
+    notify_on_completion: Option<bool>,
+    /// Inside a tool call the job runs in the call's sandbox; false runs it unconfined.
+    sandbox: Option<bool>,
+}
+
+/// Options of `smelt.process.run`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.process.RunOpts")]
+struct RunOpts {
+    /// Working directory, relative to the runtime cwd. Defaults to it.
+    cwd: Option<String>,
+    /// Extra environment variables.
+    #[lua(default)]
+    env: HashMap<String, String>,
+    /// Kill the child after this many milliseconds and set `timed_out`.
+    timeout_ms: Option<u64>,
+    /// Text for the child's stdin.
+    stdin: Option<String>,
+    /// Most bytes kept of each output stream. Defaults to 100 KB; at most 32 MB.
+    max_output_bytes: Option<usize>,
+    /// Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
+    sandbox: Option<bool>,
+}
+
+impl RunOpts {
+    fn into_process(
+        self,
+        runtime_cwd: &Path,
+        sandbox: Option<smelt_sandbox::Policy>,
+    ) -> LuaResult<process::Options> {
+        if self
+            .max_output_bytes
+            .is_some_and(|limit| limit == 0 || limit > process::MAX_OUTPUT_BYTES)
+        {
+            return Err(mlua::Error::external(format!(
+                "max_output_bytes must be between 1 and {}",
+                process::MAX_OUTPUT_BYTES
+            )));
+        }
+        Ok(process::Options {
+            cwd: child_cwd(self.cwd, runtime_cwd),
+            env: self.env,
+            timeout: self.timeout_ms.map(Duration::from_millis),
+            stdin: self.stdin,
+            max_output_bytes: self.max_output_bytes,
+            sandbox,
+        })
+    }
+}
+
+/// How a child ended.
+#[allow(dead_code)]
+#[derive(LuaOpts)]
+#[lua(name = "smelt.process.Exit")]
+struct ChildExit {
+    /// Exit code, when the child exited.
+    code: Option<i32>,
+    /// Signal number, when a signal ended the child.
+    signal: Option<i32>,
+}
+
+/// Options of `smelt.process.spawn`. Handlers run in one task, in the order the events happen; a handler that yields delays the next events.
+#[allow(dead_code)] // The Lua wrapper calls the handlers.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.process.SpawnOpts")]
+struct SpawnOpts {
+    /// Working directory, relative to the runtime cwd. Defaults to it.
+    cwd: Option<String>,
+    /// Extra environment variables.
+    #[lua(default)]
+    env: HashMap<String, String>,
+    /// Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
+    sandbox: Option<bool>,
+    /// Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
+    on_stdout: Option<LuaCallback<(String,), ()>>,
+    /// Error output, like `on_stdout`.
+    on_stderr: Option<LuaCallback<(String,), ()>>,
+    /// Called once, after the last output.
+    on_exit: Option<LuaCallback<(ChildExit,), ()>>,
+}
+
+/// `cwd` relative to the runtime cwd, which is also the default.
+fn child_cwd(cwd: Option<String>, runtime_cwd: &Path) -> PathBuf {
+    cwd.map_or_else(|| runtime_cwd.to_path_buf(), |cwd| runtime_cwd.join(cwd))
+}
+
 /// The sandbox for a command: the one of the tool call that starts it (see
-/// `smelt.sandbox`), unless `opts.sandbox` is false.
+/// `smelt.sandbox`), unless `sandbox` is false.
 fn sandbox_for(
     shared: &LuaShared,
-    opts: Option<&mlua::Table>,
+    sandbox: Option<bool>,
 ) -> LuaResult<Option<smelt_sandbox::Policy>> {
-    let confined = match opts {
-        Some(opts) => opts.get::<Option<bool>>("sandbox")?.unwrap_or(true),
-        None => true,
-    };
-    if !confined {
+    if sandbox == Some(false) {
         return Ok(None);
     }
     super::sandbox::current(shared, None)
@@ -49,10 +137,10 @@ pub(super) fn configured_shell() -> process::ShellSpec {
 
 fn current_shell_spec(
     shared: &Arc<LuaShared>,
-    opts: Option<&mlua::Table>,
+    sandbox: Option<bool>,
 ) -> LuaResult<process::ShellSpec> {
     Ok(process::ShellSpec {
-        sandbox: sandbox_for(shared, opts)?,
+        sandbox: sandbox_for(shared, sandbox)?,
         ..configured_shell()
     })
 }
@@ -142,17 +230,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         m.private_live_only_fn(
             "__spawn_bg",
             &["command", "opts"],
-            move |_, (command, opts): (String, Option<mlua::Table>)| -> LuaResult<u64> {
-                let notify = match &opts {
-                    Some(opts) => opts.get::<Option<bool>>("notify_on_completion")?,
-                    None => None,
-                };
+            move |_, (command, opts): (String, Option<SpawnBgOpts>)| -> LuaResult<u64> {
+                let opts = opts.unwrap_or_default();
                 let (supervisor, now) = crate::host::try_with_core(|core| {
                     (core.jobs.clone(), core.clock.instant_now())
                 })
                 .ok_or_else(|| mlua::Error::external("process.spawn_bg: app unavailable"))?;
                 let cwd = shared_spawn.evaluation_cwd();
-                let shell = current_shell_spec(&shared_spawn, opts.as_ref())?;
+                let shell = current_shell_spec(&shared_spawn, opts.sandbox)?;
                 Ok(shared_spawn.start(async move {
                     supervisor
                         .spawn_background_with_notification(
@@ -160,7 +245,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             &shell,
                             &cwd,
                             now,
-                            notify.unwrap_or(true),
+                            opts.notify_on_completion.unwrap_or(true),
                         )
                         .await
                         .map_err(|error| error.to_string())
@@ -174,11 +259,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__run",
             &["cmd", "args", "opts"],
             move |_,
-                  (cmd, args, opts): (String, Option<Vec<String>>, Option<mlua::Table>)|
+                  (cmd, args, opts): (String, Option<Vec<String>>, Option<RunOpts>)|
                   -> LuaResult<u64> {
-                let runtime_cwd = s.evaluation_cwd();
-                let mut parsed = parse_run_options(opts.as_ref(), &runtime_cwd)?;
-                parsed.sandbox = sandbox_for(&s, opts.as_ref())?;
+                let opts = opts.unwrap_or_default();
+                let sandbox = sandbox_for(&s, opts.sandbox)?;
+                let parsed = opts.into_process(&s.evaluation_cwd(), sandbox)?;
                 let args = args.unwrap_or_default();
                 let cancel = crate::lua::current_task_cancel().unwrap_or_default();
                 let workspace = s.workspace();
@@ -211,10 +296,9 @@ fn register_children(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
             "__child_spawn",
             &["cmd", "args", "opts"],
             move |_,
-                  (cmd, args, opts): (String, Option<Vec<String>>, Option<mlua::Table>)|
+                  (cmd, args, opts): (String, Option<Vec<String>>, SpawnOpts)|
                   -> LuaResult<(Option<u64>, Option<u32>, Option<String>)> {
-                let (cwd, env) = parse_cwd_env(opts.as_ref(), &s.evaluation_cwd())?;
-                let sandbox = sandbox_for(&s, opts.as_ref())?;
+                let sandbox = sandbox_for(&s, opts.sandbox)?;
                 let events = EventStream::new(s.resume_sink());
                 let producer = events.clone();
                 let spawned = ChildProcess::spawn(
@@ -222,8 +306,8 @@ fn register_children(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
                     ProcessSpec {
                         program: cmd.clone(),
                         args: args.unwrap_or_default(),
-                        cwd,
-                        env,
+                        cwd: child_cwd(opts.cwd, &s.evaluation_cwd()),
+                        env: opts.env,
                         sandbox,
                         stdin: None,
                         kind: ProcessKind::Task,
@@ -281,7 +365,10 @@ fn register_children(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
                     .get(&child_id)
                     .ok_or("stdin is closed")
                     .and_then(|entry| entry.process.write(&data.as_bytes()));
-                Ok((result.is_ok(), result.err().map(str::to_owned)))
+                Ok(match result {
+                    Ok(()) => (Some(true), None),
+                    Err(error) => (None, Some(error.to_owned())),
+                })
             },
         )?;
     }
@@ -318,70 +405,4 @@ fn register_children(m: &LuaMod, shared: &Arc<LuaShared>) -> LuaResult<()> {
         })?;
     }
     Ok(())
-}
-
-fn parse_run_options(
-    opts: Option<&mlua::Table>,
-    runtime_cwd: &Path,
-) -> LuaResult<process::Options> {
-    let (cwd, env) = parse_cwd_env(opts, runtime_cwd)?;
-    let Some(t) = opts else {
-        return Ok(process::Options {
-            cwd,
-            env,
-            timeout: None,
-            stdin: None,
-            max_output_bytes: None,
-            sandbox: None,
-        });
-    };
-
-    let max_output_bytes = t.get::<Option<usize>>("max_output_bytes")?;
-    if max_output_bytes.is_some_and(|limit| limit == 0 || limit > process::MAX_OUTPUT_BYTES) {
-        return Err(mlua::Error::external(format!(
-            "max_output_bytes must be between 1 and {}",
-            process::MAX_OUTPUT_BYTES
-        )));
-    }
-
-    Ok(process::Options {
-        cwd,
-        env,
-        timeout: t
-            .get::<Option<u64>>("timeout_ms")?
-            .map(Duration::from_millis),
-        stdin: t.get::<Option<String>>("stdin")?,
-        max_output_bytes,
-        sandbox: None,
-    })
-}
-
-/// `opts.cwd`, relative to the runtime cwd and defaulting to it, and the
-/// extra environment `opts.env`.
-fn parse_cwd_env(
-    opts: Option<&mlua::Table>,
-    runtime_cwd: &Path,
-) -> LuaResult<(PathBuf, HashMap<String, String>)> {
-    let Some(t) = opts else {
-        return Ok((runtime_cwd.to_path_buf(), HashMap::new()));
-    };
-    let mut env = HashMap::new();
-    if let Some(e) = t.get::<Option<mlua::Table>>("env")? {
-        for pair in e.pairs::<String, String>() {
-            let (k, v) = pair?;
-            env.insert(k, v);
-        }
-    }
-    let cwd = t
-        .get::<Option<String>>("cwd")?
-        .map(PathBuf::from)
-        .map(|cwd| {
-            if cwd.is_absolute() {
-                cwd
-            } else {
-                runtime_cwd.join(cwd)
-            }
-        })
-        .unwrap_or_else(|| runtime_cwd.to_path_buf());
-    Ok((cwd, env))
 }

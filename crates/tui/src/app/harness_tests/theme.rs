@@ -92,7 +92,7 @@ fn app_themes_are_isolated_across_interleaved_renders() {
     assert!(dark.run_lua("smelt.theme.apply('catppuccin-mocha')"));
     assert!(dark.run_lua(
         r#"
-        smelt.transcript.set_renderer(function()
+        smelt.extend("transcript.root", "test.replace", function(_)
             assert(smelt.theme.current().syntax == 'Catppuccin Mocha')
             local l = smelt.layout
             return l.vbox({

@@ -5,6 +5,7 @@
 use crate::host::{try_with_session, with_session};
 use crate::lua::ask::{self, AskRequest};
 use crate::lua::doc::Tier;
+use crate::lua::index::LuaIndex;
 use crate::lua::lua_type::LuaCallback;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
@@ -98,8 +99,7 @@ pub struct LuaAskFunctionCall {
     pub arguments: String,
 }
 
-/// Structured assistant reply delivered to `smelt.engine.ask` callbacks on
-/// success. The live table may also carry provider-specific
+/// Structured assistant reply of `smelt.engine.ask`. The live table may also carry provider-specific
 /// `reasoning_details` blocks when the model returned them.
 #[allow(dead_code)]
 #[derive(Debug, LuaOpts)]
@@ -126,11 +126,9 @@ pub struct LuaAskResponseFormat {
     pub schema: mlua::Table,
 }
 
-/// Typed error table delivered to `on_response` when the underlying
-/// provider call fails. `kind` is a stable string the caller can branch
-/// on; `message` is a human-readable single-line description. The
-/// struct exists purely as a doc / LuaCATS schema target - the actual
-/// table is serialized by the shared auxiliary callback dispatcher.
+/// Error returned by `smelt.engine.ask` and `smelt.engine.compact` when the
+/// request fails. `kind` is a stable string the caller can branch
+/// on; `message` is a human-readable single-line description.
 #[allow(dead_code)]
 #[derive(Debug, LuaOpts)]
 #[lua(name = "smelt.engine.AskError")]
@@ -222,22 +220,17 @@ pub struct LuaAskSpec {
     /// `"off"`, or at the session's effort with `inherit`, and reconciles to
     /// the selected model's advertised levels.
     pub reasoning_effort: Option<String>,
-    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
+    /// Guard from `smelt.guard(...)`. Once it is dead no callback fires, and
+    /// the answer is a `"cancelled"` error.
     pub guard: Option<mlua::Table>,
     /// Surface provider retry events on the main work indicator. Intended
     /// for foreground auxiliary work such as compaction.
     pub visible_retries: Option<bool>,
-    /// Fires for each streamed assistant text delta when provided. The final
-    /// `on_response` still fires once with the full assistant message.
+    /// Fires for each streamed assistant text delta.
     pub on_delta: Option<LuaCallback<(String,), ()>>,
     /// Discard the current streamed draft before a retry or terminal failure.
     /// Does not fire on cancellation, which preserves partial output.
     pub on_draft_rejected: Option<LuaCallback<(), ()>>,
-    /// Fires once with `(response, err)`. On success `err` is `nil` and
-    /// `response` is a full assistant message table;
-    /// on failure `response` is `nil` and `err` is a
-    /// `smelt.engine.AskError` table.
-    pub on_response: Option<LuaCallback<(mlua::Value, Option<LuaAskErrorTable>), ()>>,
 }
 
 /// Spec for `smelt.engine.compact`.
@@ -256,7 +249,8 @@ pub struct LuaCompactSpec {
     /// Model reference that writes the summary. When `nil`, falls back to the
     /// primary model.
     pub model: Option<String>,
-    /// Guard from `smelt.guard(...)`. No callback fires once it is dead.
+    /// Guard from `smelt.guard(...)`. Once it is dead no callback fires, and
+    /// the summary is a `"cancelled"` error.
     pub guard: Option<mlua::Table>,
     /// Run as the session's background summary, surviving turn cancellation
     /// and replacing any previous background summary.
@@ -265,9 +259,6 @@ pub struct LuaCompactSpec {
     pub on_delta: Option<LuaCallback<(String,), ()>>,
     /// Discard the streamed draft before a retry or terminal failure.
     pub on_draft_rejected: Option<LuaCallback<(), ()>>,
-    /// Fires once with `(response, err)`. On success `response` is an
-    /// assistant message table whose content is the summary.
-    pub on_response: Option<LuaCallback<(mlua::Value, Option<LuaAskErrorTable>), ()>>,
 }
 
 fn parse_reasoning_effort(value: Option<String>) -> LuaResult<Option<protocol::ReasoningEffort>> {
@@ -291,24 +282,27 @@ fn lua_messages(lua: &Lua, table: &mlua::Table) -> Vec<protocol::Message> {
         .collect()
 }
 
-/// Sends `request` with `handlers` waiting for its answer. Returns its id.
+/// Sends `request` with `handlers` waiting for its answer. Returns its id, or
+/// why it could not be sent.
 fn send_ask(
     lua: &Lua,
     shared: &Arc<LuaShared>,
     handlers: ask::AskHandlers,
     system: Option<String>,
     request: AskRequest,
-) -> LuaResult<u64> {
+) -> LuaResult<Result<u64, String>> {
     let (id, stream) = ask::register_callbacks(shared, lua, handlers)?;
     let request = AskRequest {
         id,
         stream,
         ..request
     };
-    with_session(|session| session.ask(system, request))
-        .and_then(|result| result.map_err(LuaError::external))
+    let sent = with_session(|session| session.ask(system, request))
         .inspect_err(|_| ask::remove_callbacks(shared, id))?;
-    Ok(id)
+    if sent.is_err() {
+        ask::remove_callbacks(shared, id);
+    }
+    Ok(sent.map(|()| id))
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -389,11 +383,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     }
     {
         let s = shared.clone();
-        m.live_only_fn(
-            "ask",
-            "Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.with_history = true` sends `spec.messages` after that history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.",
-            &["spec"],
-            move |lua, spec: LuaAskSpec| -> LuaResult<u64> {
+        // The request behind `smelt.engine.ask`: its id, or why it was not sent.
+        m.private_live_only_fn(
+            "__ask",
+            &["spec", "on_response"],
+            move |lua,
+                  (spec, on_response): (LuaAskSpec, mlua::Function)|
+                  -> LuaResult<(Option<u64>, Option<String>)> {
                 let inherit = spec.inherit.unwrap_or(false);
                 let system = match (inherit, spec.system) {
                     (true, Some(_)) => {
@@ -431,11 +427,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     })
                     .transpose()?;
                 let handlers = ask::AskHandlers {
-                        response: spec.on_response.map(LuaCallback::into_inner),
-                        delta: spec.on_delta.map(LuaCallback::into_inner),
-                        rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
-                        guard: spec.guard,
-                    };
+                    response: Some(on_response),
+                    delta: spec.on_delta.map(LuaCallback::into_inner),
+                    rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
+                    guard: spec.guard,
+                };
                 let request = AskRequest {
                     messages,
                     with_history,
@@ -451,15 +447,20 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     },
                     ..AskRequest::default()
                 };
-                let id = send_ask(lua, &s, handlers, system, request)
-                    .map_err(|error| LuaError::external(format!("smelt.engine.ask: {error}")))?;
-                Ok(id)
+                Ok(match send_ask(lua, &s, handlers, system, request)? {
+                    Ok(id) => (Some(id), None),
+                    Err(error) => (None, Some(error)),
+                })
             },
         )?;
     }
-    m.private_live_only_fn("_cancel_summary", &["id"], |_, id: u64| {
-        crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelSummary { id }))
-    })?;
+    {
+        let s = shared.clone();
+        m.private_live_only_fn("__cancel_ask", &["id"], move |_, id: u64| {
+            ask::remove_callbacks(&s, id);
+            crate::host::with_core(|core| core.engine.send(protocol::UiCommand::CancelAsk { id }))
+        })?;
+    }
     m.private_live_only_fn(
         "_matches_history",
         &["messages"],
@@ -471,30 +472,37 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     {
         let s = shared.clone();
-        m.live_only_fn(
-            "compact",
-            "Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.",
-            &["spec"],
-            move |lua, spec: LuaCompactSpec| -> LuaResult<(Option<u64>, Option<usize>)> {
+        // The request behind `smelt.engine.compact`: its id and the 1-based index
+        // of the first message kept, or nil when nothing is old enough to
+        // summarize, or why it was not sent.
+        type Sent = (Option<u64>, Option<LuaIndex>, Option<String>);
+        m.private_live_only_fn(
+            "__compact",
+            &["spec", "on_response"],
+            move |lua, (spec, on_response): (LuaCompactSpec, mlua::Function)| -> LuaResult<Sent> {
                 let messages = lua_messages(lua, &spec.messages);
                 let compaction = protocol::Compaction {
                     ahead: spec.ahead.unwrap_or(false),
                     keep_recent: spec
                         .keep_recent
                         .unwrap_or(protocol::Compaction::default().keep_recent),
-                    prompt: spec.instructions.map(protocol::CompactionPrompt::Append).unwrap_or_default(),
+                    prompt: spec
+                        .instructions
+                        .map(protocol::CompactionPrompt::Append)
+                        .unwrap_or_default(),
                     ..Default::default()
                 };
-                let Some(first_kept) = smelt_kernel::message_boundary(&messages, compaction.keep_recent)
+                let Some(first_kept) =
+                    smelt_kernel::message_boundary(&messages, compaction.keep_recent)
                 else {
-                    return Ok((None, None));
+                    return Ok((None, None, None));
                 };
                 let handlers = ask::AskHandlers {
-                        response: spec.on_response.map(LuaCallback::into_inner),
-                        delta: spec.on_delta.map(LuaCallback::into_inner),
-                        rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
-                        guard: spec.guard,
-                    };
+                    response: Some(on_response),
+                    delta: spec.on_delta.map(LuaCallback::into_inner),
+                    rejected: spec.on_draft_rejected.map(LuaCallback::into_inner),
+                    guard: spec.guard,
+                };
                 let request = AskRequest {
                     messages,
                     model: spec.model,
@@ -502,9 +510,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     reply: protocol::AskReply::Summary(compaction),
                     ..AskRequest::default()
                 };
-                let id = send_ask(lua, &s, handlers, None, request)
-                    .map_err(|error| LuaError::external(format!("smelt.engine.compact: {error}")))?;
-                Ok((Some(id), Some(first_kept + 1)))
+                Ok(match send_ask(lua, &s, handlers, None, request)? {
+                    Ok(id) => (Some(id), Some(LuaIndex(first_kept)), None),
+                    Err(error) => (None, None, Some(error)),
+                })
             },
         )?;
     }

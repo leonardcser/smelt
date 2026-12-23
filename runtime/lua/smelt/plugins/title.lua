@@ -122,38 +122,31 @@ local function update_title(new_text)
 
   sent_messages = messages
 
-  smelt.engine.ask({
+  local response, err = smelt.engine.ask({
     system = SYSTEM,
     messages = messages,
     model = smelt.model.preferred("title"),
     response_format = { name = "session_title", schema = SCHEMA },
     guard = guard,
-    on_response = function(response, err)
-      if err then
-        if err.kind == "cancelled" then return end
-        local title, slug = fallback_title(trimmed)
-        smelt.session.set_title(title, { slug = slug, history_count = history_count })
-        return
-      end
-      local parsed = parse_response((response and response.content) or "")
-      if parsed and type(parsed.title) == "string" and parsed.title ~= "" then
-        local title = smelt.text.trim(smelt.text.truncate(parsed.title, 64))
-        local slug = (type(parsed.slug) == "string" and parsed.slug ~= "")
-          and parsed.slug
-          or smelt.text.slugify(title)
-        local parts = {}
-        for part in slug:gmatch("[^-]+") do
-          table.insert(parts, part)
-          if #parts == 5 then break end
-        end
-        slug = table.concat(parts, "-")
-        smelt.session.set_title(title, { slug = slug, history_count = history_count })
-        return
-      end
-      local title, slug = fallback_title(trimmed)
-      smelt.session.set_title(title, { slug = slug, history_count = history_count })
-    end,
   })
+  if err and err.kind == "cancelled" then return end
+  local title, slug
+  local parsed = response and parse_response(response.content or "")
+  if parsed and type(parsed.title) == "string" and parsed.title ~= "" then
+    title = smelt.text.trim(smelt.text.truncate(parsed.title, 64))
+    slug = (type(parsed.slug) == "string" and parsed.slug ~= "")
+      and parsed.slug
+      or smelt.text.slugify(title)
+    local parts = {}
+    for part in slug:gmatch("[^-]+") do
+      table.insert(parts, part)
+      if #parts == 5 then break end
+    end
+    slug = table.concat(parts, "-")
+  else
+    title, slug = fallback_title(trimmed)
+  end
+  smelt.session.set_title(title, { slug = slug, history_count = history_count })
 end
 
 smelt.events.on("input_submit", function(text)

@@ -166,6 +166,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.program.Program"),
         doc: "A program and its window, returned by `smelt.program.new`. The window either types into the program or, to scroll, search and copy, browses its output.",
         fields: smelt_core::class_methods! {
+            "smelt.program.Program";
             "win" => fn() -> super::win::LuaWin, "Return the window, to put in a layout, focus or close. Closing it ends the program. While keys go to the program, only bindings in Terminal mode (`\"t\"`) apply, such as those of a `win:scope`.",
             "status" => fn() -> Option<LuaStatus>, "How the program ended, or `nil` while it runs.",
             "title" => fn() -> String, "The title the program set, or an empty string.",
@@ -185,8 +186,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "new",
             "Run `argv`, such as `{ \"nvim\", \"notes.md\" }`, in a new window, and return its `Program` handle. Mount `program:win()` in a layout: the program starts at the size it is first shown at. It gets every key that is not bound in Terminal mode (`\"t\"`), as in keymap scope `program`. A program cannot start while the config loads; there, `new` only returns the window that `opts.name` kept across a reload, and raises without one. While the program of that window runs, `new` returns it and ignores `argv`. Use `smelt.program.open` for a ready-made view.",
             &["argv", "opts"],
-            move |lua, (argv, opts): (Vec<String>, Option<LuaProgramOpts>)| {
-                open(lua, &shared, argv, opts.unwrap_or_default())
+            move |_, (argv, opts): (Vec<String>, Option<LuaProgramOpts>)| {
+                open(&shared, argv, opts.unwrap_or_default())
             },
         )?;
     }
@@ -206,12 +207,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )
 }
 
-fn open(
-    lua: &Lua,
-    shared: &Arc<LuaShared>,
-    argv: Vec<String>,
-    opts: LuaProgramOpts,
-) -> LuaResult<LuaProgram> {
+fn open(shared: &Arc<LuaShared>, argv: Vec<String>, opts: LuaProgramOpts) -> LuaResult<LuaProgram> {
     let mut argv = argv.into_iter();
     let program = argv
         .next()
@@ -232,12 +228,14 @@ fn open(
         ));
     }
 
-    let buffer = lua.create_table()?;
-    buffer.set("readonly", true)?;
-    if let Some(name) = &opts.name {
-        buffer.set("name", format!("{name}.output"))?;
-    }
-    let buffer = super::buf::create_or_open(shared, Some(&buffer))?;
+    let buffer = super::buf::create_or_open(
+        shared,
+        super::buf::BufOpts {
+            name: opts.name.as_ref().map(|name| format!("{name}.output")),
+            readonly: Some(true),
+            ..Default::default()
+        },
+    )?;
     let win = super::win::WindowOptions::program(opts.name)
         .open(buffer, None)
         .ok_or_else(|| LuaError::external("program.new: cannot open a window"))?;

@@ -4,7 +4,7 @@ use crate::lua::{parse_keybind, LuaShared};
 use lua_doc_derive::LuaAlias;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
-use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaType};
+use smelt_core::lua::lua_type::{LuaCallback, LuaClassDecl, LuaClassField, LuaType};
 use smelt_core::lua::module::LuaMod;
 use smelt_core::lua::reg::LuaReg;
 use std::sync::Arc;
@@ -99,6 +99,23 @@ impl mlua::UserData for LuaInput {
     }
 }
 
+super::win::option_table!(
+    LuaInputOpts,
+    LuaClassDecl {
+        name: "smelt.input.Opts",
+        visibility: smelt_core::lua::doc::visibility_for_type("smelt.input.Opts"),
+        doc: "Options of `smelt.input.new`: the initial text and the window options.",
+        fields: std::iter::once(LuaClassField {
+            name: "text",
+            ty: "string".into(),
+            optional: true,
+            doc: "Initial text.",
+        })
+        .chain(super::win::window_option_fields())
+        .collect(),
+    }
+);
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -113,6 +130,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.input.Input"),
         doc: "Single-line input handle returned by `smelt.input.new(opts)`.",
         fields: smelt_core::class_methods! {
+            "smelt.input.Input";
             "win" => fn() -> super::win::LuaWin, "Return the underlying Win handle for layout, focus, and advanced event bindings.",
             "buf" => fn() -> Option<super::buf::LuaBuf>, "Return the backing buffer, or `nil` if the input window is gone.",
             "text" => fn() -> String, "Return the current input text.",
@@ -125,10 +143,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared = shared.clone();
     m.declaration_fn(
         "new",
-        "Create a single-line input and return an `Input` handle. Options: `text?`, plus the window options of `smelt.win.new` (`name`, `placeholder`, `pad_left`, `pad_right`, `style`, etc.). `placeholder` is text shown dim while the input is empty. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
+        "Create a single-line input and return an `Input` handle. Inputs default to `surface = \"editable_text\"`, `wrap = false` and `scrollbar = false`.",
         &["opts"],
-        move |lua, opts: Option<mlua::Table>| -> LuaResult<Option<LuaInput>> {
-            let mut opts = smelt_core::lua::options::LuaOptions::new(opts.map_or_else(|| lua.create_table(), Ok)?, "input");
+        move |lua, opts: Option<LuaInputOpts>| -> LuaResult<Option<LuaInput>> {
+            let mut opts = smelt_core::lua::options::LuaOptions::new(opts.map_or_else(|| lua.create_table(), |opts| Ok(opts.0))?, "input");
             let text = opts.string("text")?.unwrap_or_default();
             let mut window_opts = super::win::parse_window_opts(lua, &mut opts)?;
             window_opts.check_input()?;
@@ -138,13 +156,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             window_opts.wrap.get_or_insert(false);
             window_opts.scrollbar.get_or_insert(false);
             opts.finish()?;
-            let buf_opts = lua.create_table()?;
-            if let Some(name) = &window_opts.name {
-                buf_opts.set("name", format!("{name}.buf"))?;
-            }
-            let buf = super::buf::create_or_open(&shared, Some(&buf_opts))?;
+            let buf = super::buf::create_or_open(
+                &shared,
+                super::buf::BufOpts {
+                    name: window_opts.name.as_ref().map(|name| format!("{name}.buf")),
+                    ..Default::default()
+                },
+            )?;
             crate::lua::try_with_app(|app| {
-if let Some(buffer) = app.ui.buf_mut(buf) {
+                if let Some(buffer) = app.ui.buf_mut(buf) {
                         buffer.set_lines(
                             0,
                             buffer.line_count(),

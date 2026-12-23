@@ -20,7 +20,7 @@ local choices = require("smelt.widgets.choices")
 local M = {}
 
 smelt.keymap.scope("modal", {
-  desc = "Centered modals with action buttons",
+  description = "Centered modals with action buttons",
   extends = "dialog",
   actions = {
     submit = "Choose the selected button",

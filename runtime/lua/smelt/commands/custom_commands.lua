@@ -247,18 +247,22 @@ local function register_dir(dir)
   end
   table.sort(files, function(a, b) return a.stem < b.stem end) -- deterministic order
 
+  local taken = {}
+  for _, command in ipairs(smelt.cmd.list()) do taken[command.name] = true end
   for _, f in ipairs(files) do
     local stem, path = f.stem, f.path
-    local ok, err = pcall(smelt.cmd.register, stem, function(ctx)
-      run_custom(stem, path, ctx.args[1])
-    end, {
-      desc            = file_desc(path),
-      args            = { "<arg>" },
-      busy            = "queue_request",
-      override        = file_overrides_existing(path),
-    })
-    if not ok then
-      smelt.log.warn("custom_command_skipped", { name = stem, path = path, error = tostring(err) })
+    if taken[stem] and not file_overrides_existing(path) then
+      smelt.log.warn("custom_command_skipped", {
+        name = stem,
+        path = path,
+        error = "command `" .. stem .. "` already exists; add `override: true` to replace it",
+      })
+    else
+      smelt.cmd.register(stem, function(ctx) run_custom(stem, path, ctx.args[1]) end, {
+        description = file_desc(path),
+        args = { "<arg>" },
+        busy = "queue_request",
+      })
     end
   end
 end

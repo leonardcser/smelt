@@ -7,10 +7,12 @@
 ---@class smelt.engine
 local engine = {}
 
---- Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.with_history = true` sends `spec.messages` after that history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@see smelt.engine.AskSpec
----@type fun(spec: smelt.engine.AskSpec): integer
+--- Run an out-of-band LLM request without touching the main turn, and wait for
+--- its answer. `spec.system` sets the system prompt; `spec.inherit = true`
+--- instead reuses the session's system prompt, tools, reasoning effort and,
+--- without `spec.messages`, its model-visible history. Must run in a yieldable
+--- task; cancelling the task cancels the request. Raises on an invalid spec.
+---@type fun(spec: smelt.engine.AskSpec): smelt.engine.AskResponse?, smelt.engine.AskError?
 engine.ask = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
@@ -20,10 +22,13 @@ engine.ask = nil
 ---@type fun(): nil
 engine.cancel = nil
 
---- Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@see smelt.engine.CompactSpec
----@type fun(spec: smelt.engine.CompactSpec): integer?, integer?
+--- Summarize the older part of a conversation so it fits its model again,
+--- keeping the most recent exchanges word for word. The request inherits the
+--- session's system prompt, tools and reasoning effort, sharing the main turn's
+--- prompt cache; the model may not call tools, and empty answers are retried.
+--- Returns nil when nothing is old enough to summarize. Must run in a yieldable
+--- task; cancelling the task cancels the request.
+---@type fun(spec: smelt.engine.CompactSpec): smelt.engine.Summary?, smelt.engine.AskError?
 engine.compact = nil
 
 --- Register a recovery hook the engine calls when a provider returns a context-window error mid-turn. `hook` receives the conversation so far (excluding the system prompt) and a `reply` callback the hook MUST call exactly once - with `{ action = "replace", messages = messages }` (engine swaps it in and retries the turn), `{ action = "abort", message = message }` (engine aborts with that terminal error), or `nil` / `{ action = "continue" }` (engine continues without recovery). The first registered hook to call `reply` wins; later hooks are ignored. Returns a `Reg` whose `:remove()` drops the hook. Bundled `compact.lua` registers a hook that runs the standard summarization flow.

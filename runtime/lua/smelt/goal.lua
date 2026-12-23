@@ -180,7 +180,7 @@ local function sync_context_note()
     return
   end
   observed_context_sessions[key] = true
-  if smelt.session and smelt.session.context_note then
+  if smelt.frontend.is_interactive() then
     local ok = pcall(smelt.session.context_note, CONTEXT_NOTE, text)
     if ok then write_session("context_notes", text) end
   end

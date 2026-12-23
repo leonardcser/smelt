@@ -159,9 +159,7 @@ impl TuiApp {
     /// Explicit loaded transcript materialization for APIs/tests that request the
     /// currently loaded post-render display text. Do not use for normal viewport
     /// rendering.
-    pub(crate) fn materialize_loaded_transcript_display_rows_expensive(
-        &mut self,
-    ) -> Arc<Vec<String>> {
+    pub(crate) fn materialize_loaded_transcript_display_rows(&mut self) -> Arc<Vec<String>> {
         let _perf = smelt_perf::perf::begin("transcript:materialize_rows_loaded:explicit");
         self.sync_transcript_renderer_generation();
         let width = self.transcript_width() as u16;

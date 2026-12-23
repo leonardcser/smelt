@@ -41,20 +41,6 @@ pub struct Mode {
 pub struct Modes(Arc<Vec<Mode>>);
 
 impl Modes {
-    /// Add `mode`, after the mode named `after` when there is one, else at
-    /// the end. A mode with the same name is replaced in place.
-    pub fn register(&mut self, mode: Mode, after: Option<&str>) {
-        let modes = Arc::make_mut(&mut self.0);
-        if let Some(existing) = modes.iter_mut().find(|m| m.name == mode.name) {
-            *existing = mode;
-            return;
-        }
-        let at = after
-            .and_then(|after| modes.iter().position(|m| m.name.as_str() == after))
-            .map_or(modes.len(), |index| index + 1);
-        modes.insert(at, mode);
-    }
-
     pub fn get(&self, name: &str) -> Option<&Mode> {
         self.0.iter().find(|mode| mode.name.as_str() == name)
     }
@@ -68,33 +54,8 @@ impl Modes {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn mode(name: &str, access: Access) -> Mode {
-        Mode {
-            name: protocol::AgentMode::parse(name).unwrap(),
-            label: name.into(),
-            icon: String::new(),
-            hl_group: String::new(),
-            note: String::new(),
-            access,
-            above: Above::Ask,
-        }
-    }
-
-    #[test]
-    fn modes_keep_their_place_when_replaced_and_insert_after_a_named_mode() {
-        let mut modes = Modes::default();
-        modes.register(mode("read", Access::Read), None);
-        modes.register(mode("write", Access::Write), None);
-        modes.register(mode("plan", Access::Read), Some("read"));
-        let snapshot = modes.clone();
-        modes.register(mode("read", Access::Full), Some("write"));
-        assert_eq!(snapshot.get("read").unwrap().access, Access::Read);
-        let names: Vec<&str> = modes.iter().map(|m| m.name.as_str()).collect();
-        assert_eq!(names, ["read", "plan", "write"]);
-        assert_eq!(modes.get("read").unwrap().access, Access::Full);
+impl FromIterator<Mode> for Modes {
+    fn from_iter<I: IntoIterator<Item = Mode>>(modes: I) -> Self {
+        Self(Arc::new(modes.into_iter().collect()))
     }
 }

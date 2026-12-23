@@ -20,7 +20,7 @@ local STDERR_TAIL = 4096
 --- also a `Reg`.
 ---@class smelt.rpc.Client
 ---@field request fun(self: smelt.rpc.Client, method: string, params: any?): any, string? Send a request and wait for its answer; call it from a task. Returns the result, or `nil, err` with the error message. A request to a server that is gone fails at once. When the task is cancelled, the answer is dropped.
----@field notify fun(self: smelt.rpc.Client, method: string, params: any?): boolean, string? Send a notification. Returns `false, err` if the server is gone or the write queue is full.
+---@field notify fun(self: smelt.rpc.Client, method: string, params: any?): true?, string? Send a notification. Returns `nil, err` if the server is gone or the write queue is full.
 ---@field remove fun(self: smelt.rpc.Client): boolean Kill the server without calling `on_exit`; requests still waiting fail. True the first time.
 
 local Client = {}
@@ -31,7 +31,7 @@ Client.__index = Client
 --- when the server cannot start.
 ---@type fun(cmd: string, args: string[]?, opts: smelt.rpc.StartOpts?): smelt.rpc.Client?, string?
 function smelt.rpc.start(cmd, args, opts)
-  opts = opts or {}
+  opts = internal.options("smelt.rpc.StartOpts", opts)
   local client = setmetatable({ next_id = 0, pending = {}, stderr = "", opts = opts }, Client)
   local decode = internal.rpc.decoder()
   local proc, err = smelt.process.spawn(cmd, args, {
@@ -88,7 +88,7 @@ function Client:remove()
 end
 
 function Client:_send(message)
-  if self.closed then return false, "stdin is closed" end
+  if self.closed then return nil, "stdin is closed" end
   message.jsonrpc = "2.0"
   local body = smelt.json.encode(message)
   return self.proc:write("Content-Length: " .. #body .. "\r\n\r\n" .. body)
@@ -104,9 +104,9 @@ end
 
 function Client:_dispatch(message)
   -- Preserve nulls inside protocol data, but expose absent values as nil.
-  if message.params == internal.rpc.null then message.params = nil end
-  if message.result == internal.rpc.null then message.result = nil end
-  if message.error == internal.rpc.null then message.error = nil end
+  if message.params == smelt.json.null then message.params = nil end
+  if message.result == smelt.json.null then message.result = nil end
+  if message.error == smelt.json.null then message.error = nil end
   local method = message.method
   if method == nil then
     local task_id = self.pending[message.id]
@@ -139,7 +139,7 @@ function Client:_answer(id, method, params)
   smelt.spawn(function()
     local ok, result = pcall(handler, params)
     if not ok then return self:_send_error(id, INTERNAL_ERROR, tostring(result)) end
-    if result == nil then result = internal.rpc.null end
+    if result == nil then result = smelt.json.null end
     local encoded, sent = pcall(self._send, self, { id = id, result = result })
     if not encoded or not sent then self:_send_error(id, INTERNAL_ERROR, "cannot send RPC result") end
   end)

@@ -9,7 +9,7 @@ local ENTRY = smelt.ui.declare("messages.entry")
 local MUTED = row_kit.MUTED
 
 smelt.keymap.scope("messages", {
-  desc = "/messages dialog",
+  description = "/messages dialog",
   extends = "dialog.view",
   actions = { clear = "Clear recorded messages and close" },
   keys = { { "n", "c", "clear" } },
@@ -96,4 +96,4 @@ local function open_messages()
 end
 
 smelt.cmd.register("messages", function() smelt.spawn(open_messages) end,
-  { desc = "show recorded messages (errors, warnings)" })
+  { description = "show recorded messages (errors, warnings)" })

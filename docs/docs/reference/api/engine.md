@@ -14,16 +14,18 @@ LLM engine state, auxiliary asks, and request and response hooks. Turn control (
 ## `smelt.engine.ask`
 
 ```lua
-fun(spec: smelt.engine.AskSpec): integer
+fun(spec: smelt.engine.AskSpec): smelt.engine.AskResponse?, smelt.engine.AskError?
 ```
 
 Types: [`smelt.engine.AskSpec`](types.md#smeltengineaskspec)
 
 **Availability:** Everywhere, including headless mode.
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Run an out-of-band LLM request without touching the main turn. `spec.system` sets the system prompt; `spec.inherit = true` instead reuses the session's system prompt, tools, reasoning effort and, without `spec.messages`, its model-visible history. `spec.with_history = true` sends `spec.messages` after that history. `spec.model` selects an alternate model (defaults to the primary), `spec.response_format` enforces a JSON schema, and `spec.reasoning_effort` selects an effort supported by that model. `spec.on_response` fires once with `(response, err)`, where `response` is a structured assistant message table on success. Returns the request id. See `smelt.engine.AskSpec`.
+Run an out-of-band LLM request without touching the main turn, and wait for
+its answer. `spec.system` sets the system prompt; `spec.inherit = true`
+instead reuses the session's system prompt, tools, reasoning effort and,
+without `spec.messages`, its model-visible history. Must run in a yieldable
+task; cancelling the task cancels the request. Raises on an invalid spec.
 
 ## `smelt.engine.cancel`
 
@@ -40,16 +42,19 @@ Cancel the in-flight turn or foreground/background work. During an error pause, 
 ## `smelt.engine.compact`
 
 ```lua
-fun(spec: smelt.engine.CompactSpec): integer?, integer?
+fun(spec: smelt.engine.CompactSpec): smelt.engine.Summary?, smelt.engine.AskError?
 ```
 
-Types: [`smelt.engine.CompactSpec`](types.md#smeltenginecompactspec)
+Types: [`smelt.engine.CompactSpec`](types.md#smeltenginecompactspec), [`smelt.engine.Summary`](types.md#smeltenginesummary)
 
 **Availability:** Everywhere, including headless mode.
 
-**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
-
-Summarize the older part of a conversation so it fits its model again, keeping the most recent exchanges word for word. The request inherits the session's system prompt, tools and reasoning effort, sharing the main turn's prompt cache; the model may not call tools, and empty answers are retried. Returns the request id and the 1-based index of the first message kept, or `nil` when nothing is old enough to summarize. `spec.on_response` fires once with `(response, err)`, where `response.content` is the summary. See `smelt.engine.CompactSpec`.
+Summarize the older part of a conversation so it fits its model again,
+keeping the most recent exchanges word for word. The request inherits the
+session's system prompt, tools and reasoning effort, sharing the main turn's
+prompt cache; the model may not call tools, and empty answers are retried.
+Returns nil when nothing is old enough to summarize. Must run in a yieldable
+task; cancelling the task cancels the request.
 
 ## `smelt.engine.on_context_limit`
 

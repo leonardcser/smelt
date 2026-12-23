@@ -35,7 +35,7 @@ end
 
 local function cursor_under_bottom_pill(view)
   local row = cursor_viewport_row(view)
-  return row ~= nil and row >= view.viewport.height - height("bottom")
+  return row ~= nil and row > view.viewport.height - height("bottom")
 end
 
 -- ── Top pill: "jump to previous user message" ─────────────────────────
@@ -58,9 +58,9 @@ local function refresh(view)
   end
   local target = user_block_for_top_pill(view)
   local row = cursor_viewport_row(view)
-  if viewport.width > 1 and target and (row == nil or row >= height("top")) then
+  if viewport.width > 1 and target and (row == nil or row > height("top")) then
     present("top", view, target.first_line, target)
-    if row ~= nil and row < height("top") then pills.top:_dismiss() end
+    if row ~= nil and row <= height("top") then pills.top:_dismiss() end
   else
     pills.top:_dismiss()
   end

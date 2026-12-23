@@ -296,6 +296,22 @@ impl TestApp {
         result
     }
 
+    /// Run a snippet that waits in a task, until it ends or parks.
+    pub fn run_lua_task(&mut self, snippet: &str) -> Result<(), String> {
+        self.run_lua_result(&format!(
+            "__task_error = nil
+             smelt.spawn(function()
+                 local ok, err = pcall(function() {snippet} end)
+                 if not ok then __task_error = tostring(err) end
+             end)"
+        ))?;
+        self.drive_lua_tasks();
+        match self.eval_lua("return __task_error")? {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+
     /// Execute one Lua entry without pumping deferred callbacks or reconciliation.
     pub fn exec_lua_entry(&mut self, snippet: &str) -> Result<(), String> {
         let lua = self.tui.lua.lua().clone();

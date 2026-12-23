@@ -8,7 +8,7 @@ local DESC = "move running commands and agents to background"
 
 smelt.keymap.set("", "<C-g>", function()
   return smelt.process.detach_foreground()
-end, { desc = DESC })
+end, { description = DESC })
 
 -- How long the agent waits before the hint shows, unless a steer waits.
 local HINT_AFTER_MS = 10000
@@ -18,7 +18,7 @@ local HINT_PRIORITY = 4
 -- The key bound to the action, or nil when the user took it away.
 local function key_label()
   for _, row in ipairs(smelt.keymap.list()) do
-    if row.desc == DESC then return smelt.keymap.label(row.chord) end
+    if row.description == DESC then return smelt.keymap.label(row.chord) end
   end
 end
 
@@ -27,7 +27,7 @@ local function steer_waits()
   return first ~= nil and first.kind == "request"
 end
 
-if smelt.prompt and smelt.prompt.top then
+if smelt.frontend.is_interactive() then
   smelt.prompt.top:add_builtin("background", {
     signals = { "work_foreground_count", "prompt_queue_revision" },
     render = function(ctx)

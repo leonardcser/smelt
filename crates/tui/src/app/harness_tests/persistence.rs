@@ -1643,7 +1643,7 @@ fn lua_delete_returns_actionable_error_for_malicious_id() {
         .unwrap();
 
     let (deleted, message): (Option<bool>, String) = app
-        .eval_lua("return smelt.session.delete(DELETE_TARGET)")
+        .eval_lua("return smelt.sessions.delete(DELETE_TARGET)")
         .unwrap();
 
     assert_eq!(deleted, None);
@@ -1960,6 +1960,7 @@ fn btw_fork_is_named_after_its_first_answered_question() {
     app.press(KeyCode::Tab);
     app.type_text("why this way");
     app.press(KeyCode::Enter);
+    app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("the follow-up asks the engine");
     app.respond_ask_with_text(id, "because");
     app.render_to_frame();
@@ -2088,7 +2089,7 @@ fn deleting_source_branch_leaves_active_fork_intact() {
         .unwrap();
 
     resumed
-        .run_lua_result("assert(smelt.session.delete(SOURCE_SESSION_ID))")
+        .run_lua_result("assert(smelt.sessions.delete(SOURCE_SESSION_ID))")
         .expect("delete source branch through the user-facing session API");
 
     assert!(
@@ -2269,7 +2270,7 @@ fn large_sparse_fork_preserves_every_canonical_history_and_record_row() {
         resumed
             .set_lua_string_global("__switch_target", target.clone())
             .unwrap();
-        assert!(resumed.run_lua("smelt.session.load(__switch_target)"));
+        assert!(resumed.run_lua("smelt.sessions.load(__switch_target)"));
         resumed.wait_for_session_lifecycle();
         assert_eq!(resumed.session_snapshot().id.as_str(), target.as_str());
         assert_eq!(resumed.session_message_count(), 700);
@@ -3096,7 +3097,7 @@ fn resuming_fork_while_parent_has_active_writer_is_writable() {
     let mut fork = TestApp::builder().build_without_test_home_reset(&guard);
     fork.set_lua_string_global("__fork_id", fork_id.clone())
         .unwrap();
-    assert!(fork.run_lua("smelt.session.load(_G.__fork_id)"));
+    assert!(fork.run_lua("smelt.sessions.load(_G.__fork_id)"));
     wait_for_session_load(&mut fork, &fork_id);
     assert!(
         !fork.session_is_read_only(),
@@ -3486,7 +3487,7 @@ fn loading_writable_session_clears_prior_ownership_conflict_notification() {
     reader
         .set_lua_string_global("__owned_session_id", owned_session_id.clone())
         .unwrap();
-    assert!(reader.run_lua("smelt.session.load(_G.__owned_session_id)"));
+    assert!(reader.run_lua("smelt.sessions.load(_G.__owned_session_id)"));
     wait_for_session_load(&mut reader, &owned_session_id);
     assert!(reader.toast().is_some_and(|notification| {
         notification
@@ -3498,7 +3499,7 @@ fn loading_writable_session_clears_prior_ownership_conflict_notification() {
     reader
         .set_lua_string_global("__writable_session_id", writable_session_id.clone())
         .unwrap();
-    assert!(reader.run_lua("smelt.session.load(_G.__writable_session_id)"));
+    assert!(reader.run_lua("smelt.sessions.load(_G.__writable_session_id)"));
     wait_for_session_load(&mut reader, &writable_session_id);
 
     assert_eq!(reader.session_snapshot().id, writable_session_id);

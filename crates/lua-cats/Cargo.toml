@@ -1,0 +1,7 @@
+[package]
+name = "smelt-lua-cats"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Reads the LuaCATS annotations that document smelt's Lua API (smelt internal)"

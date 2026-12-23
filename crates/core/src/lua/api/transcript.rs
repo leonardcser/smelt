@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use crate::lua::doc::{record_module_doc, ApiVisibility, Tier};
 use crate::lua::module::LuaMod;
+use crate::lua::reg::LuaReg;
+use crate::lua::shared::lock;
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
@@ -86,51 +88,31 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         },
     )?;
 
-    let shared_register_group = Arc::clone(shared);
+    let shared_groups = Arc::clone(shared);
     m.private_fn(
         "__register_group",
         &["spec"],
-        move |lua, spec: mlua::Table| -> LuaResult<u64> {
-            let mut registry = shared_register_group
-                .transcript_groups
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let order = registry.next_order;
-            registry.next_order = registry.next_order.wrapping_add(1).max(1);
-            let group = super::transcript_groups::parse_registration(lua, spec, order)?;
-            let token = group.token;
-            registry.entries.insert(group.spec.name.clone(), group);
-            shared_register_group
-                .session
-                .transcript_groups_generation
-                .fetch_add(1, Ordering::AcqRel);
-            Ok(token)
-        },
-    )?;
-
-    let shared_unregister_group = Arc::clone(shared);
-    m.private_fn(
-        "__unregister_group",
-        &["name", "token"],
-        move |_, (name, token): (String, u64)| -> LuaResult<bool> {
-            let mut registry = shared_unregister_group
-                .transcript_groups
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = registry.entries.get(&name) else {
-                return Ok(false);
-            };
-            if entry.token != token {
-                return Ok(false);
-            }
-            registry.entries.remove(&name);
-            shared_unregister_group
-                .session
-                .transcript_groups_generation
-                .fetch_add(1, Ordering::AcqRel);
-            Ok(true)
+        move |lua, spec: mlua::Table| -> LuaResult<LuaReg> {
+            let spec = super::transcript_groups::parse_group(lua, spec)?;
+            let name = spec.name.clone();
+            let token = lock(&shared_groups.transcript_groups).register(&name, spec);
+            bump_groups(&shared_groups);
+            let shared = Arc::clone(&shared_groups);
+            Ok(LuaReg::new(move || {
+                let removed = lock(&shared.transcript_groups).remove(&name, token);
+                bump_groups(&shared);
+                removed
+            }))
         },
     )?;
 
     Ok(())
+}
+
+/// Plan the transcript's groups again.
+fn bump_groups(shared: &LuaShared) {
+    shared
+        .session
+        .transcript_groups_generation
+        .fetch_add(1, Ordering::AcqRel);
 }

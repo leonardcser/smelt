@@ -42,8 +42,8 @@ fun(call: smelt.permissions.Call): "allow"|"ask"|"deny"
 Types: [`smelt.permissions.Call`](types.md#smeltpermissionscall)
 
 Decide one tool call: "allow" runs it, "ask" prompts the user and "deny"
-blocks it. Replace this function to change the policy, and call the
-previous value to keep the default for everything else. Calls that touch
+blocks it. Change the policy with `smelt.extend("permissions.check", ...)`,
+and call `next` to keep the default for everything else. Calls that touch
 a `deny` path never reach it.
 
 ## `smelt.permissions.clear`
@@ -71,14 +71,14 @@ List explicit session directory grants.
 ## `smelt.permissions.grant_directory`
 
 ```lua
-fun(path: string, access: smelt.permissions.DirectoryAccess): boolean, string?
+fun(path: string, access: smelt.permissions.DirectoryAccess): boolean?, string?
 ```
 
 Types: [`smelt.permissions.DirectoryAccess`](types.md#smeltpermissionsdirectoryaccess)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Set read or write access to a directory without attaching a project.
+Set read or write access to a directory without attaching a project. Returns true, or `(nil, err)`.
 
 ## `smelt.permissions.paths`
 
@@ -93,12 +93,12 @@ Set path rules and return the rules of the layer. `rules` maps a path or glob to
 ## `smelt.permissions.revoke_directory`
 
 ```lua
-fun(path: string): boolean, string?
+fun(path: string): boolean?, string?
 ```
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Remove an explicit session directory grant.
+Remove an explicit session directory grant. Returns true, or `(nil, err)`.
 
 ## `smelt.permissions.rule`
 

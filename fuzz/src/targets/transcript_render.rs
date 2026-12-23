@@ -552,7 +552,7 @@ fn register_transcript_group(app: &mut TestApp, kind: u8) {
             min = 2,
             default_view = "collapsed",
           })
-          smelt.transcript.extend_renderer("fuzz_tool_batch_renderer", function(next, node, ctx)
+          smelt.extend("transcript.root", "fuzz_tool_batch_renderer", function(next, node, ctx)
             if node.kind ~= "group" or node.name ~= "fuzz_tool_batch" then
               return next(node, ctx)
             end
@@ -570,7 +570,7 @@ fn register_transcript_group(app: &mut TestApp, kind: u8) {
             min = 2,
             default_view = "collapsed",
           })
-          smelt.transcript.extend_renderer("fuzz_process_batch_renderer", function(next, node, ctx)
+          smelt.extend("transcript.root", "fuzz_process_batch_renderer", function(next, node, ctx)
             if node.kind == "group" and node.name == "fuzz_process_batch" then
               return smelt.layout.text("fuzz process " .. tostring(node.bucket) .. " x" .. tostring(node.child_count))
             end
@@ -578,7 +578,7 @@ fn register_transcript_group(app: &mut TestApp, kind: u8) {
           end)
         "#,
         r#"
-          smelt.transcript.extend_renderer("fuzz_wrapper", function(next, block, ctx)
+          smelt.extend("transcript.root", "fuzz_wrapper", function(next, block, ctx)
             local layout = next(block, ctx)
             if block.kind == "thinking" and ctx.view_state == "collapsed" then
               return smelt.layout.text("fuzz thinking")
@@ -604,12 +604,13 @@ fn register_transcript_group(app: &mut TestApp, kind: u8) {
 }
 
 fn transcript_probe(app: &mut TestApp, kind: u8, row: u16, count: u8) {
-    let row = row % 256;
+    let row = 1 + row % 256;
     let count = count % 32;
+    let last = row + u16::from(count) - 1;
     let snippet = match kind % 10 {
         0 => format!(
             r#"
-            local rows = smelt.transcript.rows({row}, {count})
+            local rows = smelt.transcript.rows({row}, {last})
             assert(type(rows) == "table", "rows() did not return a table")
             assert(#rows <= {count}, "rows() returned more rows than requested")
             for _, line in ipairs(rows) do
@@ -621,14 +622,18 @@ fn transcript_probe(app: &mut TestApp, kind: u8, row: u16, count: u8) {
             "assert(type(smelt.transcript.fold({{ row = {row}, explicit = true }}, 'toggle')) == \"boolean\")"
         ),
         2 => "smelt.transcript.fold('all', 'close')".to_string(),
-        3 => block_snapshot_probe("loaded_blocks_expensive"),
+        3 => format!(
+            "smelt.spawn(function() {} end)",
+            block_snapshot_probe("loaded_blocks")
+        ),
         4 => block_snapshot_probe("visible_blocks"),
-        5 => "assert(type(smelt.transcript.loaded_text_expensive()) == \"string\")".to_string(),
+        5 => "smelt.spawn(function() assert(type(smelt.transcript.loaded_text()) == \"string\") end)"
+            .to_string(),
         6 => format!("assert(type(smelt.transcript.fold({{ row = {row} }}, 'toggle')) == \"boolean\")"),
         7 => "assert(type(smelt.transcript.fold({ kind = 'thinking' }, 'toggle')) == \"boolean\")"
             .to_string(),
         8 => "smelt.transcript.fold('all', 'open')".to_string(),
-        _ => format!("smelt.transcript.win:reveal({row} + 1, {{ top_padding = 1 }})"),
+        _ => format!("smelt.transcript.win:reveal({row}, {{ top_padding = 1 }})"),
     };
     app.run_lua_result(&snippet)
         .unwrap_or_else(|error| panic!("transcript probe failed: {error}\n{snippet}"));
@@ -639,7 +644,7 @@ fn block_snapshot_probe(name: &str) -> String {
         r#"
         local blocks = smelt.transcript.{name}()
         assert(type(blocks) == "table", "{name}() did not return a table")
-        local prev_first_row = -1
+        local prev_first_row = 1
         for _, block in ipairs(blocks) do
           assert(type(block) == "table", "{name}() returned a non-table block")
           assert(type(block.first_row) == "number", "block is missing first_row")

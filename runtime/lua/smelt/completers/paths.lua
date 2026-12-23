@@ -5,7 +5,7 @@ function M.workspace(query, limit, kind)
   local page = smelt.files.search(query, {
     limit = limit, include_dirs = kind ~= "file", source = kind == "dir" and "directories" or "workspace",
   })
-  page._highlight = { label = search.path(query) }
+  page.highlight = { label = search.path(query) }
   return page
 end
 
@@ -36,7 +36,7 @@ end
 function M.matches(query, limit, kind)
   local dir, name = M.split(query)
   if not dir then return M.workspace(query, limit, kind) end
-  return { items = M.browse(dir, name, limit, kind) or {}, _highlight = { label = search.path(name) } }
+  return { items = M.browse(dir, name, limit, kind) or {}, highlight = { label = search.path(name) } }
 end
 
 function M.quote_at(text)

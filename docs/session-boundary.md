@@ -81,7 +81,7 @@ relays the same messages.
 
 `smelt_control::Client` addresses one session by its ID and looks up the owner
 for each request, so it keeps working after a restart. The writer lock allows
-one owner per session. The CLI, the stdio bridge and Lua's `smelt.sessions`
+one owner per session. The CLI, the stdio bridge and Lua's `smelt.peers`
 share this crate. It has no engine, Lua or storage dependency.
 
 ```rust

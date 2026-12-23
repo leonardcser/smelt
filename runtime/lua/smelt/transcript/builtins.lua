@@ -3,6 +3,7 @@
 local defaults = require("smelt.transcript.defaults")
 local layout = smelt.layout
 local header = require("smelt.transcript.header")
+local read_summary = require("smelt.transcript.read_summary")
 
 local M = {
   render_tool_header = header.render,
@@ -45,17 +46,14 @@ end
 
 local function display_path(path)
   if type(path) ~= "string" or path == "" then return nil end
-  if smelt.path and smelt.path.display then return smelt.path.display(path) end
-  return path
+  return smelt.path.display(path)
 end
 
 local function read_file_label(child)
   local args = child.args or {}
   local content_lines = child.output and child.output.content_lines
-  if smelt.tools and smelt.tools.read_file_summary and args.file_path then
-    return smelt.tools.read_file_summary(args, content_lines)
-  end
-  return display_path(args.file_path) or child.summary_text or child.name or "read_file"
+  if args.file_path then return read_summary(args, content_lines) end
+  return child.summary_text or child.name or "read_file"
 end
 
 local function grep_label(child)

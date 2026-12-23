@@ -15,6 +15,9 @@ use crate::signals::{SignalKind, Signals};
 use mlua::prelude::*;
 use std::sync::Arc;
 
+/// State signals that bundled Lua declares.
+const BUNDLED_SIGNALS: [&str; 3] = ["goal", "notification_visible", "prompt_suggestion"];
+
 /// Lua-facing string type for signal names. Renders as
 /// `string | "vim_mode" | "mode" | ...` in the generated LuaCATS so
 /// plugin authors get autocomplete for the well-known runtime signals while
@@ -28,7 +31,12 @@ impl LuaType for LuaSignalName {
             name: "smelt.signal.Name",
             doc: "Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.",
             visibility: crate::lua::doc::ApiVisibility::Public,
-            variants: crate::signals::builtin_state_names(),
+            variants: {
+                let mut names = crate::signals::builtin_state_names();
+                names.extend(BUNDLED_SIGNALS);
+                names.sort_unstable();
+                names
+            },
             open: true,
         });
         "smelt.signal.Name".into()

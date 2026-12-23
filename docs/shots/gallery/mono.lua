@@ -30,4 +30,4 @@ smelt.cmd.register("mono", function(ctx)
   local arg = (ctx.args[1] or ""):match("%S+") or ""
   if not TINTS[arg] then return smelt.notify.error("usage: /mono green|amber") end
   apply(arg)
-end, { desc = "turn the screen green or amber", args = { "green", "amber" } })
+end, { description = "turn the screen green or amber", args = { "green", "amber" } })

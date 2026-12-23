@@ -54,3 +54,4 @@ smelt-test-support = { workspace = true }
 [build-dependencies]
 mlua.workspace = true
 sha2.workspace = true
+smelt-lua-cats.workspace = true

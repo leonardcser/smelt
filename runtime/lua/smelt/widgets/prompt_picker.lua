@@ -25,7 +25,7 @@
 -- spec.rank      = function(items, query) -> { index, ... }
 --   Replaces the default ranking, without highlights. Returns 1-based
 --   indices into `items` in display order; missing/invalid indices are ignored.
--- spec.provider  = function(query, limit) -> { items, searching?, scanning?, message?, status? }
+-- spec.provider  = function(query, limit) -> smelt.picker.Page
 --   Provider results use the same contract as completers. While loading, the
 --   picker keeps stale rows and polls until fresh rows arrive. Until the
 --   first rows arrive the picker is not shown.

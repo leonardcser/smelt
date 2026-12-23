@@ -131,5 +131,5 @@ See [Session maintenance](../reference/cli.md#session-maintenance).
 
 Headless mode cannot ask, so every call the mode would ask about is denied. Use
 `--mode write` to edit and run commands in the workspace sandbox, `--mode yolo`
-for full autonomy, or wrap `smelt.permissions.check` in `init.lua` to allow
+for full autonomy, or extend `permissions.check` in `init.lua` to allow
 specific calls. See [Headless permissions](headless.md#permissions).

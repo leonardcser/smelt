@@ -507,7 +507,6 @@ async fn engine_ask_during_tool_execution_is_not_silently_dropped() {
         parameters: serde_json::json!({"type":"object","properties":{}}),
         modes: None,
         execution_mode: ToolExecutionMode::Concurrent,
-        override_core: false,
         headless: true,
         claude_code: None,
     };
@@ -1077,7 +1076,6 @@ async fn chat_reasoning_replay_tracks_model_switches_during_tool_execution() {
                 parameters: serde_json::json!({"type": "object", "properties": {"step": {"type": "integer"}}}),
                 modes: None,
                 execution_mode,
-                override_core: false,
                 headless: true,
                 claude_code: None,
             }],
@@ -1334,7 +1332,6 @@ async fn updates_during_sequential_tool_wait_apply_after_tool_finishes() {
             parameters: serde_json::json!({"type":"object","properties":{}}),
             modes: None,
             execution_mode: ToolExecutionMode::Sequential,
-            override_core: false,
             headless: true,
             claude_code: None,
         }],
@@ -1629,7 +1626,7 @@ async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() 
         .await
         .unwrap()
         .unwrap();
-    handle.send(UiCommand::CancelSummary { id: 3 });
+    handle.send(UiCommand::CancelAsk { id: 3 });
     tokio::time::timeout(TEST_DEADLINE, async {
         while let Some(event) = handle.recv().await {
             if let EngineEvent::EngineAskResponse { id: 3, error, .. } = event {
@@ -1642,7 +1639,7 @@ async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() 
     .await
     .expect("history invalidation stops the summary");
     handle.send(ask(1, true));
-    handle.send(UiCommand::CancelSummary { id: 3 });
+    handle.send(UiCommand::CancelAsk { id: 3 });
     handle.send(ask(2, false));
     for _ in 0..2 {
         tokio::time::timeout(TEST_DEADLINE, received_rx.recv())

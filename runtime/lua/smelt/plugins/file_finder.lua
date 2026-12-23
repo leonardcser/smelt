@@ -18,7 +18,7 @@ local FILE_LIMIT = 500
 local NEAR = 2
 
 smelt.keymap.scope("file_finder", {
-  desc = "/files and /search pickers",
+  description = "/files and /search pickers",
   actions = {
     open  = "Open the selected result",
     close = "Close the picker",
@@ -529,8 +529,8 @@ end
 local files, search = opener(open_files), opener(open_search)
 
 smelt.cmd.register("files", function(ctx) files(options(ctx.args[1], ctx.flags)) end,
-  { desc = "find workspace or Git-tracked files", spec = require("smelt.subcommands.files"), busy = "run" })
+  { description = "find workspace or Git-tracked files", spec = require("smelt.subcommands.files"), busy = "run" })
 smelt.cmd.register("search", function(ctx) search(options(ctx.args[1], ctx.flags)) end,
-  { desc = "search workspace or Git-tracked file contents", spec = require("smelt.subcommands.search"), busy = "run" })
+  { description = "search workspace or Git-tracked file contents", spec = require("smelt.subcommands.search"), busy = "run" })
 smelt.cli.on_command("files", function(args, flags) files(options(args[1], flags), true) end)
 smelt.cli.on_command("search", function(args, flags) search(options(args[1], flags), true) end)

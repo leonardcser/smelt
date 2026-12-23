@@ -1743,7 +1743,7 @@ pub(crate) mod tests {
         app.run_lua_result(
             r#"
                     preview_buf = smelt.buf.new({})
-                    smelt.session.render_preview_into(
+                    smelt.sessions.render_preview(
                         session_id,
                         { buf = preview_buf, width = 80, height = 12 }
                     )
@@ -1753,7 +1753,7 @@ pub(crate) mod tests {
         app.render_silent();
         app.run_lua_result(
             r#"
-                    local out = smelt.session.render_preview_into(
+                    local out = smelt.sessions.render_preview(
                         session_id,
                         { buf = preview_buf, width = 80, height = 12 }
                     )

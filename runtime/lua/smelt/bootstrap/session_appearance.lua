@@ -12,13 +12,13 @@ end
 ---@field theme? string Colorscheme slug or display name, overriding the config's whole theme.
 ---@field tint? integer|string|false|number[] Session accent. False or nil leaves colors unchanged.
 
---- Map the session accent to partial highlight styles. Replace this function to
---- choose which groups `/color` affects.
+--- Map the session accent to partial highlight styles. Choose which groups
+--- `/color` affects with `smelt.extend("theme.tint_groups", ...)`.
 ---@tier ui_host
 ---@type fun(color: integer|string|number[]): table<string, smelt.Style>
-function smelt.theme.tint_groups(color)
+smelt.theme.tint_groups = __smelt_internal.extension_point("theme.tint_groups", function(color)
   return { SmeltSlug = { bg = color }, SmeltSeparator = { fg = color } }
-end
+end)
 
 --- Return a copy of the appearance choices made by `/theme` and `/color`.
 ---@tier ui_host
@@ -36,10 +36,7 @@ end
 ---@tier ui_host
 ---@type fun(overrides: smelt.theme.Session)
 function smelt.theme.set_session(overrides)
-  if type(overrides) ~= "table" then error("theme.set_session: expected a table", 2) end
-  for key in pairs(overrides) do
-    if key ~= "theme" and key ~= "tint" then error("theme.set_session: unknown option " .. tostring(key), 2) end
-  end
+  overrides = __smelt_internal.options("smelt.theme.Session", overrides)
   local name, tint = overrides.theme, overrides.tint
   local spec
   if name ~= nil then spec = theme.spec(name) end

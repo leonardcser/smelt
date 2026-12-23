@@ -43,7 +43,7 @@ pub enum Threshold {
 pub struct Compaction {
     pub threshold: Option<Threshold>,
     pub recover_on_context_limit: bool,
-    /// On EngineAsk, run as the session's speculative summary. CancelSummary
+    /// On EngineAsk, run as the session's speculative summary. CancelAsk
     /// or a newer summary ends it, but cancelling just the turn does not.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ahead: bool,
@@ -300,13 +300,6 @@ pub struct ToolDef {
     pub modes: Option<Vec<AgentMode>>,
     #[serde(default)]
     pub execution_mode: ToolExecutionMode,
-    /// When `true`, this tool replaces the core Rust tool of the
-    /// same name. The engine drops the core definition from the LLM
-    /// schema and dispatches calls to Lua instead. When `false`
-    /// (default), registering a name that collides with a core tool
-    /// is an error reported back to the user.
-    #[serde(default)]
-    pub override_core: bool,
     /// If false, the tool should be hidden from the model in headless mode.
     /// Defaults to true so existing tools remain visible.
     #[serde(default = "default_true")]
@@ -1103,8 +1096,8 @@ pub enum UiCommand {
         agent_id: String,
         action: ActionId,
     },
-    /// Stop a speculative summary whose source history is no longer current.
-    CancelSummary { id: u64 },
+    /// Stop an auxiliary request whose answer nobody waits for any more.
+    CancelAsk { id: u64 },
     /// End the native session: stop its agent process and everything it runs.
     /// `Cancel` only cancels the turn.
     EndNativeSession,
@@ -1267,7 +1260,6 @@ mod tests {
         .unwrap();
         assert!(t.modes.is_none());
         assert_eq!(t.execution_mode, ToolExecutionMode::Concurrent);
-        assert!(!t.override_core);
     }
 
     #[test]
@@ -1278,7 +1270,6 @@ mod tests {
             parameters: json!({}),
             modes: None,
             execution_mode: ToolExecutionMode::Concurrent,
-            override_core: false,
             headless: true,
             claude_code: None,
         };

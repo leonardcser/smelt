@@ -107,7 +107,6 @@ fn completer_renders_display_rows_without_changing_accepted_candidates() {
                 reads = (reads or 0) + 1
                 return { original, synthetic }
             end,
-            prefix = 'default ',
             render = function(item)
                 assert(item == original)
                 return { label = 'custom row', prefix = '', prefix_style = { fg = false }, label_style = { bold = true, underline = true }, description = 'custom description' }
@@ -119,7 +118,7 @@ fn completer_renders_display_rows_without_changing_accepted_candidates() {
             detect = function() end, items = function() return {} end,
             query = function() return '' end, accept = function() end, render = false,
         })
-        assert(not ok and tostring(err):find('spec.render must be a function', 1, true))
+        assert(not ok and tostring(err):find('smelt.prompt.CompleterSpec.render: expected', 1, true))
     "##).unwrap();
     app.type_text("~");
     let grid = app.render_to_frame();

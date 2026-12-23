@@ -35,5 +35,5 @@ fun(name: string, cfg: smelt.provider.Config): smelt.Reg
 
 Types: [`smelt.provider.Config`](types.md#smeltproviderconfig), [`smelt.Reg`](types.md#smeltreg)
 
-Declare a provider named `name`. Re-registering replaces the previous entry of the same name. Returns a `Reg` whose `:remove()` drops the provider.
+Declare a provider named `name`. Registering an existing name replaces that provider until the returned `Reg` is removed.
 

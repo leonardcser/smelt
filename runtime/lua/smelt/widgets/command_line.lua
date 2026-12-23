@@ -19,7 +19,7 @@ local function complete(input)
   if #items == 0 then return end
   if #items == 1 then input:set_text(items[1].label); return end
   local list, overlay = open_rows(items, {
-    inert = true, max_rows = 8, rows = { highlight = page._highlight },
+    inert = true, max_rows = 8, rows = { highlight = page.highlight },
     overlay = { name = "smelt.command_matches", anchor = "dock_bottom", above_rows = 1, z = 51 },
   })
   local win = list:win()
@@ -128,7 +128,7 @@ local function open(prefix)
 end
 
 smelt.keymap.scope("command_line", {
-  desc = "Command and search input",
+  description = "Command and search input",
   actions = {
     previous = "Previous history entry or match", next = "Next history entry or match",
     complete = "Complete a command", previous_match = "Previous match", next_match = "Next match",

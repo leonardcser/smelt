@@ -11,6 +11,33 @@ description: "Root smelt namespace. Lua API reference for smelt in smelt, the Lu
 
 Root smelt namespace. Host-tier bindings are registered first; UiHost-tier bindings are injected when a TUI is active.
 
+## `smelt.extend`
+
+```lua
+fun(point: smelt.ExtensionPoint, name: string, fn: fun(next: function, ...: any): any): smelt.Reg
+```
+
+Types: [`smelt.ExtensionPoint`](types.md#smeltextensionpoint), [`smelt.Reg`](types.md#smeltreg)
+
+**Availability:** Everywhere, including headless mode.
+
+Wrap or replace what smelt does at `point`. `fn` gets `next`, the behavior
+it covers, and the arguments of the point. Call `next` with them to keep that
+behavior, or return without calling it to replace it. Later extensions run
+first. Reusing a `name` at a point replaces that extension, in its place,
+until the returned `Reg` is removed.
+
+| Point | Arguments | Returns |
+| --- | --- | --- |
+| `permissions.check` | `call: smelt.permissions.Call` | `"allow"`, `"ask"` or `"deny"` |
+| `confirm.open` | `request: smelt.confirm.Request` | the blocking dialog it opened |
+| `dialog.defer` | | `true` to postpone a question or approval |
+| `theme.tint_groups` | `color` | `table<string, smelt.Style>` |
+| `transcript.<part>` | `block: smelt.transcript.Block, ctx: smelt.transcript.Context` | `smelt.layout.Node` |
+| `list.<name>` | `item, width` | `smelt.list.Row`, or nil to keep the previous row |
+
+Extensions of UI points are kept but never run without a terminal UI.
+
 ## `smelt.focus`
 
 ```lua
@@ -77,14 +104,16 @@ Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins 
 ## `smelt.quit`
 
 ```lua
-fun(opts: table?): nil
+fun(opts: smelt.QuitOpts?): nil
 ```
+
+Types: [`smelt.QuitOpts`](types.md#smeltquitopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
+Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns.
 
 ## `smelt.quit_check`
 

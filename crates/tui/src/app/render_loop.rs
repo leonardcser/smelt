@@ -2534,7 +2534,7 @@ mod tests {
             end)
             root = smelt.ui.source('screen', 'root', function()
               _G.prompt_queue_layout_calls = _G.prompt_queue_layout_calls + 1
-              return (smelt.prompt.queue:node())
+              return smelt.prompt.queue:node()
             end)
             "#,
         )

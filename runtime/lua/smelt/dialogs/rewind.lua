@@ -37,7 +37,7 @@ smelt.cmd.register("rewind", function(ctx)
         actions[#actions + 1] = action
       end
       if page.next_before then add({ label = { { text = glyphs.up .. " older turns", style = MUTED } } }, "older") end
-      for _, turn in ipairs(turns) do add({ label = turn.label or "" }, turn.history_idx) end
+      for _, turn in ipairs(turns) do add({ label = turn.label or "" }, turn.history_index) end
       if #cursors > 0 then add({ label = { { text = glyphs.down .. " newer turns", style = MUTED } } }, "newer") end
       add({ label = { { text = "now " .. glyphs.sep .. " keep every turn", style = MUTED } } }, "current")
 
@@ -73,4 +73,4 @@ smelt.cmd.register("rewind", function(ctx)
       end
     end
   end)
-end, { desc = "rewind to a previous turn" })
+end, { description = "rewind to a previous turn" })

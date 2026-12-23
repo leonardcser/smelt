@@ -8,6 +8,7 @@ use std::time::Instant;
 use include_dir::{include_dir, Dir};
 use mlua::prelude::*;
 
+use crate::lua::shared::lock;
 use crate::lua::{
     value, LuaShared, TaskCompletion, TaskDriveOutput, TaskEvent, ToolCallIds, ToolEnv,
     ToolExecResult, TranscriptGroupSpec,
@@ -30,9 +31,6 @@ use smelt_transcript::tool_presentation::{
 use smelt_transcript::transcript_model::{
     Block, BlockId, KeptHistoryItem, ToolOutput, ToolOutputRef, ToolState, ToolStatus, ViewState,
 };
-
-const DEFAULT_TOOL_TIMEOUT_MS: u64 = 30_000;
-const MAX_TOOL_TIMEOUT_MS: u64 = 600_000;
 
 pub use super::permission::{PermissionCheck, PermissionTarget};
 
@@ -62,14 +60,10 @@ pub struct BootstrapChunk {
 
 impl BootstrapChunk {
     const fn host(path: &'static str) -> Self {
-        Self::host_with_tier(path, crate::lua::doc::Tier::Host)
-    }
-
-    const fn host_with_tier(path: &'static str, default_tier: crate::lua::doc::Tier) -> Self {
         Self {
             path,
             loads_in_host: true,
-            default_tier,
+            default_tier: crate::lua::doc::Tier::Host,
         }
     }
 
@@ -91,6 +85,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/task.lua"),
     BootstrapChunk::host("bootstrap/tools.lua"),
     BootstrapChunk::host("bootstrap/reg.lua"),
+    BootstrapChunk::host("bootstrap/extend.lua"),
     BootstrapChunk::host("bootstrap/guard.lua"),
     BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
@@ -115,7 +110,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::ui("list.lua"),
     BootstrapChunk::ui("widgets/picker.lua"),
     BootstrapChunk::ui("widgets/suggest.lua"),
-    BootstrapChunk::host_with_tier("widgets/completer.lua", crate::lua::doc::Tier::UiHost),
+    BootstrapChunk::ui("widgets/completer.lua"),
     BootstrapChunk::ui("widgets/prompt_picker.lua"),
     BootstrapChunk::host("cmd.lua"),
     BootstrapChunk::ui("dialogs/confirm.lua"),
@@ -580,11 +575,7 @@ impl LuaRuntime {
 
     /// The registered modes, in cycle order.
     pub fn modes(&self) -> crate::modes::Modes {
-        self.shared
-            .modes
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
+        lock(&self.shared.modes).values().cloned().collect()
     }
 
     pub fn mode_names(&self) -> Vec<protocol::AgentMode> {
@@ -739,6 +730,7 @@ impl LuaRuntime {
             .set_app_data(crate::signals::Signals::for_declarations());
         self.load_host_bootstrap();
         self.load_host_autoload();
+        self.install_ui_only_errors();
         self.load_config_layers(Some(cwd));
         self.load_error.clone().map_or(Ok(()), Err)
     }
@@ -748,6 +740,15 @@ impl LuaRuntime {
     pub fn install_host_signals(&self, signals: &mut crate::signals::Signals) {
         if let Some(declarations) = self.lua.remove_app_data::<crate::signals::Signals>() {
             signals.install_declarations(declarations);
+        }
+    }
+
+    /// From here on, UI-only names raise instead of being nil.
+    fn install_ui_only_errors(&mut self) {
+        if self.load_error.is_none() {
+            if let Err(error) = super::ui_only::install(&self.lua) {
+                self.set_load_error("bootstrap", None, error.to_string());
+            }
         }
     }
 
@@ -1267,18 +1268,11 @@ impl LuaRuntime {
     }
 
     pub fn to_config(&self) -> crate::config::Config {
-        let providers = self
-            .shared
-            .providers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let mcp = self
-            .shared
-            .mcp_configs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let providers = lock(&self.shared.providers).values().cloned().collect();
+        let mcp = lock(&self.shared.mcp_configs)
+            .iter()
+            .map(|(name, config)| (name.to_string(), config.clone()))
+            .collect();
         let lsp = self.lsp_config_snapshot();
         let mut settings = crate::config::ResolvedSettings::default();
         let overrides = self
@@ -1688,11 +1682,7 @@ impl LuaRuntime {
     }
 
     pub fn has_command(&self, name: &str) -> bool {
-        self.shared
-            .commands
-            .lock()
-            .map(|m| m.contains_key(name))
-            .unwrap_or(false)
+        lock(&self.shared.commands).contains(name)
     }
 
     /// Send+Sync handle to this generation's registered `/command` names.
@@ -1743,15 +1733,12 @@ impl LuaRuntime {
     }
 
     pub fn command_names(&self) -> Vec<String> {
-        self.shared
-            .commands
-            .lock()
-            .map(|m| {
-                let mut v: Vec<String> = m.keys().cloned().collect();
-                v.sort();
-                v
-            })
-            .unwrap_or_default()
+        let mut names: Vec<String> = lock(&self.shared.commands)
+            .names()
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        names
     }
 
     pub fn remove_callback(&self, id: u64) {
@@ -1905,30 +1892,13 @@ impl LuaRuntime {
     }
 
     pub fn has_tool(&self, tool_name: &str) -> bool {
-        self.shared
-            .tools
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(tool_name)
+        lock(&self.shared.tools).contains(tool_name)
     }
 
     pub fn tool_available_for(&self, tool_name: &str, visibility: ToolVisibility) -> bool {
-        self.has_tool(tool_name) && visibility.includes(self.tool_headless_enabled(tool_name))
-    }
-
-    fn tool_headless_enabled(&self, tool_name: &str) -> bool {
-        self.lua
-            .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool_name}"))
-            .ok()
-            .map(|meta| Self::meta_headless_enabled(&meta))
-            .unwrap_or(true)
-    }
-
-    fn meta_headless_enabled(meta: &mlua::Table) -> bool {
-        meta.get::<mlua::Value>("headless")
-            .ok()
-            .and_then(|v| v.as_boolean())
-            .unwrap_or(true)
+        lock(&self.shared.tools)
+            .get(tool_name)
+            .is_some_and(|tool| visibility.includes(tool.spec.headless))
     }
 
     pub fn system_prompt_fragments(&self) -> Vec<String> {
@@ -1936,58 +1906,12 @@ impl LuaRuntime {
     }
 
     pub fn tool_defs(&self, visibility: ToolVisibility) -> Vec<protocol::ToolDef> {
-        let handlers = self.shared.tools.lock().unwrap_or_else(|e| e.into_inner());
-        let mut names: Vec<String> = handlers.keys().cloned().collect();
-        drop(handlers);
-        names.sort();
-        let mut defs = Vec::new();
-        for name in &names {
-            if let Ok(meta_table) = self
-                .lua
-                .named_registry_value::<mlua::Table>(&format!("__pt_meta_{name}"))
-            {
-                let headless = Self::meta_headless_enabled(&meta_table);
-                if !visibility.includes(headless) {
-                    continue;
-                }
-                let description: String = meta_table.get("description").unwrap_or_default();
-                let parameters: serde_json::Value = meta_table
-                    .get::<mlua::LuaString>("parameters_json")
-                    .ok()
-                    .and_then(|s| serde_json::from_str(&s.to_string_lossy()).ok())
-                    .unwrap_or(serde_json::json!({"type": "object", "properties": {}}));
-                let modes: Option<Vec<protocol::AgentMode>> =
-                    meta_table.get::<mlua::Table>("modes").ok().map(|t| {
-                        t.sequence_values::<String>()
-                            .filter_map(|r| r.ok())
-                            .filter_map(|s| protocol::AgentMode::parse(&s))
-                            .collect()
-                    });
-                let execution_mode = meta_table
-                    .get::<String>("execution_mode")
-                    .ok()
-                    .and_then(|s| match s.as_str() {
-                        "sequential" => Some(protocol::ToolExecutionMode::Sequential),
-                        "concurrent" => Some(protocol::ToolExecutionMode::Concurrent),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let override_core: bool = meta_table.get("override_core").unwrap_or(false);
-                defs.push(protocol::ToolDef {
-                    name: name.clone(),
-                    description,
-                    parameters,
-                    modes,
-                    execution_mode,
-                    override_core,
-                    headless,
-                    claude_code: meta_table
-                        .get::<String>("claude_code_json")
-                        .ok()
-                        .and_then(|json| serde_json::from_str(&json).ok()),
-                });
-            }
-        }
+        let mut defs: Vec<_> = lock(&self.shared.tools)
+            .values()
+            .filter(|tool| visibility.includes(tool.spec.headless))
+            .map(|tool| tool.spec.clone())
+            .collect();
+        defs.sort_by(|a, b| a.name.cmp(&b.name));
         defs
     }
 
@@ -2181,7 +2105,7 @@ impl LuaRuntime {
     ///   * for a tool smelt does not register, its arguments as `key value` pairs.
     ///
     /// A hook may return `nil` (no header text), a `string` (each `\n`-line one
-    /// row), or `{ {span, span}, ... }` styled rows with the `buf:styled` span shape.
+    /// row), or `{ {span, span}, ... }` styled rows with the `smelt.layout.runs` span shape.
     pub fn tool_summary(
         &self,
         tool_name: &str,
@@ -2222,12 +2146,17 @@ impl LuaRuntime {
         args: &HashMap<String, serde_json::Value>,
         final_args: bool,
     ) -> protocol::StyledLines {
-        let hook = self
-            .lua
-            .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool_name}"))
-            .and_then(|meta| meta.get::<mlua::Function>("summary"))
-            .or_else(|_| self.presentation_summary(tool_name));
-        let Ok(func) = hook else {
+        let own = lock(&self.shared.tools).get(tool_name).map(|tool| {
+            tool.summary
+                .as_ref()
+                .map(|summary| self.lua.registry_value::<mlua::Function>(&summary.key))
+                .transpose()
+        });
+        let hook = match own {
+            Some(own) => own,
+            None => self.presentation_summary(tool_name).map(Some),
+        };
+        let Ok(hook) = hook else {
             return protocol::StyledLines::empty();
         };
         let result = (|| {
@@ -2242,8 +2171,12 @@ impl LuaRuntime {
                 .set("final", final_args)
                 .map_err(|error| format!("tool summary: build context: {error}"))?;
             let _perf = smelt_perf::perf::begin("lua:tool");
-            func.call::<mlua::Value>((args_table, ctx_table))
-                .and_then(|value| crate::lua::styled_lines_from_lua(value, "tool summary"))
+            let Some(hook) = hook else {
+                let summary = super::api::tools::default_summary(&self.shared, &args_table);
+                return Ok(protocol::StyledLines::from_plain(summary));
+            };
+            hook.call::<mlua::Value>((args_table, ctx_table))
+                .and_then(crate::lua::styled::styled_lines)
                 .map_err(|error| format!("tool summary `{tool_name}`: {error}"))
         })();
         match result {
@@ -2519,12 +2452,14 @@ impl LuaRuntime {
         views
     }
 
+    /// The registered groups, by priority and then by registration.
     pub fn transcript_group_specs(&self) -> Vec<TranscriptGroupSpec> {
-        self.shared
-            .transcript_groups
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .specs()
+        let mut specs: Vec<_> = lock(&self.shared.transcript_groups)
+            .values()
+            .cloned()
+            .collect();
+        specs.sort_by_key(|spec| std::cmp::Reverse(spec.priority));
+        specs
     }
 
     /// Call the composed root transcript renderer for any semantic node. Blocks,
@@ -2636,51 +2571,9 @@ impl LuaRuntime {
         tool_name: &str,
         args: &HashMap<String, serde_json::Value>,
     ) -> Option<u64> {
-        let meta = self
-            .lua
-            .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool_name}"))
-            .ok();
-        let default_ms = meta
-            .as_ref()
-            .and_then(|m| m.get::<Option<u64>>("watchdog_timeout_ms").ok().flatten())
-            .unwrap_or(DEFAULT_TOOL_TIMEOUT_MS);
-        let max_ms = meta
-            .as_ref()
-            .and_then(|m| {
-                m.get::<Option<u64>>("watchdog_max_timeout_ms")
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or(MAX_TOOL_TIMEOUT_MS)
-            .max(1);
-        let arg_name = meta
-            .as_ref()
-            .and_then(|m| {
-                m.get::<Option<String>>("watchdog_timeout_arg")
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or_else(|| "timeout_ms".to_string());
-        let arg_scale_ms = meta
-            .as_ref()
-            .and_then(|m| {
-                m.get::<Option<u64>>("watchdog_timeout_arg_scale_ms")
-                    .ok()
-                    .flatten()
-            })
-            .unwrap_or(1)
-            .max(1);
-        let grace_ms = meta
-            .as_ref()
-            .and_then(|m| m.get::<Option<u64>>("watchdog_grace_ms").ok().flatten())
-            .unwrap_or(0);
-
-        let requested_ms = (!arg_name.is_empty())
-            .then(|| args.get(&arg_name).and_then(serde_json::Value::as_u64))
-            .flatten()
-            .map(|n| n.saturating_mul(arg_scale_ms).saturating_add(grace_ms));
-        let timeout_ms = requested_ms.unwrap_or(default_ms);
-        (timeout_ms > 0).then(|| timeout_ms.min(max_ms))
+        lock(&self.shared.tools)
+            .get(tool_name)
+            .and_then(|tool| tool.watchdog.deadline_ms(args))
     }
 
     pub fn tool_invocation_context(
@@ -2689,13 +2582,9 @@ impl LuaRuntime {
         invocation_id: protocol::InvocationId,
         request_id: u64,
     ) -> super::task::ToolInvocationContext {
-        let execution_mode = self
-            .shared
-            .tools
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
+        let execution_mode = lock(&self.shared.tools)
             .get(tool_name)
-            .map(|tool| tool.execution_mode)
+            .map(|tool| tool.spec.execution_mode)
             .unwrap_or_default();
         super::task::ToolInvocationContext {
             invocation_id,
@@ -3080,7 +2969,7 @@ fn transcript_render_node_to_lua_table(
 ) -> LuaResult<mlua::Table> {
     let table = render_fields_to_lua_table(lua, node.kind, &node.fields)?;
     table.set("id", node.id)?;
-    table.set("index", node.index)?;
+    table.set("index", crate::lua::index::LuaIndex(node.index))?;
     if node.pending {
         table.set("pending", true)?;
     }
@@ -4612,7 +4501,6 @@ mod tests {
                 .load(format!(
                     r#"
                 smelt.cmd.register("probe", function() end, {{
-                    override = true,
                     busy = "run",
                     busy_fn = function() {body} end,
                 }})
@@ -4625,7 +4513,7 @@ mod tests {
         rt.lua
             .load(
                 r#"
-            smelt.cmd.register("probe", function() end, { override = true, busy = "queue_command" })
+            smelt.cmd.register("probe", function() end, { busy = "queue_command" })
         "#,
             )
             .exec()
@@ -4651,44 +4539,6 @@ mod tests {
             )
             .exec()
             .unwrap();
-    }
-
-    #[test]
-    fn command_register_requires_explicit_override_for_duplicates() {
-        let rt = LuaRuntime::new();
-        let (ok, err): (bool, String) = rt
-            .lua
-            .load(
-                r#"
-                smelt.cmd.register("same", function() end)
-                local ok, err = pcall(smelt.cmd.register, "same", function() end)
-                return ok, tostring(err)
-                "#,
-            )
-            .eval()
-            .unwrap();
-        assert!(!ok);
-        assert!(err.contains("override = true"));
-    }
-
-    #[test]
-    fn command_register_override_replaces_without_old_reg_removing_new_entry() {
-        let rt = LuaRuntime::new();
-        let names: Vec<String> = rt
-            .lua
-            .load(
-                r#"
-                local old = smelt.cmd.register("same", function() end)
-                smelt.cmd.register("same", function() end, { override = true })
-                old:remove()
-                local names = {}
-                for _, row in ipairs(smelt.cmd.list()) do names[#names + 1] = row.name end
-                return names
-                "#,
-            )
-            .eval()
-            .unwrap();
-        assert_eq!(names, vec!["same"]);
     }
 
     #[test]
@@ -4763,13 +4613,6 @@ mod tests {
                 chunk.path
             );
         }
-
-        let completer = BOOTSTRAP_CHUNKS
-            .iter()
-            .filter(|chunk| chunk.path == "widgets/completer.lua")
-            .collect::<Vec<_>>();
-        assert_eq!(completer.len(), 1);
-        assert!(completer[0].loads_in_host());
     }
 
     #[test]
@@ -4791,15 +4634,7 @@ mod tests {
 
     fn runtime_without_builtin_groups() -> LuaRuntime {
         let rt = LuaRuntime::new();
-        {
-            let mut registry = rt
-                .shared
-                .transcript_groups
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            registry.entries.clear();
-            registry.next_order = 0;
-        }
+        lock(&rt.shared.transcript_groups).clear();
         rt.shared
             .session
             .transcript_groups_generation
@@ -5087,8 +4922,7 @@ mod tests {
             .lua
             .load(
                 r#"
-                return type(smelt.transcript.set_renderer) == "function"
-                  and type(smelt.transcript.extend_renderer) == "function"
+                return type(smelt.extend) == "function"
                   and type(smelt.transcript.render_part) == "function"
                   and type(smelt.transcript.groups.register) == "function"
             "#,
@@ -5239,7 +5073,7 @@ mod tests {
         rt.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(node, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, node, ctx)
                   return smelt.layout.text(node.name .. ":" .. tostring(node.child_count) .. ":" .. tostring(ctx.view_state))
                 end)
                 "#,
@@ -5383,7 +5217,7 @@ mod tests {
             )
             .exec()
             .expect("register");
-        assert!(rt.shared.commands.lock().unwrap().contains_key("plug_cmd"));
+        assert!(rt.shared.commands.lock().unwrap().contains("plug_cmd"));
 
         rt.retire();
         assert!(rt.shared.commands.lock().unwrap().is_empty());

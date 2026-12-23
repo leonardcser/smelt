@@ -59,6 +59,12 @@ prompt.cursor = nil
 ---@type fun(): boolean
 prompt.dismiss_suggestion = nil
 
+--- Contribute to the completer called `name`, e.g. `path` for manual Tab or
+--- `file` for workspace attachments. Contributions run before rankers, in
+--- registration order. Removing the returned registration detaches it.
+---@type fun(name: string, extension: smelt.prompt.CompleterExtension): smelt.Reg
+prompt.extend_completer = nil
+
 --- Return whether there is a stashed draft.
 ---@type fun(): boolean
 prompt.has_stash = nil
@@ -84,13 +90,9 @@ prompt.is_modal = nil
 ---@type fun(ns: integer, start: integer, opts: smelt.prompt.MarkOpts): nil
 prompt.mark = nil
 
---- ── layout ──────────────────────────────────────────────────────────
 --- The prompt block as one layout node: the auxiliary bar, the queue, the top
 --- bar, the input and the bottom bar, stacked. Returns the node and its rows.
---- `opts.input_rows` is the input's wanted height (default 1). With
---- `opts.max_rows`, the block fits in that many rows: the input shrinks first
---- (to one row), then the queue folds, keeping at least one row.
----@type fun(opts?: { input_rows?: integer, max_rows?: integer }): smelt.ui.Node, integer
+---@type fun(opts?: smelt.prompt.NodeOpts): smelt.ui.Node, integer
 prompt.node = nil
 
 --- Queued messages and the stash marker, between the auxiliary bar and the
@@ -104,10 +106,15 @@ prompt.queue = nil
 ---@type fun(): table[]
 prompt.queued = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
---- Register a picker, inline provider or extension. Removing the returned registration detaches it.
----@type fun(spec: smelt.prompt.CompleterSpec|smelt.prompt.MatchesCompleterSpec|smelt.prompt.InlineCompleterSpec|smelt.prompt.CompleterExtension): smelt.Reg
+--- Register a completer whose candidates open as a picker. Removing the
+--- returned registration closes and detaches it.
+---@type fun(spec: smelt.prompt.CompleterSpec): smelt.Reg
 prompt.register_completer = nil
+
+--- Register a completer that suggests text inline, after the cursor. A function
+--- is short for `{ inline = fn }`. Removing the returned registration detaches it.
+---@type fun(spec: smelt.prompt.InlineCompleterSpec|(fun(text: string, cpos: integer): smelt.prompt.Suggestion?)): smelt.Reg
+prompt.register_inline_completer = nil
 
 --- UTF-8-safe replace of the byte range `[start, end)` in the prompt with `text`, as one step that can be undone. Endpoints are snapped to char boundaries and clamped to source length. Attachments inside the range stay in order before the replacement text. The cursor lands at `start + #text`. Returns the new cursor offset.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.

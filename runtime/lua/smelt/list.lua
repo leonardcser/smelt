@@ -38,7 +38,7 @@ smelt.list = smelt.list or {}
 -- scope; an input that drives a list, such as a
 -- picker's filter, carries `list.nav` with actions from `smelt.list.nav`.
 smelt.keymap.scope("list.nav", {
-  desc = "Lists driven from an input",
+  description = "Lists driven from an input",
   actions = {
     prev      = "Select the previous item",
     next      = "Select the next item",
@@ -62,7 +62,7 @@ smelt.keymap.scope("list.nav", {
 })
 
 smelt.keymap.scope("list", {
-  desc = "Lists",
+  description = "Lists",
   extends = "list.nav",
   actions = {
     first  = "Select the first item",
@@ -103,42 +103,13 @@ for name, action in pairs(defaults) do
 end
 
 local NS = smelt.ns("smelt.list.marks")
-local Registry = require("smelt.ui.registry")
 local layout_cells = require("smelt.widgets.spans").cells
-local extensions = {}
-
---- Wrap a named list's row renderer. Later extensions run first. Delegate with
---- `next(item, width)` to edit the row before layout or return a replacement.
---- Treat the source item as read-only. Returning nil or raising an error falls
---- back to the previous renderer. Changes apply on the next render.
---- Reusing a name replaces that extension until the registration is removed.
----
---- Built-in lists and their cell names (some cells are conditional):
----
---- - `resume`: tree, title, project, worktree, age
---- - `messages`: icon, source, summary, count, age
---- - `skills`: name, origin, description
---- - `mcp`: icon, name, status, tools, description
---- - `ps`: icon, id, command, status
---- - `subagents`: tree, icon, title, activity, tokens, status
----@type fun(target: string, name: string, fn: fun(next: fun(item: any, width: integer): smelt.list.Row, item: any, width: integer): smelt.list.Row?): smelt.Reg
-function smelt.list.extend(target, name, fn)
-  assert(type(target) == "string" and target ~= "", "expected a non-empty list name")
-  assert(type(fn) == "function", "expected a list renderer")
-  if not extensions[target] then
-    extensions[target] = Registry.new(function()
-      if #extensions[target] == 0 then extensions[target] = nil end
-    end)
-  end
-  return extensions[target]:add({ name = name, fn = fn })
-end
 
 -- Snapshot the chain once for the projected range, not once per item.
 local function renderer(self)
   local render = self._render
-  local group = extensions[self._name]
-  if not group then return render end
-  for _, entry in ipairs(group) do
+  if not self._name then return render end
+  for _, entry in ipairs(__smelt_internal.extensions("list." .. self._name)) do
     local previous = render
     render = function(item, width)
       local ok, row = pcall(entry.fn, previous, item, width)
@@ -147,7 +118,7 @@ local function renderer(self)
       if not entry.reported and (not ok or row ~= nil) then
         entry.reported = true
         local reason = ok and "expected a row or nil" or tostring(row)
-        smelt.notify.error("List " .. self._name .. "." .. entry.name .. ": " .. reason)
+        smelt.notify.error("Extension list." .. self._name .. "." .. entry.name .. ": " .. reason)
       end
       return previous(item, width)
     end
@@ -412,7 +383,7 @@ end
 
 --- Options accepted by `smelt.list.new`.
 ---@class smelt.list.Opts
----@field name? string Opt into `smelt.list.extend` for this target.
+---@field name? string Lets `smelt.extend("list.<name>", ...)` wrap `render`. It runs before layout; when it returns nil or raises, the previous row shows. Treat the item as read-only.
 ---@field items? any[] Initial item set. Replace it with `:set_items(...)`.
 ---@field render fun(item: any, width: integer): smelt.list.Row Render a visible row once the window has a positive content width in cells.
 ---@field filter? fun(item: any): boolean Predicate re-run on `:set_filter` / `:refresh`.
@@ -424,25 +395,12 @@ end
 ---@field pad_right? integer Right padding in cells. Defaults to 1.
 ---@field hide_cursor? boolean Hide the terminal cursor while the list has focus.
 
--- Build a structured list with its own buffer and list window.
--- `opts.render(item, width)` returns `cells`, `spans` or `text` for an
--- entry in `opts.items`. The optional `opts.filter(item)` runs
--- whenever `:set_filter` / `:refresh` fires. `opts.empty_text` shows when no
--- row passes the filter. `opts.anchor = "bottom"` pads short result sets
--- above the rows so filtered pickers stay pinned to the bottom of their
--- viewport. Long rows clip instead of wrapping so each item stays one row.
+--- Build a structured list with its own buffer and list window. Long rows clip
+--- instead of wrapping, so each item stays one row.
 ---@type fun(opts: smelt.list.Opts): smelt.list.List
 function smelt.list.new(opts)
-  if type(opts) ~= "table" then
-    error("smelt.list.new: expected options table", 2)
-  end
-  if type(opts.render) ~= "function" then
-    error("smelt.list.new: opts.render must be a function", 2)
-  end
-
-  if opts.name ~= nil then
-    assert(type(opts.name) == "string" and opts.name ~= "", "expected a non-empty list name")
-  end
+  opts = __smelt_internal.options("smelt.list.Opts", opts)
+  assert(opts.name ~= "", "smelt.list.new: name must not be empty")
 
   local buf = smelt.buf.new()
   local win = smelt.win.new(buf, {

@@ -4,39 +4,38 @@
 -- Do not edit by hand; update the `LuaMod::fn_` call in Rust instead.
 
 --- Prompt history entries and search. UiHost-only.
----@class smelt.history
-local history = {}
+---@class smelt.prompt.history
+local prompt_history = {}
 
 --- Predict a suffix from local prompt history and the current draft.
 --- Skips commands and prompts over 4000 bytes for training and prediction.
 --- Returns nil for no match. Confidence ranges from 0 to 1.
 --- Runs off the UI thread. Call from a yieldable task.
 ---@type fun(text: string): smelt.text.Prediction?
-history.complete = nil
+prompt_history.complete = nil
 
 --- Return distinct single-line prompts that extend `prefix`, most frequent
 --- first, then newest. Match ignoring ASCII case and runs of whitespace.
 --- A trailing space requires a word boundary. Blank prefixes return no
---- results. Return the latest original text of each continuation, skipping
---- results longer than `max_bytes` when set. `limit` defaults to 50.
+--- results. Return the latest original text of each continuation.
 --- Indexing and lookup run off the UI thread. Must run in a yieldable task.
----@type fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
-history.continuations = nil
+---@type fun(prefix: string, opts?: smelt.prompt.history.ContinuationOpts): string[]
+prompt_history.continuations = nil
 
 --- Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.
 ---@type fun(): table
-history.entries = nil
+prompt_history.entries = nil
 
 --- Return one original prompt by its 1-based history index, or nil if out of range.
 ---@type fun(index: integer): string?
-history.entry = nil
+prompt_history.entry = nil
 
---- Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.history.matches("run the", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.
----@type fun(query: string, opts: smelt.history.MatchOpts?): smelt.history.Match[]
-history.matches = nil
+--- Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.prompt.history.matches("run the", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.
+---@type fun(query: string, opts: smelt.prompt.history.MatchOpts?): smelt.prompt.history.Match[]
+prompt_history.matches = nil
 
 --- Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then short forms of a single word on the first line (`cmit` for `commit`). Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.
 ---@type fun(query: string, limit: integer?): integer[]
-history.search = nil
+prompt_history.search = nil
 
-return history
+return prompt_history

@@ -27,7 +27,7 @@ fun(name: string, cfg: smelt.mcp.Config): smelt.Reg
 
 Types: [`smelt.mcp.Config`](types.md#smeltmcpconfig), [`smelt.Reg`](types.md#smeltreg)
 
-Declare an MCP server named `name`. See [`smelt.mcp.Config`](types.md#smeltmcpconfig). Returns a `Reg` whose `:remove()` drops the desired-state entry; the next `/reload` reconciles it away.
+Declare an MCP server named `name`. See [`smelt.mcp.Config`](types.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.
 
 ## `smelt.mcp.status`
 

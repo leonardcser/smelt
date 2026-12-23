@@ -10,9 +10,10 @@ use std::path::PathBuf;
 use mlua::prelude::*;
 
 use super::api::mode::LuaMode;
-use super::api::permissions::{path_rules, resolve};
-use super::shared::CallSandbox;
-use super::LuaShared;
+use super::api::permissions::{path_rules, resolve, LuaAccess};
+use super::api::tools::LuaToolAccess;
+use super::shared::{lock, CallSandbox};
+use super::{LuaShared, ToolAccess};
 use crate::modes::Mode;
 use crate::permissions::{Access, Intent, PathRules, Rule};
 
@@ -86,10 +87,24 @@ fn call(
         .get(mode.as_str())
         .cloned()
         .ok_or_else(|| LuaError::RuntimeError(format!("unknown mode `{}`", mode.as_str())))?;
-    let meta = lua
-        .named_registry_value::<mlua::Table>(&format!("__pt_meta_{tool}"))
-        .ok();
-    let Some(meta) = meta else {
+    let declaration = lock(&shared.tools)
+        .get(tool)
+        .map(|tool| -> LuaResult<_> {
+            let access = match &tool.access {
+                ToolAccess::Fixed(access) => LuaToolAccess::Fixed((*access).into()),
+                ToolAccess::Declared(declare) => {
+                    LuaToolAccess::Declared(lua.registry_value(&declare.key)?)
+                }
+            };
+            let paths = tool
+                .paths
+                .as_ref()
+                .map(|paths| lua.registry_value::<mlua::Function>(&paths.key))
+                .transpose()?;
+            Ok((access, paths))
+        })
+        .transpose()?;
+    let Some((declared, declared_paths)) = declaration else {
         let mcp = crate::host::try_with_core(|core| core.mcp_tool_access(tool)).flatten();
         return Ok(Call {
             mode,
@@ -101,21 +116,19 @@ fn call(
             rules: PathRules::default(),
         });
     };
-    let declared: String = match meta.get::<mlua::Value>("access")? {
-        mlua::Value::Function(declare) => declare.call((args.clone(), LuaMode(mode.clone())))?,
-        value => String::from_lua(value, lua)?,
-    };
-    let declared = Access::parse(&declared).ok_or_else(|| {
-        LuaError::RuntimeError(format!(
-            "tool access must be read, write or full, got {declared}"
-        ))
-    })?;
+    let declared: Access = match declared {
+        LuaToolAccess::Fixed(access) => access,
+        LuaToolAccess::Declared(declare) => {
+            declare.call::<LuaAccess>((args.clone(), LuaMode(mode.clone())))?
+        }
+    }
+    .into();
     let operation = prepared
         .as_ref()
         .map(|p| p.raw_get::<Option<String>>("workspace_change"))
         .transpose()?
         .flatten();
-    let declared_paths = match meta.get::<Option<mlua::Function>>("paths")? {
+    let declared_paths = match declared_paths {
         Some(paths) => Some(
             paths
                 .call::<Option<Vec<String>>>((args.clone(), prepared))?

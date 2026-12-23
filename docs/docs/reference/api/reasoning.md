@@ -33,16 +33,6 @@ fun(): string[]
 
 Return the configured reasoning-effort cycle.
 
-## `smelt.reasoning.known_list`
-
-```lua
-fun(): string[]
-```
-
-**Availability:** Everywhere, including headless mode.
-
-Return the reasoning-effort labels known by this smelt version. Models may advertise additional labels.
-
 ## `smelt.reasoning.options`
 
 ```lua

@@ -1,5 +1,4 @@
 -- `/cmd <arg>`: show a usage hint and offer paths for typed operands.
-if not smelt.prompt then return end
 
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
@@ -7,7 +6,7 @@ local file_row = require("smelt.widgets.file_row")
 -- Both keys fill the operand with the selected row; Enter then runs the
 -- command. With the picker closed, Enter runs the text as typed.
 smelt.prompt.register_completer({
-  _input = __smelt_internal.prompt.__command_text,
+  input = "command",
   loading_poll_ms = 16, poll_ms = 16,
   detect = function(text, cpos)
     local cmd, start = text:match("^/(%S+)%s+()")
@@ -23,7 +22,7 @@ smelt.prompt.register_completer({
       page = paths.matches(arg.query, limit, arg.provider)
     end
     -- An unmatched path is valid input, not an error row.
-    return { items = page.items, searching = page.searching, scanning = page.scanning, _highlight = page._highlight }
+    return { items = page.items, searching = page.searching, scanning = page.scanning, highlight = page.highlight }
   end,
   render = file_row.row,
   accept = function(item, anchor, action, arg)

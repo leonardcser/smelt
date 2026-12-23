@@ -10,11 +10,11 @@ local M = {
 
 local set_sources = __smelt_internal.prompt.inline_group()
 
+---@class smelt.plugins.autocomplete.Opts
+---@field sources? table[] Sources to ask, in order. Defaults to references, then history.
+
 function M.setup(opts)
-  opts = opts or {}
-  for key in pairs(opts) do
-    assert(key == "sources", "autocomplete: unknown option " .. tostring(key))
-  end
+  opts = __smelt_internal.options("smelt.plugins.autocomplete.Opts", opts)
   set_sources(opts.sources or { M.references(), M.history() })
   return M
 end

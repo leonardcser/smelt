@@ -743,18 +743,19 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
     app.set_terminal_size(80, 24);
     assert!(app.run_bundled_lua(
         r#"
-        smelt.engine.ask({
-            inherit = true,
-            messages = { { role = "user", content = "summarize" } },
-            on_delta = function(delta)
-                __smelt_internal.session._set_compaction_preview(delta)
-            end,
-            on_response = function()
-                __smelt_internal.session._set_compaction_preview(nil)
-            end,
-        })
+        smelt.spawn(function()
+            smelt.engine.ask({
+                inherit = true,
+                messages = { { role = "user", content = "summarize" } },
+                on_delta = function(delta)
+                    __smelt_internal.session._set_compaction_preview(delta)
+                end,
+            })
+            __smelt_internal.session._set_compaction_preview(nil)
+        end)
         "#
     ));
+    app.drive_lua_tasks();
     let ask_id = app.pending_ask_id().expect("pending ask id");
     app.render_to_frame();
 
@@ -800,6 +801,7 @@ fn ordered_prepare_request_paints_transient_streaming_state() {
                 && frame.lines().any(|line| line.trim() == "#")),
         "ordered prepare request skipped the transient frame: {streamed_frames:#?}"
     );
+    app.drive_lua_tasks();
     assert!(
         app.conversation_probe()
             .transcript()
@@ -1239,7 +1241,7 @@ fn rewind_cancels_a_running_background_summary() {
     app.rewind_to_start();
     app.drive_lua_tasks();
     assert!(app.drain_engine_sends().iter().any(|cmd| matches!(cmd,
-        protocol::UiCommand::CancelSummary { id } if *id == ask_id
+        protocol::UiCommand::CancelAsk { id } if *id == ask_id
     )));
 }
 
@@ -1272,16 +1274,18 @@ fn engine_ask_delta_callbacks_can_update_compaction_preview_from_dispatch() {
     let mut app = TestApp::builder().build();
     assert!(app.run_bundled_lua(
         r#"
-        smelt.engine.ask({
-            inherit = true,
-            messages = { { role = "user", content = "summarize" } },
-            on_delta = function(delta)
-                __smelt_internal.session._set_compaction_preview(delta)
-            end,
-            on_response = function() end,
-        })
+        smelt.spawn(function()
+            smelt.engine.ask({
+                inherit = true,
+                messages = { { role = "user", content = "summarize" } },
+                on_delta = function(delta)
+                    __smelt_internal.session._set_compaction_preview(delta)
+                end,
+            })
+        end)
         "#
     ));
+    app.drive_lua_tasks();
     let ask_id = app.pending_ask_id().expect("pending ask id");
 
     app.dispatch_engine_event(protocol::EngineEvent::EngineAskDelta {

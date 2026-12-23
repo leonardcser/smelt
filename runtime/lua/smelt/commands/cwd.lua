@@ -20,7 +20,7 @@ local function command(ctx)
 end
 
 smelt.cmd.register("cwd", command, {
-  desc = "show or switch the working directory",
+  description = "show or switch the working directory",
   spec = { args = "PATH" }, complete = { "dir" },
   busy = "reject",
 })

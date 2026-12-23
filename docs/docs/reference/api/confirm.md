@@ -19,7 +19,8 @@ fun(request: smelt.confirm.Request): smelt.dialog.Dialog?
 
 Types: [`smelt.confirm.Request`](types.md#smeltconfirmrequest), [`smelt.dialog.Dialog`](types.md#smeltdialogdialog)
 
-Open a blocking modal for `confirm_requested`. Override this function to
-replace the dialog. Use `request:resolve` from its actions. Returning without
-a new blocking modal or closing without a decision denies the request.
+Open a blocking modal that asks about a tool call. Replace it with
+`smelt.extend("confirm.open", ...)` and use `request:resolve` from its actions.
+Returning without a new blocking modal or closing without a decision denies
+the request.
 

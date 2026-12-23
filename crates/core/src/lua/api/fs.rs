@@ -2,7 +2,6 @@
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::options::validate_keys;
 use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use crate::permissions::{Access, PathRules};
@@ -112,20 +111,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "__watch_register",
             &["path", "opts"],
             move |_,
-                  (path, opts): (String, Option<mlua::Table>)|
+                  (path, opts): (String, mlua::Table)|
                   -> LuaResult<(Option<u64>, Option<String>)> {
-                let recursive = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<bool>>("recursive").ok().flatten())
-                    .unwrap_or(true);
-                let name = opts
-                    .as_ref()
-                    .and_then(|t| t.get::<Option<String>>("name").ok().flatten())
-                    .map(Into::into);
                 let target = crate::fs_watch::Target {
                     path: s.resolve_project_path(path),
-                    recursive,
-                    name,
+                    recursive: opts.get::<Option<bool>>("recursive")?.unwrap_or(true),
+                    name: opts.get::<Option<String>>("name")?.map(Into::into),
                 };
                 let added = lock(&s.watchers).add(target, s.resume_sink(), s.is_live());
                 Ok(match added {
@@ -226,44 +217,29 @@ impl FsOp {
         let path = |key: &str| -> LuaResult<PathBuf> {
             Ok(shared.resolve_project_path(args.get::<String>(key)?))
         };
-        let opts = |keys: &[&str]| -> LuaResult<Option<mlua::Table>> {
-            let opts: Option<mlua::Table> = args.get("opts")?;
-            if let Some(opts) = &opts {
-                validate_keys(opts, keys, &format!("smelt.fs.{op}"))?;
-            }
-            Ok(opts)
-        };
+        let option =
+            |key: &str| -> LuaResult<Option<u64>> { args.get::<mlua::Table>("opts")?.get(key) };
         let parsed = match op {
-            "read" => {
-                let opts = opts(&["max_bytes"])?;
-                FsOp::Read {
-                    path: path("path")?,
-                    max_bytes: opts.map(|o| o.get("max_bytes")).transpose()?.flatten(),
-                }
-            }
+            "read" => FsOp::Read {
+                path: path("path")?,
+                max_bytes: option("max_bytes")?.map(|n| n as usize),
+            },
             "stat" => FsOp::Stat {
                 path: path("path")?,
             },
             "read_dir" => FsOp::ReadDir {
                 path: path("path")?,
             },
-            "glob" => {
-                let opts = opts(&["max", "max_scanned", "timeout_ms"])?;
-                let get = |key: &str| -> LuaResult<Option<u64>> {
-                    Ok(opts.as_ref().map(|o| o.get(key)).transpose()?.flatten())
-                };
-                FsOp::Glob {
-                    pattern: args.get("pattern")?,
-                    path: shared.resolve_project_path(
-                        args.get::<Option<String>>("path")?.unwrap_or_default(),
-                    ),
-                    max: get("max")?.map_or(200, |n| n as usize),
-                    max_scanned: get("max_scanned")?.map_or(100_000, |n| n as usize),
-                    timeout: std::time::Duration::from_millis(get("timeout_ms")?.unwrap_or(30_000)),
-                    // Inside a tool call, skip the files the call may not read.
-                    readable: super::sandbox::current_call(shared)?,
-                }
-            }
+            "glob" => FsOp::Glob {
+                pattern: args.get("pattern")?,
+                path: shared
+                    .resolve_project_path(args.get::<Option<String>>("path")?.unwrap_or_default()),
+                max: option("limit")?.map_or(200, |n| n as usize),
+                max_scanned: option("max_scanned")?.map_or(100_000, |n| n as usize),
+                timeout: std::time::Duration::from_millis(option("timeout_ms")?.unwrap_or(30_000)),
+                // Inside a tool call, skip the files the call may not read.
+                readable: super::sandbox::current_call(shared)?,
+            },
             "write" => FsOp::Write {
                 path: path("path")?,
                 contents: args.get::<mlua::LuaString>("contents")?.as_bytes().to_vec(),
@@ -271,17 +247,10 @@ impl FsOp {
             "mkdir" => FsOp::Mkdir {
                 path: path("path")?,
             },
-            "remove" => {
-                let opts = opts(&["recursive"])?;
-                FsOp::Remove {
-                    path: path("path")?,
-                    recursive: opts
-                        .map(|o| o.get::<Option<bool>>("recursive"))
-                        .transpose()?
-                        .flatten()
-                        .unwrap_or(false),
-                }
-            }
+            "remove" => FsOp::Remove {
+                path: path("path")?,
+                recursive: args.get::<mlua::Table>("opts")?.get("recursive")?,
+            },
             "rename" => FsOp::Rename {
                 from: path("from")?,
                 to: path("to")?,

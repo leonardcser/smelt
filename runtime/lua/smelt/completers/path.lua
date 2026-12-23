@@ -1,7 +1,5 @@
 -- Tab completes a path within its directory, with optional extra candidates.
 
-if not (smelt.prompt and smelt.prompt.register_completer and smelt.fs and smelt.path) then return end
-
 local paths = require("smelt.completers.paths")
 local file_row = require("smelt.widgets.file_row")
 local search = require("smelt.widgets.search")
@@ -26,12 +24,12 @@ local function complete_path(token, limit)
     insert_prefix = dir,
   })
   if not result then return { items = {}, status = "empty", message = err or "no matches" } end
-  result._highlight = { label = search.path(prefix) }
+  result.highlight = { label = search.path(prefix) }
   return result
 end
 
 smelt.prompt.register_completer({
-  _input = __smelt_internal.prompt.__token,
+  input = "token",
   name = "path",
   item_key = paths.item_path,
   manual = true,

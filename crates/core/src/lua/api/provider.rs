@@ -9,6 +9,7 @@ use crate::lua::doc::Tier;
 use crate::lua::lua_type::{LuaType, LuaTypeTuple};
 use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
+use crate::lua::shared::lock;
 use crate::lua::LuaShared;
 use lua_doc_derive::LuaOpts;
 
@@ -243,7 +244,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let shared = Arc::clone(shared);
         m.fn_(
             "register",
-            "Declare a provider named `name`. Re-registering replaces the previous entry of the same name. Returns a `Reg` whose `:remove()` drops the provider.",
+            "Declare a provider named `name`. Registering an existing name replaces that provider until the returned `Reg` is removed.",
             &["name", "cfg"],
             move |_lua, (name, cfg): (String, LuaProviderConfig)| -> LuaResult<LuaReg> {
                 let acp = cfg.provider_type == smelt_llm::AgentKind::Acp.as_config_str();
@@ -273,19 +274,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     models: cfg.models.into_iter().map(|m| m.0).collect(),
                     agent,
                 };
-                let mut providers = shared.providers.lock().unwrap_or_else(|e| e.into_inner());
-                providers.retain(|p| p.name.as_deref() != Some(&name));
-                providers.push(provider);
-                drop(providers);
-                let shared_for_reg = Arc::clone(&shared);
+                let token = lock(&shared.providers).register(&name, provider);
+                let shared = Arc::clone(&shared);
                 Ok(LuaReg::new(move || {
-                    let mut providers = shared_for_reg
-                        .providers
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner());
-                    let before = providers.len();
-                    providers.retain(|p| p.name.as_deref() != Some(&name));
-                    providers.len() != before
+                    lock(&shared.providers).remove(&name, token)
                 }))
             },
         )?;
@@ -310,9 +302,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Return every registered provider as an array of tables. Each entry has `name`, `type`, `api_base`, `api_key_env`, a `models` array, and for an `\"acp\"` provider its `command`, `args` and `env`.",
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
-                let providers = shared.providers.lock().unwrap_or_else(|e| e.into_inner());
+                let providers = lock(&shared.providers);
                 let out = lua.create_table()?;
-                for (i, p) in providers.iter().enumerate() {
+                for (i, p) in providers.values().enumerate() {
                     let t = lua.create_table()?;
                     t.set("name", p.name.clone())?;
                     t.set("type", p.provider_type.clone())?;

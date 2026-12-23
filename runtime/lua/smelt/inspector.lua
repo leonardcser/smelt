@@ -15,7 +15,7 @@ local tabs, active, host
 local TITLE = "inspector "
 
 smelt.keymap.scope("inspector", {
-  desc = "Inspector (debug menu)",
+  description = "Inspector (debug menu)",
   actions = {
     next  = "Show the next tab",
     prev  = "Show the previous tab",
@@ -118,6 +118,6 @@ function M.toggle(id)
   if entry then host:focus() end
 end
 
-smelt.keymap.set("", "<F12>", function() M.toggle() end, { desc = "Open the inspector (debug menu)" })
+smelt.keymap.set("", "<F12>", function() M.toggle() end, { description = "Open the inspector (debug menu)" })
 
 return M

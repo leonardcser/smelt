@@ -11,7 +11,7 @@ local TARGET = declare("worktree", { host = "viewer", panels = { "status" } })
 local PICKER = declare("worktree.picker", { host = "picker" })
 
 smelt.keymap.scope("worktree.status", {
-  desc = "/worktree viewer",
+  description = "/worktree viewer",
   extends = "dialog.view",
   actions = { copy = "Copy worktree status" },
   keys = { { "n", "y", "copy" } },
@@ -127,7 +127,7 @@ local function picker_rows(worktrees, list_error)
       prefix = glyphs.more .. " ", prefix_style = { fg = "SmeltAccent" },
       action = query == "" and "new" or "create", name = query,
     }
-    return { items = items, _highlight = page._highlight }
+    return { items = items, highlight = page.highlight }
   end
 end
 
@@ -144,7 +144,6 @@ local function open_picker()
   local worktrees, list_error = smelt.worktree.list()
   local result = smelt.picker.new({
     name = PICKER,
-    title = "worktrees",
     placement = "prompt_docked",
     provider = picker_rows(worktrees, list_error),
     item_key = function(item) return item.action .. ":" .. (item.name or item.label) end,
@@ -179,13 +178,13 @@ local function command(ctx)
 end
 
 smelt.cmd.register("worktree", command, {
-  desc = "create or enter a managed git worktree",
+  description = "create or enter a managed git worktree",
   args = { "<name> [--base <ref>]" },
   spec = SPEC,
 })
 
 smelt.cmd.register("wt", command, {
-  desc = "create or enter a managed git worktree",
+  description = "create or enter a managed git worktree",
   args = { "<name> [-b <ref>]" },
   spec = SPEC,
 })

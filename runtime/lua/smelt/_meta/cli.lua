@@ -19,10 +19,6 @@ cli.config_args = nil
 ---@type fun(name: string): any
 cli.get = nil
 
---- Return the names of every Lua-declared CLI flag, in registration order.
----@type fun(): table
-cli.list = nil
-
 --- Open a tool when smelt launches as `smelt <name>`, a subcommand that
 --- `smelt.cli.register_command` declared in `early.lua`. Once the launch
 --- is ready, calls `open(args, flags, rest)` with the subcommand's free

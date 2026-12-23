@@ -32,6 +32,7 @@ smelt.transcript.register_tool("glob", {
   compact = glob_collapsed_detail,
 })
 
-local def = smelt.tools.builtin("glob")
+local def = __smelt_internal.tools.native("glob")
 def.summary = describe
-smelt.tools.register(__smelt_internal.tools.with_watchdog(def, { default_ms = 30000, max_ms = 120000, grace_ms = 5000 }))
+def.watchdog = { timeout_ms = 30000, max_ms = 120000, grace_ms = 5000 }
+smelt.tools.register(def)

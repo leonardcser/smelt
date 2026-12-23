@@ -14,36 +14,10 @@ Opt out of bundled `smelt.<dotted>` modules. Call from `early.lua` to prevent th
 ## `smelt.builtins.disable`
 
 ```lua
-fun(selector: smelt.builtins.Selector): integer
+fun(selector: smelt.builtins.Selector): nil
 ```
 
 Types: [`smelt.builtins.Selector`](types.md#smeltbuiltinsselector)
 
-Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Returns the count of names marked. Call from `early.lua` for full effect.
-
-## `smelt.builtins.enable`
-
-```lua
-fun(selector: smelt.builtins.Selector): integer
-```
-
-Types: [`smelt.builtins.Selector`](types.md#smeltbuiltinsselector)
-
-Undo a prior `disable` for the bundled modules in `selector`. Returns the count of names un-marked. Has no effect if the modules were never disabled.
-
-## `smelt.builtins.is_disabled`
-
-```lua
-fun(module: string): boolean
-```
-
-Return `true` if the dotted module name (e.g. `"smelt.tools.web_search"`) is currently in the disabled set.
-
-## `smelt.builtins.list`
-
-```lua
-fun(): table
-```
-
-Return the sorted dotted module names that are currently disabled.
+Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Call from `early.lua` for full effect.
 

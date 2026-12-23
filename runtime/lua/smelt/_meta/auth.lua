@@ -19,19 +19,15 @@ local auth = {}
 auth.managed_usage = nil
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
---- using credentials matching `opts.scope`, a `usage_scope(provider)` value.
---- `opts.credit_id` names the reset option to spend when the report lists
---- `reset_credits.options`. Reuse `opts.request_id` when retrying an uncertain
---- outcome to avoid a second redemption. Returns the provider's message, or
+--- using credentials matching `opts.scope`. Returns the provider's message, or
 --- `nil, err`.
----@type fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
+---@type fun(provider: string, opts: smelt.auth.RedeemOpts): string?, string?
 auth.redeem_usage_reset = nil
 
 --- Run an authenticated request against a provider-owned endpoint using
 --- smelt-managed credentials. Credentials stay in Rust; Lua receives only
---- the HTTP status and body. `opts.path` must be an absolute path without a
---- URL scheme; `opts.method` defaults to `GET`.
----@type fun(provider: string, opts: { path: string, method: string?, body: string? }): { status: integer, body: string }?, string?
+--- the HTTP status and body.
+---@type fun(provider: string, opts: smelt.auth.RequestOpts): { status: integer, body: string }?, string?
 auth.request = nil
 
 --- Return an opaque login scope for account-usage caches, or nil when managed credentials are unavailable (including externally authenticated providers). Never contains credentials.

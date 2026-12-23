@@ -64,7 +64,7 @@ end)
 
 ## Message other sessions
 
-On Unix, `smelt.sessions` reaches the other live sessions of the same user.
+On Unix, `smelt.peers` reaches the other live sessions of the same user.
 A session accepts messages while its local control is on or after
 `smelt.session.accept_messages(true)`:
 
@@ -73,9 +73,9 @@ smelt.events.on('ready', function() smelt.session.accept_messages(true) end)
 
 smelt.cmd.register('announce', function(ctx)
   smelt.spawn(function()
-    for _, row in ipairs(smelt.sessions.list() or {}) do
+    for _, row in ipairs(smelt.peers.list() or {}) do
       if row.same_project and row.id ~= smelt.session.id() then
-        smelt.sessions.message(row.id, smelt.session.id(), table.concat(ctx.args, ' '))
+        smelt.peers.message(row.id, smelt.session.id(), table.concat(ctx.args, ' '))
       end
     end
   end)
@@ -165,12 +165,12 @@ calls `smelt.task.resume(id, value)`, and returns `value`. Pass
 count that time.
 
 ```lua
-local answer = smelt.task.external(function(id)
-  smelt.engine.ask({
-    system = "Reply with a short file name.",
-    question = "Name this file",
-    on_response = function(response) smelt.task.resume(id, response) end,
-  })
+local turn = smelt.task.external(function(id)
+  local ended
+  ended = smelt.events.on("turn_end", function(event)
+    ended:remove()
+    smelt.task.resume(id, event)
+  end)
 end)
 ```
 

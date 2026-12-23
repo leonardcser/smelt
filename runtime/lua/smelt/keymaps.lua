@@ -10,10 +10,10 @@
 -- mode (`"t"`), where only bindings for that mode apply.
 
 smelt.keymap.timeout("<Esc>", 500)
-smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { desc = "Cycle agent mode" })
-smelt.keymap.set("", "<C-t>", function() smelt.reasoning.cycle() end, { desc = "Cycle reasoning effort" })
+smelt.keymap.set("", "<S-Tab>", function() smelt.mode.cycle() end, { description = "Cycle agent mode" })
+smelt.keymap.set("", "<C-t>", function() smelt.reasoning.cycle() end, { description = "Cycle reasoning effort" })
 smelt.keymap.set("", "<C-End>", function() smelt.transcript.follow_tail() end,
-  { desc = "Jump the transcript to the bottom and follow it" })
+  { description = "Jump the transcript to the bottom and follow it" })
 
 -- Motion, selection and copy, shared by viewers and editable text.
 local VIEW_ACTIONS = {
@@ -96,7 +96,7 @@ local PAGE_KEYS = {
 
 -- Multi-line editing, shared by plugin editor windows and the prompt.
 smelt.keymap.scope("editor", {
-  desc = "Editable text: plugin editor windows, and the prompt",
+  description = "Editable text: plugin editor windows, and the prompt",
   actions = with(VIEW_ACTIONS, {
     newline              = "Insert a newline",
     indented_newline     = "Insert a newline with the current indent",
@@ -177,7 +177,7 @@ smelt.keymap.scope("editor", {
 })
 
 smelt.keymap.scope("prompt", {
-  desc = "The prompt",
+  description = "The prompt",
   extends = "editor",
   actions = {
     interrupt      = "Clear the prompt, else cancel the work in progress, else quit",
@@ -216,7 +216,7 @@ end)
 
 -- Vim Visual mode keeps its own motions, so viewer keys are Normal-mode.
 smelt.keymap.scope("viewer", {
-  desc = "Read-only text: previews, logs and other text windows",
+  description = "Read-only text: previews, logs and other text windows",
   actions = VIEW_ACTIONS,
   keys = concat({
     { "n", "<C-p>",      "move_up"       },
@@ -246,7 +246,7 @@ smelt.keymap.scope("viewer", {
 })
 
 smelt.keymap.scope("program", {
-  desc = "Windows that run a program",
+  description = "Windows that run a program",
   extends = "viewer",
   actions = {
     browse = "Browse the output of the program",
@@ -261,7 +261,7 @@ smelt.keymap.scope("program", {
 
 -- `za`, `zo`, `zc`, `zR` and `zM` also fold, as Vim commands.
 smelt.keymap.scope("transcript", {
-  desc = "The transcript",
+  description = "The transcript",
   extends = "viewer",
   actions = {
     leave       = "Go back to the prompt",
@@ -279,7 +279,7 @@ smelt.keymap.scope("transcript", {
 })
 
 smelt.keymap.scope("input", {
-  desc = "Text inputs of dialogs and pickers",
+  description = "Text inputs of dialogs and pickers",
   actions = {
     submit               = "Submit the text",
     backspace            = "Delete the character before the cursor",

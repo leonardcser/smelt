@@ -14,24 +14,23 @@ Asynchronous HTTP get/post. Yields the calling coroutine until the response land
 ## `smelt.http.get`
 
 ```lua
-fun(url: string, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
+fun(url: string, opts?: smelt.http.RequestOpts): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 ```
 
-Perform an HTTP GET against `url`. Yields the calling coroutine until the
-response lands; the runtime stays responsive throughout. `opts` accepts
-`headers`, `timeout_ms`, `max_redirects`, `max_response_bytes`, and
-`max_retries`. The total timeout includes retries. `truncated` reports that
-the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
-`body` and reported by `body_encoding = "base64"`. Cancellation of the parent
-task drops the in-flight request and raises `{ kind = "cancelled" }` from
-this call.
+Types: [`smelt.http.RequestOpts`](types.md#smelthttprequestopts)
+
+Perform an HTTP GET against `url`. Must run in a yieldable task; cancelling
+it drops the request and raises `{ kind = "cancelled" }`. `truncated`
+reports that the body limit was reached. A non-UTF-8 body is base64 encoded
+in `body` and reported by `body_encoding = "base64"`.
 
 ## `smelt.http.post`
 
 ```lua
-fun(url: string, body: string?, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
+fun(url: string, body?: string, opts?: smelt.http.RequestOpts): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 ```
 
-Perform an HTTP POST against `url` with `body` bytes. Yields the calling
-coroutine until the response lands. Same return shape as `smelt.http.get`.
+Types: [`smelt.http.RequestOpts`](types.md#smelthttprequestopts)
+
+Perform an HTTP POST against `url` with `body` bytes. Same return shape as `smelt.http.get`.
 

@@ -229,6 +229,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.overlay.Overlay"),
         doc: "Overlay handle returned by `smelt.overlay.new(opts)`.",
         fields: smelt_core::class_methods! {
+            "smelt.overlay.Overlay";
             "rect" => fn() -> Option<mlua::Table>, "Return the current compositor-resolved rectangle, including chrome, or nil when closed or its anchor is unavailable.",
             "set_layout" => fn(layout: super::overlay_layout::LuaUiLayout) -> bool, "Replace the layout, keeping overlay options and unchanged slot instances. Omitted caller-owned windows become unmounted, not destroyed. Close them explicitly when no longer needed. Returns false if already closed.",
             "close" => fn() -> (), "Close the overlay. No-op if already closed.",

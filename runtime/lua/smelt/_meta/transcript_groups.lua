@@ -7,9 +7,9 @@
 ---@class smelt.transcript.groups
 local transcript_groups = {}
 
---- Register or replace a declarative transcript group type. This only declares
---- planning metadata; Rust owns deterministic adjacent-run planning and the
---- composed root transcript renderer presents resulting group nodes.
+--- Register a transcript group. This only declares how adjacent blocks group;
+--- the composed root transcript renderer presents the group nodes. Registering
+--- an existing name replaces that group until the returned `Reg` is removed.
 ---@type fun(spec: smelt.transcript.GroupSpec): smelt.Reg
 transcript_groups.register = nil
 

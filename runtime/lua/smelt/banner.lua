@@ -228,14 +228,17 @@ smelt.banner = smelt.banner or {}
 ---@field spans? { text: string, style: smelt.Style|string? }[] Styled runs that make up the line, in place of `text`.
 ---@field suffix? string|{ text: string, style: smelt.Style|string? }[] Text or styled runs appended to the version row, e.g. `"→ v0.7.0  /upgrade"`. A string suffix is dim. Suffixes from several sources join in source order.
 
+---@class smelt.banner.SourceOpts
+---@field order? number Sources render by ascending order, then in registration order. Defaults to 0.
+
 --- Add a named source of banner subtitle lines. `fn` runs whenever the banner is
 --- built and returns nil, a string (one dim line), a `smelt.banner.Subtitle`, or
---- a list of them. A `suffix` extends the version row instead of adding a line. Sources render by ascending `opts.order` (default 0), then
---- in registration order. Errors in `fn` are reported as notifications. Adding a
+--- a list of them. A `suffix` extends the version row instead of adding a line.
+--- Errors in `fn` are reported as notifications. Adding a
 --- name that already exists replaces that source. Removing the returned `Reg`
 --- restores the previous registration if it is still present.
 ---@tier ui_host
----@type fun(name: string, fn: fun(): string|smelt.banner.Subtitle|smelt.banner.Subtitle[]|nil, opts: { order: number? }?): smelt.Reg
+---@type fun(name: string, fn: fun(): string|smelt.banner.Subtitle|smelt.banner.Subtitle[]|nil, opts?: smelt.banner.SourceOpts): smelt.Reg
 function smelt.banner.source(name, fn, opts)
 	if type(name) ~= "string" or name == "" then
 		error("smelt.banner.source: name must be a non-empty string", 2)
@@ -243,7 +246,8 @@ function smelt.banner.source(name, fn, opts)
 	if type(fn) ~= "function" then
 		error("smelt.banner.source: fn must be a function", 2)
 	end
-	return banner_sources:add({ name = name, fn = fn, order = tonumber(opts and opts.order) or 0 })
+	opts = __smelt_internal.options("smelt.banner.SourceOpts", opts)
+	return banner_sources:add({ name = name, fn = fn, order = opts.order or 0 })
 end
 
 --- Rebuild the banner after a source's lines changed, for sources whose lines

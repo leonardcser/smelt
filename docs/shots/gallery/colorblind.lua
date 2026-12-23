@@ -68,4 +68,4 @@ smelt.cmd.register("colorblind", function(ctx)
   vision, fix = v, f
   paint:invalidate()
   smelt.notify.info((f and "corrected for " or "seen with ") .. v)
-end, { desc = "see or correct for color blindness", args = { "protan", "deutan", "tritan", "mono", "fix", "off" } })
+end, { description = "see or correct for color blindness", args = { "protan", "deutan", "tritan", "mono", "fix", "off" } })

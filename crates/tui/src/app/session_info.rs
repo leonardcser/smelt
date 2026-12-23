@@ -160,10 +160,7 @@ impl TuiApp {
             if let Some(mcp) = &self.core.mcp {
                 for tool in mcp.tool_defs() {
                     let name = tool.qualified_name();
-                    let overridden = plugin_tools
-                        .iter()
-                        .any(|p| p.override_core && p.name == name);
-                    if !overridden {
+                    if !plugin_tools.iter().any(|tool| tool.name == name) {
                         tools.push(smelt_llm::ToolDefinition::new(smelt_llm::FunctionSchema {
                             name,
                             description: tool.description,

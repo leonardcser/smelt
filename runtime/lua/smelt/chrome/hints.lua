@@ -31,7 +31,7 @@ local stack = {}
 
 -- Redraw the hints after state that a hints function reads changes.
 function M.refresh()
-  if smelt.statusline then smelt.statusline:invalidate() end
+  smelt.statusline:invalidate()
 end
 
 -- Show `hints` (a list or a function returning one) on the statusline until

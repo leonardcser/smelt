@@ -1,11 +1,16 @@
 -- Charts return spans so callers can compose them with ordinary styled text.
 local blocks = { "▏", "▎", "▍", "▌", "▋", "▊", "▉" }
 
+---@class smelt.ui.ProgressOpts
+---@field width? integer Inner cells, without the edges. Defaults to 20.
+---@field boxed? boolean Draw the edges. Defaults to true.
+---@field filled_style? smelt.Style|string Style of the filled cells.
+---@field empty_style? smelt.Style|string Style of the empty cells. Defaults to dim.
+
 --- Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
---- Width counts the inner cells (default 20); `boxed = false` omits the edges.
----@type fun(ratio: number, opts?: { width?: integer, boxed?: boolean, filled_style?: smelt.Style|string, empty_style?: smelt.Style|string }): smelt.Span[]
+---@type fun(ratio: number, opts?: smelt.ui.ProgressOpts): smelt.Span[]
 function smelt.ui.progress(ratio, opts)
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.ui.ProgressOpts", opts)
   ratio = math.max(0, math.min(1, ratio))
   local width = opts.width or 20
   assert(math.type(width) == "integer" and width >= 0, "expected a non-negative bar width")

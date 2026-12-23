@@ -34,7 +34,7 @@ smelt.transcript.register_tool("grep", {
   compact = grep_collapsed_detail,
 })
 
-local def = smelt.tools.builtin("grep")
+local def = __smelt_internal.tools.native("grep")
 def.summary = function(args, ctx)
   local pattern = args.pattern or ""
   local path = args.path or ""
@@ -43,4 +43,5 @@ def.summary = function(args, ctx)
   if summary == "" then return pattern end
   return summary
 end
-smelt.tools.register(__smelt_internal.tools.with_watchdog(def, { default_ms = 30000, max_ms = 120000, grace_ms = 5000 }))
+def.watchdog = { timeout_ms = 30000, max_ms = 120000, grace_ms = 5000 }
+smelt.tools.register(def)

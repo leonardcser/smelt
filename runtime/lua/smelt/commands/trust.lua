@@ -55,6 +55,6 @@ smelt.cmd.register("trust", function()
     end,
   })
 end, {
-  desc       = "trust the current project's .smelt/ content",
+  description       = "trust the current project's .smelt/ content",
   startup_ok = true,
 })

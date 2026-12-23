@@ -12,8 +12,7 @@ Use the smallest change that fits:
 | ----------------------------------- | ---------------------------------- |
 | Change a header component           | `smelt.transcript.header`          |
 | Change one tool's title or body     | `smelt.transcript.register_tool`   |
-| Replace a block or semantic part    | `smelt.transcript.set_renderer`    |
-| Wrap a renderer                     | `smelt.transcript.extend_renderer` |
+| Wrap or replace a renderer          | `smelt.extend`                     |
 | Render a part's current composition | `smelt.transcript.render_part`     |
 | Group adjacent related blocks       | `smelt.transcript.groups.register` |
 
@@ -116,14 +115,13 @@ the permission dialog. For a different layout, replace a renderer part below.
 
 ## Renderer parts
 
-`set_renderer` and `extend_renderer` target the root block
-renderer by default. Pass `part` to change a stage such as `"user"`, `"thinking"`
-or `"tool_header"`. Tool header changes also apply to grouped tool headers.
-See [`RendererOptions`](../reference/api/types.md#smelttranscriptrendereroptions)
-for supported part names.
+Every renderer is a part, such as `user`, `thinking` or `tool_header`, and an
+extension point `transcript.<part>`. The `root` part renders whole blocks. Tool
+header changes also apply to grouped tool headers. See
+[`RendererPart`](../reference/api/types.md#smelttranscriptrendererpart) for every
+name.
 
-`render_part(name, block, ctx)` uses the current composition, including later
-middleware.
+`render_part(name, block, ctx)` renders a part with its current extensions.
 
 Semantic content is separate from chrome. `tool_header_content` keeps the tool
 name, provider namespace, summary, duration, timestamps and row limits. Add a
@@ -132,24 +130,24 @@ custom marker without rebuilding that content:
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
 
-local chrome = transcript.extend_renderer("my.tool-marker", function(_, tool, ctx)
+local chrome = smelt.extend("transcript.tool_header", "my.tool-marker", function(_, tool, ctx)
   local content = transcript.render_part("tool_header_content", tool, ctx)
   return layout.row_prefix(content, {
     first = { { text = "◆ ", style = "SmeltAccent", selectable = false } },
     rest = { { text = "  ", selectable = false } },
   })
-end, { part = "tool_header" })
+end)
 
 -- chrome:remove() removes this override.
 ```
 
-To omit the marker, set the header renderer to its content renderer:
+To omit the marker, replace the header renderer with its content renderer:
 
 ```lua
 local transcript = smelt.transcript
-transcript.set_renderer(function(block, ctx)
+smelt.extend("transcript.tool_header", "my.tool_header", function(_, block, ctx)
   return transcript.render_part("tool_header_content", block, ctx)
-end, { part = "tool_header" })
+end)
 ```
 
 Likewise, `user_content` provides styled user text without the default panel or
@@ -157,22 +155,20 @@ timestamp. Reuse it in a bubble view:
 
 ```lua
 local transcript, layout = smelt.transcript, smelt.layout
-transcript.set_renderer(function(block, ctx)
+smelt.extend("transcript.user", "my.user", function(_, block, ctx)
   local content = transcript.render_part("user_content", block, ctx)
   return layout.panel(content, { style = "SmeltUserBg", padding = 1 })
-end, { part = "user" })
+end)
 ```
 
-Middleware delegates with `next(block, ctx)`; later registrations run first.
-Names are scoped to the part. Replacing a base keeps its middleware. A `Reg`
-removes only its own registration, not a newer replacement with the same name.
-To wrap a part, use `extend_renderer` and call `next`; a `set_renderer` that
-calls `render_part` on its own part recurses.
+To keep the previous renderer, call `next(block, ctx)`. Later extensions run
+first. Names are scoped to the part: reusing one replaces that extension until its
+`Reg` is removed. Calling `render_part` on the part you extend recurses.
 
 ### Invalidation
 
-Registering, replacing or removing a tool presentation, renderer part or
-middleware invalidates standalone and grouped layouts. When a renderer reads
+Registering or removing a tool presentation or renderer extension
+invalidates standalone and grouped layouts. When a renderer reads
 plugin state that changes later, call `smelt.transcript.invalidate_renderer()`
 after the change.
 
@@ -205,12 +201,12 @@ transcript.groups.register({
   },
 })
 
-transcript.extend_renderer("my.cargo-test-batch", function(next, node, ctx)
+smelt.extend("transcript.group", "my.cargo-test-batch", function(next, node, ctx)
   if node.name ~= "cargo-test-batch" then return next(node, ctx) end
   local summary = layout.text("ran " .. tostring(node.child_count) .. " test commands")
   if ctx.view_state ~= "expanded" then return summary end
   return layout.vbox({ summary, layout.group_children() })
-end, { part = "group" })
+end)
 ```
 
 Selectors let smelt plan groups without calling Lua for every block. Add
@@ -231,10 +227,10 @@ transcript.groups.register({
   name = "execute", min = 2, default_view = "collapsed",
   selector = { kind = "tool", names = { "bash", "stop_process" } },
 })
-transcript.extend_renderer("shell.headers", function(next, group, ctx)
+smelt.extend("transcript.group_preview", "shell.headers", function(next, group, ctx)
   if group.group_kind ~= "execute" then return next(group, ctx) end
   return layout.group_children({ part = "tool_header" })
-end, { part = "group_preview" })
+end)
 ```
 
 To keep the default list instead, customize `tool_preview`. It receives bounded
@@ -243,10 +239,10 @@ To keep the default list instead, customize `tool_preview`. It receives bounded
 calls, fitting labels to one row and highlighting shell commands.
 
 ```lua
-transcript.extend_renderer("shell.process", function(next, child, ctx)
+smelt.extend("transcript.tool_preview", "shell.process", function(next, child, ctx)
   if child.name ~= "stop_process" then return next(child, ctx) end
   return layout.text("process: " .. (child.summary_text or ""))
-end, { part = "tool_preview" })
+end)
 ```
 
 For custom lists, iterate `group.tools` in order. Unlike `group.children`, it

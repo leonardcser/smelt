@@ -6,8 +6,9 @@ use crate::app::transcript::LoadedTranscript;
 use crate::app::TuiApp;
 
 use protocol::{AgentMode, Content, HistoryItem};
+use smelt_core::lua::index::LuaIndex;
 
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct RewindTurn {
     pub(crate) history_idx: usize,
     pub(crate) label: String,
@@ -22,11 +23,29 @@ pub(crate) struct RewindPageRequest {
     live_turns: Vec<RewindTurn>,
 }
 
-#[derive(serde::Serialize)]
 pub(crate) struct RewindPage {
     turns: Vec<RewindTurn>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     next_before: Option<usize>,
+}
+
+impl RewindPage {
+    /// The page as `smelt.session.turns` returns it, with positions from 1.
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        let turns: Vec<_> = self
+            .turns
+            .iter()
+            .map(|turn| {
+                serde_json::json!({
+                    "history_index": LuaIndex(turn.history_idx),
+                    "label": turn.label,
+                })
+            })
+            .collect();
+        serde_json::json!({
+            "turns": turns,
+            "next_before": self.next_before.map(LuaIndex),
+        })
+    }
 }
 
 impl RewindPageRequest {

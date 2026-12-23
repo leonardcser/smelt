@@ -1,6 +1,6 @@
+use crate::lua::options::{field, validate_keys};
 use crate::lua::shared::{
-    RegisteredTranscriptGroup, TranscriptGroupBucket, TranscriptGroupFieldMatch,
-    TranscriptGroupSelector, TranscriptGroupSpec,
+    TranscriptGroupBucket, TranscriptGroupFieldMatch, TranscriptGroupSelector, TranscriptGroupSpec,
 };
 use mlua::prelude::*;
 use smelt_transcript::transcript_model::ViewState;
@@ -87,6 +87,11 @@ fn parse_selector_names(table: &mlua::Table) -> LuaResult<Vec<String>> {
 }
 
 fn parse_selector(table: mlua::Table) -> LuaResult<TranscriptGroupSelector> {
+    validate_keys(
+        &table,
+        &["kind", "name", "names", "terminal", "fields"],
+        "smelt.transcript.GroupSelector",
+    )?;
     let mut fields = Vec::new();
     if let Some(field_table) = table.get::<Option<mlua::Table>>("fields")? {
         for pair in field_table.pairs::<String, mlua::Value>() {
@@ -192,14 +197,23 @@ pub(super) fn parse_view_state(name: String) -> LuaResult<ViewState> {
         .map_err(|error: String| mlua::Error::external(format!("default_view: {error}")))
 }
 
-pub(crate) fn parse_registration(
-    lua: &Lua,
-    spec: mlua::Table,
-    order: u64,
-) -> LuaResult<RegisteredTranscriptGroup> {
+pub(crate) fn parse_group(lua: &Lua, spec: mlua::Table) -> LuaResult<TranscriptGroupSpec> {
+    const CONTEXT: &str = "smelt.transcript.GroupSpec";
+    validate_keys(
+        &spec,
+        &[
+            "name",
+            "priority",
+            "min",
+            "default_view",
+            "selector",
+            "bucket",
+            "through",
+        ],
+        CONTEXT,
+    )?;
     let name = non_empty_string(spec.get("name")?, "name")?;
-    let priority = spec.get::<Option<i64>>("priority")?.unwrap_or(0);
-    let min = spec.get::<Option<usize>>("min")?.unwrap_or(2);
+    let min = field::<Option<usize>, _>(&spec, "min", CONTEXT)?.unwrap_or(2);
     if min < 2 {
         return Err(mlua::Error::external("min must be at least 2"));
     }
@@ -208,21 +222,13 @@ pub(crate) fn parse_registration(
         mlua::Value::Nil => Some(ViewState::Expanded),
         value => Some(parse_view_state(String::from_lua(value, lua)?)?),
     };
-    let selector_table = spec.get::<mlua::Table>("selector")?;
-    let selector = parse_selector(selector_table)?;
-    let bucket = parse_bucket(spec.get::<mlua::Value>("bucket")?)?;
-    let through = parse_through(spec.get::<Option<mlua::Table>>("through")?)?;
-    Ok(RegisteredTranscriptGroup {
-        spec: TranscriptGroupSpec {
-            name,
-            priority,
-            registration_order: order,
-            min,
-            default_view,
-            selector,
-            bucket,
-            through,
-        },
-        token: order,
+    Ok(TranscriptGroupSpec {
+        name,
+        priority: field::<Option<i64>, _>(&spec, "priority", CONTEXT)?.unwrap_or(0),
+        min,
+        default_view,
+        selector: parse_selector(spec.get::<mlua::Table>("selector")?)?,
+        bucket: parse_bucket(spec.get::<mlua::Value>("bucket")?)?,
+        through: parse_through(spec.get::<Option<mlua::Table>>("through")?)?,
     })
 }

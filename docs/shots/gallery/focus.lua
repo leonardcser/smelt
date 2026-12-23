@@ -47,4 +47,4 @@ smelt.cmd.register("focus", function()
   on = not on
   paint:invalidate()
   smelt.notify.info(on and "focus on" or "focus off")
-end, { desc = "fade everything but the message under the mouse" })
+end, { description = "fade everything but the message under the mouse" })

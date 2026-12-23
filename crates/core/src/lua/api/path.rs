@@ -3,9 +3,20 @@
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use crate::lua::LuaShared;
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// Options of `smelt.path.icon`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.path.IconOpts")]
+struct IconOpts {
+    /// Return the color. Defaults to true.
+    colors: Option<bool>,
+    /// Use the color for light backgrounds. Defaults to false.
+    light: Option<bool>,
+}
 
 pub(super) fn register(
     lua: &Lua,
@@ -22,16 +33,11 @@ pub(super) fn register(
     )?;
     m.fn_(
         "icon",
-        "Return `(glyph, color)` for `p`, using the bundled nvim-web-devicons mapping and a generic icon for unknown types. Color is a hex RGB string. Options: `{ colors = true, light = false }`; color is nil when colors are disabled. Does not access the filesystem or depend on the file_icons setting. Returns `(nil, nil)` when `p` has no file name.",
+        "Return `(glyph, color)` for `p`, using the bundled nvim-web-devicons mapping and a generic icon for unknown types. Color is a hex RGB string. Does not access the filesystem or depend on the file_icons setting. Returns `(nil, nil)` when `p` has no file name.",
         &["p", "opts"],
-        |_, (p, opts): (String, Option<mlua::Table>)| -> LuaResult<(Option<String>, Option<String>)> {
-            let (colors, light) = match opts {
-                Some(opts) => (
-                    opts.get::<Option<bool>>("colors")?.unwrap_or(true),
-                    opts.get::<Option<bool>>("light")?.unwrap_or(false),
-                ),
-                None => (true, false),
-            };
+        |_, (p, opts): (String, Option<IconOpts>)| -> LuaResult<(Option<String>, Option<String>)> {
+            let opts = opts.unwrap_or_default();
+            let (colors, light) = (opts.colors.unwrap_or(true), opts.light.unwrap_or(false));
             let options = smelt_transcript::content::file_icons::FileIconOptions::new(true, colors, light, None);
             Ok(match smelt_transcript::content::file_icons::lookup_path_with_color(Path::new(&p), &options) {
                 Some((icon, color)) => {

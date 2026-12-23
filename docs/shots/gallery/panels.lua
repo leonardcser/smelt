@@ -1,9 +1,9 @@
 -- Your messages and every tool call on a panel: a band of background with a row of padding above
 -- and below, each kind of tool in a color of its own. Answers stay plain text between them.
 local transcript, L = smelt.transcript, smelt.layout
-transcript.set_renderer(function(block, ctx)
+smelt.extend("transcript.tool_header", "my.tool_header", function(_, block, ctx)
   return transcript.render_part("tool_header_content", block, ctx)
-end, { part = "tool_header" })
+end)
 
 local function mix(a, b, k)
   return { a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k, a[3] + (b[3] - a[3]) * k }
@@ -24,10 +24,10 @@ for kind, spec in pairs(KINDS) do
   for _, tool in ipairs(spec[2]) do GROUP[tool] = hl end
 end
 
-transcript.extend_renderer("panels", function(next, block, ctx)
+smelt.extend("transcript.tool", "panels", function(next, block, ctx)
   return L.panel(next(block, ctx), { style = GROUP[block.name] or "PanelOther", padding = 1 })
-end, { part = "tool" })
+end)
 
-transcript.extend_renderer("panels", function(next, block, ctx)
+smelt.extend("transcript.group", "panels", function(next, block, ctx)
   return L.panel(next(block, ctx), { style = "PanelRead", padding = 1 })
-end, { part = "group" })
+end)

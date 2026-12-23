@@ -7,14 +7,14 @@
 ---@class smelt.workspace
 local workspace = {}
 
---- Include a project root in the session without loading its Lua.
+--- Include a project root in the session without loading its Lua. Returns true, or `(nil, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(path: string): boolean, string?
+---@type fun(path: string): boolean?, string?
 workspace.attach = nil
 
---- Remove an inactive project without revoking explicit directory access.
+--- Remove an inactive project without revoking explicit directory access. Returns true, or `(nil, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(path: string): boolean, string?
+---@type fun(path: string): boolean?, string?
 workspace.detach = nil
 
 --- List attached projects, active first.

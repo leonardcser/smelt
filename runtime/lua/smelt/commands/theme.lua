@@ -26,7 +26,7 @@ local function notify_used(name)
 end
 
 appearance_picker("theme", {
-  desc = "preview UI and syntax themes",
+  description = "preview UI and syntax themes",
   args = names,
   items = items,
   apply = function(arg)

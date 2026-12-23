@@ -25,14 +25,15 @@ are discarded. Must run inside a yielding context.
 ## `smelt.task.external`
 
 ```lua
-fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
+fun(start: fun(id: integer), opts?: smelt.task.ExternalOpts): any
 ```
+
+Types: [`smelt.task.ExternalOpts`](types.md#smelttaskexternalopts)
 
 Park until an outside completion arrives. `start(id)` runs first and kicks
 off whatever later calls `smelt.task.resume(id, value)`; `external` then
 returns that value. Raises `{ kind = "cancelled" }` if the task is
-cancelled while parked. Pass `{ interactive = true }` for waits on the user, such as
-dialogs: tool watchdog deadlines do not count that time.
+cancelled while parked.
 
 ## `smelt.task.race`
 

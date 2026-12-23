@@ -24,10 +24,12 @@ Return the runs that turn `old` into `new`, in reading order, a deletion before 
 ## `smelt.text.fit`
 
 ```lua
-fun(s: string, width: integer, opts: table?): string
+fun(s: string, width: integer, opts: smelt.text.FitOpts?): string
 ```
 
-Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), and pad when too short (with `opts.fill`, default `" "`) so the result is exactly `width` cells. `opts.align` is `"left"` (default), `"right"`, or `"center"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.
+Types: [`smelt.text.FitOpts`](types.md#smelttextfitopts)
+
+Fit `s` into `width` display cells: truncate when too long and pad when too short, so the result is exactly `width` cells. Handles multi-byte and wide characters.
 
 ## `smelt.text.format_cost`
 
@@ -80,16 +82,12 @@ Return the prose words recognized by `word_model`, in source order with spelling
 ## `smelt.text.references`
 
 ```lua
-fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
+fun(text: string, opts: smelt.text.ReferenceOpts?): smelt.text.Reference[]
 ```
 
-Types: [`smelt.text.Reference`](types.md#smelttextreference)
+Types: [`smelt.text.ReferenceOpts`](types.md#smelttextreferenceopts), [`smelt.text.Reference`](types.md#smelttextreference)
 
-Recognize paths, filenames, domains, HTTP(S) links and email addresses
-without opening files. `format = 'markdown'` also recognizes link
-destinations and inline identifiers. URLs with credentials are skipped.
-Filter `has_query` and `has_fragment` before displaying links in pickers.
-Defaults to plain text and at most 256 matches.
+Recognize paths, filenames, domains, HTTP(S) links and email addresses without opening files. URLs with credentials are skipped. Filter `has_query` and `has_fragment` before displaying links in pickers.
 
 ## `smelt.text.sanitize_utf8`
 
@@ -118,8 +116,10 @@ Remove leading and trailing whitespace from `s`.
 ## `smelt.text.truncate`
 
 ```lua
-fun(s: string, max_bytes: integer, opts: any?): string
+fun(s: string, max_bytes: integer, opts: smelt.text.TruncateOpts?): string
 ```
+
+Types: [`smelt.text.TruncateOpts`](types.md#smelttexttruncateopts)
 
 Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = "head"|"tail", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = "tail" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
 
@@ -144,8 +144,10 @@ Create an empty, in-memory word model independent of prompt history. Both method
 ## `smelt.text.wrap_prefixed`
 
 ```lua
-fun(text: string, width: integer, opts: table?): string[]
+fun(text: string, width: integer, opts: smelt.text.WrapOpts?): string[]
 ```
+
+Types: [`smelt.text.WrapOpts`](types.md#smelttextwrapopts)
 
 Wrap `text` into rows with `opts.prefix` on the first row and `opts.cont_prefix` on continuation rows. Prefer word boundaries, omitting the separating space at a wrap; oversized words split only between graphemes. Explicit newlines start continuation rows. Uses terminal-cell width and returns an array of strings. `width = 0` disables width-based breaks, but still splits explicit newlines and preserves empty lines.
 

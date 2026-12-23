@@ -1,8 +1,8 @@
 -- Matching for every filtered list. A finder maps text to the sorted,
 -- disjoint byte ranges `{ start, stop }` (0-based, `stop` exclusive) it
 -- matched, covering whole graphemes. A page is what a filter returns for one
--- query: `{ items, indices?, _highlight? }`. `indices` maps rows back to
--- the candidates when they were reordered, and `_highlight` holds the
+-- query: `{ items, indices?, highlight? }`. `indices` maps rows back to
+-- the candidates when they were reordered, and `highlight` holds the
 -- `label` and `description` finders that explain why a row is listed.
 -- Pages are read-only: `items` may be the caller's own list.
 local M = {}
@@ -61,7 +61,7 @@ function M.named(items, query, names_only)
   end)
   return {
     items = rows, indices = indices,
-    _highlight = { label = match.name, description = not names_only and match.text or nil },
+    highlight = { label = match.name, description = not names_only and match.text or nil },
   }
 end
 
@@ -70,7 +70,7 @@ function M.commands(query, slash)
   local accent = slash and { fg = "SmeltAccent" } or nil
   for _, cmd in ipairs(smelt.cmd.list()) do
     if not cmd.hidden then
-      items[#items + 1] = { label = cmd.name, description = cmd.desc, prefix_style = accent, label_style = accent }
+      items[#items + 1] = { label = cmd.name, description = cmd.description, prefix_style = accent, label_style = accent }
     end
   end
   -- Ex completes names only. Slash commands can also be discovered by description.

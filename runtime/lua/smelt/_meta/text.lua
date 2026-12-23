@@ -11,8 +11,8 @@ local text = {}
 ---@type fun(old: string, new: string): smelt.text.DiffRun[]
 text.diff = nil
 
---- Fit `s` into `width` display cells: truncate when too long (appending `opts.suffix`, default `"…"`), and pad when too short (with `opts.fill`, default `" "`) so the result is exactly `width` cells. `opts.align` is `"left"` (default), `"right"`, or `"center"`. `opts.pad = false` only truncates, leaving short strings as they are. Handles multi-byte and wide characters.
----@type fun(s: string, width: integer, opts: table?): string
+--- Fit `s` into `width` display cells: truncate when too long and pad when too short, so the result is exactly `width` cells. Handles multi-byte and wide characters.
+---@type fun(s: string, width: integer, opts: smelt.text.FitOpts?): string
 text.fit = nil
 
 --- Format a USD cost with precision that scales to the magnitude: `$0.0042` under one cent, `$0.123` under one dollar, `$1.23` otherwise. Mirrors the format the prompt bar uses for session cost.
@@ -39,12 +39,8 @@ text.line_count = nil
 ---@type fun(text: string): string[]
 text.prose_words = nil
 
---- Recognize paths, filenames, domains, HTTP(S) links and email addresses
---- without opening files. `format = 'markdown'` also recognizes link
---- destinations and inline identifiers. URLs with credentials are skipped.
---- Filter `has_query` and `has_fragment` before displaying links in pickers.
---- Defaults to plain text and at most 256 matches.
----@type fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
+--- Recognize paths, filenames, domains, HTTP(S) links and email addresses without opening files. URLs with credentials are skipped. Filter `has_query` and `has_fragment` before displaying links in pickers.
+---@type fun(text: string, opts: smelt.text.ReferenceOpts?): smelt.text.Reference[]
 text.references = nil
 
 --- Return `s` as valid UTF-8, replacing malformed byte sequences with the Unicode replacement character. Useful when a Lua string came from raw bytes; prefer `smelt.text.truncate` when shortening text.
@@ -62,7 +58,7 @@ text.trim = nil
 
 --- Return a valid UTF-8 string shortened to a byte budget. By default keeps the head: `truncate(s, n)`. `opts` is `{ keep = "head"|"tail", prefix?, suffix? }`: `suffix` is appended after a truncated head and `prefix` placed before a truncated tail; use `{ keep = "tail" }` for recent-message snippets. For display width rather than bytes, use `smelt.text.fit`. Lua string slicing is byte-based and can split Unicode text; this function keeps complete grapheme clusters and also accepts already-invalid Lua byte strings.
 ---@see smelt.text.fit
----@type fun(s: string, max_bytes: integer, opts: any?): string
+---@type fun(s: string, max_bytes: integer, opts: smelt.text.TruncateOpts?): string
 text.truncate = nil
 
 --- Return the visual column count of `s`. Lua's `#s` counts bytes; use this for sizing extmark ranges or computing column offsets so multi-byte and wide characters land correctly.
@@ -74,7 +70,7 @@ text.width = nil
 text.word_model = nil
 
 --- Wrap `text` into rows with `opts.prefix` on the first row and `opts.cont_prefix` on continuation rows. Prefer word boundaries, omitting the separating space at a wrap; oversized words split only between graphemes. Explicit newlines start continuation rows. Uses terminal-cell width and returns an array of strings. `width = 0` disables width-based breaks, but still splits explicit newlines and preserves empty lines.
----@type fun(text: string, width: integer, opts: table?): string[]
+---@type fun(text: string, width: integer, opts: smelt.text.WrapOpts?): string[]
 text.wrap_prefixed = nil
 
 return text

@@ -7,21 +7,8 @@
 ---@class smelt.builtins
 local builtins = {}
 
---- Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Returns the count of names marked. Call from `early.lua` for full effect.
----@type fun(selector: smelt.builtins.Selector): integer
+--- Mark the bundled modules in `selector` as disabled. The auto-loader skips matching `require()` calls. Call from `early.lua` for full effect.
+---@type fun(selector: smelt.builtins.Selector): nil
 builtins.disable = nil
-
---- Undo a prior `disable` for the bundled modules in `selector`. Returns the count of names un-marked. Has no effect if the modules were never disabled.
----@type fun(selector: smelt.builtins.Selector): integer
-builtins.enable = nil
-
---- Return `true` if the dotted module name (e.g. `"smelt.tools.web_search"`) is currently in the disabled set.
----@see smelt.tools.web_search
----@type fun(module: string): boolean
-builtins.is_disabled = nil
-
---- Return the sorted dotted module names that are currently disabled.
----@type fun(): table
-builtins.list = nil
 
 return builtins

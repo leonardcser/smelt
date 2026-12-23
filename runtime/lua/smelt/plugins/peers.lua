@@ -11,7 +11,7 @@ end
 -- The other sessions of this project by ID, this session's ID, and the
 -- shortest display width of at least 8 that keeps all of them distinct.
 local function discover()
-  local rows, err = smelt.sessions.list()
+  local rows, err = smelt.peers.list()
   if not rows then return nil, err end
   local self = smelt.session.id()
   local peers, ids = {}, { [self] = true }
@@ -92,7 +92,7 @@ smelt.tools.register({
     end
     if not target then return error_result('Peer not found') end
     local result = smelt.task.timeout(3000, function()
-      return table.pack(smelt.sessions.message(target, self:sub(1, width), text))
+      return table.pack(smelt.peers.message(target, self:sub(1, width), text))
     end)
     if not result then return error_result('Delivery unconfirmed; the message may have arrived') end
     if not result[1] then return error_result(result[2]) end

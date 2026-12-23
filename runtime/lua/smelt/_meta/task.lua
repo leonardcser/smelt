@@ -17,9 +17,8 @@ task.all = nil
 --- Park until an outside completion arrives. `start(id)` runs first and kicks
 --- off whatever later calls `smelt.task.resume(id, value)`; `external` then
 --- returns that value. Raises `{ kind = "cancelled" }` if the task is
---- cancelled while parked. Pass `{ interactive = true }` for waits on the user, such as
---- dialogs: tool watchdog deadlines do not count that time.
----@type fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
+--- cancelled while parked.
+---@type fun(start: fun(id: integer), opts?: smelt.task.ExternalOpts): any
 task.external = nil
 
 --- Run `fns` concurrently; first to return wins. Returns the winner's

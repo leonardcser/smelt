@@ -95,7 +95,7 @@ function M.fresh(life)
     local now = ctx.now_ms / 1000
     local rows, live = {}, {}
     for _, b in ipairs(M.blocks()) do
-      local st = seen[b.block_id] or { deep = -1, born = {} }
+      local st = seen[b.block_id] or { deep = 0, born = {} }
       live[b.block_id] = st
       st.rect, st.top = b.rect, b.top
       if b.streaming then

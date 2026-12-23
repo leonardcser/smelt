@@ -141,7 +141,7 @@ calls. Add `headless = true` to also run without a terminal.
 ```lua
 smelt.cmd.register("focus-model", function()
   smelt.model.set("provider/model")
-end, { desc = "Select the review model", headless = true, control = true })
+end, { description = "Select the review model", headless = true, control = true })
 ```
 
 Plugins aren't sandboxed. Expose only trusted actions, validate arguments and

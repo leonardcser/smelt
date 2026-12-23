@@ -29,7 +29,7 @@ local function append(dst, src)
 end
 
 -- ── Choices ──────────────────────────────────────────────────────────
--- `items`: `{ label, desc?, mark?, disabled?, key? }`. `label` and `mark`
+-- `items`: `{ label, description?, mark?, disabled?, key? }`. `label` and `mark`
 -- are strings or spans; `mark` follows the label (a check, a count).
 -- Descriptions sit in a muted column beside the labels, or under each
 -- label when the row is too narrow. Digits 1-9 pick an item.
@@ -123,11 +123,11 @@ function K.choices(items, opts)
     local lw, dw = 0, 0
     local rows_needed = false
     for _, it in ipairs(self._items) do
-      rows_needed = rows_needed or wrap and (multiline(it.label) or multiline(it.desc))
+      rows_needed = rows_needed or wrap and (multiline(it.label) or multiline(it.description))
       local l = spans.width(spans.of(it.label)) + spans.width(spans.of(it.mark))
       if it.mark and it.mark ~= "" then l = l + 1 end
       lw = math.max(lw, l)
-      dw = math.max(dw, width(it.desc or ""))
+      dw = math.max(dw, width(it.description or ""))
     end
     local inline = not rows_needed and (dw == 0 or lead + lw + 2 + dw <= w)
 
@@ -162,17 +162,17 @@ function K.choices(items, opts)
         if inline and dw > 0 then
           append(row, fit(label, math.min(lw, room)))
           local desc_room = w - lead - lw - 2
-          if desc_room > 0 and it.desc and it.desc ~= "" then
+          if desc_room > 0 and it.description and it.description ~= "" then
             row[#row + 1] = { text = "  " }
-            append(row, cut({ { text = one_line(it.desc), style = MUTED } }, desc_room))
+            append(row, cut({ { text = one_line(it.description), style = MUTED } }, desc_room))
           end
         else
           append(row, cut(label, room))
         end
         rows = { row }
       end
-      if not inline and it.desc and it.desc ~= "" then
-        for _, desc in ipairs(rows_of(it.desc, MUTED, room)) do rows[#rows + 1] = desc end
+      if not inline and it.description and it.description ~= "" then
+        for _, desc in ipairs(rows_of(it.description, MUTED, room)) do rows[#rows + 1] = desc end
       end
       for k, r in ipairs(rows) do
         lines[#lines + 1] = k == 1 and r or append({ { text = indent } }, r)

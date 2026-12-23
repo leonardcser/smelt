@@ -67,6 +67,6 @@ local function turn_over()
   paint:invalidate()
 end
 
-smelt.cmd.register("flip", turn_over, { desc = "turn the screen upside down, or back" })
+smelt.cmd.register("flip", turn_over, { description = "turn the screen upside down, or back" })
 
 if smelt.time.format("%m-%d") == "04-01" then smelt.timer.after(1200, turn_over) end

@@ -15,34 +15,31 @@ ui.composer = nil
 
 --- Configure the next open of a named host. See `ui.slots()` for supported
 --- options. `"*"` defaults apply only to hosts supporting each option.
---- `placement` accepts `docked`, `center`, `page` or a destination such as
---- `screen.right`. Picker `window` options merge by property, not by style
---- attribute. Removing the registration restores earlier preferences.
----@type fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg
+--- Picker `window` options merge by property, not by style attribute.
+--- Removing the registration restores earlier preferences.
+---@type fun(name: string, opts: smelt.ui.PresentationOpts): smelt.Reg
 ui.configure = nil
 
 --- Tier: Host - Available in every runtime, including headless mode.
 --- Advertise a lazy slot and its default panels. Returns the target name.
---- Set `destination` only for slots that can host independently opened viewers.
----@type fun(target: string, opts?: { panels?: string[], host?: smelt.ui.Host|string[], destination?: boolean }): string
+---@type fun(target: string, opts?: smelt.ui.DeclareOpts): string
 ui.declare = nil
 
---- Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
----@type fun(node: smelt.ui.Node, opts: table?): smelt.ui.Node
+--- Wrap a subtree in a border, title and padding. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
+---@type fun(node: smelt.ui.Node, opts: smelt.ui.FrameOpts?): smelt.ui.Node
 ui.frame = nil
 
---- Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
----@type fun(items: table, opts: table?): smelt.ui.Node
+--- Lay nodes out left to right.
+---@type fun(items: smelt.ui.Column[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ui.hbox = nil
 
 --- Invalidate the retained main layout so its composer runs during the next frame. Use this after changing closed-over state that affects layout structure or constraints.
 ---@type fun(): nil
 ui.invalidate = nil
 
---- Wrap a Win or Paint handle into a leaf node. `opts.size` sets the leaf's natural size: a `{w, h}` table for a fixed size or a `smelt.ui.sizer(...)` handle the plugin can update live. Without it, windows report their content size and paints report none. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
----@see smelt.ui.sizer
+--- Wrap a Win or Paint handle into a leaf node. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
 ---@see smelt.ui.frame
----@type fun(win_or_paint: any, opts: table?): smelt.ui.Node
+---@type fun(win_or_paint: any, opts: smelt.ui.LeafOpts?): smelt.ui.Node
 ui.leaf = nil
 
 --- Return a node's live Win and Paint handles in declaration order, without duplicates. Frames are not leaves. Useful for wiring interaction and invalidation across a composed view.
@@ -64,8 +61,7 @@ ui.meters = nil
 ui.presentation = nil
 
 --- Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
---- Width counts the inner cells (default 20); `boxed = false` omits the edges.
----@type fun(ratio: number, opts?: { width?: integer, boxed?: boolean, filled_style?: smelt.Style|string, empty_style?: smelt.Style|string }): smelt.Span[]
+---@type fun(ratio: number, opts?: smelt.ui.ProgressOpts): smelt.Span[]
 ui.progress = nil
 
 --- Name a subtree of the screen layout for overlays. The region follows its outer bounds through resize and recomposition without changing its size. Each name may occur once in the mounted screen. The default layout marks `prompt` (input and its chrome, excluding the auxiliary row) and `workspace` (the area for pages and shell output).
@@ -99,8 +95,8 @@ ui.sizer = nil
 
 --- Declare a vertical stack of contributions in a screen, overlay or dialog.
 --- An empty slot takes no space in a box. Optional host panels use the same
---- named factories as dialogs. Pass host-specific context with `data`.
----@type fun(target: string, opts?: { panels?: smelt.ui.Panel[], data?: any, on_select?: fun(fn: fun(item: any)): smelt.Reg }): smelt.ui.Node
+--- named factories as dialogs.
+---@type fun(target: string, opts?: smelt.ui.SlotOpts): smelt.ui.Node
 ui.slot = nil
 
 --- List targets and supported presentation options, including lazy layouts.
@@ -111,15 +107,15 @@ ui.slots = nil
 
 --- Add or replace a panel. Panels sort by `order`, then registration time.
 --- Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
---- order and height. `height` accepts `vbox` constraints. Returning `nil` or
---- raising an error falls back to the previous factory.
+--- order and height. Returning `nil` or raising an error falls back to the
+--- previous factory.
 ---
 --- Screen slots update on the next layout. Other slots update when their host
 --- opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
 --- `center` using existing nodes. `ctx.data` gives `term_w`, `term_h`,
 --- `prompt_input_rows` and `dialog`. Include an active dialog exactly once.
 --- Create windows, timers and subscriptions in slots.
----@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
+---@type fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: smelt.ui.SourceOpts): smelt.Reg
 ui.source = nil
 
 --- Inspect sources in declared order without invoking any factories. `depth`
@@ -140,12 +136,12 @@ ui.split = nil
 ---@type fun(opts: smelt.ui.TextOpts?): smelt.win.Win
 ui.text = nil
 
---- Style a frame title like the built-in windows. Set `pad` to add a space on each side.
----@type fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
+--- Style a frame title like the built-in windows.
+---@type fun(title: string|table, opts?: smelt.ui.TitleOpts): table|string|nil
 ui.title = nil
 
---- Vertical container. `items` is an array of `{ node, height = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
----@type fun(items: table, opts: table?): smelt.ui.Node
+--- Stack nodes top to bottom.
+---@type fun(items: smelt.ui.Row[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ui.vbox = nil
 
 --- Snapshot mounted windows, including windows outside named slots. `target`

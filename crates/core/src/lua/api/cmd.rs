@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[lua(name = "smelt.cmd.RegisterOpts")]
 pub struct LuaCmdRegisterOpts {
     /// Human-readable description shown in `/help` and the slash-command picker.
-    pub desc: Option<String>,
+    pub description: Option<String>,
     /// Positional argument labels used for help text and completion hints.
     /// Defaults to the usage of `spec`.
     #[lua(default)]
@@ -25,7 +25,7 @@ pub struct LuaCmdRegisterOpts {
     pub spec: Option<super::cli::LuaCommandSpec>,
     /// Path completion by 1-based position, or `rest` after `--`. Each entry is
     /// `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning
-    /// `{ items, searching?, scanning? }`. Requires `spec`.
+    /// a `smelt.picker.Page`. Requires `spec`.
     pub complete: Option<mlua::Table>,
     /// Return live argument labels for this command's hint. Overrides `args`;
     /// errors or invalid results fall back to `args`.
@@ -43,9 +43,6 @@ pub struct LuaCmdRegisterOpts {
     pub startup_ok: Option<bool>,
     /// If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`.
     pub hidden: Option<bool>,
-    /// If true, replace an existing command with the same name. Defaults to `false`.
-    #[lua(rename = "override", default)]
-    pub override_existing: bool,
 }
 
 fn completion_providers(
@@ -139,7 +136,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.",
+            "Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. Registering an existing name covers that command until the returned `Reg` is removed.",
             &["name", "handler", "opts"],
             move |lua,
                   (name, handler, opts): (
@@ -160,13 +157,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let busy = CommandBusyBehavior::parse(opts.busy.as_deref().unwrap_or("run"))
                     .map_err(LuaError::RuntimeError)?;
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                let token = s
-                    .register_command(
+                let token = s.register_command(
                         name.clone(),
                         RegisteredCommand {
                             handle,
-                            token: 0,
-                            description: opts.desc,
+                            description: opts.description,
                             complete: opts.complete.map(|providers| completion_providers(lua, providers, spec.as_ref())).transpose()?,
                             args,
                             args_fn: opts.args_fn
@@ -182,13 +177,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             hidden: opts.hidden.unwrap_or(false),
                             spec,
                         },
-                        opts.override_existing,
-                    )
-                    .map_err(LuaError::RuntimeError)?;
-                let s_for_reg = s.clone();
-                Ok(LuaReg::new(move || {
-                    s_for_reg.unregister_command_token(&name, token)
-                }))
+                    ).map_err(LuaError::RuntimeError)?;
+                let s = s.clone();
+                Ok(LuaReg::new(move || s.remove_command(&name, token)))
             },
         )?;
     }
@@ -231,12 +222,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "list",
-            "List registered commands by name. Each row has `{ name, desc, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.",
+            "List registered commands by name. Each row has `{ name, description, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.",
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
                 struct Row {
                     name: String,
-                    desc: Option<String>,
+                    description: Option<String>,
                     args: Vec<String>,
                     spec: Option<crate::lua::CommandSpec>,
                     args_fn: Option<mlua::Function>,
@@ -247,16 +238,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     startup_ok: bool,
                     hidden: bool,
                 }
-                let rows: Vec<Row> = s
-                    .commands
-                    .lock()
-                    .map(|m| -> LuaResult<Vec<Row>> {
-                        let mut rows = m
+                let rows: Vec<Row> = {
+                        let commands = crate::lua::shared::lock(&s.commands);
+                        let mut rows = commands
                             .iter()
                             .map(|(name, cmd)| -> LuaResult<Row> {
                                 Ok(Row {
-                                    name: name.clone(),
-                                    desc: cmd.description.clone(),
+                                    name: name.to_string(),
+                                    description: cmd.description.clone(),
                                     args: cmd.args.clone(),
                                     spec: cmd.spec.clone(),
                                     args_fn: cmd.args_fn.as_ref()
@@ -274,14 +263,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             })
                             .collect::<LuaResult<Vec<_>>>()?;
                         rows.sort_by(|a, b| a.name.cmp(&b.name));
-                        Ok(rows)
-                    })
-                    .unwrap_or_else(|_| Ok(Vec::new()))?;
+                        rows
+                    };
                 let table = lua.create_table()?;
                 for (i, cmd) in rows.into_iter().enumerate() {
                     let row = lua.create_table()?;
                     row.set("name", cmd.name)?;
-                    row.set("desc", cmd.desc)?;
+                    row.set("description", cmd.description)?;
                     row.set("args", cmd.args)?;
                     if let Some(spec) = cmd.spec {
                         row.set("spec", crate::lua::value::from_json(lua, &spec.discovery())?)?;

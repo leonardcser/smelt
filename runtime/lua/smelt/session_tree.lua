@@ -1,4 +1,4 @@
--- Arrange a flat list of session entries (as returned by `smelt.session.list`)
+-- Arrange a flat list of session entries (as returned by `smelt.sessions.list`)
 -- into a DFS-ordered tree by `parent_id`. Each returned entry is a shallow
 -- copy with tree metadata:
 --   * `depth` - 0 for roots, 1 for first-level forks, ...

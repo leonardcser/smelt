@@ -10,7 +10,7 @@ local LIST = declare("ps", { panels = { "preview" } })
 local LOGS = declare("ps.logs")
 
 smelt.keymap.scope("ps", {
-  desc = "Processes",
+  description = "Processes",
   extends = "dialog.view",
   actions = {
     kill    = "Stop the selected process",
@@ -26,7 +26,7 @@ smelt.keymap.scope("ps", {
 })
 
 smelt.keymap.scope("ps.logs", {
-  desc = "Process output",
+  description = "Process output",
   extends = "dialog.view",
   actions = { kill = "Stop the process", refresh = "Refresh the output" },
   keys = { { "", "x", "kill" }, { "", "<C-r>", "refresh" } },
@@ -182,4 +182,4 @@ end
 
 smelt.cmd.register("ps", function()
   smelt.spawn(open_ps)
-end, { desc = "show and manage background commands", busy = "run" })
+end, { description = "show and manage background commands", busy = "run" })

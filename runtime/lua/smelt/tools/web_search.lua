@@ -159,7 +159,6 @@ local providers = {
 smelt.tools.register({
   name = "web_search",
   description = "Search the web for titles, URLs and snippets.",
-  override = true,
   access = "read",
   parameters = {
     type = "object",

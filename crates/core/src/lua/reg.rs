@@ -220,6 +220,7 @@ pub fn register_class_doc() {
 Idempotent: subsequent calls return `false`.",
         visibility: crate::lua::doc::ApiVisibility::Public,
         fields: crate::class_methods! {
+            "smelt.Reg";
             "remove" => fn() -> bool, "Undo the registration. Returns `true` the first time; `false` on subsequent calls or when the underlying target is already gone.",
         },
     });

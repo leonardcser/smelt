@@ -25,13 +25,23 @@ Create an empty JSON array table. Unlike `{}`, it encodes as `[]` while empty.
 fun(text: string): any, string?
 ```
 
-Decode JSON into a Lua value. Returns `(value, nil)` on success or `(nil, err_string)` on failure.
+Decode JSON into a Lua value. Returns nil and an error message when `text` is not valid JSON. Null object fields are absent; null array items are `smelt.json.null`.
 
 ## `smelt.json.encode`
 
 ```lua
-fun(value: any, opts: table?): string
+fun(value: any, opts: smelt.json.EncodeOpts?): string
 ```
 
-Encode a Lua value as JSON. Pass `{ pretty = true }` to format with indentation. Tables with contiguous 1..N integer keys encode as arrays; other tables encode as objects. Use `smelt.json.array()` for an empty array. Raises an error for cycles, nesting deeper than 128 levels, functions and other non-data values, non-finite numbers, and strings that are not valid UTF-8.
+Types: [`smelt.json.EncodeOpts`](types.md#smeltjsonencodeopts)
+
+Encode a Lua value as JSON. Tables with contiguous 1..N integer keys encode as arrays; other tables encode as objects. Use `smelt.json.array()` for an empty array. Raises an error for cycles, nesting deeper than 128 levels, functions and other non-data values, non-finite numbers, and strings that are not valid UTF-8.
+
+## `smelt.json.null`
+
+```lua
+lightuserdata
+```
+
+JSON `null`, for places where nil would leave no trace: an array item, or an object field that must be sent as `null`. `smelt.json.decode` returns it for null array items; null object fields are absent.
 

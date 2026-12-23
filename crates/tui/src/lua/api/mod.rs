@@ -30,6 +30,7 @@ mod work;
 mod worktree;
 
 use super::{LuaRuntime, LuaShared};
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_module_doc, ApiVisibility, Tier};
 use smelt_core::lua::module::LuaMod;
@@ -147,6 +148,16 @@ pub(super) fn register_host_extensions(
 }
 
 /// The generation that owns this VM, independent of any scoped terminal host.
+/// Options of `smelt.quit`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.QuitOpts")]
+struct QuitOpts {
+    /// Exit status of the process. Defaults to 0.
+    code: Option<i32>,
+    /// Text for stderr once the terminal is restored, such as why a subcommand could not run.
+    message: Option<String>,
+}
+
 fn current_shared(lua: &Lua) -> LuaResult<Arc<LuaShared>> {
     lua.app_data_ref::<Arc<LuaShared>>()
         .map(|shared| Arc::clone(&shared))
@@ -270,17 +281,13 @@ impl LuaRuntime {
         )?;
         smelt_root.live_only_fn(
             "quit",
-            "Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.",
+            "Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns.",
             &["opts"],
-            |_, opts: Option<mlua::Table>| -> LuaResult<()> {
-                let exit = opts
-                    .map(|opts| -> LuaResult<_> {
-                        Ok(crate::app::QuitExit {
-                            code: opts.get::<Option<i32>>("code")?.unwrap_or(0),
-                            message: opts.get::<Option<String>>("message")?,
-                        })
-                    })
-                    .transpose()?;
+            |_, opts: Option<QuitOpts>| -> LuaResult<()> {
+                let exit = opts.map(|opts| crate::app::QuitExit {
+                    code: opts.code.unwrap_or(0),
+                    message: opts.message,
+                });
                 crate::lua::with_app(|app| app.request_quit(exit))?;
                 Ok(())
             },

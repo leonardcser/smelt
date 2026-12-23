@@ -154,7 +154,8 @@ pub struct AskHandlers {
     pub response: Option<Function>,
     pub delta: Option<Function>,
     pub rejected: Option<Function>,
-    /// `smelt.Guard`; once `guard:alive()` is false no callback fires.
+    /// `smelt.Guard`. Once `guard:alive()` is false the draft callbacks stop,
+    /// and the response is a cancellation.
     pub guard: Option<Table>,
 }
 
@@ -223,18 +224,22 @@ pub fn dispatch_callbacks(
                 .guard
                 .map(|guard| lua.registry_value(&guard.key))
                 .transpose()?;
-            if !guard_alive(guard)? {
-                return Ok(true);
-            }
+            let cancelled = protocol::ModelError {
+                kind: protocol::ModelErrorKind::Cancelled,
+                message: "cancelled".into(),
+            };
+            let (message, error) = if guard_alive(guard)? {
+                (message.as_ref(), error.as_ref())
+            } else {
+                (None, Some(&cancelled))
+            };
             if let Some(handle) = callbacks.response {
                 let callback: Function = lua.registry_value(&handle.key)?;
                 let message = message
-                    .as_ref()
                     .map(|message| super::serde_to_lua_preserving_nulls(lua, message))
                     .transpose()?
                     .unwrap_or(Value::Nil);
                 let error = error
-                    .as_ref()
                     .map(|error| super::serde_to_lua_preserving_nulls(lua, error))
                     .transpose()?
                     .unwrap_or(Value::Nil);
@@ -400,12 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_guard_silences_callbacks_and_the_response_still_clears_them() {
+    fn a_dead_guard_silences_drafts_and_cancels_the_response() {
         let lua = Lua::new();
         let shared = LuaShared::default();
-        lua.load("alive = true; calls = 0").exec().unwrap();
-        let callback: Function = lua
-            .load("return function() calls = calls + 1 end")
+        lua.load("alive = true; deltas = 0").exec().unwrap();
+        let delta: Function = lua
+            .load("return function() deltas = deltas + 1 end")
+            .eval()
+            .unwrap();
+        let response: Function = lua
+            .load("return function(message, err) reply, kind = message, err.kind end")
             .eval()
             .unwrap();
         let guard: Table = lua
@@ -416,8 +425,8 @@ mod tests {
             &shared,
             &lua,
             AskHandlers {
-                response: Some(callback.clone()),
-                delta: Some(callback),
+                response: Some(response),
+                delta: Some(delta),
                 guard: Some(guard),
                 ..AskHandlers::default()
             },
@@ -432,11 +441,17 @@ mod tests {
         assert!(dispatch_callbacks(&shared, &lua, &delta).unwrap());
         let response = EngineEvent::EngineAskResponse {
             id,
-            message: None,
+            message: Some(protocol::Message::assistant(
+                Some(protocol::Content::text("late")),
+                None,
+                None,
+            )),
             error: None,
         };
         assert!(dispatch_callbacks(&shared, &lua, &response).unwrap());
-        assert_eq!(lua.globals().get::<u64>("calls").unwrap(), 1);
+        lua.load("assert(deltas == 1 and reply == nil and kind == 'cancelled', kind)")
+            .exec()
+            .unwrap();
         assert!(shared.ask_callbacks.lock().unwrap().is_empty());
     }
 

@@ -14,11 +14,14 @@ local function run(op, effect, args)
   return result.value, nil
 end
 
---- Read the text file at `path`. `opts.max_bytes` reads at most that many
---- bytes, cut at a character boundary, and replaces invalid UTF-8; without
---- it, a file that is not UTF-8 fails. Returns the text, or `nil, err`.
----@type fun(path: string, opts: { max_bytes: integer? }?): string?, string?
+---@class smelt.fs.ReadOpts
+---@field max_bytes? integer Read at most this many bytes, cut at a character boundary, and replace invalid UTF-8.
+
+--- Read the text file at `path`. Without `opts.max_bytes`, a file that is not
+--- UTF-8 fails. Returns the text, or `nil, err`.
+---@type fun(path: string, opts?: smelt.fs.ReadOpts): string?, string?
 function smelt.fs.read(path, opts)
+  opts = internal.options("smelt.fs.ReadOpts", opts)
   return run("read", false, { path = path, opts = opts })
 end
 
@@ -38,14 +41,18 @@ function smelt.fs.read_dir(path)
   return run("read_dir", false, { path = path })
 end
 
+---@class smelt.fs.GlobOpts
+---@field limit? integer Most paths to return. Defaults to 200.
+---@field max_scanned? integer Most entries to look at. Defaults to 100000.
+---@field timeout_ms? integer Defaults to 30000.
+
 --- Find paths matching `pattern` under `path` (default: the session
---- directory), honouring `.gitignore`, newest first. `opts` accepts `max`
---- (default 200), `max_scanned` (default 100000) and `timeout_ms` (default
---- 30000). Returns `{ paths, scanned, truncated, scan_limit_hit, timed_out }`,
---- or `nil, err`. Inside a tool call, `paths` leaves out the files the call
---- may not read.
----@type fun(pattern: string, path: string?, opts: { max: integer?, max_scanned: integer?, timeout_ms: integer? }?): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
+--- directory), honouring `.gitignore`, newest first. Returns
+--- `{ paths, scanned, truncated, scan_limit_hit, timed_out }`, or `nil, err`.
+--- Inside a tool call, `paths` leaves out the files the call may not read.
+---@type fun(pattern: string, path: string?, opts?: smelt.fs.GlobOpts): { paths: string[], scanned: integer, truncated: boolean, scan_limit_hit: boolean, timed_out: boolean }?, string?
 function smelt.fs.glob(pattern, path, opts)
+  opts = internal.options("smelt.fs.GlobOpts", opts)
   return run("glob", false, { pattern = pattern, path = path, opts = opts })
 end
 
@@ -63,11 +70,14 @@ function smelt.fs.mkdir(path)
   return run("mkdir", true, { path = path })
 end
 
---- Delete the file, symlink or empty directory at `path`. With
---- `opts.recursive`, delete a directory and everything in it. Returns
---- `true`, or `nil, err`. Raises in a module body.
----@type fun(path: string, opts: { recursive: boolean? }?): true?, string?
+---@class smelt.fs.RemoveOpts
+---@field recursive? boolean Delete a directory and everything in it.
+
+--- Delete the file, symlink or empty directory at `path`. Returns `true`, or
+--- `nil, err`. Raises in a module body.
+---@type fun(path: string, opts?: smelt.fs.RemoveOpts): true?, string?
 function smelt.fs.remove(path, opts)
+  opts = internal.options("smelt.fs.RemoveOpts", opts)
   return run("remove", true, { path = path, opts = opts })
 end
 
@@ -85,14 +95,16 @@ function smelt.fs.copy(from, to)
   return run("copy", true, { from = from, to = to })
 end
 
+---@class smelt.fs.WatchOpts
+---@field recursive? boolean Watch everything below `path`, not only the entries directly in it. Defaults to true.
+---@field name? string Report only entries with this file name, also ones that do not exist yet.
+
 --- Watch `path` for changes. Calls `handler(event)` for each event, where
 --- `event = { kind, detail?, paths }`. `kind` is one of `"create" | "modify" | "remove" | "rename" | "access" | "other" | "any"`;
 --- `detail` carries notify's sub-kind when one is reported (e.g. `kind = "create"` → `detail = "file" | "folder"`).
---- `opts.recursive` defaults to true; set false to watch only the immediate
---- entries of a directory. `opts.name` reports only entries with that file
---- name, also ones that do not exist yet. Returns a `Reg` whose `:remove()` stops the
+--- Returns a `Reg` whose `:remove()` stops the
 --- watcher and cancels event delivery.
----@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts: { recursive: boolean?, name: string? }?): smelt.Reg
+---@type fun(path: string, handler: fun(event: { kind: string, detail: string?, paths: string[] }), opts?: smelt.fs.WatchOpts): smelt.Reg
 function smelt.fs.watch(path, handler, opts)
   if type(path) ~= "string" then
     error("smelt.fs.watch: path must be a string", 2)
@@ -100,7 +112,8 @@ function smelt.fs.watch(path, handler, opts)
   if type(handler) ~= "function" then
     error("smelt.fs.watch: handler must be a function", 2)
   end
-  local watcher_id, err = internal.fs.__watch_register(path, opts or {})
+  opts = internal.options("smelt.fs.WatchOpts", opts)
+  local watcher_id, err = internal.fs.__watch_register(path, opts)
   if not watcher_id then
     error("smelt.fs.watch: " .. tostring(err), 2)
   end

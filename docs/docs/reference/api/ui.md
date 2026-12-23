@@ -28,51 +28,53 @@ rearrange `ctx.parts`, delegate with `ctx.next()` or insert slots.
 ## `smelt.ui.configure`
 
 ```lua
-fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg
+fun(name: string, opts: smelt.ui.PresentationOpts): smelt.Reg
 ```
 
-Types: [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.ui.PresentationOpts`](types.md#smeltuipresentationopts), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 Configure the next open of a named host. See `ui.slots()` for supported
 options. `"*"` defaults apply only to hosts supporting each option.
-`placement` accepts `docked`, `center`, `page` or a destination such as
-`screen.right`. Picker `window` options merge by property, not by style
-attribute. Removing the registration restores earlier preferences.
+Picker `window` options merge by property, not by style attribute.
+Removing the registration restores earlier preferences.
 
 ## `smelt.ui.declare`
 
 ```lua
-fun(target: string, opts?: { panels?: string[], host?: smelt.ui.Host|string[], destination?: boolean }): string
+fun(target: string, opts?: smelt.ui.DeclareOpts): string
 ```
 
-Types: [`smelt.ui.Host`](types.md#smeltuihost)
+Types: [`smelt.ui.DeclareOpts`](types.md#smeltuideclareopts)
 
 **Availability:** Everywhere, including headless mode.
 
 Advertise a lazy slot and its default panels. Returns the target name.
-Set `destination` only for slots that can host independently opened viewers.
 
 ## `smelt.ui.frame`
 
 ```lua
-fun(node: smelt.ui.Node, opts: table?): smelt.ui.Node
+fun(node: smelt.ui.Node, opts: smelt.ui.FrameOpts?): smelt.ui.Node
 ```
+
+Types: [`smelt.ui.FrameOpts`](types.md#smeltuiframeopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Wrap a subtree in a border, title and padding. `opts` accepts `border`, `title` and `padding` (uniform inner inset on all sides, inside any border). Title spans with an `id` fire the framed window's `press` event with `title = id` when the frame directly wraps a leaf. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
+Wrap a subtree in a border, title and padding. Natural size is the child's demand plus the frame; the child fills the inset area when the parent grows. Frames nest.
 
 ## `smelt.ui.hbox`
 
 ```lua
-fun(items: table, opts: table?): smelt.ui.Node
+fun(items: smelt.ui.Column[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ```
+
+Types: [`smelt.ui.Column`](types.md#smeltuicolumn), [`smelt.ui.BoxOpts`](types.md#smeltuiboxopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Horizontal container. `items` is an array of `{ node, width = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
+Lay nodes out left to right.
 
 ## `smelt.ui.invalidate`
 
@@ -87,12 +89,14 @@ Invalidate the retained main layout so its composer runs during the next frame. 
 ## `smelt.ui.leaf`
 
 ```lua
-fun(win_or_paint: any, opts: table?): smelt.ui.Node
+fun(win_or_paint: any, opts: smelt.ui.LeafOpts?): smelt.ui.Node
 ```
+
+Types: [`smelt.ui.LeafOpts`](types.md#smeltuileafopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Wrap a Win or Paint handle into a leaf node. `opts.size` sets the leaf's natural size: a `{w, h}` table for a fixed size or a `smelt.ui.sizer(...)` handle the plugin can update live. Without it, windows report their content size and paints report none. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
+Wrap a Win or Paint handle into a leaf node. Wrap the leaf in `smelt.ui.frame` for a border, title or padding.
 
 ## `smelt.ui.leaves`
 
@@ -143,15 +147,14 @@ wildcard preferences, then the named view's preferences in that order.
 ## `smelt.ui.progress`
 
 ```lua
-fun(ratio: number, opts?: { width?: integer, boxed?: boolean, filled_style?: smelt.Style|string, empty_style?: smelt.Style|string }): smelt.Span[]
+fun(ratio: number, opts?: smelt.ui.ProgressOpts): smelt.Span[]
 ```
 
-Types: [`smelt.Style`](types.md#smeltstyle), [`smelt.Span`](types.md#smeltspan)
+Types: [`smelt.ui.ProgressOpts`](types.md#smeltuiprogressopts), [`smelt.Span`](types.md#smeltspan)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 Draw a horizontal bar as styled spans. The ratio is clamped to 0..1.
-Width counts the inner cells (default 20); `boxed = false` omits the edges.
 
 ## `smelt.ui.region`
 
@@ -231,16 +234,16 @@ Create a shareable natural-size handle for `smelt.ui.leaf(target, { size = sizer
 ## `smelt.ui.slot`
 
 ```lua
-fun(target: string, opts?: { panels?: smelt.ui.Panel[], data?: any, on_select?: fun(fn: fun(item: any)): smelt.Reg }): smelt.ui.Node
+fun(target: string, opts?: smelt.ui.SlotOpts): smelt.ui.Node
 ```
 
-Types: [`smelt.ui.Panel`](types.md#smeltuipanel), [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.ui.SlotOpts`](types.md#smeltuislotopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 Declare a vertical stack of contributions in a screen, overlay or dialog.
 An empty slot takes no space in a box. Optional host panels use the same
-named factories as dialogs. Pass host-specific context with `data`.
+named factories as dialogs.
 
 ## `smelt.ui.slots`
 
@@ -257,17 +260,17 @@ appear before the host declares its capabilities.
 ## `smelt.ui.source`
 
 ```lua
-fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: { order?: number, height?: integer|string }): smelt.Reg
+fun(target: string, name: string, fn: fun(ctx: smelt.ui.SourceContext): smelt.win.Win|smelt.ui.Node|nil, opts?: smelt.ui.SourceOpts): smelt.Reg
 ```
 
-Types: [`smelt.ui.SourceContext`](types.md#smeltuisourcecontext), [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.ui.SourceContext`](types.md#smeltuisourcecontext), [`smelt.win.Win`](types.md#smeltwinwin), [`smelt.ui.SourceOpts`](types.md#smeltuisourceopts), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
 Add or replace a panel. Panels sort by `order`, then registration time.
 Built-ins use 10, 20, ...; new names go last. Wrapping `ctx.next()` inherits
-order and height. `height` accepts `vbox` constraints. Returning `nil` or
-raising an error falls back to the previous factory.
+order and height. Returning `nil` or raising an error falls back to the
+previous factory.
 
 Screen slots update on the next layout. Other slots update when their host
 opens or replaces its layout. On `screen`, wrap or replace `root`, `body` or
@@ -324,22 +327,26 @@ Build a read-only window from plain text, markdown, styled lines or a live buffe
 ## `smelt.ui.title`
 
 ```lua
-fun(title: string|table, opts?: { pad?: boolean }): table|string|nil
+fun(title: string|table, opts?: smelt.ui.TitleOpts): table|string|nil
 ```
+
+Types: [`smelt.ui.TitleOpts`](types.md#smeltuititleopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Style a frame title like the built-in windows. Set `pad` to add a space on each side.
+Style a frame title like the built-in windows.
 
 ## `smelt.ui.vbox`
 
 ```lua
-fun(items: table, opts: table?): smelt.ui.Node
+fun(items: smelt.ui.Row[], opts: smelt.ui.BoxOpts?): smelt.ui.Node
 ```
+
+Types: [`smelt.ui.Row`](types.md#smeltuirow), [`smelt.ui.BoxOpts`](types.md#smeltuiboxopts)
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Vertical container. `items` is an array of `{ node, height = <constraint> }`. `"grow"` asks for the child's natural size like `"fit"` but shares available space like `"fill"`. `opts` accepts `gap` (minimum cells between children) and `justify = "space-between"` (put surplus cells into gaps).
+Stack nodes top to bottom.
 
 ## `smelt.ui.windows`
 

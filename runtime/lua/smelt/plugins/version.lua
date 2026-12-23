@@ -11,7 +11,7 @@ local rows = require("smelt.widgets.rows")
 local TARGET = smelt.ui.declare("version")
 
 smelt.keymap.scope("version", {
-  desc = "Version",
+  description = "Version",
   extends = "dialog.view",
   actions = {
     changelog = "Show release notes",
@@ -102,4 +102,4 @@ smelt.cmd.register("version", function()
       end,
     },
   })
-end, { desc = "show the running smelt build identity" })
+end, { description = "show the running smelt build identity" })

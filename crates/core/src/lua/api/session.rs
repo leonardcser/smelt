@@ -4,9 +4,43 @@
 
 use crate::host::{try_with_session, with_session, ContextWork};
 use crate::lua::doc::Tier;
+use crate::lua::index::LuaIndex;
+use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use std::sync::Arc;
+
+/// Summary and boundary of `smelt.session.checkpoint`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.session.CheckpointSpec")]
+struct CheckpointSpec {
+    /// Text that replaces the messages before the boundary.
+    summary: String,
+    /// 1-based index of the first model-visible message kept word for word.
+    first_live_message_index: LuaIndex,
+    /// What made the checkpoint. Defaults to `compaction`.
+    kind: Option<String>,
+    /// Context tokens in use before the checkpoint.
+    tokens_before: Option<u32>,
+    /// Install the checkpoint only while this guard is alive.
+    guard: Option<LuaGuard>,
+}
+
+/// A `smelt.guard` handle.
+struct LuaGuard(mlua::Table);
+
+impl LuaType for LuaGuard {
+    fn lua_type() -> String {
+        "smelt.Guard".into()
+    }
+}
+
+impl FromLua for LuaGuard {
+    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
+        mlua::Table::from_lua(value, lua).map(Self)
+    }
+}
 
 /// Lua handle of [`ContextWork`]. Collecting it ends the work.
 struct ContextWorkHandle(Box<dyn ContextWork>);
@@ -135,21 +169,22 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "checkpoint",
-        "Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
+        "Install a model-context checkpoint without deleting transcript history. Future model requests use the summary plus the model-visible messages from the boundary on. Returns whether it was installed: false when the boundary changes nothing or `guard` is dead. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.",
         &["spec"],
-        |_, spec: mlua::Table| -> LuaResult<Option<bool>> {
-            let Some(spec) = crate::lua::checkpoint::CheckpointSpec::parse(&spec)? else {
-                return Ok(None);
-            };
-            let installed = with_session(|session| {
+        |_, spec: CheckpointSpec| -> LuaResult<bool> {
+            if let Some(LuaGuard(guard)) = spec.guard {
+                if !guard.call_method::<bool>("alive", ())? {
+                    return Ok(false);
+                }
+            }
+            with_session(|session| {
                 session.install_checkpoint(
-                    spec.kind,
+                    spec.kind.unwrap_or_else(|| "compaction".into()),
                     spec.summary,
-                    spec.first_live_message_index,
+                    spec.first_live_message_index.0,
                     spec.tokens_before,
                 )
-            })?;
-            Ok(installed.then_some(true))
+            })
         },
     )?;
     m.fn_(

@@ -33,7 +33,7 @@ local function remember(path)
 end
 
 smelt.keymap.scope("file.view", {
-  extends = "viewer", desc = "File viewer",
+  extends = "viewer", description = "File viewer",
   actions = { ex = "Run file command", edit = "Edit file", close = "Close file", external = "Open externally", pin = "Toggle sidebar",
     ask = "Insert selected lines in prompt" },
   keys = {
@@ -42,7 +42,7 @@ smelt.keymap.scope("file.view", {
   },
 })
 smelt.keymap.scope("file.edit", {
-  extends = "editor", desc = "File editor",
+  extends = "editor", description = "File editor",
   actions = { ex = "Run file command", save = "Save file", pin = "Toggle sidebar", ask = "Insert lines in prompt", close = "Close file",
     discard = "Discard edits and close" },
   keys = { { "i", "<CR>", "indented_newline" }, { "i", "<Tab>", "insert_tab" },

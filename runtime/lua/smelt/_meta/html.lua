@@ -7,8 +7,8 @@
 ---@class smelt.html
 local html = {}
 
---- Convert the HTML document `source` to `{ title?, content, links }`. `opts.format` is `"markdown"` (default) or `"text"` for the visible text only. `links` lists the anchor targets, resolved against `opts.base` when given.
----@type fun(source: string, opts: table?): table
+--- Convert the HTML document `source` to `{ title?, content, links }`. `links` lists the anchor targets.
+---@type fun(source: string, opts: smelt.html.ConvertOpts?): table
 html.convert = nil
 
 return html

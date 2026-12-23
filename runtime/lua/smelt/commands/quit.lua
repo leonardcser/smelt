@@ -19,8 +19,8 @@ local function quit()
   if __smelt_internal.prompt.confirm_quit() then smelt.quit() end
 end
 
-smelt.cmd.register("exit",  quit, { desc = "exit the app" })
-smelt.cmd.register("quit",  quit, { desc = "exit the app" })
+smelt.cmd.register("exit",  quit, { description = "exit the app" })
+smelt.cmd.register("quit",  quit, { description = "exit the app" })
 smelt.cmd.register("q",     quit, { hidden = true })
 smelt.cmd.register("qa",    quit, { hidden = true })
 smelt.cmd.register("wq",    quit, { hidden = true })

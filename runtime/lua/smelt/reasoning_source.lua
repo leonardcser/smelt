@@ -57,10 +57,10 @@ end)
 ---@tier ui_host
 ---@type fun(opts?: smelt.reasoning.SourceOpts): smelt.bar.Source
 function smelt.reasoning.source(opts)
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.reasoning.SourceOpts", opts)
   local duration, width = opts.duration_ms or 900, opts.width or 3
-  assert(type(duration) == "number" and duration > 0 and duration < math.huge, "duration_ms must be finite and positive")
-  assert(type(width) == "number" and width > 0 and width < math.huge, "width must be finite and positive")
+  assert(duration > 0 and duration < math.huge, "duration_ms must be finite and positive")
+  assert(width > 0 and width < math.huge, "width must be finite and positive")
   local animated = {}
   if opts.animate ~= false then
     for _, effort in ipairs(opts.animate or { "persistent" }) do animated[effort] = true end

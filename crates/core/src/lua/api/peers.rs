@@ -24,7 +24,7 @@ pub(super) fn register(lua: &Lua, smelt: &LuaTable, shared: &Arc<LuaShared>) -> 
     let m = LuaMod::public(
         lua,
         smelt,
-        "sessions",
+        "peers",
         "Other live sessions on this machine that accept messages.",
         Tier::Host,
     )?;

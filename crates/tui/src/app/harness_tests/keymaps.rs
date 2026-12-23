@@ -63,7 +63,7 @@ fn which_key_overlays_the_transcript_until_the_chord_completes() {
     app.run_lua_result(
         r#"
         require("smelt.plugins.which_key")
-        smelt.keymap.set("", "<F8>x", function() _G.chord_hits = 1 end, { desc = "Finish chord" })
+        smelt.keymap.set("", "<F8>x", function() _G.chord_hits = 1 end, { description = "Finish chord" })
         "#,
     )
     .unwrap();
@@ -171,9 +171,9 @@ fn which_key_keeps_its_height_for_any_number_of_keys() {
     app.run_lua_result(
         r#"
         require("smelt.plugins.which_key")
-        smelt.keymap.set("", "<F8>x", function() end, { desc = "Only key" })
+        smelt.keymap.set("", "<F8>x", function() end, { description = "Only key" })
         for key in ("abcdefghijklmnopqrstuvwxyz"):gmatch(".") do
-          smelt.keymap.set("", "<F9>" .. key, function() end, { desc = "Key " .. key })
+          smelt.keymap.set("", "<F9>" .. key, function() end, { description = "Key " .. key })
         end
         "#,
     )

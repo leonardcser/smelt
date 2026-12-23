@@ -66,14 +66,14 @@ app_story!(tool_header_parts_compose_chrome, |ctx| {
         r#"
         local t, l = smelt.transcript, smelt.layout
         smelt.settings.transcript.limits.tool_header_rows = 2
-        header_chrome = t.extend_renderer("storybook.chrome", function(_, block, render_ctx)
+        header_chrome = smelt.extend("transcript.tool_header", "storybook.chrome", function(_, block, render_ctx)
             assert(block.id and block.index ~= nil)
             if block.kind == "group" then assert(block.child_count == 2) end
             return l.row_prefix(t.render_part("tool_header_content", block, render_ctx), {
                 first = { { text = "界 ", style = "SmeltAccent", selectable = false } },
                 rest = { { text = "   ", selectable = false } },
             })
-        end, { part = "tool_header" })
+        end)
     "#,
     );
     ctx.assert_snapshot_named("custom_chrome");
@@ -81,9 +81,9 @@ app_story!(tool_header_parts_compose_chrome, |ctx| {
         r#"
         header_chrome:remove()
         local t = smelt.transcript
-        content_only = t.extend_renderer("storybook.content", function(_, block, render_ctx)
+        content_only = smelt.extend("transcript.tool_header", "storybook.content", function(_, block, render_ctx)
             return t.render_part("tool_header_content", block, render_ctx)
-        end, { part = "tool_header" })
+        end)
     "#,
     );
     ctx.assert_snapshot_named("content_only");

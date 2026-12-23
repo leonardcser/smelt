@@ -101,7 +101,6 @@ smelt.transcript.register_tool("edit_notebook", {
 smelt.tools.register({
   name = "edit_notebook",
   description = "Edit a Jupyter notebook (.ipynb) cell: replace, insert, or delete.",
-  override = true,
   execution_mode = "sequential",
   access = "write",
   parameters = {

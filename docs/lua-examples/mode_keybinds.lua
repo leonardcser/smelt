@@ -5,8 +5,9 @@
 smelt.keymap.set("n", "<C-y>", function()
     local win = smelt.focus()
     if win == "transcript" then
-        smelt.transcript.loaded_text_expensive(function(text)
-            if #text > 0 then
+        smelt.spawn(function()
+            local text = smelt.transcript.loaded_text()
+            if text and #text > 0 then
                 smelt.clipboard.write(text)
                 smelt.notify.info("transcript copied")
             end

@@ -15,7 +15,7 @@ fn theme_metadata_tracks_launch_reload_and_failed_candidates() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     let renderer = r#"
-        smelt.transcript.set_renderer(function()
+        smelt.extend("transcript.root", "test.replace", function(_)
             return smelt.layout.text('palette: ' .. tostring(smelt.theme.current().light)
                 .. ' / ' .. tostring(smelt.theme.current().syntax))
         end)
@@ -72,7 +72,7 @@ fn session_tint_groups_are_replaceable_and_invalid_layers_are_atomic() {
         r#"
         smelt.theme.set('SmeltSlug', { bg = 42 })
         smelt.theme.set('Custom', { bg = 7, bold = true })
-        smelt.theme.tint_groups = function(color) return { Custom = { fg = color } } end
+        smelt.extend('theme.tint_groups', 'test', function(_, color) return { Custom = { fg = color } } end)
         smelt.theme.set_session({ tint = 111 })
         assert(smelt.theme.get('SmeltSlug').bg == 42)
         local style = smelt.theme.get('Custom')
@@ -94,7 +94,7 @@ fn active_tint_follows_the_new_mapping_only_after_a_successful_reload() {
     let tmp = tempfile::tempdir().unwrap();
     let init = tmp.path().join("init.lua");
     let mapping = |group: &str| {
-        format!("function smelt.theme.tint_groups(c) return {{ {group} = {{ fg = c }} }} end")
+        format!("smelt.extend('theme.tint_groups', 'test', function(_, c) return {{ {group} = {{ fg = c }} }} end)")
     };
     std::fs::write(&init, mapping("First")).unwrap();
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
@@ -1362,7 +1362,7 @@ fn reload_recompiles_transcript_renderer_extensions_and_rejects_stale_ir() {
             |marker| {
                 format!(
                     r#"
-                    smelt.transcript.extend_renderer("reload-tool-marker", function(next, block, ctx)
+                    smelt.extend("transcript.root", "reload-tool-marker", function(next, block, ctx)
                       if block.kind == "tool" then
                         return smelt.layout.text("{marker} " .. (block.name or "tool"))
                       end
@@ -1376,7 +1376,7 @@ fn reload_recompiles_transcript_renderer_extensions_and_rejects_stale_ir() {
     }
 
     fn transcript_rows(app: &mut TestApp) -> Vec<String> {
-        app.materialize_loaded_transcript_display_rows_expensive()
+        app.materialize_loaded_transcript_display_rows()
             .iter()
             .cloned()
             .collect()
@@ -1889,7 +1889,6 @@ fn ready_and_unload_fire_once_per_generation_phase() {
     app.set_lua_string_global("__cwd_target", target.to_string_lossy().into_owned())
         .unwrap();
     assert!(app.run_lua("smelt.session.switch_cwd(_G.__cwd_target)"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     expected.push_str("unload:cwd\nready:cwd\n");
     assert_eq!(events(), expected);
@@ -1975,7 +1974,7 @@ fn reload_clears_every_lua_surface() {
     let shared = app.lua_probe().shared().core.clone();
 
     // Pre-reload: every surface has at least the seeded entry.
-    assert!(shared.commands.lock().unwrap().contains_key("seed_cmd"));
+    assert!(shared.commands.lock().unwrap().contains("seed_cmd"));
     assert!(shared
         .keymaps
         .lock()
@@ -1983,15 +1982,10 @@ fn reload_clears_every_lua_surface() {
         .effective("")
         .iter()
         .any(|row| row.chord == "<C-o>"));
-    assert!(shared.tools.lock().unwrap().contains_key("seed_tool"));
+    assert!(shared.tools.lock().unwrap().contains("seed_tool"));
     assert_eq!(app.tui.core.config.settings.shell, "/bin/zsh -fc");
-    assert!(shared
-        .providers
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|p| p.name.as_deref() == Some("seed_provider")));
-    assert!(shared.mcp_configs.lock().unwrap().contains_key("seed_mcp"));
+    assert!(shared.providers.lock().unwrap().contains("seed_provider"));
+    assert!(shared.mcp_configs.lock().unwrap().contains("seed_mcp"));
     assert!(!shared.hooks.response.is_empty());
     let seeded_generation = app.lua_probe().id;
     assert!(app
@@ -2017,7 +2011,7 @@ fn reload_clears_every_lua_surface() {
     // declarations from the committed generation.
     let committed = app.lua_probe().shared().core.clone();
     assert!(
-        !shared.commands.lock().unwrap().contains_key("seed_cmd"),
+        !shared.commands.lock().unwrap().contains("seed_cmd"),
         "user command cleared"
     );
     assert!(
@@ -2031,7 +2025,7 @@ fn reload_clears_every_lua_surface() {
         "user keymap cleared"
     );
     assert!(
-        !shared.tools.lock().unwrap().contains_key("seed_tool"),
+        !shared.tools.lock().unwrap().contains("seed_tool"),
         "user tool cleared"
     );
     assert!(
@@ -2043,16 +2037,11 @@ fn reload_clears_every_lua_surface() {
             .providers
             .lock()
             .unwrap()
-            .iter()
-            .any(|p| p.name.as_deref() == Some("seed_provider")),
+            .contains("seed_provider"),
         "provider registry cleared"
     );
     assert!(
-        !committed
-            .mcp_configs
-            .lock()
-            .unwrap()
-            .contains_key("seed_mcp"),
+        !committed.mcp_configs.lock().unwrap().contains("seed_mcp"),
         "MCP registry cleared"
     );
     assert!(shared.hooks.response.is_empty(), "response hooks cleared");
@@ -2115,7 +2104,6 @@ fn lua_generation_swap_restores_toast_and_attachment_preview() {
     app.set_lua_string_global("__cwd_target", target.path().to_string_lossy().into_owned())
         .unwrap();
     assert!(app.run_lua("assert(smelt.session.switch_cwd(_G.__cwd_target))"));
-    assert!(app.drain_idle_work());
     app.wait_for_workspace();
     app.render_silent();
 
@@ -2786,7 +2774,13 @@ fn config_snapshot(app: &mut TestApp) -> ConfigSnapshot {
         "Normal",
     ];
     let shared = app.lua_probe().shared().core.clone();
-    let mut commands: Vec<_> = shared.commands.lock().unwrap().keys().cloned().collect();
+    let mut commands: Vec<_> = shared
+        .commands
+        .lock()
+        .unwrap()
+        .names()
+        .map(str::to_string)
+        .collect();
     commands.sort();
     let keymaps = shared
         .keymaps
@@ -2803,7 +2797,13 @@ fn config_snapshot(app: &mut TestApp) -> ConfigSnapshot {
             )
         })
         .collect();
-    let mut tools: Vec<_> = shared.tools.lock().unwrap().keys().cloned().collect();
+    let mut tools: Vec<_> = shared
+        .tools
+        .lock()
+        .unwrap()
+        .names()
+        .map(str::to_string)
+        .collect();
     tools.sort();
     let theme = app.ui_probe().theme().clone();
     let windows = [crate::app::PROMPT_WIN, crate::app::TRANSCRIPT_WIN]
@@ -2850,7 +2850,7 @@ fn reload_reaches_the_state_a_launch_with_the_same_config_reaches() {
     const PREVIOUS: &str = r#"
         smelt.state.get("fx").carried = "previous"
         smelt.cmd.register("old_cmd", function() end)
-        smelt.keymap.set("n", "<C-y>", function() end, { desc = "old" })
+        smelt.keymap.set("n", "<C-y>", function() end, { description = "old" })
         smelt.tools.register({
             name = "old_tool", description = "old",
             parameters = { type = "object", properties = {} },
@@ -2866,8 +2866,8 @@ fn reload_reaches_the_state_a_launch_with_the_same_config_reaches() {
     const FIXTURES: [&str; 4] = [
         "",
         r#"
-        smelt.cmd.register("fx_cmd", function() end, { desc = "fixture" })
-        smelt.keymap.set("n", "<C-o>", function() end, { desc = "fixture" })
+        smelt.cmd.register("fx_cmd", function() end, { description = "fixture" })
+        smelt.keymap.set("n", "<C-o>", function() end, { description = "fixture" })
         smelt.tools.register({
             name = "fx_tool", description = "fixture",
             parameters = { type = "object", properties = {} },

@@ -174,10 +174,10 @@ The host checks again while a request waits. Keep the function cheap and avoid
 side effects. For example, wait for a pause even if the prompt is empty:
 
 ```lua
-function smelt.dialog.defer()
+smelt.extend("dialog.defer", "my.pause", function()
   local idle = smelt.terminal.key_idle_ms()
   return idle ~= nil and idle < 2000
-end
+end)
 ```
 
 If `defer` raises an error, smelt reports it and skips that delay. User-owned
@@ -186,7 +186,7 @@ protects against accidental choices when control changes hands.
 
 ### Replace the approval dialog
 
-Override `smelt.confirm.open(request)` to present tool permissions. Read
+Extend `confirm.open` to present tool permissions. It gets a `request`. Read
 `request:info()` for this request's `handle_id`, tool name, arguments, access,
 path and scope. Unlike the `confirm_requested` signal, this snapshot stays
 with the request even if another one opens. `request:preview(width)` renders
@@ -613,7 +613,7 @@ smelt.cmd.register("lazygit", function()
       if status and status.code ~= 0 then smelt.notify.warn("lazygit failed") end
     end,
   })
-end, { desc = "open lazygit" })
+end, { description = "open lazygit" })
 ```
 
 The bundled `/shell`, `:!command` and commits in `/diff` open their pages this
@@ -708,7 +708,7 @@ end)
   `win:document(nil)` restores the original buffer.
 - Syntax highlighting arrives in the background; text and navigation work
   immediately.
-- `smelt.git.index(diff, sel, action)` stages or unstages the files
+- `smelt.git.stage(diff, sel, action)` stages or unstages the files
   (`sel = { files = { first, last? } }`) or the hunks of document rows
   (`sel = { rows = { first, last? } }`) within one section (`"stage"`,
   `"unstage"` or `"toggle"`), without touching the worktree. It returns `true` or `nil, err`; load a
@@ -869,12 +869,12 @@ smelt.dialog.new({
 
 ### Customize list rows
 
-Use [`smelt.list.extend`](../reference/api/list.md#smeltlistextend) to edit a
+Extend `list.<name>` with [`smelt.extend`](../reference/api/index_smelt.md#smeltextend) to edit a
 built-in row without taking over navigation, search or previews. For example,
 replace the age in `/resume` with the session slug when there's room:
 
 ```lua
-smelt.list.extend("resume", "my.slug", function(next, session, width)
+smelt.extend("list.resume", "my.slug", function(next, session, width)
   local row = next(session, width)
   for i, cell in ipairs(row.cells or {}) do
     if cell.name == "age" and session.slug and width >= 80 then
@@ -983,8 +983,7 @@ To add candidates to the `path` picker on `Tab`, return the exact prefix to
 replace and the matching rows:
 
 ```lua
-local reg = smelt.prompt.register_completer({
-  extend = "path",
+local reg = smelt.prompt.extend_completer("path", {
   candidates = function(before)
     if before == "doc." then
       return { prefix = before, items = { { label = "doc.md" } } }
@@ -994,7 +993,7 @@ local reg = smelt.prompt.register_completer({
 -- Later: reg:remove()
 ```
 
-To reorder `@file` results, use `extend = "file"` with `rank(items, query)`.
+To reorder `@file` results, extend `file` with `rank(items, query)`.
 Reorder the list in place without changing individual items.
 
 Give your own `matches` provider a `name` to allow extensions. smelt merges
@@ -1008,16 +1007,15 @@ Register a source without enabling the [autocomplete plugin](bundled-plugins.md#
 
 ```lua
 local sources = require("smelt.completers.sources")
-local reg = smelt.prompt.register_completer(sources.references({ kinds = { "path" } }))
+local reg = smelt.prompt.register_inline_completer(sources.references({ kinds = { "path" } }))
 -- reg:remove() also stops refreshes and removes picker extensions.
 ```
 
-For a custom source, register `{ inline = function(text, cursor) ... end }`.
-Return the entire proposed prompt as `{ text = ... }` or `nil` to try the
+For a custom source, register a `function(text, cursor)`. Return the entire proposed prompt as `{ text = ... }` or `nil` to try the
 next source. The function may yield. Automatic pickers take priority.
 
-If candidates change independently of typing, use `attach(invalidate)` to
-subscribe to updates. Call `invalidate()` when results change and return a
+If candidates change independently of typing, register `{ inline, attach }` and
+use `attach(invalidate)` to subscribe to updates. Call `invalidate()` when results change and return a
 `smelt.Reg` for cleanup.
 
 To preview a single edit, call `smelt.prompt.suggest` directly:
@@ -1035,7 +1033,9 @@ suggestion:remove()
 
 `Tab` accepts the full edit, `Ctrl+Right` accepts `partial` if provided, and
 `Esc` dismisses. Each target contains the entire resulting prompt. Its optional
-`cursor` is a byte offset and defaults to the end.
+`cursor` is a byte offset and defaults to the end. An inline completer can give
+`partial` a `function(before, after)` instead, which gets the suggested text
+split at the cursor and runs again as the user types into the suggestion.
 
 A new suggestion replaces the previous one. If the prompt or cursor changes,
 issue a fresh direct suggestion before accepting it. Typing into ghost text

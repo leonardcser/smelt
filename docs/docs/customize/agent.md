@@ -74,7 +74,7 @@ smelt.mcp.register("filesystem", {
   description = "Read and write files under /tmp via MCP.",
   command = { "npx", "-y", "@modelcontextprotocol/server-filesystem", "/tmp" },
   env = { DEBUG = "true" },
-  timeout = 30000,
+  timeout_ms = 30000,
 })
 ```
 
@@ -84,7 +84,7 @@ smelt.mcp.register("filesystem", {
 | `command`     | Executable, as a string or an argv array                        |
 | `args`        | Extra arguments appended to `command`                           |
 | `env`         | Environment variables for the server process                    |
-| `timeout`     | Connect and tool-call timeout in milliseconds (default `30000`) |
+| `timeout_ms`  | Connect and tool-call timeout in milliseconds (default `30000`) |
 | `enabled`     | Set `false` to skip connecting on startup (default `true`)      |
 
 MCP tools appear to the agent as `servername_toolname` (for example

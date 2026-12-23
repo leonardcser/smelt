@@ -9,7 +9,7 @@ local TRANSCRIPT = ui.declare("subagents.transcript")
 local M = {}
 
 smelt.keymap.scope("subagents", {
-  desc = "/subagents viewer",
+  description = "/subagents viewer",
   extends = "dialog.view",
   actions = {
     stop = "Stop the selected agent",
@@ -23,13 +23,13 @@ smelt.keymap.scope("subagents", {
 })
 
 smelt.keymap.scope("subagents.runs", {
-  desc = "/subagents run list",
+  description = "/subagents run list",
   actions = { stop = "Stop the selected agent" },
   keys = { { "n", "dd", "stop" } },
 })
 
 smelt.keymap.scope("subagents.transcript", {
-  desc = "/subagents transcript",
+  description = "/subagents transcript",
   extends = "dialog.view",
   actions = { stop = "Stop the agent", close = "Close the viewer" },
   keys = { { "", "<C-x>", "stop" }, { "", "<C-c>", "close" } },
@@ -293,6 +293,6 @@ function M.open()
 end
 
 if smelt.frontend.is_interactive() then
-  smelt.cmd.register("subagents", M.open, { desc = "Inspect agents and their live read-only transcripts", busy = "run" })
+  smelt.cmd.register("subagents", M.open, { description = "Inspect agents and their live read-only transcripts", busy = "run" })
 end
 return M

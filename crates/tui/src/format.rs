@@ -35,25 +35,6 @@ pub(crate) enum BufFormat {
 }
 
 impl BufFormat {
-    /// Resolve a mode from a Lua opts table. Recognised shapes:
-    /// - `{ mode = "plain" }` / `{ mode = "ansi" }` / `{ mode = "markdown" }` / `{ mode = "md" }`
-    /// - `{ mode = "code", lang = "bash", diff_base? }`
-    pub(crate) fn from_lua_spec(mode: &str, opts: &mlua::Table) -> Result<Self, String> {
-        match mode {
-            "plain" => Ok(Self::Plain),
-            "ansi" => Ok(Self::Ansi),
-            "markdown" | "md" => Ok(Self::Markdown),
-            "code" => {
-                let lang: String = opts
-                    .get("lang")
-                    .map_err(|_| "buf.create mode=code requires lang".to_string())?;
-                let diff_base: Option<String> = opts.get("diff_base").ok();
-                Ok(Self::Code { lang, diff_base })
-            }
-            other => Err(format!("unknown buffer mode: {other}")),
-        }
-    }
-
     /// Wrap into a parser trait object for `Buffer::attach`.
     pub(crate) fn into_parser(self) -> Arc<dyn BufferParser> {
         Arc::new(ModeParser { mode: self })
@@ -265,37 +246,5 @@ mod tests {
         let mut buf = new_buf();
         buf.set_source("ignored without a parser".into());
         assert!(!buf.ensure_rendered_at(40));
-    }
-
-    fn parse_mode(mode: &str) -> Result<BufFormat, String> {
-        let lua = mlua::Lua::new();
-        let tbl = lua.create_table().unwrap();
-        BufFormat::from_lua_spec(mode, &tbl)
-    }
-
-    #[test]
-    fn from_lua_spec_simple_keywords_resolve() {
-        assert!(matches!(parse_mode("plain"), Ok(BufFormat::Plain)));
-        assert!(matches!(parse_mode("ansi"), Ok(BufFormat::Ansi)));
-        assert!(matches!(parse_mode("markdown"), Ok(BufFormat::Markdown)));
-        assert!(matches!(parse_mode("md"), Ok(BufFormat::Markdown)));
-        assert!(parse_mode("unknown").is_err());
-    }
-
-    #[test]
-    fn from_lua_spec_code_requires_lang() {
-        let lua = mlua::Lua::new();
-        let tbl = lua.create_table().unwrap();
-        assert!(BufFormat::from_lua_spec("code", &tbl).is_err());
-        tbl.set("lang", "rust").unwrap();
-        assert!(matches!(
-            BufFormat::from_lua_spec("code", &tbl),
-            Ok(BufFormat::Code { lang, diff_base: None }) if lang == "rust"
-        ));
-        tbl.set("diff_base", "old").unwrap();
-        assert!(matches!(
-            BufFormat::from_lua_spec("code", &tbl),
-            Ok(BufFormat::Code { lang, diff_base: Some(base) }) if lang == "rust" && base == "old"
-        ));
     }
 }

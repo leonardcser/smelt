@@ -62,8 +62,8 @@ theme.set_session = nil
 ---@type fun(name: string): smelt.theme.ThemeSpec
 theme.spec = nil
 
---- Map the session accent to partial highlight styles. Replace this function to
---- choose which groups `/color` affects.
+--- Map the session accent to partial highlight styles. Choose which groups
+--- `/color` affects with `smelt.extend("theme.tint_groups", ...)`.
 ---@type fun(color: integer|string|number[]): table<string, smelt.Style>
 theme.tint_groups = nil
 

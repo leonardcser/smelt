@@ -48,11 +48,15 @@ the call. See the [UI guide](docs/extend/ui.md) for replacement examples.
 
 ## Runtime tiers
 
-`Host` functions work in core and headless runtimes. `UiHost` functions require
-an active terminal UI scope and return a Lua runtime error of the form
-`<api> requires an active terminal UI` when it is absent. Startup and candidate
-loading receive UiHost access only while the application has actually entered
-that scope.
+`Host` functions work in core and headless runtimes. `UiHost` functions need an
+active terminal UI and raise `<api> requires an active terminal UI` without one.
+Every public name exists in every runtime: `crates/core/src/lua/ui_only_api.txt`
+lists the ones a headless runtime lacks, and stand-ins that raise fill them in.
+Configuration guards its UI setup with `smelt.frontend.is_interactive()`, never by
+testing whether a function exists.
+
+`cargo xtask gen-lua-docs` writes that list and fails when a function documented as
+`Host` is missing from a headless runtime.
 
 ## Candidate evaluation
 
@@ -72,19 +76,60 @@ plugins are trusted in-process code. Arbitrary filesystem, process, network, or
 other external effects performed outside smelt-managed declarations are not
 rolled back when candidate evaluation fails.
 
+## Conventions
+
+One rule per question, so a plugin author can guess the next function.
+`crates/xtask/src/lua_api_lint.rs` checks the ones marked with \* whenever the
+docs are generated. Its exceptions need a reason, and an unused one is an error.
+
+### Shape
+
+- Required arguments come first, one by one. Everything optional goes in a last
+  `opts` table. A function that takes many required fields takes one `spec`.
+- `opts` and `spec` have a documented class\*. smelt rejects unknown fields, wrong
+  types and missing required fields. Rust uses `#[derive(LuaOpts)]`; bundled Lua
+  declares a `---@class` and calls `__smelt_internal.options("<class>", opts)`.
+  The documented type is what is checked, so name the accepted strings or an
+  `---@alias` of them.
+- Bundled code has no hidden options such as `_input`\*. Make the option public,
+  or call the internal function below the public one.
+- `x()` reads a value and `set_x(value)` changes it.
+- Handles have methods that take `self`\*, called with `:`.
+- A function that has to wait yields and returns its result. Callbacks are for
+  things that happen more than once. There are no `_async` twins\*.
+
+### Extending
+
+- `register(name, spec)` or `register(spec)` adds something with a name.
+  Reusing a name layers over the earlier one, also over a built-in.
+- `smelt.extend(point, name, fn)` wraps what smelt does at a point. `fn` gets
+  `next`, so extensions compose. The `smelt.ExtensionPoint` alias lists the
+  points, and bundled code declares each with `__smelt_internal.extension_point`.
+- `register*`, `extend*` and `on` return a `smelt.Reg`\*. Its `:remove()` brings
+  back what was there before.
+- `get` returns a copy of a definition. Change it and register it again.
+- A handle ends with `close` (views and connections), `remove` (registrations and
+  resources) or `cancel` (running work).
+
+### Names
+
+- `description`, `style`, `limit`, `cwd`, `handler` and `on_*` are the words for
+  those things. `desc`, `callback` and a bare `timeout` or `delay` are not used\*.
+- Times carry their unit: `timeout_ms`, `updated_at_ms`\*.
+- Items and rows count from 1. Byte offsets and byte columns count from 0. Rust
+  counts from 0 and converts with `LuaIndex`.
+- Every function and field has a description\*.
+
 ## Values and failures
 
-Public APIs aim to follow these conventions:
-
-- Collections and cursor positions document whether they are 0-based byte
-  offsets or 1-based Lua rows/items. Buffer text mutations snap stale offsets at
-  UTF-8 boundaries.
+- Buffer text mutations snap stale offsets at UTF-8 boundaries.
 - Omitted optional values and explicit `nil` have the same meaning unless a
   setter documents `nil` as a clear, such as `smelt.model.set_preferred`.
 - Invalid arguments, unavailable runtime capabilities, and violated preconditions
   raise Lua errors.
 - Fallible synchronous and coroutine I/O returns `(value, nil)` on success and
-  `(nil, message)` on operational failure. APIs expose an additional status,
+  `(nil, message)` on operational failure, never `(false, message)`\*. An action
+  with nothing to return gives `true`. APIs expose an additional status,
   code, or result field when callers need to branch without parsing a message.
   A completed process with a non-zero exit remains a process result, not a host
   failure.

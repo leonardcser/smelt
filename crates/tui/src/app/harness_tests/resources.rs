@@ -376,7 +376,7 @@ fn command_argument_callbacks_are_lazy_and_live() {
             args_fn = function()
                 calls = calls + 1
                 assert(#smelt.cmd.list() > 0)
-                smelt.cmd.register("from-args", function() end, { override = true })
+                smelt.cmd.register("from-args", function() end)
                 return { value }
             end,
         })
@@ -1234,11 +1234,13 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
     app.replace_active_model_for_harness(active);
     let _ = app.drain_engine_sends();
 
-    assert!(app
-        .run_lua_result(
-            r#"smelt.engine.ask({ system = "credential recovery", question = "missing credentials" })"#,
-        )
-        .is_err());
+    app.run_lua_task(
+        r#"
+        local answer, err = smelt.engine.ask({ system = "credential recovery", question = "missing credentials" })
+        assert(answer == nil and err.kind == "other")
+        "#,
+    )
+    .unwrap();
     assert!(engine_ask_ids(app.drain_engine_sends()).is_empty());
     assert!(matches!(
         app.core_probe().config.active_model().unwrap().availability,
@@ -1248,7 +1250,7 @@ fn default_engine_ask_recovers_when_static_credentials_are_restored() {
     ));
 
     environment_guard.set_var(KEY_ENV, "stub-key");
-    app.run_lua_result(
+    app.run_lua_task(
         r#"smelt.engine.ask({ system = "credential recovery", question = "restored credentials" })"#,
     )
     .unwrap();
@@ -1377,7 +1379,7 @@ fn custom_command_with_non_scalar_description_still_registers() {
         .commands
         .lock()
         .unwrap()
-        .contains_key("security-audit");
+        .contains("security-audit");
     assert!(command_registered, "security-audit command should register");
 }
 
@@ -2080,43 +2082,33 @@ fn engine_asks_validate_and_reconcile_reasoning_for_selected_model() {
     add_restricted_reasoning_model(&mut app);
     let _ = app.drain_engine_sends();
 
-    for call in [
-        r#"smelt.engine.ask({
-            system = "test",
-            model = "codex/restricted-model",
-            reasoning_effort = "ultra",
-        })"#,
-        r#"smelt.engine.ask({
-            inherit = true,
-            model = "codex/restricted-model",
-            reasoning_effort = "ultra",
-        })"#,
-    ] {
-        let error = app
-            .run_lua_result(call)
-            .expect_err("unsupported ask reasoning must fail");
-        assert!(
-            error.contains("reasoning effort 'ultra' is not supported by model 'restricted-model'"),
-            "unexpected error: {error}"
-        );
-    }
+    app.run_lua_task(
+        r#"
+        for _, spec in ipairs({ { system = "test" }, { inherit = true } }) do
+            spec.model = "codex/restricted-model"
+            spec.reasoning_effort = "ultra"
+            local answer, err = smelt.engine.ask(spec)
+            assert(answer == nil)
+            assert(err.message == "reasoning effort 'ultra' is not supported by model 'restricted-model'", err.message)
+        end
+        "#,
+    )
+    .unwrap();
     assert!(app
         .drain_engine_sends()
         .iter()
         .all(|command| !matches!(command, protocol::UiCommand::EngineAsk(_))));
 
-    assert!(app.run_lua(
+    app.run_lua_result(
         r#"
-        smelt.engine.ask({
-            system = "test",
-            model = "codex/restricted-model",
-        })
-        smelt.engine.ask({
-            inherit = true,
-            model = "codex/restricted-model",
-        })
+        for _, spec in ipairs({ { system = "test" }, { inherit = true } }) do
+            spec.model = "codex/restricted-model"
+            smelt.spawn(function() smelt.engine.ask(spec) end)
+        end
         "#,
-    ));
+    )
+    .unwrap();
+    app.drive_lua_tasks();
     let requests = engine_ask_models_and_efforts(app.drain_engine_sends());
     assert_eq!(
         requests,
@@ -2144,20 +2136,22 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
     assert!(app.run_lua(r#"smelt.reasoning.set("max")"#));
     let _ = app.drain_engine_sends();
 
-    assert!(app.run_lua(&format!(
+    app.run_lua_result(&format!(
         r#"
-        smelt.engine.ask({{ inherit = true }})
-        smelt.engine.ask({{ inherit = true, model = {primary_key:?} }})
-        smelt.engine.ask({{ inherit = true, reasoning_effort = "medium" }})
-        smelt.engine.ask({{ inherit = true, model = "codex/restricted-model" }})
-        smelt.engine.ask({{
-            inherit = true,
-            model = "codex/restricted-model",
-            reasoning_effort = "high",
-        }})
-        smelt.engine.ask({{ system = "standalone" }})
+        for _, spec in ipairs({{
+            {{ inherit = true }},
+            {{ inherit = true, model = {primary_key:?} }},
+            {{ inherit = true, reasoning_effort = "medium" }},
+            {{ inherit = true, model = "codex/restricted-model" }},
+            {{ inherit = true, model = "codex/restricted-model", reasoning_effort = "high" }},
+            {{ system = "standalone" }},
+        }}) do
+            smelt.spawn(function() smelt.engine.ask(spec) end)
+        end
         "#,
-    )));
+    ))
+    .unwrap();
+    app.drive_lua_tasks();
     assert_eq!(
         engine_ask_models_and_efforts(app.drain_engine_sends()),
         vec![
@@ -2170,12 +2164,13 @@ fn engine_asks_inherit_reasoning_only_for_inherited_requests() {
         ]
     );
 
-    assert!(app.run_lua(
+    app.run_lua_task(
         r#"
         smelt.reasoning.set("high")
         smelt.engine.ask({ inherit = true, model = "codex/restricted-model" })
         "#,
-    ));
+    )
+    .unwrap();
     assert_eq!(
         engine_ask_models_and_efforts(app.drain_engine_sends()),
         vec![("restricted-model".into(), protocol::ReasoningEffort::High)]

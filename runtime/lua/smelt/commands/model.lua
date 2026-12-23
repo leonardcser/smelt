@@ -35,7 +35,7 @@ local function model_keys()
 end
 
 smelt.cmd.register_picker("model", {
-  desc     = "switch model",
+  description = "switch model",
   headless = true, control = true,
   args     = { "provider/model" },
   args_fn  = model_keys,

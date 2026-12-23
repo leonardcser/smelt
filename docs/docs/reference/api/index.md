@@ -9,7 +9,7 @@ description: "Reference for every namespace of the smelt Lua API: commands, keym
 
 Reference for every namespace exposed under the global `smelt` table. Rust-registered signatures come from the closure's argument and return types; bundled Lua signatures come from LuaCATS annotations beside the implementation.
 
-**Coverage:** 79 namespace(s), 463 function(s), 171 class(es), 24 alias(es).
+**Coverage:** 80 namespace(s), 455 function(s), 261 class(es), 45 alias(es).
 
 Namespaces marked *UI only* need the terminal UI and raise in headless mode. Functions marked *Effect* raise in a module body: call them from a hook or a callback. For a guided introduction, see [Extend smelt](../../extend/index.md).
 
@@ -38,21 +38,21 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.agent`](agent.md): Agent-facing prompt customization for Lua plugins.
 - [`smelt.auth`](auth.md): Authenticated provider helpers.
 - [`smelt.engine`](engine.md) (some UI only): LLM engine state, auxiliary asks, and request and response hooks.
-- [`smelt.history`](history.md) (UI only): Prompt history entries and search.
 - [`smelt.lsp`](lsp.md): Generic stdio Language Server Protocol client.
 - [`smelt.mcp`](mcp.md): Config-time MCP server registration.
 - [`smelt.messages`](messages.md): Persistent message log with full bodies and tracebacks.
 - [`smelt.mode`](mode.md) (some UI only): Agent modes.
 - [`smelt.model`](model.md) (some UI only): Model selector.
+- [`smelt.peers`](peers.md): Other live sessions on this machine that accept messages.
 - [`smelt.permissions`](permissions.md): Decide which agent tool calls run, ask, or are denied.
 - [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
 - [`smelt.session`](session.md) (some UI only): The running session: id, live status, model-visible messages and context checkpoints.
-- [`smelt.sessions`](sessions.md): Other live sessions on this machine that accept messages.
+- [`smelt.sessions`](sessions.md) (UI only): Saved sessions: list, search, preview, open and delete them.
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
-- [`smelt.tools`](tools.md): Register, patch, call, and list plugin tools for the engine.
+- [`smelt.tools`](tools.md): Register, call, and list tools for the model.
 - [`smelt.trust`](trust.md): Query and mutate the per-project content trust store.
 - [`smelt.workspace`](workspace.md): Projects attached to the current session.
 - [`smelt.worktree`](worktree.md) (UI only): Managed git worktrees that smelt creates under `smelt.settings.worktree_root`.
@@ -72,7 +72,8 @@ smelt mirrors type stubs for every namespace to `builtins/lua/smelt/_meta/` in i
 - [`smelt.paint`](paint.md) (UI only): Register Lua callbacks against custom paint regions.
 - [`smelt.picker`](picker.md) (UI only): Pickers: choose one item from a list.
 - [`smelt.program`](program.md) (UI only): Programs that run in a window, such as an editor, a shell or `lazygit`.
-- [`smelt.prompt`](prompt.md) (some UI only): The main editable input surface: win handle, text get/set, and cursor control.
+- [`smelt.prompt`](prompt.md) (UI only): The main editable input surface: win handle, text get/set, and cursor control.
+- [`smelt.prompt.history`](prompt_history.md) (UI only): Prompt history entries and search.
 - [`smelt.style`](style.md) (UI only): Compose shared style values without resolving their theme references, or resolve a current style snapshot.
 - [`smelt.terminal`](terminal.md) (UI only): Terminal integration helpers.
 - [`smelt.theme`](theme.md) (some UI only): List bundled colorschemes, or apply, read, and override the active one.

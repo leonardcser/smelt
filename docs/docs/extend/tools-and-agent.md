@@ -54,24 +54,27 @@ leaves out the files the call may not read. Pass
 `sandbox = false` to `smelt.process.run` for a trusted helper that must run
 unconfined.
 
-Set `override = true` to replace a built-in tool with the same name. Call
-`:remove()` on the `Reg` that `register` returns to remove yours. To change a
-built-in instead of replacing it, start from its definition:
-`smelt.tools.builtin("glob")` returns one ready for `register`, whose
-`execute`, `access` and `paths` run the built-in. Add a `summary`, or wrap
-`execute`, before you register it:
+Registering a name that exists replaces that tool, built-in or not. Call
+`:remove()` on the `Reg` that `register` returns to bring the earlier one back.
+
+To change a tool instead of replacing it, start from its definition.
+`smelt.tools.get(name)` returns a copy:
 
 ```lua
-local glob = smelt.tools.builtin("glob")
-local run = glob.execute
-glob.execute = function(args, ctx)
+local read = smelt.tools.get("read_file")
+local run = read.execute
+read.execute = function(args, ctx)
   local result = run(args, ctx)
-  result.content = "Files:\n" .. result.content
+  smelt.log.info("read " .. args.path)
   return result
 end
-smelt.tools.register(glob)
+smelt.tools.register(read)
 ```
- The tools under
+
+A call that takes too long can be cancelled with a
+[`watchdog`](../reference/api/types.md#smelttoolswatchdog).
+
+The tools under
 [`runtime/lua/smelt/tools/`](https://github.com/leonardcser/smelt/tree/main/runtime/lua/smelt/tools)
 show the conventions for parameters, `summary`, `access`, `paths` and
 `preflight`.

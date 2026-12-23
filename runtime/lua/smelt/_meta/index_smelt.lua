@@ -7,11 +7,36 @@
 ---@class smelt
 local smelt = {}
 
+--- Wrap or replace what smelt does at `point`. `fn` gets `next`, the behavior
+--- it covers, and the arguments of the point. Call `next` with them to keep that
+--- behavior, or return without calling it to replace it. Later extensions run
+--- first. Reusing a `name` at a point replaces that extension, in its place,
+--- until the returned `Reg` is removed.
+---
+--- | Point | Arguments | Returns |
+--- | --- | --- | --- |
+--- | `permissions.check` | `call: smelt.permissions.Call` | `"allow"`, `"ask"` or `"deny"` |
+--- | `confirm.open` | `request: smelt.confirm.Request` | the blocking dialog it opened |
+--- | `dialog.defer` | | `true` to postpone a question or approval |
+--- | `theme.tint_groups` | `color` | `table<string, smelt.Style>` |
+--- | `transcript.<part>` | `block: smelt.transcript.Block, ctx: smelt.transcript.Context` | `smelt.layout.Node` |
+--- | `list.<name>` | `item, width` | `smelt.list.Row`, or nil to keep the previous row |
+---
+--- Extensions of UI points are kept but never run without a terminal UI.
+---@see smelt.permissions.Call
+---@see smelt.confirm.Request
+---@see smelt.transcript.Block
+---@see smelt.transcript.Context
+---@see smelt.layout.Node
+---@see smelt.list.Row
+---@type fun(point: smelt.ExtensionPoint, name: string, fn: fun(next: function, ...: any): any): smelt.Reg
+smelt.extend = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return which top-level pane currently has focus: `"transcript"` or `"prompt"`.
 ---@type fun(): string
 smelt.focus = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return a guard whose `:alive()` turns false once any of `scopes` changes,
 --- so a late async callback can skip its effect. `scopes` is one name or a
 --- list of names. `"turn"` dies when the active turn ends or is
@@ -26,27 +51,28 @@ smelt.focus = nil
 ---@type fun(scopes: string|string[]?): smelt.Guard
 smelt.guard = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- The strip above the transcript, a `smelt.bar.Bar`. It takes rows only
 --- while some source shows an item.
 ---@see smelt.bar.Bar
 ---@type smelt.bar.Bar
 smelt.headerline = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Look up or allocate a stable namespace id for `name`. Namespaces scope `buf:mark` / `buf:clear_ns` calls so plugins can repaint their region without disturbing others.
 ---@type fun(name: string): integer
 smelt.ns = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Return the boot phase: `"early"` while `early.lua` runs, `"init"` while plugins and `init.lua` load, then `"running"`. Use it to branch or to check that a call comes early enough.
 ---@type fun(): string
 smelt.phase = nil
 
---- Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns. `opts.code` sets the process exit status (default 0) and `opts.message` is printed to stderr once the terminal is restored, such as the reason a subcommand could not run.
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Request a clean shutdown of the app. The quit fires on the next tick after the current handler returns.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(opts: table?): nil
+---@type fun(opts: smelt.QuitOpts?): nil
 smelt.quit = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return a short reason from `check()` to require a second quit within three
 --- seconds, or `nil` to allow quitting. `smelt.quit()` bypasses all checks.
 --- Reuse a name to override a check, including `processes` or `stash`.
@@ -55,29 +81,30 @@ smelt.quit = nil
 ---@type fun(name: string, check: (fun(): string?)?): smelt.Reg?
 smelt.quit_check = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Queue a transactional reload of the Lua config and prompt inputs such as AGENTS.md, skills and `--system-prompt` for the next safe point. The candidate evaluates in a fresh Lua runtime and replaces commands, keymaps, tools, hooks, timers, signals, providers, settings and generation-owned UI resources only after it loads and resolves. The reload waits until the agent is idle and no dialog is open. Returns `true` when this call queued a new reload and `false` when one was already pending.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): boolean
 smelt.reload = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Request a clean shutdown, then start smelt again in this terminal and resume this session. The new process runs the executable installed where this one started, so it picks up an upgrade. It gets the unsent prompt and the stash, and runs the background commands that do not notify on completion again; everything else that runs stops. The exit-time `unload` event sees `reason == "restart"`. The new process keeps the command-line flags this one started with, except the message, `--prompt-file`, `-C`, `--worktree` and `--resume`; `--model`, `--mode` and `--reasoning-effort` keep their current values. Raises an error while there is unsaved work (see `smelt.unsaved_check`), in a session that is not saved (`--ephemeral`) or in a Lua subcommand.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): nil
 smelt.restart = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Sleep for `ms` milliseconds. Must be called from inside `smelt.spawn(fn)`
 --- or a `tool.execute`. Raises `{ kind = "cancelled" }` if the task is
 --- cancelled while parked.
 ---@type fun(ms: integer): any
 smelt.sleep = nil
 
---- Tier: Host - Available in every runtime, including headless mode.
 --- Run `handler` as a coroutine on the Lua task runtime. The handler may yield; its result is discarded. Returns a `Reg` whose `:remove()` cancels the task. Any in-flight `smelt.sleep` / `smelt.task.external` raises `{ kind = "cancelled" }` and the coroutine unwinds. Spawns inherit the current task lifecycle; top-level spawns are app-scoped and survive agent-turn interrupts. Switching sessions cancels all tasks. A cancelled task cannot spawn: the call starts nothing and returns an inert `Reg`.
 ---@see smelt.task.external
 ---@type fun(handler: fun()): smelt.Reg
 smelt.spawn = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Bottom bar. Sources in display order: `slug` (worktree or session),
 --- `vim_mode`, `mode`, `tps`, `procs`, `agents`, `permission`, `keymap`,
 --- `vim_pending`, `perf` (frame timing), `notice`, `hints` and `cursor`.
@@ -85,6 +112,7 @@ smelt.spawn = nil
 ---@type smelt.bar.Bar
 smelt.statusline = nil
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return a short reason from `check()` while there is work that ending the
 --- current Lua state would lose, such as `"unsaved notes"`, or `nil`.
 --- Quitting then takes a second request, as with `smelt.quit_check`. Lua

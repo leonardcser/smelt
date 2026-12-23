@@ -86,14 +86,16 @@ pub(super) enum CallMode {
     LiveOnly,
 }
 
+pub(super) fn ui_host_error(api: &str) -> mlua::Error {
+    mlua::Error::RuntimeError(format!("{api} requires an active terminal UI"))
+}
+
 fn require_ui_host(lua: &Lua, api: &str, mode: CallMode) -> mlua::Result<()> {
     if ui_host_available(lua) || (mode == CallMode::Declaration && ui_host_declarations_active(lua))
     {
         Ok(())
     } else {
-        Err(mlua::Error::RuntimeError(format!(
-            "{api} requires an active terminal UI"
-        )))
+        Err(ui_host_error(api))
     }
 }
 

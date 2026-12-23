@@ -4,7 +4,7 @@ local target = smelt.ui.declare("program", { host = "overlay" })
 local SCOPE = "program.view"
 
 smelt.keymap.scope(SCOPE, {
-  extends = "program", desc = "The output of a program opened over the session",
+  extends = "program", description = "The output of a program opened over the session",
   actions = { close = "Go back to the program, or close once it ended", stop = "Stop the program" },
   keys = { { "n", "q", "close" }, { "n", "<C-x>", "stop" } },
 })
@@ -83,7 +83,7 @@ end
 ---@tier ui_host
 ---@type fun(argv: string[], opts?: smelt.program.OpenOpts): smelt.program.Program
 function smelt.program.open(argv, opts)
-  opts = opts or {}
+  opts = __smelt_internal.options("smelt.program.OpenOpts", opts)
   local program = smelt.program.new(argv, { cwd = opts.cwd, env = opts.env })
   local self = setmetatable({ program = program, argv = argv, opts = opts }, View)
   self.surface = Surface.new(target, false, {

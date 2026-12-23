@@ -351,18 +351,17 @@ fn expand_lua_opts(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
         let read = if let Some(inner) = inner_opt {
             quote! {
-                #fname: __t.get::<::std::option::Option<#inner>>(#fname_str)?
+                #fname: ::smelt_core::lua::options::field::<::std::option::Option<#inner>, _>(&__t, #fname_str, #lua_name)?
             }
         } else if lua_default {
             let t = &f.ty;
             quote! {
-                #fname: __t
-                    .get::<::std::option::Option<#t>>(#fname_str)?
+                #fname: ::smelt_core::lua::options::field::<::std::option::Option<#t>, _>(&__t, #fname_str, #lua_name)?
                     .unwrap_or_default()
             }
         } else {
             let t = &f.ty;
-            quote! { #fname: __t.get::<#t>(#fname_str)? }
+            quote! { #fname: ::smelt_core::lua::options::field::<#t, _>(&__t, #fname_str, #lua_name)? }
         };
         from_lua_field_reads.push(read);
     }

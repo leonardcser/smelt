@@ -301,10 +301,10 @@ local function register_present_plan()
           name = TARGET, title = "plan", context = name,
           subject = { markdown = plan },
           items = {
-            { label = "save draft",        desc = "keep planning",           action = "draft" },
-            { label = "approve",           desc = "implement in read mode",  action = "approve" },
-            { label = "approve and apply", desc = "implement in write mode", action = "apply" },
-            { label = "edit",              desc = "revise before deciding",  action = "edit" },
+            { label = "save draft",        description = "keep planning",           action = "draft" },
+            { label = "approve",           description = "implement in read mode",  action = "approve" },
+            { label = "approve and apply", description = "implement in write mode", action = "apply" },
+            { label = "edit",              description = "revise before deciding",  action = "edit" },
           },
         })
         if action == "edit" then

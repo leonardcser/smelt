@@ -4172,7 +4172,7 @@ pub mod tests {
               min = __MIN__,
               default_view = "expanded",
             })
-            smelt.transcript.extend_renderer("test.terminal-tools", function(next, node, ctx)
+            smelt.extend("transcript.root", "test.terminal-tools", function(next, node, ctx)
               if node.kind ~= "group" or node.name ~= "terminal-tools" then
                 return next(node, ctx)
               end
@@ -4540,18 +4540,16 @@ pub mod tests {
     }
 
     #[test]
-    fn read_file_summary_shows_default_limit_only_when_reached() {
+    fn read_summary_shows_default_limit_only_when_reached() {
         let lua = test_lua();
-        install_read_file_renderer(&lua);
         lua.lua
             .load(
                 r#"
-                local short = "one\ntwo"
-                local full = string.rep("line\n", 1999) .. "line"
-                assert(smelt.tools.read_file_summary({ file_path = "a.rs" }, short) == "a.rs")
-                assert(smelt.tools.read_file_summary({ file_path = "a.rs" }, full) == "a.rs:1-2000")
-                assert(smelt.tools.read_file_summary({ file_path = "a.rs", offset = 120 }, short) == "a.rs:120")
-                assert(smelt.tools.read_file_summary({ file_path = "a.rs", offset = 120, limit = 40 }, short) == "a.rs:120-159")
+                local summary = require("smelt.transcript.read_summary")
+                assert(summary({ file_path = "a.rs" }, 2) == "a.rs")
+                assert(summary({ file_path = "a.rs" }, 2000) == "a.rs:1-2000")
+                assert(summary({ file_path = "a.rs", offset = 120 }, 2) == "a.rs:120")
+                assert(summary({ file_path = "a.rs", offset = 120, limit = 40 }, 2) == "a.rs:120-159")
                 "#,
             )
             .exec()
@@ -4674,7 +4672,7 @@ pub mod tests {
                   min = 2,
                   default_view = "collapsed",
                 })
-                smelt.transcript.extend_renderer("test.custom-read-group", function(next, node, ctx)
+                smelt.extend("transcript.root", "test.custom-read-group", function(next, node, ctx)
                   if node.kind ~= "group" or node.name ~= "custom-read-group" then
                     return next(node, ctx)
                   end
@@ -4920,7 +4918,7 @@ pub mod tests {
         lua.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(block, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, block, ctx)
                   local _ = block
                   local _ = ctx
                   return smelt.layout.text("after")
@@ -5350,7 +5348,7 @@ pub mod tests {
                   min = 2,
                   default_view = "expanded",
                 })
-                smelt.transcript.extend_renderer("test.assistant-pair", function(next, node, ctx)
+                smelt.extend("transcript.root", "test.assistant-pair", function(next, node, ctx)
                   if node.kind == "group" and node.name == "assistant-pair" then
                     return smelt.layout.text("assistant group")
                   end
@@ -5448,20 +5446,20 @@ pub mod tests {
               name = "shell", default_view = "collapsed",
               selector = { kind = "tool", names = { "run_script", "stop_process" } },
             })
-            smelt.transcript.extend_renderer("header-probe", function(next, node, ctx)
+            smelt.extend("transcript.root", "header-probe", function(next, node, ctx)
               if ctx.part == "tool_header" then
                 assert(node.kind == "tool")
                 return smelt.layout.vbox({ smelt.layout.text("grouped " .. node.name), next(node, ctx) })
               end
               return next(node, ctx)
             end)
-            smelt.transcript.extend_renderer("shell", function(next, node, ctx)
+            smelt.extend("transcript.group_preview", "shell", function(next, node, ctx)
               if node.name == "shell" then
                 assert(#node.tools == 2 and node.errors == 1)
                 return smelt.layout.group_children({ part = "tool_header" })
               end
               return next(node, ctx)
-            end, { part = "group_preview" })
+            end)
         "#,
             )
             .exec()
@@ -5984,7 +5982,7 @@ pub mod tests {
             .load(
                 r#"
                 require("smelt.transcript")
-                smelt.transcript.extend_renderer("semantic-anchor-test", function(next, block, ctx)
+                smelt.extend("transcript.root", "semantic-anchor-test", function(next, block, ctx)
                   if block.kind == "tool" and block.name == "prefix_short" then
                     return smelt.layout.text("prefix exact row")
                   end
@@ -6096,7 +6094,7 @@ pub mod tests {
             .load(
                 r#"
                 require("smelt.transcript")
-                smelt.transcript.extend_renderer("many-estimate-corrections", function(next, block, ctx)
+                smelt.extend("transcript.root", "many-estimate-corrections", function(next, block, ctx)
                   if block.kind == "tool" and block.name == "estimated_large_exact_short" then
                     return smelt.layout.text("exact row " .. block.call_id)
                   end
@@ -6553,7 +6551,7 @@ pub mod tests {
         lua.lua
             .load(
                 r#"
-                smelt.transcript.set_renderer(function(block, ctx)
+                smelt.extend("transcript.root", "test.replace", function(_, block, ctx)
                   if block.kind == "assistant" then
                     return smelt.layout.gutter(
                       smelt.layout.content(block.content_id, { format = "markdown" }),

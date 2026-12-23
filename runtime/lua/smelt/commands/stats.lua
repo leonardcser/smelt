@@ -196,4 +196,4 @@ smelt.cmd.register("stats", function()
     panels = { { overview, name = "overview" } },
     scope = "dialog.view",
   })
-end, { desc = "show token usage statistics" })
+end, { description = "show token usage statistics" })

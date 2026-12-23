@@ -1,5 +1,5 @@
 -- Root transcript renderer helpers. Rust owns only the single renderer handle;
--- middleware composition is ordinary Lua around that handle.
+-- the parts it composes are extension points.
 
 smelt.transcript = smelt.transcript or {}
 
@@ -64,7 +64,7 @@ smelt.transcript = smelt.transcript or {}
 --- Bounded semantic transcript metadata passed to the root renderer.
 ---@class smelt.transcript.Block
 ---@field id integer Stable block id within the session.
----@field index integer Zero-based block index in transcript order.
+---@field index integer Position of the block in the transcript.
 ---@field pending? boolean True for a note that waits to join history at the next request boundary, or a group of them. Pending blocks end the transcript and render dimmed; one joins as a new block.
 ---@field kind "user"|"assistant"|"thinking"|"tool"|"group"|"code"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview" Block kind.
 ---@field text? string User, mode, or delivery text.
@@ -181,184 +181,58 @@ smelt.transcript = smelt.transcript or {}
 
 local internal_transcript = __smelt_internal.transcript
 local parts = {}
-local part_order = {
-  "root", "group", "group_header", "group_preview", "tool_preview",
-  "tool", "tool_header", "tool_header_content", "user", "user_content", "assistant",
-  "thinking", "exec", "mode", "delivery", "compacted", "compaction_preview", "code",
-  "unknown",
-}
-local tool_presentations = {}
-local next_token = 0
-local tool_presentation_callbacks = { "render", "summary", "title", "description", "body", "draft", "draft_error", "compact" }
 
-local function copy_tool_presentation(presentation)
+local function copy_table(value)
   local copy = {}
-  copy.background_hl = presentation.background_hl
-  copy.denied = presentation.denied
-  copy.default_view = presentation.default_view
-  copy.output_rows = presentation.output_rows
-  copy.fold_summary = presentation.fold_summary
-  copy.preview_syntax = presentation.preview_syntax
-  for _, field in ipairs(tool_presentation_callbacks) do
-    copy[field] = presentation[field]
-  end
+  for key, field in pairs(value) do copy[key] = field end
   return copy
-end
-
-local function require_function(name, value)
-  if type(value) ~= "function" then
-    error("smelt.transcript." .. name .. ": expected function", 3)
-  end
-end
-
-local function check_opts(name, opts)
-  if opts ~= nil and type(opts) ~= "table" then
-    error("smelt.transcript." .. name .. ": opts must be a table", 3)
-  end
-end
-
-local function renderer_part(api, name)
-  if name == nil then name = "root" end
-  if type(name) ~= "string" or not parts[name] then
-    error("smelt.transcript." .. api .. ": unknown renderer part `" .. tostring(name) .. "`", 3)
-  end
-  return parts[name]
 end
 
 local defaults = require("smelt.transcript.defaults")
 
-local function rebuild_renderer()
-  for _, name in ipairs(part_order) do
-    local part = parts[name]
-    local renderer = part.base
-    for _, extension_name in ipairs(part.order) do
-      local next_renderer = renderer
-      local fn = part.extensions[extension_name].fn
-      renderer = function(block, ctx)
-        return fn(next_renderer, block, ctx)
-      end
-    end
-    part.renderer = renderer
-  end
-  local root = parts.root.renderer
-  internal_transcript.__set_renderer(function(block, ctx)
-    if block.kind == "group" then defaults.prepare_group(block) end
-    return root(block, ctx)
-  end)
-end
+local invalidate = internal_transcript.__invalidate_renderer
+local shown_presentations = {}
+local tool_presentations = require("smelt.ui.registry").new(invalidate, function(entry, old)
+  local name = (entry or old).name
+  shown_presentations[name] = entry and entry.presentation
+  internal_transcript.__set_tool_view(name, entry and entry.presentation.default_view)
+end)
 
---- Semantic stages in the bundled transcript composition pipeline.
+--- Semantic stages in the bundled transcript composition pipeline. `root` renders
+--- every block; the others render one kind of block or one piece of it. Wrap or
+--- replace one with `smelt.extend("transcript.<part>", ...)`. Return
+--- `smelt.layout.empty()` to hide content.
 ---@alias smelt.transcript.RendererPart "root"|"group"|"group_header"|"group_preview"|"tool_preview"|"tool"|"tool_header"|"tool_header_content"|"user"|"user_content"|"assistant"|"thinking"|"exec"|"mode"|"delivery"|"compacted"|"compaction_preview"|"code"|"unknown"
 
---- Options shared by renderer replacements and middleware.
----@class smelt.transcript.RendererOptions
----@field part? smelt.transcript.RendererPart Named renderer part; defaults to `root`.
-
---- Replace a part's base renderer, keeping its middleware. The default part is
---- `root`, the whole block renderer. Return `smelt.layout.empty()` to hide content.
----@type fun(renderer: fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, opts?: smelt.transcript.RendererOptions): nil
-function smelt.transcript.set_renderer(renderer, opts)
-  require_function("set_renderer", renderer)
-  check_opts("set_renderer", opts)
-  local part = renderer_part("set_renderer", opts and opts.part)
-  part.base = renderer
-  rebuild_renderer()
-end
-
---- Render a part using its current composition, including later replacements and
---- middleware. To wrap the same part, use `extend_renderer` and delegate with
---- `next` instead of recursively calling this function.
+--- Render a part as it is currently composed, extensions included. To wrap the
+--- same part, use `smelt.extend` and call `next` instead.
 ---@type fun(part: smelt.transcript.RendererPart, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node
 function smelt.transcript.render_part(part, block, ctx)
-  return renderer_part("render_part", part).renderer(block, ctx)
-end
-
---- Add or replace named middleware around a renderer part (default `root`).
---- Later extensions run first and delegate with `next(block, ctx)`. Names are
---- scoped to the part. The returned `Reg` removes only this registration instance.
----@type fun(name: string, renderer: fun(next: fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, opts?: smelt.transcript.RendererOptions): smelt.Reg
-function smelt.transcript.extend_renderer(name, renderer, opts)
-  if type(name) ~= "string" or name == "" then
-    error("smelt.transcript.extend_renderer: name must be a non-empty string", 2)
-  end
-  require_function("extend_renderer", renderer)
-
-  check_opts("extend_renderer", opts)
-  local part = renderer_part("extend_renderer", opts and opts.part)
-  next_token = next_token + 1
-  local token = next_token
-  if not part.extensions[name] then part.order[#part.order + 1] = name end
-  part.extensions[name] = { fn = renderer, token = token }
-  rebuild_renderer()
-
-  return smelt.reg.new(function()
-    local entry = part.extensions[name]
-    if not entry or entry.token ~= token then return end
-    part.extensions[name] = nil
-    for i = #part.order, 1, -1 do
-      if part.order[i] == name then
-        table.remove(part.order, i)
-        break
-      end
-    end
-    rebuild_renderer()
-  end)
+  local render = parts[part]
+  if not render then error("smelt.transcript.render_part: unknown part `" .. tostring(part) .. "`", 2) end
+  return render(block, ctx)
 end
 
 --- Bump the renderer generation after changing closed-over state that affects
---- renderer output without calling `set_renderer`, `extend_renderer`, or a
---- registration's `:remove()`.
+--- renderer output. Registering or removing an extension or presentation does it.
 ---@type fun(): integer
 function smelt.transcript.invalidate_renderer()
   return internal_transcript.__invalidate_renderer()
 end
 
---- Register or replace presentation policy for a tool. The supported fields are
---- copied, so later table mutation has no effect; re-register to change behavior.
---- The returned registration removes only this exact replacement.
---- Registering presentation changes rebuilds the composed root renderer so all
---- cached standalone and grouped nodes invalidate.
+--- Set how calls of a tool look in the transcript. The fields are copied, so
+--- later table mutation has no effect; register again to change them. Registering
+--- an existing name replaces that presentation until the returned `Reg` is removed.
 ---@type fun(name: string, presentation: smelt.transcript.ToolPresentation): smelt.Reg
 function smelt.transcript.register_tool(name, presentation)
   if type(name) ~= "string" or name == "" then
     error("smelt.transcript.register_tool: name must be a non-empty string", 2)
   end
-  if type(presentation) ~= "table" then
-    error("smelt.transcript.register_tool: presentation must be a table", 2)
+  presentation = __smelt_internal.options("smelt.transcript.ToolPresentation", presentation)
+  if presentation.output_rows then
+    assert(presentation.output_rows > 0, "smelt.transcript.ToolPresentation.output_rows: must be positive")
   end
-  for _, field in ipairs(tool_presentation_callbacks) do
-    if presentation[field] ~= nil and type(presentation[field]) ~= "function" then
-      error("smelt.transcript.register_tool: presentation." .. field .. " must be a function", 2)
-    end
-  end
-  for _, field in ipairs({ "background_hl", "denied", "preview_syntax" }) do
-    if presentation[field] ~= nil and type(presentation[field]) ~= "string" then
-      error("smelt.transcript.register_tool: presentation." .. field .. " must be a string", 2)
-    end
-  end
-
-  if presentation.fold_summary ~= nil and type(presentation.fold_summary) ~= "boolean" then
-    error("smelt.transcript.register_tool: presentation.fold_summary must be a boolean", 2)
-  end
-  local rows = presentation.output_rows
-  if rows ~= nil and (type(rows) ~= "number" or rows < 1 or not math.tointeger(rows)) then
-    error("smelt.transcript.register_tool: presentation.output_rows must be a positive integer", 2)
-  end
-
-  local retained = copy_tool_presentation(presentation)
-  internal_transcript.__set_tool_view(name, retained.default_view)
-  next_token = next_token + 1
-  local token = next_token
-  tool_presentations[name] = { presentation = retained, token = token }
-  rebuild_renderer()
-
-  return smelt.reg.new(function()
-    local entry = tool_presentations[name]
-    if not entry or entry.token ~= token then return end
-    tool_presentations[name] = nil
-    internal_transcript.__set_tool_view(name, nil)
-    rebuild_renderer()
-  end)
+  return tool_presentations:add({ name = name, presentation = copy_table(presentation) })
 end
 
 --- Return a copy of the current presentation policy for `name`, or nil. Mutating
@@ -367,41 +241,23 @@ end
 --- registered for its kind of agent, as `claude-code/tool` or `acp/tool`.
 ---@type fun(name: string): smelt.transcript.ToolPresentation?
 function smelt.transcript.get_tool_presentation(name)
-  local entry = tool_presentations[name]
-  if not entry then
+  local presentation = shown_presentations[name]
+  if not presentation then
     local provider, tool = name:match("^([^/]+)/(.+)$")
-    local agent = provider and smelt.provider and smelt.provider.agent(provider)
-    entry = agent and tool_presentations[agent .. "/" .. tool]
+    local agent = provider and smelt.provider.agent(provider)
+    presentation = agent and shown_presentations[agent .. "/" .. tool]
   end
-  return entry and copy_tool_presentation(entry.presentation) or nil
+  return presentation and copy_table(presentation) or nil
 end
 
 smelt.transcript.groups = smelt.transcript.groups or {}
 
-local function require_table(name, value)
-  if type(value) ~= "table" then
-    error("smelt.transcript." .. name .. ": expected table", 3)
-  end
-end
-
---- Register or replace a declarative transcript group type. This only declares
---- planning metadata; Rust owns deterministic adjacent-run planning and the
---- composed root transcript renderer presents resulting group nodes.
+--- Register a transcript group. This only declares how adjacent blocks group;
+--- the composed root transcript renderer presents the group nodes. Registering
+--- an existing name replaces that group until the returned `Reg` is removed.
 ---@type fun(spec: smelt.transcript.GroupSpec): smelt.Reg
 function smelt.transcript.groups.register(spec)
-  require_table("groups.register", spec)
-  if type(spec.name) ~= "string" or spec.name == "" then
-    error("smelt.transcript.groups.register: spec.name must be a non-empty string", 2)
-  end
-  if type(spec.selector) ~= "table" then
-    error("smelt.transcript.groups.register: spec.selector must be a table", 2)
-  end
-
-  local token = internal_transcript.__register_group(spec)
-  local name = spec.name
-  return smelt.reg.new(function()
-    internal_transcript.__unregister_group(name, token)
-  end)
+  return internal_transcript.__register_group(spec)
 end
 
 --- The renderer context with the current header's block and timing. Reading
@@ -417,9 +273,17 @@ end
 ---@field hidden_lines integer Folded summary lines.
 ---@field refresh_after fun(ms: integer) Request another render; the earliest request wins.
 
+---@class smelt.transcript.HeaderSourceOpts
+---@field section? "above"|"marker"|"prefix"|"tail"|"annotation"|"right" Built-ins keep their section by default; others use `annotation`.
+---@field tool? string Only for calls of this tool.
+---@field order? number Position in the section.
+
+---@class smelt.transcript.HeaderRemoveOpts
+---@field tool? string Hide the source only for calls of this tool.
+
 ---@class smelt.transcript.Header
----@field add fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil), opts?: { section?: "above"|"marker"|"prefix"|"tail"|"annotation"|"right", tool?: string, order?: number }): smelt.Reg Add or replace a source. Built-ins keep their section by default. Removing the registration restores the previous source.
----@field remove fun(self: smelt.transcript.Header, name: string, opts?: { tool?: string }) Hide a source everywhere or for one tool.
+---@field add fun(self: smelt.transcript.Header, name: string, source: fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil), opts?: smelt.transcript.HeaderSourceOpts): smelt.Reg Add or replace a source. Removing the registration restores the previous source.
+---@field remove fun(self: smelt.transcript.Header, name: string, opts?: smelt.transcript.HeaderRemoveOpts) Hide a source everywhere or for one tool.
 ---@field clear fun(self: smelt.transcript.Header) Remove all sources, leaving the summary.
 ---@field builtin fun(self: smelt.transcript.Header, name: string): (fun(ctx: smelt.transcript.HeaderContext): (string|smelt.Span|smelt.Span[]|nil))? Original source, even after removal.
 
@@ -428,15 +292,15 @@ end
 smelt.transcript.header = require("smelt.transcript.header").sources
 
 local builtins = require("smelt.transcript.builtins")
-for _, name in ipairs(part_order) do
+for _, name in ipairs(__smelt_internal.literals("smelt.transcript.RendererPart")) do
   local key = "render_" .. name
-  parts[name] = {
-    base = name == "root" and defaults.render or defaults[key] or builtins[key],
-    extensions = {},
-    order = {},
-  }
+  local base = name == "root" and defaults.render or defaults[key] or builtins[key]
+  parts[name] = __smelt_internal.extension_point("transcript." .. name, base, invalidate)
 end
-rebuild_renderer()
+internal_transcript.__set_renderer(function(block, ctx)
+  if block.kind == "group" then defaults.prepare_group(block) end
+  return parts.root(block, ctx)
+end)
 
 builtins.register()
 require("smelt.transcript.native").register()

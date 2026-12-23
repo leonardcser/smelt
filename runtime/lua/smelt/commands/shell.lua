@@ -7,4 +7,4 @@ smelt.cmd.register("shell", function(ctx)
   else
     smelt.program.open({ smelt.os.getenv("SHELL") or "sh" }, { keep = "never" })
   end
-end, { desc = "open a shell, or run a command in one", args = { "<command>" }, busy = "run" })
+end, { description = "open a shell, or run a command in one", args = { "<command>" }, busy = "run" })

@@ -12,15 +12,14 @@
 -- directory for the session lets calls run up to the approved level
 -- without asking.
 --
--- Customize the policy by wrapping `smelt.permissions.check` in init.lua:
+-- Customize the policy in init.lua:
 --
---   local check = smelt.permissions.check
---   smelt.permissions.check = function(call)
+--   smelt.extend("permissions.check", "my.policy", function(next, call)
 --     if call.tool == "web_fetch" and call.args.url:find("example.com", 1, true) then
 --       return "deny"
 --     end
---     return check(call)
---   end
+--     return next(call)
+--   end)
 
 local LEVEL = { read = 1, write = 2, full = 3 }
 
@@ -56,17 +55,17 @@ local function paths_approved(call)
   return true
 end
 
--- Decide one tool call: "allow" runs it, "ask" prompts the user and "deny"
--- blocks it. Replace this function to change the policy, and call the
--- previous value to keep the default for everything else. Calls that touch
--- a `deny` path never reach it.
+--- Decide one tool call: "allow" runs it, "ask" prompts the user and "deny"
+--- blocks it. Change the policy with `smelt.extend("permissions.check", ...)`,
+--- and call `next` to keep the default for everything else. Calls that touch
+--- a `deny` path never reach it.
 ---@type fun(call: smelt.permissions.Call): "allow"|"ask"|"deny"
-function smelt.permissions.check(call)
+smelt.permissions.check = __smelt_internal.extension_point("permissions.check", function(call)
   if LEVEL[call.access] <= LEVEL[call.mode.access] then return "allow" end
   if smelt.permissions.allowed({ tool = call.tool }, call.access) then return "allow" end
   if paths_approved(call) then return "allow" end
   return call.mode.above
-end
+end)
 
 -- Default path rules. Build caches are "allow", so sandboxed builds and
 -- installs work without asking; credentials are "ask". Each entry follows

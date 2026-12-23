@@ -226,8 +226,8 @@ fn cmdline_completion_selected(app: &TestApp) -> Option<usize> {
 fn register_cmdline_test_commands(app: &mut TestApp) {
     assert!(app.run_lua(
         r#"
-        smelt.cmd.register("zzbanana", function() end, { desc = "test command banana" })
-        smelt.cmd.register("zzband", function() end, { desc = "test command band" })
+        smelt.cmd.register("zzbanana", function() end, { description = "test command banana" })
+        smelt.cmd.register("zzband", function() end, { description = "test command band" })
         smelt.cmd.register("zzhidden", function() end, { hidden = true })
         "#,
     ));

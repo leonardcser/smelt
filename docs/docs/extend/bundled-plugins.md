@@ -185,13 +185,13 @@ No global keybindings are installed. To add your own:
 ```lua
 smelt.keymap.set("n", "<leader>ff", function()
   smelt.cmd.run("files")
-end, { desc = "find workspace file" })
+end, { description = "find workspace file" })
 
 smelt.keymap.set("n", "<leader>fg", function()
   smelt.cmd.run("files", { "--git" })
-end, { desc = "find Git-tracked file" })
+end, { description = "find Git-tracked file" })
 
 smelt.keymap.set("n", "<leader>fs", function()
   smelt.cmd.run("search")
-end, { desc = "search file contents" })
+end, { description = "search file contents" })
 ```

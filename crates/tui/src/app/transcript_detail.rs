@@ -6,7 +6,8 @@ pub(crate) enum TranscriptDetailKind {
     LoadedBlocks,
 }
 
-/// A detail request answered on the next frame, outside the Lua call that made it.
+/// A detail request answered on the next frame, outside the Lua call that made
+/// it. The callback gets nil when another session replaced the transcript.
 struct PendingTranscriptDetail {
     load_context_id: u64,
     lua_generation: u64,
@@ -40,17 +41,23 @@ impl TuiApp {
     pub(super) fn complete_pending_transcript_details(&mut self) {
         let pending = std::mem::take(&mut self.transcript_detail.pending);
         for detail in pending {
-            if detail.load_context_id != self.conversation.transcript().load_context_id()
-                || detail.lua_generation != self.lua.id
-            {
+            if detail.lua_generation != self.lua.id {
+                continue;
+            }
+            if detail.load_context_id != self.conversation.transcript().load_context_id() {
+                if let Err(error) =
+                    crate::lua::scope_app(self, move || detail.callback.call::<()>(()))
+                {
+                    self.lua
+                        .execution()
+                        .record_error(format!("transcript detail callback: {error}"));
+                }
                 continue;
             }
 
             let callback_result = match detail.kind {
                 TranscriptDetailKind::LoadedText => {
-                    let text = self
-                        .materialize_loaded_transcript_display_rows_expensive()
-                        .join("\n");
+                    let text = self.materialize_loaded_transcript_display_rows().join("\n");
                     crate::lua::scope_app(self, move || detail.callback.call::<()>(text))
                         .map_err(|error| format!("loaded transcript text callback: {error}"))
                 }

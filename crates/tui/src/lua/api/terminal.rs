@@ -1,5 +1,6 @@
 //! `smelt.terminal` bindings - side-effectful terminal integration.
 
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
 use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
@@ -140,6 +141,30 @@ fn idle_ms(app: &crate::app::TuiApp, since: std::time::Instant) -> u64 {
     u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)
 }
 
+/// Options of `smelt.terminal.open_editor`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.terminal.EditorOpts")]
+struct EditorOpts {
+    /// 1-based line to open at, passed as `+line path`, or `path:line` for Helix, VS Code, Sublime and Zed.
+    line: Option<u32>,
+}
+
+/// Options of `smelt.terminal.run`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.terminal.RunOpts")]
+struct RunOpts {
+    /// Working directory, relative to the session cwd. Defaults to it.
+    cwd: Option<String>,
+}
+
+/// Options of `smelt.terminal.osc9_notify`.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.terminal.NotifyOpts")]
+struct NotifyOpts {
+    /// Wrap the notification for tmux passthrough. Defaults to false.
+    dcs_passthrough: Option<bool>,
+}
+
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
@@ -173,32 +198,26 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.live_only_fn(
         "open_editor",
-        "Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. `opts.line` opens at a 1-based line (`+line path`, or `path:line` for Helix, VS Code, Sublime and Zed). Suspends the terminal until the editor exits, then repaints smelt. Returns `(true, nil)` or `(false, err)`.",
+        "Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. Suspends the terminal until the editor exits, then repaints smelt. Returns true, or `(nil, err)`.",
         &["path", "opts"],
-        |_, (path, opts): (String, Option<mlua::Table>)| -> LuaResult<(bool, Option<String>)> {
-            let line = match opts {
-                Some(opts) => opts.get::<Option<u32>>("line")?.filter(|line| *line > 0),
-                None => None,
-            };
+        |_, (path, opts): (String, Option<EditorOpts>)| -> LuaResult<(Option<bool>, Option<String>)> {
+            let line = opts.and_then(|opts| opts.line).filter(|line| *line > 0);
             match crate::lua::with_app(|app| app.open_file_in_editor(&path, line))? {
-                Ok(()) => Ok((true, None)),
-                Err(error) => Ok((false, Some(error))),
+                Ok(()) => Ok((Some(true), None)),
+                Err(error) => Ok((None, Some(error))),
             }
         },
     )?;
 
     m.live_only_fn(
         "run",
-        "Run `argv`, such as `{ \"git\", \"commit\" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. `opts.cwd` is relative to the session cwd. Returns `(true, nil)`, or `(false, err)` with the command's error output, or its exit status when it printed none.",
+        "Run `argv`, such as `{ \"git\", \"commit\" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. Returns true, or `(nil, err)` with the command's error output, or its exit status when it printed none.",
         &["argv", "opts"],
-        |_, (argv, opts): (Vec<String>, Option<mlua::Table>)| -> LuaResult<(bool, Option<String>)> {
-            let cwd = match opts {
-                Some(opts) => opts.get::<Option<String>>("cwd")?,
-                None => None,
-            };
+        |_, (argv, opts): (Vec<String>, Option<RunOpts>)| -> LuaResult<(Option<bool>, Option<String>)> {
+            let cwd = opts.and_then(|opts| opts.cwd);
             match crate::lua::with_app(|app| app.run_in_terminal(&argv, cwd.as_deref()))? {
-                Ok(()) => Ok((true, None)),
-                Err(error) => Ok((false, Some(error))),
+                Ok(()) => Ok((Some(true), None)),
+                Err(error) => Ok((None, Some(error))),
             }
         },
     )?;
@@ -212,13 +231,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.live_only_fn(
         "osc9_notify",
-        "Post an OSC 9 terminal notification with `message`. Pass `{ dcs_passthrough = true }` inside tmux to wrap the notification for tmux passthrough. Control characters are stripped from messages before writing.",
+        "Post an OSC 9 terminal notification with `message`. Control characters are stripped from messages before writing.",
         &["message", "opts"],
-        |_, (message, opts): (String, Option<mlua::Table>)| -> LuaResult<bool> {
+        |_, (message, opts): (String, Option<NotifyOpts>)| -> LuaResult<bool> {
             let dcs_passthrough = opts
-                .as_ref()
-                .and_then(|table| table.get::<Option<bool>>("dcs_passthrough").ok())
-                .flatten()
+                .and_then(|opts| opts.dcs_passthrough)
                 .unwrap_or(false);
             let seq = osc9_notification_sequence(&message, dcs_passthrough);
             write_terminal_control(seq.as_bytes())

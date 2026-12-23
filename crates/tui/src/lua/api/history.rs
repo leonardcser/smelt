@@ -1,15 +1,16 @@
-//! `smelt.history` bindings - past submitted prompts.
+//! `smelt.prompt.history` bindings - past submitted prompts.
 
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
+use smelt_core::lua::index::LuaIndex;
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
 
 use super::text::LuaPrediction;
 
 #[derive(Debug, LuaOpts)]
-#[lua(name = "smelt.history.MatchOpts")]
+#[lua(name = "smelt.prompt.history.MatchOpts")]
 struct MatchOpts {
     /// Maximum number of results. Defaults to 50.
     limit: Option<usize>,
@@ -18,7 +19,7 @@ struct MatchOpts {
 /// Strongest matching tier. An empty query returns `recent`.
 #[derive(Debug, LuaAlias)]
 #[lua(
-    name = "smelt.history.MatchKind",
+    name = "smelt.prompt.history.MatchKind",
     mirror = "smelt_core::fuzzy::history::Tier"
 )]
 enum MatchKind {
@@ -32,12 +33,12 @@ enum MatchKind {
 
 /// One distinct prompt in ranked history results.
 #[derive(Debug, LuaOpts)]
-#[lua(name = "smelt.history.Match")]
+#[lua(name = "smelt.prompt.history.Match")]
 struct HistoryMatch {
     /// Original text of the latest occurrence, including whitespace.
     text: LuaString,
     /// Latest 1-based position in `entries()` (larger is newer).
-    index: usize,
+    index: LuaIndex,
     /// Stored occurrences after trimming surrounding whitespace. Consecutive duplicates are suppressed when recording.
     frequency: usize,
     /// How the query matched this prompt.
@@ -56,18 +57,23 @@ impl IntoLua for HistoryMatch {
     }
 }
 
+/// Options of `smelt.prompt.history.continuations`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.prompt.history.ContinuationOpts")]
+struct ContinuationOpts {
+    /// Maximum number of results, default 50.
+    limit: Option<usize>,
+    /// Skip results longer than this many bytes.
+    max_bytes: Option<usize>,
+}
+
 pub(super) fn register(
     lua: &Lua,
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
-    let m = LuaMod::public(
-        lua,
-        smelt,
-        "history",
-        "Prompt history entries and search. UiHost-only.",
-        Tier::UiHost,
-    )?;
+    let prompt = LuaMod::extend(lua, smelt.get("prompt")?, "smelt.prompt", Tier::UiHost);
+    let m = prompt.sub("history", "Prompt history entries and search. UiHost-only.")?;
     m.declaration_fn(
         "entries",
         "Return the prompt history as an array of strings, oldest first. Mirrors what the up-arrow recall in the input bar walks through.",
@@ -99,13 +105,14 @@ pub(super) fn register(
     let continuations = Arc::clone(&shared.core);
     m.private_live_only_fn(
         "__continuations",
-        &["prefix", "limit", "max_bytes"],
-        move |_, (prefix, limit, max_bytes): (String, Option<usize>, Option<usize>)| {
+        &["prefix", "opts"],
+        move |_, (prefix, opts): (String, Option<ContinuationOpts>)| {
+            let opts = opts.unwrap_or_default();
             let lookup = crate::lua::with_app(|app| {
                 app.prompt.history.continuations(
                     prefix,
-                    limit.unwrap_or(50),
-                    max_bytes.unwrap_or(usize::MAX),
+                    opts.limit.unwrap_or(50),
+                    opts.max_bytes.unwrap_or(usize::MAX),
                 )
             })?;
             Ok(continuations.start_blocking(move || Ok(lookup())))
@@ -120,23 +127,23 @@ pub(super) fn register(
         "search",
         "Return up to `limit` (default: all) 1-based history indices, best first. Literal matches require every query word in any order. Exact prompts and complete prefixes rank first. A visible whole word beats an incomplete prefix. Word starts rank above substrings, then short forms of a single word on the first line (`cmit` for `commit`). Prefer visible phrases and complete words before recency. Uppercase letters make the query case-sensitive. An empty query lists the newest distinct prompts.",
         &["query", "limit"],
-        |_, (query, limit): (String, Option<usize>)| -> LuaResult<Vec<usize>> {
+        |_, (query, limit): (String, Option<usize>)| -> LuaResult<Vec<LuaIndex>> {
             let limit = limit.unwrap_or(usize::MAX);
             Ok(crate::lua::try_with_app(|app| {
-                app.prompt.history.search_index().matches(&query, limit).map(|hit| hit.index + 1).collect()
+                app.prompt.history.search_index().matches(&query, limit).map(|hit| LuaIndex(hit.index)).collect()
             }).unwrap_or_default())
         },
     )?;
     m.declaration_fn(
         "matches",
-        "Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.history.matches(\"run the\", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.",
+        "Return distinct prompts in `search()` order, including original text, latest index, stored frequency and match kind. Returns up to 50 by default. Use `smelt.prompt.history.matches(\"run the\", { limit = 10 })` to transfer only the top ten results. Frequency does not affect ranking.",
         &["query", "opts"],
         |lua, (query, opts): (String, Option<MatchOpts>)| -> LuaResult<Vec<HistoryMatch>> {
             let limit = opts.and_then(|opts| opts.limit).unwrap_or(50);
             crate::lua::try_with_app(|app| {
                 app.prompt.history.search_index().matches(&query, limit).map(|hit| Ok(HistoryMatch {
                     text: lua.create_string(hit.text)?,
-                    index: hit.index + 1,
+                    index: LuaIndex(hit.index),
                     frequency: hit.frequency,
                     kind: hit.tier.into(),
                 })).collect()

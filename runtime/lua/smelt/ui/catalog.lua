@@ -27,17 +27,17 @@ local function capabilities(host)
   return options
 end
 
+---@class smelt.ui.DeclareOpts
+---@field panels? string[] Names of the default panels, in order.
+---@field host? smelt.ui.Host|string[] Standard host, or the presentation options the target supports.
+---@field destination? boolean Whether the slot can host independently opened viewers.
+
 --- Advertise a lazy slot and its default panels. Returns the target name.
---- Set `destination` only for slots that can host independently opened viewers.
----@type fun(target: string, opts?: { panels?: string[], host?: smelt.ui.Host|string[], destination?: boolean }): string
+---@type fun(target: string, opts?: smelt.ui.DeclareOpts): string
 function smelt.ui.declare(target, opts)
   assert(type(target) == "string" and target ~= "", "expected a slot name")
   assert(not (catalog[target] and catalog[target].stages), "already declared layout: " .. target)
-  opts = opts or {}
-  assert(type(opts) == "table", "ui.declare: expected a table of options")
-  for key in pairs(opts) do
-    assert(key == "host" or key == "panels" or key == "destination", "unknown declaration option: " .. tostring(key))
-  end
+  opts = __smelt_internal.options("smelt.ui.DeclareOpts", opts)
   local names, seen = {}, {}
   for i, name in ipairs(opts.panels or {}) do
     assert(type(name) == "string" and name ~= "", "expected a source name")

@@ -18,6 +18,7 @@ use smelt_core::lua::doc::{
     ApiVisibility, LuaFnMeta, Tier,
 };
 use smelt_core::lua::lua_type::{LuaAliasDecl, LuaClassDecl, LuaClassField};
+use smelt_lua_cats::Directive;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use tui::lua::LuaRuntime;
@@ -122,6 +123,7 @@ fn run_inner() -> std::io::Result<()> {
     #[allow(clippy::io_other_error)]
     LuaRuntime::register_for_docs()
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))?;
+    let ui_only = LuaRuntime::ui_only_api().map_err(|e| std::io::Error::other(e.to_string()))?;
     let mut metas = snapshot();
     if metas.is_empty() {
         eprintln!("no Lua functions registered - has any module been migrated to LuaMod::fn_ yet?");
@@ -174,11 +176,16 @@ fn run_inner() -> std::io::Result<()> {
     for fns in by_mod.values_mut() {
         fns.sort_by_key(|m| m.name);
     }
+    check_tiers(by_mod.values().flatten().copied(), &ui_only)?;
 
     let root = crate::repo_root();
     let stubs_dir = root.join("runtime/lua/smelt/_meta");
     let md_dir = root.join("docs/docs/reference/api");
     let zensical = root.join("docs/zensical.toml");
+    std::fs::write(
+        root.join("crates/core/src/lua/ui_only_api.txt"),
+        ui_only.join("\n") + "\n",
+    )?;
     std::fs::create_dir_all(&stubs_dir)?;
     std::fs::create_dir_all(&md_dir)?;
 
@@ -194,6 +201,9 @@ fn run_inner() -> std::io::Result<()> {
     }
     classes.retain(|class| class.visibility.is_user_facing());
     classes.sort_by(|a, b| a.name.cmp(b.name));
+
+    crate::lua_api_lint::check(by_mod.values().flatten().copied(), &classes)
+        .map_err(std::io::Error::other)?;
 
     let mut aliases = aliases_snapshot();
     let registered_alias_names: std::collections::HashSet<&str> =
@@ -722,12 +732,12 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.agent",
             "smelt.auth",
             "smelt.engine",
-            "smelt.history",
             "smelt.lsp",
             "smelt.mcp",
             "smelt.messages",
             "smelt.mode",
             "smelt.model",
+            "smelt.peers",
             "smelt.permissions",
             "smelt.provider",
             "smelt.reasoning",
@@ -759,6 +769,7 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.picker",
             "smelt.program",
             "smelt.prompt",
+            "smelt.prompt.history",
             "smelt.style",
             "smelt.terminal",
             "smelt.theme",
@@ -1168,6 +1179,28 @@ struct BundledItems {
     warnings: Vec<String>,
 }
 
+/// A function documented as Host has to exist without a terminal UI. The other
+/// way round is fine: a UiHost function may exist everywhere and raise.
+fn check_tiers<'a>(
+    fns: impl Iterator<Item = &'a LuaFnMeta>,
+    ui_only: &[String],
+) -> std::io::Result<()> {
+    let wrong: Vec<_> = fns
+        .filter(|f| f.tier == Tier::Host)
+        .map(|f| format!("{}.{}", f.module, f.name))
+        .filter(|path| {
+            ui_only
+                .iter()
+                .any(|name| name.trim_end_matches("()") == path)
+        })
+        .map(|path| format!("{path} is documented Host, but headless runs lack it"))
+        .collect();
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    Err(std::io::Error::other(wrong.join("\n")))
+}
+
 fn validate_bundled_host_availability(
     chunk: &smelt_core::lua::runtime::BootstrapChunk,
     items: &BundledItems,
@@ -1259,12 +1292,7 @@ fn parse_bundled_lua(content: &str, tier: Tier) -> BundledItems {
     let mut sig_override: Option<String> = None;
     let mut visibility: Option<ApiVisibility> = None;
     let mut tier_override: Option<Tier> = None;
-    let mut active_class: Option<(
-        &'static str,
-        &'static str,
-        ApiVisibility,
-        Vec<LuaClassField>,
-    )> = None;
+    let mut active_class: Option<LuaClassDecl> = None;
 
     let flush_doc = |doc_buf: &[String]| -> String {
         doc_buf
@@ -1280,77 +1308,91 @@ fn parse_bundled_lua(content: &str, tier: Tier) -> BundledItems {
 
         // LuaCATS directives (`---@...`) must be checked before generic doc
         // lines so declaration metadata does not become literal prose.
-        if let Some(rest) = trimmed.strip_prefix("---@") {
-            match parse_cats_directive(rest) {
-                CatsDirective::Class { name } => {
+        if let Some(directive) = Directive::parse(trimmed) {
+            match directive {
+                Directive::Class { name, .. } => {
                     if !name.starts_with("smelt.") {
                         out.warnings.push(format!(
                             "line {lineno}: `---@class {name}` ignored (must start with `smelt.`)"
                         ));
                     } else {
-                        flush_active_class(&mut active_class, &mut out.classes);
-                        let doc = leak(flush_doc(&doc_buf));
-                        let type_visibility = visibility
-                            .take()
-                            .unwrap_or_else(|| visibility_for_type(&name));
-                        active_class = Some((leak(name), doc, type_visibility, Vec::new()));
+                        out.classes.extend(active_class.take());
+                        active_class = Some(LuaClassDecl {
+                            name: leak(name),
+                            doc: leak(flush_doc(&doc_buf)),
+                            visibility: visibility
+                                .take()
+                                .unwrap_or_else(|| visibility_for_type(name)),
+                            fields: Vec::new(),
+                        });
                         doc_buf.clear();
                         sig_override = None;
                         tier_override = None;
                     }
                 }
-                CatsDirective::Field(Some(field)) => {
-                    if let Some((_, _, _, ref mut fields)) = active_class {
-                        fields.push(field);
-                    } else {
-                        out.warnings.push(format!(
-                            "line {lineno}: `---@field` outside any `---@class` block - dropped"
-                        ));
-                    }
-                }
-                CatsDirective::Field(None) => {
+                Directive::Field(Some(field)) => match &mut active_class {
+                    Some(_) if field.private => {}
+                    Some(class) => class.fields.push(LuaClassField {
+                        name: leak(field.name),
+                        ty: field.ty.to_owned(),
+                        optional: field.optional,
+                        doc: leak(field.doc),
+                    }),
+                    None => out.warnings.push(format!(
+                        "line {lineno}: `---@field` outside any `---@class` block - dropped"
+                    )),
+                },
+                Directive::Field(None) => {
                     out.warnings.push(format!(
                         "line {lineno}: malformed `---@field` (expected `name[?] type [description]`)"
                     ));
                 }
-                CatsDirective::Alias(Some(mut decl)) => {
-                    flush_active_class(&mut active_class, &mut out.classes);
-                    if let Some(explicit) = visibility.take() {
-                        decl.visibility = explicit;
-                    }
+                Directive::Alias { name, ty } if name.starts_with("smelt.") => {
+                    out.classes.extend(active_class.take());
+                    let members = smelt_lua_cats::union(ty);
                     out.aliases.push(LuaAliasDecl {
+                        name: leak(name),
                         doc: leak(flush_doc(&doc_buf)),
-                        ..decl
+                        visibility: visibility
+                            .take()
+                            .unwrap_or_else(|| visibility_for_type(name)),
+                        variants: members
+                            .iter()
+                            .filter_map(|ty| smelt_lua_cats::literal(ty))
+                            .map(leak)
+                            .collect(),
+                        open: members.contains(&"string"),
                     });
                     doc_buf.clear();
                     sig_override = None;
                     tier_override = None;
                 }
-                CatsDirective::Alias(None) => {
+                Directive::Alias { name, .. } => {
                     out.warnings.push(format!(
-                        "line {lineno}: malformed `---@alias` (expected `smelt.X.Y T1|T2|\"lit\"|...)"
+                        "line {lineno}: `---@alias {name}` ignored (must start with `smelt.`)"
                     ));
                 }
-                CatsDirective::Type { sig } => {
-                    sig_override = Some(sig);
+                Directive::Type(sig) => sig_override = Some(sig.to_owned()),
+                Directive::Other {
+                    keyword: "internal",
+                    ..
+                } => visibility = Some(ApiVisibility::Internal),
+                Directive::Other {
+                    keyword: "tier",
+                    body,
+                } => {
+                    tier_override = Tier::from_annotation(body);
+                    if tier_override.is_none() {
+                        out.warnings
+                            .push(format!("line {lineno}: unknown `---@tier` value"));
+                    }
                 }
-                CatsDirective::Internal => {
-                    visibility = Some(ApiVisibility::Internal);
-                }
-                CatsDirective::Tier(Some(value)) => {
-                    tier_override = Some(value);
-                }
-                CatsDirective::Tier(None) => {
-                    tier_override = None;
-                    out.warnings
-                        .push(format!("line {lineno}: unknown `---@tier` value"));
-                }
-                CatsDirective::Ignored => {}
+                Directive::Other { .. } => {}
             }
             continue;
         }
         if active_class.is_some() && !trimmed.is_empty() && !trimmed.starts_with("---@field") {
-            flush_active_class(&mut active_class, &mut out.classes);
+            out.classes.extend(active_class.take());
         }
 
         if let Some(rest) = trimmed.strip_prefix("---") {
@@ -1419,32 +1461,9 @@ fn parse_bundled_lua(content: &str, tier: Tier) -> BundledItems {
         }
     }
 
-    flush_active_class(&mut active_class, &mut out.classes);
+    out.classes.extend(active_class.take());
 
     out
-}
-
-/// Move a built-up class block (name + accumulated fields + leading
-/// doc) into the bundled-classes vec. Used at every `---@class` /
-/// `---@alias` boundary and once at end-of-file so the renderer always
-/// sees fully-formed classes.
-fn flush_active_class(
-    active: &mut Option<(
-        &'static str,
-        &'static str,
-        ApiVisibility,
-        Vec<LuaClassField>,
-    )>,
-    out: &mut Vec<LuaClassDecl>,
-) {
-    if let Some((name, doc, visibility, fields)) = active.take() {
-        out.push(LuaClassDecl {
-            name,
-            doc,
-            visibility,
-            fields,
-        });
-    }
 }
 
 /// Promote an owned `String` to `&'static str` for the doc registry's
@@ -1453,178 +1472,6 @@ fn flush_active_class(
 /// cheaper than threading lifetimes through every render call.
 fn leak(s: impl Into<String>) -> &'static str {
     Box::leak(s.into().into_boxed_str())
-}
-
-/// LuaCATS directive recognised by [`parse_bundled_lua`]. `Field` and
-/// `Alias` wrap an `Option` so the caller can warn on malformed bodies
-/// without dropping back into the "is this even a directive?" check -
-/// every recognised keyword produces exactly one variant, and the
-/// fallback `Ignored` covers `---@meta`, `---@see`, `---@return`, …
-/// which we deliberately don't act on (LuaCATS keeps their meaning
-/// for the LSP without our help).
-enum CatsDirective {
-    Class { name: String },
-    Field(Option<LuaClassField>),
-    Alias(Option<LuaAliasDecl>),
-    Type { sig: String },
-    Internal,
-    Tier(Option<Tier>),
-    Ignored,
-}
-
-fn parse_cats_directive(rest: &str) -> CatsDirective {
-    let rest = rest.trim_start();
-    if let Some(tail) = strip_keyword(rest, "class") {
-        let name = tail
-            .split([':', ' ', '\t'])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        return CatsDirective::Class { name };
-    }
-    if let Some(tail) = strip_keyword(rest, "field") {
-        return CatsDirective::Field(parse_cats_field(tail));
-    }
-    if let Some(tail) = strip_keyword(rest, "alias") {
-        return CatsDirective::Alias(parse_cats_alias(tail));
-    }
-    if let Some(tail) = strip_keyword(rest, "type") {
-        return CatsDirective::Type {
-            sig: tail.trim().to_string(),
-        };
-    }
-    match rest {
-        "internal" => CatsDirective::Internal,
-        _ => {
-            if let Some(tier) = strip_keyword(rest, "tier") {
-                CatsDirective::Tier(Tier::from_annotation(tier.trim()))
-            } else {
-                CatsDirective::Ignored
-            }
-        }
-    }
-}
-
-/// Strip a `keyword` followed by ASCII whitespace from the front of
-/// `rest`. Matches the `---@<kw> body` shape without conflating
-/// `---@class` with `---@classified` (which is silly but cheap to
-/// guard against).
-fn strip_keyword<'a>(rest: &'a str, keyword: &str) -> Option<&'a str> {
-    let tail = rest.strip_prefix(keyword)?;
-    let next = tail.chars().next()?;
-    if next.is_ascii_whitespace() {
-        Some(&tail[next.len_utf8()..])
-    } else {
-        None
-    }
-}
-
-/// Parse the body of `---@field NAME[?] TYPE [doc...]`. The type can
-/// contain spaces inside balanced delimiters (`fun(x: any): any`,
-/// `table<string, integer>`, `{ a: integer, b: string }`); the parser
-/// tracks `()`/`[]`/`<>`/`{}` depth so `description text` after the
-/// type is split off cleanly.
-fn parse_cats_field(body: &str) -> Option<LuaClassField> {
-    let body = body.trim_start();
-    if body.is_empty() {
-        return None;
-    }
-    let (raw_name, after_name) = split_token(body);
-    if raw_name.is_empty() {
-        return None;
-    }
-    let (name, optional) = if let Some(stripped) = raw_name.strip_suffix('?') {
-        (stripped.to_string(), true)
-    } else {
-        (raw_name.to_string(), false)
-    };
-    let after_name = after_name.trim_start();
-    if after_name.is_empty() {
-        return None;
-    }
-    let (ty, doc) = split_type_and_doc(after_name);
-    Some(LuaClassField {
-        name: leak(name),
-        ty,
-        optional,
-        doc: leak(doc),
-    })
-}
-
-/// Greedy whitespace-aware tokenizer: returns `(token, rest)` where
-/// `token` is everything up to the first ASCII whitespace and `rest`
-/// is the remainder (leading whitespace stripped). Used to peel the
-/// field name off a `---@field` body.
-fn split_token(s: &str) -> (&str, &str) {
-    let end = s.find(|c: char| c.is_ascii_whitespace()).unwrap_or(s.len());
-    (&s[..end], s[end..].trim_start())
-}
-
-/// Split `<type> <description>` while respecting the LuaCATS depth
-/// rules. Spaces inside `()`/`[]`/`<>`/`{}`, after a function return
-/// colon or a comma between its returns, or around a union operator
-/// belong to the type.
-fn split_type_and_doc(s: &str) -> (String, String) {
-    let bytes = s.as_bytes();
-    let mut depth: i32 = 0;
-    let mut end = bytes.len();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'(' | b'[' | b'<' | b'{' => depth += 1,
-            b')' | b']' | b'>' | b'}' => depth = depth.saturating_sub(1),
-            b' ' | b'\t' if depth == 0 => {
-                let mut next = i;
-                while next < bytes.len() && matches!(bytes[next], b' ' | b'\t') {
-                    next += 1;
-                }
-                let previous = s[..i].trim_end().as_bytes().last().copied();
-                let following = bytes.get(next).copied();
-                if matches!(previous, Some(b':' | b',' | b'|')) || following == Some(b'|') {
-                    i = next;
-                    continue;
-                }
-                end = i;
-                break;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    let ty = s[..end].trim().to_string();
-    let doc = s[end..].trim().to_string();
-    (ty, doc)
-}
-
-/// Parse `---@alias NAME T1|T2|"literal"|…`. A leading `string|` marks
-/// an open alias; the remaining `"…"` members are stored as the
-/// well-known literal set.
-fn parse_cats_alias(body: &str) -> Option<LuaAliasDecl> {
-    let body = body.trim_start();
-    let (raw_name, rest) = split_token(body);
-    if !raw_name.starts_with("smelt.") {
-        return None;
-    }
-    let mut variants: Vec<&'static str> = Vec::new();
-    let mut open = false;
-    for part in rest.split('|') {
-        let p = part.trim();
-        if p == "string" {
-            open = true;
-            continue;
-        }
-        if let Some(lit) = p.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
-            variants.push(leak(lit));
-        }
-    }
-    Some(LuaAliasDecl {
-        name: leak(raw_name),
-        doc: "",
-        visibility: visibility_for_type(raw_name),
-        variants,
-        open,
-    })
 }
 
 fn split_module_and_name(full: &str) -> Option<(String, String)> {
@@ -1739,63 +1586,12 @@ mod tests {
             error.to_string(),
             "bundled Host function `smelt.test.declaration` is declared in `dialog.lua`, which headless startup does not load"
         );
-        let completer = smelt_core::lua::runtime::BOOTSTRAP_CHUNKS
+        let extend = smelt_core::lua::runtime::BOOTSTRAP_CHUNKS
             .iter()
-            .find(|chunk| chunk.path == "widgets/completer.lua")
+            .find(|chunk| chunk.path == "bootstrap/extend.lua")
             .unwrap();
-        validate_bundled_host_availability(completer, &items)
+        validate_bundled_host_availability(extend, &items)
             .expect("Host bootstrap files are available headlessly");
-    }
-
-    #[test]
-    fn split_type_and_doc_respects_balanced_delimiters() {
-        assert_eq!(
-            split_type_and_doc("table<string, string> Optional map."),
-            (
-                "table<string, string>".to_string(),
-                "Optional map.".to_string()
-            )
-        );
-        assert_eq!(
-            split_type_and_doc("fun(value: string, opts?: { strict: boolean }): nil Callback."),
-            (
-                "fun(value: string, opts?: { strict: boolean }): nil".to_string(),
-                "Callback.".to_string()
-            )
-        );
-        assert_eq!(
-            split_type_and_doc("fun(data: string): boolean, string? Queue data."),
-            (
-                "fun(data: string): boolean, string?".to_string(),
-                "Queue data.".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn split_type_and_doc_keeps_required_callback_return_type() {
-        assert_eq!(
-            split_type_and_doc(
-                "fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node Complete replacement renderer."
-            ),
-            (
-                "fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node".to_string(),
-                "Complete replacement renderer.".to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn split_type_and_doc_keeps_optional_callback_return_type() {
-        assert_eq!(
-            split_type_and_doc(
-                "fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node | nil Optional renderer."
-            ),
-            (
-                "fun(tool: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node | nil".to_string(),
-                "Optional renderer.".to_string()
-            )
-        );
     }
 
     #[test]

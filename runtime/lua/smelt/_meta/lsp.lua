@@ -7,8 +7,8 @@
 ---@class smelt.lsp
 local lsp = {}
 
---- Configure available language servers. `servers` maps names to `{ cmd, language_id, extensions, root_markers }`.
----@type fun(config: table): nil
+--- Replace the available language servers.
+---@type fun(config: smelt.lsp.Config): nil
 lsp.configure = nil
 
 return lsp

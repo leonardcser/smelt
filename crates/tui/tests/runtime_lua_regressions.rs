@@ -1,6 +1,11 @@
 const BAR_LUA: &str = include_str!("../../../runtime/lua/smelt/_bar.lua");
 
 fn install_source_registry(lua: &mlua::Lua) {
+    let internal = lua
+        .load("__smelt_internal = __smelt_internal or {}; return __smelt_internal")
+        .eval::<mlua::Table>()
+        .unwrap();
+    smelt_core::lua::option_class::register(lua, &internal).unwrap();
     let registry = lua
         .load(include_str!("../../../runtime/lua/smelt/ui/registry.lua"))
         .eval::<mlua::Table>()
@@ -128,17 +133,6 @@ fn load_web_fetch(lua: &mlua::Lua) {
     let internal: mlua::Table = environment
         .raw_get("__smelt_internal")
         .expect("trusted web_fetch fixture capabilities");
-    let tools = lua.create_table().expect("web_fetch tool capabilities");
-    tools
-        .set(
-            "with_watchdog",
-            lua.create_function(|_, tool: mlua::Table| Ok(tool))
-                .expect("web_fetch watchdog fixture"),
-        )
-        .expect("install web_fetch watchdog fixture");
-    internal
-        .set("tools", tools)
-        .expect("install web_fetch tool capabilities");
     let http: mlua::Table = lua
         .load("return { __cache_read = function() return nil end, __cache_write = function() end }")
         .eval()
@@ -1108,7 +1102,7 @@ fn web_fetch_auto_renders_spa_shell_with_installed_browser() {
             web_fetch_render = "auto",
             web_fetch_renderer_command = "chromium",
           },
-          transcript = { register_tool = function() end, extend_renderer = function() end },
+          transcript = { register_tool = function() end },
           layout = { text = function() return {} end, vbox = function() return {} end },
           tools = {
             register = function(tool) smelt.__tool = tool end,
@@ -1163,7 +1157,7 @@ fn web_fetch_auto_renders_spa_shell_with_installed_browser() {
           engine = {
             ask = function(opts)
               smelt.__question = opts.question
-              opts.on_response({ content = "rendered answer" }, nil)
+              return { content = "rendered answer" }
             end,
           },
           model = { preferred = function() return nil end },
@@ -1422,10 +1416,8 @@ fn prompt_chrome_lua_fixture() -> mlua::Lua {
             lua.load(
                 r#"
                 smelt.style = __smelt_style_stub()
-                __smelt_internal = {
-                  signal = { on_shared = smelt.signal.on },
-                  reg = { render = function(fn, ...) return fn(...) end },
-                }
+                __smelt_internal.signal = { on_shared = smelt.signal.on }
+                __smelt_internal.reg = { render = function(fn, ...) return fn(...) end }
                 "#,
             )
             .exec()?;
@@ -2321,7 +2313,7 @@ fn notify_command_controls_transient_notifications() {
             smelt.__commands.notify.fn({ args = { "clear" } })
             cleared = smelt.notifications.status().mode
             smelt.__commands.notify.fn({ args = { "bad" } })
-            return once, session, suppressed, cleared, smelt.__commands.notify.opts.desc, smelt.__errors[1] or ""
+            return once, session, suppressed, cleared, smelt.__commands.notify.opts.description, smelt.__errors[1] or ""
             "#,
         )
         .eval()

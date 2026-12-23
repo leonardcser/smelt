@@ -23,20 +23,6 @@ Types: [`smelt.transcript.Role`](types.md#smelttranscriptrole)
 
 Bind the block-motion key `key`, a single character, to transcript blocks with any of `roles`. With vim, `[` followed by the key jumps to the previous such block and `]` followed by it to the next, with a count. An empty `roles` removes the binding.
 
-## `smelt.transcript.extend_renderer`
-
-```lua
-fun(name: string, renderer: fun(next: fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, opts?: smelt.transcript.RendererOptions): smelt.Reg
-```
-
-Types: [`smelt.transcript.Block`](types.md#smelttranscriptblock), [`smelt.transcript.Context`](types.md#smelttranscriptcontext), [`smelt.layout.Node`](types.md#smeltlayoutnode), [`smelt.transcript.RendererOptions`](types.md#smelttranscriptrendereroptions), [`smelt.Reg`](types.md#smeltreg)
-
-**Availability:** Everywhere, including headless mode.
-
-Add or replace named middleware around a renderer part (default `root`).
-Later extensions run first and delegate with `next(block, ctx)`. Names are
-scoped to the part. The returned `Reg` removes only this registration instance.
-
 ## `smelt.transcript.focus`
 
 ```lua
@@ -59,7 +45,7 @@ fun(target: any, action: string): boolean
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at absolute display row `n` (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
+Apply a fold action (`toggle`, `peek`, `open` or `close`) to `target` and return whether anything changed. `target` is `"all"` for every render node, `{ row = n }` for the node at transcript row `n`, as `smelt.transcript.win:cursor()` counts them (add `explicit = true` to require a collapsed summary or elision row), or `{ kind = name }` for every block of that kind, such as `"thinking"`. On several nodes, `toggle` opens them all when any is folded and closes them all otherwise.
 
 ## `smelt.transcript.follow_tail`
 
@@ -119,8 +105,7 @@ fun(): integer
 **Availability:** Everywhere, including headless mode.
 
 Bump the renderer generation after changing closed-over state that affects
-renderer output without calling `set_renderer`, `extend_renderer`, or a
-registration's `:remove()`.
+renderer output. Registering or removing an extension or presentation does it.
 
 ## `smelt.transcript.is_empty`
 
@@ -130,27 +115,36 @@ fun(): boolean
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks_expensive()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).
+Return `true` when the transcript history holds no blocks (user, assistant, thinking, tool, exec, code, compacted). Reads `transcript.history` directly, so unlike `loaded_blocks()` it works before the first frame projects and is the right signal for empty-state plugins (logo splash, onboarding hints).
 
-## `smelt.transcript.loaded_blocks_expensive`
+## `smelt.transcript.loaded_blocks`
 
 ```lua
-fun(callback: fun(value: table)?): table
+fun(): table[]?, string?
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return loaded transcript blocks as `{ record_index, block_id, role, first_row, rows, first_line, streaming }`. While a background window load is pending, the no-callback form can return an empty table. Pass `callback` to receive the loaded window's blocks once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty table. `record_index` is the block's position in the whole transcript but is not a navigation handle; use committed view targets with `reveal`. Prefer `visible_blocks()` when possible.
+Return the blocks of the loaded transcript window as `{ record_index,
+block_id, role, first_row, rows, first_line, streaming }`, once the next
+frame has loaded it. Lays out every loaded block: prefer
+`visible_blocks()`. `record_index` is the block's position in the whole
+transcript but not a navigation handle; use committed view targets with
+`reveal`. Must run in a yieldable task. Returns `nil, err` when the
+session changes first.
 
-## `smelt.transcript.loaded_text_expensive`
+## `smelt.transcript.loaded_text`
 
 ```lua
-fun(callback: fun(value: string)?): string
+fun(): string?, string?
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return the currently materialized transcript display text as a single newline-joined string. While a background window load is pending, the no-callback form can return an empty string. Pass `callback` to receive the loaded window's text once the load completes without blocking Lua; the callback is retained for one invocation and the immediate return is an empty string. Prefer `rows(start, count)` for bounded display reads.
+Return the display text of the loaded transcript window, newline-joined,
+once the next frame has loaded it. Lays out every loaded block: prefer
+`rows(first, last)` for bounded reads. Must run in a yieldable task.
+Returns `nil, err` when the session changes first.
 
 ## `smelt.transcript.move_block`
 
@@ -217,11 +211,9 @@ Types: [`smelt.transcript.ToolPresentation`](types.md#smelttranscripttoolpresent
 
 **Availability:** Everywhere, including headless mode.
 
-Register or replace presentation policy for a tool. The supported fields are
-copied, so later table mutation has no effect; re-register to change behavior.
-The returned registration removes only this exact replacement.
-Registering presentation changes rebuilds the composed root renderer so all
-cached standalone and grouped nodes invalidate.
+Set how calls of a tool look in the transcript. The fields are copied, so
+later table mutation has no effect; register again to change them. Registering
+an existing name replaces that presentation until the returned `Reg` is removed.
 
 ## `smelt.transcript.render_part`
 
@@ -233,9 +225,8 @@ Types: [`smelt.transcript.RendererPart`](types.md#smelttranscriptrendererpart), 
 
 **Availability:** Everywhere, including headless mode.
 
-Render a part using its current composition, including later replacements and
-middleware. To wrap the same part, use `extend_renderer` and delegate with
-`next` instead of recursively calling this function.
+Render a part as it is currently composed, extensions included. To wrap the
+same part, use `smelt.extend` and call `next` instead.
 
 ## `smelt.transcript.reveal`
 
@@ -254,25 +245,12 @@ Reveal a semantic transcript `target` returned by a committed view. Targets are 
 ## `smelt.transcript.rows`
 
 ```lua
-fun(start: integer, count: integer): table
+fun(first: integer, last: integer): table
 ```
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return rendered transcript display rows in `[start, start + count)`, materializing only the bounded range needed for the query. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.
-
-## `smelt.transcript.set_renderer`
-
-```lua
-fun(renderer: fun(block: smelt.transcript.Block, ctx: smelt.transcript.Context): smelt.layout.Node, opts?: smelt.transcript.RendererOptions): nil
-```
-
-Types: [`smelt.transcript.Block`](types.md#smelttranscriptblock), [`smelt.transcript.Context`](types.md#smelttranscriptcontext), [`smelt.layout.Node`](types.md#smeltlayoutnode), [`smelt.transcript.RendererOptions`](types.md#smelttranscriptrendereroptions)
-
-**Availability:** Everywhere, including headless mode.
-
-Replace a part's base renderer, keeping its middleware. The default part is
-`root`, the whole block renderer. Return `smelt.layout.empty()` to hide content.
+Return the rendered transcript rows from `first` to `last`, inclusive, laying out only what they need. Rows outside the loaded record window are returned as empty strings until a window load brings their records in.
 
 ## `smelt.transcript.stream`
 
@@ -316,12 +294,12 @@ fun(): table
 
 **Availability:** Terminal UI only; raises in headless mode.
 
-Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, nonzero when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks_expensive()`, this does not force loaded-window block layout beyond the visible projection.
+Return transcript blocks materialized in the current visible projection as `{ record_index, block_id, role, first_row, rows, first_line, streaming, rect?, top? }` entries. `rect` is `{ x, y, width, height }`: the screen cells of the block's rows that are on screen, inside the transcript's gutter and padding. `top` is the block row shown at `rect.y`, more than 1 when the view cuts off the start of the block, so screen row `y` shows block row `top + y - rect.y`. Both are absent while the block is scrolled out of view. Called from a paint, it matches the frame being painted. Unlike `loaded_blocks()`, this does not force loaded-window block layout beyond the visible projection.
 
 ## `smelt.transcript.watch_view`
 
 ```lua
-fun(callback: fun(value: smelt.transcript.View)): smelt.Reg
+fun(handler: fun(value: smelt.transcript.View)): smelt.Reg
 ```
 
 Types: [`smelt.transcript.View`](types.md#smelttranscriptview), [`smelt.Reg`](types.md#smeltreg)

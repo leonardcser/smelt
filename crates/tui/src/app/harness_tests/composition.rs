@@ -7,9 +7,9 @@ fn render_part_uses_live_composition() {
     app.run_lua_result(
         r#"
         local t, l = smelt.transcript, smelt.layout
-        t.set_renderer(function(block, ctx)
+        smelt.extend("transcript.user", "test.replace", function(_, block, ctx)
             return l.row_prefix(t.render_part("user_content", block, ctx), { first = "bubble: " })
-        end, { part = "user" })
+        end)
         "#,
     )
     .unwrap();
@@ -17,9 +17,9 @@ fn render_part_uses_live_composition() {
     assert!(app.render_to_frame().text().contains("bubble: hello"));
     app.run_lua_result(
         r#"
-        live_extension = smelt.transcript.extend_renderer("test.live", function(next, block, ctx)
+        live_extension = smelt.extend("transcript.user_content", "test.live", function(next, block, ctx)
             return smelt.layout.row_prefix(next(block, ctx), { first = "late: " })
-        end, { part = "user_content" })
+        end)
         "#,
     )
     .unwrap();
@@ -29,14 +29,14 @@ fn render_part_uses_live_composition() {
     app.run_lua_result(
         r#"
         local t = smelt.transcript
-        t.set_renderer(function() return smelt.layout.text("replacement") end, { part = "user_content" })
+        smelt.extend("transcript.user_content", "test.replace", function(_) return smelt.layout.text("replacement") end)
         "#,
     ).unwrap();
     assert!(app.render_to_frame().text().contains("bubble: replacement"));
     app.run_lua_result(
         r#"
         local ok, err = pcall(smelt.transcript.render_part, "missing", {}, {})
-        assert(not ok and tostring(err):find("render_part: unknown renderer part", 1, true), tostring(err))
+        assert(not ok and tostring(err):find("render_part: unknown part `missing`", 1, true), tostring(err))
         "#,
     ).unwrap();
     app.assert_invariants();
@@ -90,13 +90,13 @@ fn folded_group_keeps_highlighted_commands_on_one_row_after_resize() {
         local t = smelt.transcript
         t.groups.register({ name = "execute", default_view = "collapsed",
             selector = { kind = "tool", name = "bash" } })
-        t.set_renderer(function(group)
+        smelt.extend("transcript.group_header", "test.replace", function(_, group)
             return smelt.layout.text("commands: " .. #group.tools)
-        end, { part = "group_header" })
-        t.extend_renderer("shell", function(next, child, ctx)
+        end)
+        smelt.extend("transcript.tool_preview", "shell", function(next, child, ctx)
             assert(ctx.group.group_kind == "execute")
             return next(child, ctx)
-        end, { part = "tool_preview" })
+        end)
         "#,
     )
     .unwrap();
@@ -135,7 +135,7 @@ fn long_command_shows_same_hidden_line_count_grouped_and_expanded() {
     app.set_terminal_size(100, 20);
     app.run_lua_result(
         r#"
-        execute_group = smelt.transcript.groups.register({ name = "execute", default_view = "collapsed",
+        smelt.transcript.groups.register({ name = "execute", default_view = "collapsed",
             selector = { kind = "tool", name = "bash" } })
         "#,
     )
@@ -156,7 +156,13 @@ fn long_command_shows_same_hidden_line_count_grouped_and_expanded() {
     assert!(grouped.contains("execute ×2"), "{grouped}");
     assert!(grouped.contains("+303 lines"), "{grouped}");
 
-    app.run_lua_result("execute_group:remove()").unwrap();
+    app.run_lua_result(
+        r#"
+        smelt.transcript.groups.register({ name = "execute",
+            selector = { kind = "tool", name = "no_such_tool" } })
+        "#,
+    )
+    .unwrap();
     let standalone = app.render_to_frame().text();
     assert!(!standalone.contains("execute ×2"), "{standalone}");
     assert!(standalone.contains("+303 lines"), "{standalone}");
@@ -169,9 +175,9 @@ fn unadorned_tool_headers_keep_semantic_names() {
     app.run_lua_result(
         r#"
         local t = smelt.transcript
-        t.set_renderer(function(block, ctx)
+        smelt.extend("transcript.tool_header", "test.replace", function(_, block, ctx)
             return t.render_part("tool_header_content", block, ctx)
-        end, { part = "tool_header" })
+        end)
     "#,
     )
     .unwrap();
@@ -200,11 +206,11 @@ fn bubble_view_reuses_user_content_without_default_panel() {
     app.run_lua_result(
         r#"
         local t, l = smelt.transcript, smelt.layout
-        t.set_renderer(function(block, ctx)
+        smelt.extend("transcript.user", "test.replace", function(_, block, ctx)
             return l.row_prefix(t.render_part("user_content", block, ctx), {
                 first = "you: ", rest = "     ",
             })
-        end, { part = "user" })
+        end)
     "#,
     )
     .unwrap();
@@ -1600,9 +1606,9 @@ fn gallery_api_consumers() {
             app.run_lua_result(
                 r#"
                 local t = smelt.transcript
-                t.set_renderer(function(block, ctx)
+                smelt.extend("transcript.tool_header", "test.replace", function(_, block, ctx)
             return t.render_part("tool_header_content", block, ctx)
-        end, { part = "tool_header" })
+        end)
             "#,
             )
             .unwrap();

@@ -4,7 +4,7 @@
 local viewer = require("smelt.diff_viewer.viewer")
 
 smelt.keymap.scope("diff", {
-  desc = "/diff viewer",
+  description = "/diff viewer",
   actions = {
     status       = "Show the working tree status",
     branch       = "Show the branch against its base",
@@ -77,7 +77,7 @@ smelt.keymap.scope("diff", {
 })
 
 smelt.keymap.scope("diff.files", {
-  desc = "/diff file list",
+  description = "/diff file list",
   actions = {
     open     = "Open the selected row, or toggle the folder",
     collapse = "Collapse the folder, or select its parent",
@@ -94,7 +94,7 @@ smelt.keymap.scope("diff.files", {
 })
 
 smelt.keymap.scope("diff.preview", {
-  desc = "/diff patch view",
+  description = "/diff patch view",
   actions = {
     fold      = "Fold or unfold the hunk or file under the cursor",
     pan_left  = "Scroll the patch left",
@@ -143,7 +143,7 @@ smelt.cmd.register("diff", function(ctx)
     if project.git then o.repositories[#o.repositories + 1] = project end
   end
   viewer.open(o)
-end, { desc = "review status, branch commits, history, or one revision", spec = SPEC, complete = { rest = "path" }, busy = "run" })
+end, { description = "review status, branch commits, history, or one revision", spec = SPEC, complete = { rest = "path" }, busy = "run" })
 
 smelt.cli.on_command("diff", function(args, flags, rest)
   local o, err = options(args, flags, rest)

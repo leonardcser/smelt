@@ -85,7 +85,7 @@ impl mlua::UserData for LuaPicture {
         });
         methods.add_method("buffer", |lua, this, ()| {
             let shared = super::current_shared(lua)?;
-            let id = super::buf::create_or_open(&shared, None)?;
+            let id = super::buf::create_or_open(&shared, Default::default())?;
             crate::lua::with_app(|app| {
                 let buf = app
                     .ui
@@ -105,6 +105,7 @@ pub(super) fn register() {
         visibility: visibility_for_type("smelt.image.Image"),
         doc: "An immutable image: a prompt attachment or a transcript image. The handle keeps the original bytes, even after the prompt or transcript changes, so release it with the view that shows it.",
         fields: smelt_core::class_methods! {
+            "smelt.image.Image";
             "key" => fn() -> i64, "Opaque content key, shared by identical images.",
             "label" => fn() -> String, "Name to show for the image, such as its file name.",
             "fit" => fn(cols: u16, rows: u16, align: Option<String>) -> Option<LuaPicture>, "Fit within a positive cell box without enlarging. Align within the cells at `top` (default) or `bottom`. Nil for an invalid image.",
@@ -116,6 +117,7 @@ pub(super) fn register() {
         visibility: visibility_for_type("smelt.image.Picture"),
         doc: "A fitted terminal image with graphics or half-block rows.",
         fields: smelt_core::class_methods! {
+            "smelt.image.Picture";
             "size" => fn() -> (u16, usize), "Return the picture's actual width and height in cells.",
             "buffer" => fn() -> LuaBuf, "Create a read-only buffer with the picture's rows and graphics metadata.",
         },

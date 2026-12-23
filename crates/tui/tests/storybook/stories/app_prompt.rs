@@ -51,8 +51,8 @@ app_story!(prompt_slash_command_refilter_keeps_best_on_bottom, |ctx| {
     ctx.set_viewport(50, 10);
     ctx.run_lua(
         r#"
-      smelt.cmd.register("aaacx", function() end, { desc = "old first" })
-      smelt.cmd.register("acx", function() end, { desc = "best match" })
+      smelt.cmd.register("aaacx", function() end, { description = "old first" })
+      smelt.cmd.register("acx", function() end, { description = "best match" })
       local commands = {}
       for _, command in ipairs(smelt.cmd.list()) do
         if command.name == "aaacx" or command.name == "acx" then

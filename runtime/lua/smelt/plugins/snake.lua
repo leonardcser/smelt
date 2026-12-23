@@ -6,7 +6,7 @@
 -- foreground and the bottom half in its background.
 
 smelt.keymap.scope("snake", {
-  desc = "/snake game",
+  description = "/snake game",
   actions = {
     left    = "Steer left",
     down    = "Steer down",
@@ -178,5 +178,5 @@ local function toggle()
   if ui then close() else open() end
 end
 
-smelt.cmd.register("snake", toggle, { desc = "play snake" })
+smelt.cmd.register("snake", toggle, { description = "play snake" })
 smelt.keymap.set("", "<F11>", toggle)

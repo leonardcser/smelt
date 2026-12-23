@@ -56,32 +56,38 @@ Milliseconds since the last key or paste outside a modal or focused overlay. Nil
 ## `smelt.terminal.open_editor`
 
 ```lua
-fun(path: string, opts: table?): boolean, string?
+fun(path: string, opts: smelt.terminal.EditorOpts?): boolean?, string?
 ```
+
+Types: [`smelt.terminal.EditorOpts`](types.md#smeltterminaleditoropts)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. `opts.line` opens at a 1-based line (`+line path`, or `path:line` for Helix, VS Code, Sublime and Zed). Suspends the terminal until the editor exits, then repaints smelt. Returns `(true, nil)` or `(false, err)`.
+Open an existing file in $VISUAL, then $EDITOR, falling back to vi. Relative paths resolve against the session cwd. Suspends the terminal until the editor exits, then repaints smelt. Returns true, or `(nil, err)`.
 
 ## `smelt.terminal.osc9_notify`
 
 ```lua
-fun(message: string, opts: table?): boolean
+fun(message: string, opts: smelt.terminal.NotifyOpts?): boolean
 ```
+
+Types: [`smelt.terminal.NotifyOpts`](types.md#smeltterminalnotifyopts)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Post an OSC 9 terminal notification with `message`. Pass `{ dcs_passthrough = true }` inside tmux to wrap the notification for tmux passthrough. Control characters are stripped from messages before writing.
+Post an OSC 9 terminal notification with `message`. Control characters are stripped from messages before writing.
 
 ## `smelt.terminal.run`
 
 ```lua
-fun(argv: string[], opts: table?): boolean, string?
+fun(argv: string[], opts: smelt.terminal.RunOpts?): boolean?, string?
 ```
+
+Types: [`smelt.terminal.RunOpts`](types.md#smeltterminalrunopts)
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Run `argv`, such as `{ "git", "commit" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. `opts.cwd` is relative to the session cwd. Returns `(true, nil)`, or `(false, err)` with the command's error output, or its exit status when it printed none.
+Run `argv`, such as `{ "git", "commit" }`, on the terminal: smelt suspends until it exits, then repaints. Use it for interactive commands such as `git commit`, which opens Git's own editor. Returns true, or `(nil, err)` with the command's error output, or its exit status when it printed none.
 
 ## `smelt.terminal.set_title`
 

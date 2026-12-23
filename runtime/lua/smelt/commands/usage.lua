@@ -17,7 +17,7 @@ local TARGET = declare("usage", { host = "viewer", panels = { "pricing", "provid
 local RESET, RESET_PICK = declare("usage.reset"), declare("usage.reset.pick")
 
 smelt.keymap.scope("usage", {
-  desc = "Usage",
+  description = "Usage",
   extends = "dialog.view",
   actions = {
     refresh = "Refresh provider usage",
@@ -349,7 +349,7 @@ local function provider_panel(view)
       local items = {}
       for i, choice in ipairs(choices) do
         items[i] = { label = choice.label, mark = choice.count .. " left",
-          desc = choice.refills and ("refills " .. choice.refills) or nil }
+          description = choice.refills and ("refills " .. choice.refills) or nil }
       end
       local options = sheet.choices(items)
       local picked = smelt.dialog.new({
@@ -470,5 +470,5 @@ smelt.events.on("ready", function()
   smelt.signal.on("model", prefetch_active)
 end)
 
-smelt.cmd.register("usage", open_usage, { desc = "show session cost and active provider usage" })
-smelt.cmd.register("cost", open_usage, { desc = "show session cost and active provider usage" })
+smelt.cmd.register("usage", open_usage, { description = "show session cost and active provider usage" })
+smelt.cmd.register("cost", open_usage, { description = "show session cost and active provider usage" })

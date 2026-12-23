@@ -191,9 +191,8 @@ pub(crate) async fn run(
     }
 }
 
-/// The model's view of a frontend tool.
 /// The tools a model request in `mode` offers: the host tools enabled in
-/// `mode`, and the MCP tools no host tool shadows with `override_core`.
+/// `mode`, and the MCP tools no host tool replaces.
 /// Turns and asks that inherit a session build it alike, so they share the
 /// session's prompt cache.
 pub(crate) fn tool_section(
@@ -202,11 +201,7 @@ pub(crate) fn tool_section(
     mode: &AgentMode,
 ) -> Vec<ToolDefinition> {
     let mut defs = mcp_tools;
-    defs.retain(|def| {
-        !host_tools
-            .iter()
-            .any(|tool| tool.override_core && tool.name == def.function.name)
-    });
+    defs.retain(|def| !host_tools.iter().any(|tool| tool.name == def.function.name));
     defs.extend(
         host_tools
             .iter()
@@ -302,17 +297,14 @@ impl<'a> Frontend<'a> {
         let _ = self.events.send(event);
     }
 
-    /// How the frontend runs tool `name`, when it runs it: a frontend tool
-    /// shadows an MCP tool of the same name only with `override_core`.
+    /// How the frontend runs tool `name`, when it runs it. A frontend tool
+    /// replaces an MCP tool of the same name.
     fn host_execution(&self, name: &str) -> Option<ToolExecutionMode> {
         self.host_tools
             .lock()
             .unwrap()
             .iter()
-            .find(|tool| {
-                tool.name == name
-                    && (tool.override_core || self.mcp_tools.execution(name).is_none())
-            })
+            .find(|tool| tool.name == name)
             .map(|tool| tool.execution_mode)
     }
 }
@@ -581,14 +573,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tool_section_holds_host_tools_of_the_mode_and_unshadowed_mcp_tools() {
-        let host_tool = |name: &str, modes: Option<Vec<AgentMode>>, override_core: bool| ToolDef {
+    fn tool_section_holds_host_tools_of_the_mode_and_unreplaced_mcp_tools() {
+        let host_tool = |name: &str, modes: Option<Vec<AgentMode>>| ToolDef {
             name: name.into(),
             description: String::new(),
             parameters: serde_json::json!({"type": "object", "properties": {}}),
             modes,
             execution_mode: ToolExecutionMode::Concurrent,
-            override_core,
             headless: true,
             claude_code: None,
         };
@@ -601,10 +592,10 @@ mod tests {
         };
         let write = AgentMode::parse("write").unwrap();
         let host_tools = [
-            host_tool("present_plan", Some(vec![AgentMode::plan()]), false),
-            host_tool("edit_file", Some(vec![write.clone()]), false),
-            host_tool("bash", None, true),
-            host_tool("read_file", None, false),
+            host_tool("present_plan", Some(vec![AgentMode::plan()])),
+            host_tool("edit_file", Some(vec![write.clone()])),
+            host_tool("bash", None),
+            host_tool("read_file", None),
         ];
 
         let names = |mode: &AgentMode| -> Vec<String> {

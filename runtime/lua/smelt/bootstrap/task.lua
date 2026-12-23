@@ -37,20 +37,23 @@ function smelt.sleep(ms)
   return yield_with_cancel({ __yield = "sleep", ms = ms })
 end
 
--- Park until an outside completion arrives. `start(id)` runs first and kicks
--- off whatever later calls `smelt.task.resume(id, value)`; `external` then
--- returns that value. Raises `{ kind = "cancelled" }` if the task is
--- cancelled while parked. Pass `{ interactive = true }` for waits on the user, such as
--- dialogs: tool watchdog deadlines do not count that time.
----@type fun(start: fun(id: integer), opts: { interactive: boolean? }?): any
+---@class smelt.task.ExternalOpts
+---@field interactive? boolean The wait is on the user, such as a dialog: tool watchdog deadlines do not count that time.
+
+--- Park until an outside completion arrives. `start(id)` runs first and kicks
+--- off whatever later calls `smelt.task.resume(id, value)`; `external` then
+--- returns that value. Raises `{ kind = "cancelled" }` if the task is
+--- cancelled while parked.
+---@type fun(start: fun(id: integer), opts?: smelt.task.ExternalOpts): any
 function smelt.task.external(start, opts)
   require_yieldable("smelt.task.external")
+  local interactive = internal.options("smelt.task.ExternalOpts", opts).interactive == true
   local id = internal.task.alloc()
   start(id)
   return yield_with_cancel({
     __yield = "external",
     id = id,
-    pauses_deadline = opts ~= nil and opts.interactive == true,
+    pauses_deadline = interactive,
   })
 end
 

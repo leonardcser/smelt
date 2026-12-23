@@ -177,12 +177,12 @@ mod tests {
                     access = "write",
                     execute = function() return "ok" end,
                 })
-                smelt.permissions.check = function(call)
+                smelt.extend("permissions.check", "test.policy", function(_, call)
                     if call.origin == "claude-code" and call.native_tool == "Bash" and call.tool == "bash" then
                         return "deny"
                     end
                     return "allow"
-                end"#,
+                end)"#,
             )
             .exec()
             .unwrap();

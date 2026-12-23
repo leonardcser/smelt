@@ -1,12 +1,31 @@
 //! `smelt.html` - convert HTML to markdown or text, plus the web search
 //! tool's DuckDuckGo results parser.
 
+use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
-use crate::lua::options::validate_keys;
 use smelt_tools::html;
+
+/// Output of `smelt.html.convert`. `text` is the visible text only.
+#[derive(Clone, Copy, Default, LuaAlias)]
+#[lua(name = "smelt.html.Format")]
+enum HtmlFormat {
+    #[default]
+    Markdown,
+    Text,
+}
+
+/// Options of `smelt.html.convert`.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.html.ConvertOpts")]
+struct ConvertOpts {
+    /// Defaults to `markdown`.
+    format: Option<HtmlFormat>,
+    /// URL that links resolve against.
+    base: Option<String>,
+}
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
@@ -18,34 +37,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.fn_(
         "convert",
-        "Convert the HTML document `source` to `{ title?, content, links }`. `opts.format` is `\"markdown\"` (default) or `\"text\"` for the visible text only. `links` lists the anchor targets, resolved against `opts.base` when given.",
+        "Convert the HTML document `source` to `{ title?, content, links }`. `links` lists the anchor targets.",
         &["source", "opts"],
-        |lua, (source, opts): (String, Option<mlua::Table>)| -> LuaResult<mlua::Table> {
-            let (format, base) = match &opts {
-                Some(opts) => {
-                    validate_keys(opts, &["format", "base"], "smelt.html.convert")?;
-                    (
-                        opts.get::<Option<String>>("format")?,
-                        opts.get::<Option<String>>("base")?,
-                    )
-                }
-                None => (None, None),
-            };
-            let (title, content, links) = match format.as_deref().unwrap_or("markdown") {
-                "markdown" => {
-                    let md = html::to_markdown(&source, base.as_deref());
+        |lua, (source, opts): (String, Option<ConvertOpts>)| -> LuaResult<mlua::Table> {
+            let ConvertOpts { format, base } = opts.unwrap_or_default();
+            let base = base.as_deref();
+            let (title, content, links) = match format.unwrap_or_default() {
+                HtmlFormat::Markdown => {
+                    let md = html::to_markdown(&source, base);
                     (md.title, md.content, md.links)
                 }
-                "text" => (
+                HtmlFormat::Text => (
                     html::title(&source),
                     html::to_text(&source),
-                    html::links(&source, base.as_deref()),
+                    html::links(&source, base),
                 ),
-                other => {
-                    return Err(LuaError::external(format!(
-                        "smelt.html.convert: unknown format {other:?}"
-                    )))
-                }
             };
             let out = lua.create_table()?;
             out.set("title", title)?;

@@ -293,12 +293,12 @@ fn transcript_plugins_keep_composed_content_and_tool_timings() {
             require("smelt.transcript.defaults").timestamp = function(at_ms)
                 if at_ms then return "12:34:56" end
             end
-            t.extend_renderer("test.user-content", function(next, block, ctx)
+            smelt.extend("transcript.user_content", "test.user-content", function(next, block, ctx)
                 return l.row_prefix(next(block, ctx), { first = "USER-CONTENT ", rest = "" })
-            end, { part = "user_content" })
-            t.extend_renderer("test.header-content", function(next, block, ctx)
+            end)
+            smelt.extend("transcript.tool_header_content", "test.header-content", function(next, block, ctx)
                 return l.row_prefix(next(block, ctx), { first = "HEADER-CONTENT ", rest = "" })
-            end, { part = "tool_header_content" })
+            end)
             "#,
         )
         .unwrap();

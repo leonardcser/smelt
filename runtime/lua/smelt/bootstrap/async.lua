@@ -5,6 +5,67 @@
 local internal = __smelt_internal
 local require_yieldable = internal.require_yieldable
 
+-- Send an auxiliary request and wait for its answer. `send(on_response)`
+-- returns its id, or nil and what `answer.err` reports. Cancelling the task
+-- cancels the request.
+local function await_answer(send)
+  local request
+  local ok, answer = pcall(smelt.task.external, function(id)
+    local err
+    request, err = send(function(response, failure)
+      smelt.task.resume(id, { response = response, err = failure })
+    end)
+    if not request then smelt.task.resume(id, { err = err }) end
+  end)
+  if not ok then
+    if request then internal.engine.__cancel_ask(request) end
+    error(answer, 0)
+  end
+  return answer.response, answer.err
+end
+
+local function unsent(message) return { kind = "other", message = message } end
+
+--- Run an out-of-band LLM request without touching the main turn, and wait for
+--- its answer. `spec.system` sets the system prompt; `spec.inherit = true`
+--- instead reuses the session's system prompt, tools, reasoning effort and,
+--- without `spec.messages`, its model-visible history. Must run in a yieldable
+--- task; cancelling the task cancels the request. Raises on an invalid spec.
+---@tier host
+---@type fun(spec: smelt.engine.AskSpec): smelt.engine.AskResponse?, smelt.engine.AskError?
+function smelt.engine.ask(spec)
+  require_yieldable("smelt.engine.ask")
+  return await_answer(function(on_response)
+    local id, err = internal.engine.__ask(spec, on_response)
+    return id, unsent(err)
+  end)
+end
+
+--- Summarize the older part of a conversation so it fits its model again,
+--- keeping the most recent exchanges word for word. The request inherits the
+--- session's system prompt, tools and reasoning effort, sharing the main turn's
+--- prompt cache; the model may not call tools, and empty answers are retried.
+--- Returns nil when nothing is old enough to summarize. Must run in a yieldable
+--- task; cancelling the task cancels the request.
+---@tier host
+---@type fun(spec: smelt.engine.CompactSpec): smelt.engine.Summary?, smelt.engine.AskError?
+function smelt.engine.compact(spec)
+  require_yieldable("smelt.engine.compact")
+  local first_kept
+  local response, err = await_answer(function(on_response)
+    local id, first, message = internal.engine.__compact(spec, on_response)
+    first_kept = first
+    return id, message and unsent(message)
+  end)
+  if not response then return nil, err end
+  return { content = response.content, first_kept = first_kept }
+end
+
+--- A conversation summary from `smelt.engine.compact`.
+---@class smelt.engine.Summary
+---@field content string The summary, which replaces the messages before `first_kept`.
+---@field first_kept integer Index of the first message kept word for word.
+
 ---@class smelt.text.Prediction
 ---@field suffix string Text to append to the draft.
 ---@field confidence number Estimated probability from 0 to 1.
@@ -28,21 +89,21 @@ local require_yieldable = internal.require_yieldable
 ---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
 ---@field tool? string Tool name for a tool field.
 
---- A live session as `smelt.sessions.list` returns it.
----@class smelt.sessions.Row
----@field id string
----@field title? string
----@field cwd string
+--- A live session as `smelt.peers.list` returns it.
+---@class smelt.peers.Peer
+---@field id string Session ID, as `smelt.peers.message` takes it.
+---@field title? string Session title, once it has one.
+---@field cwd string Working directory.
 ---@field branch string Empty outside Git.
----@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention"
+---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
 ---@field control boolean The session also accepts local control.
 ---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
 
 --- List the live sessions that accept messages, including this one. Unix only.
 --- Call from a tool or `smelt.spawn`.
----@type fun(): smelt.sessions.Row[]?, string?
-function smelt.sessions.list()
-  return internal.await("smelt.sessions.list", internal.sessions.__list)
+---@type fun(): smelt.peers.Peer[]?, string?
+function smelt.peers.list()
+  return internal.await("smelt.peers.list", internal.peers.__list)
 end
 
 --- Send the session `id` a message of up to 4096 bytes from the agent `from`,
@@ -51,21 +112,8 @@ end
 --- session takes at most eight messages a minute. Call from a tool or
 --- `smelt.spawn`.
 ---@type fun(id: string, from: string, text: string): boolean?, string?
-function smelt.sessions.message(id, from, text)
-  return internal.await("smelt.sessions.message", internal.sessions.__message, id, from, text)
-end
-
-if smelt.text then
-  --- Recognize paths, filenames, domains, HTTP(S) links and email addresses
-  --- without opening files. `format = 'markdown'` also recognizes link
-  --- destinations and inline identifiers. URLs with credentials are skipped.
-  --- Filter `has_query` and `has_fragment` before displaying links in pickers.
-  --- Defaults to plain text and at most 256 matches.
-  ---@tier host
-  ---@type fun(text: string, opts?: { format?: 'plain'|'markdown', limit?: integer }): smelt.text.Reference[]
-  function smelt.text.references(text, opts)
-    return internal.text.__references(text, opts and opts.format, opts and opts.limit)
-  end
+function smelt.peers.message(id, from, text)
+  return internal.await("smelt.peers.message", internal.peers.__message, id, from, text)
 end
 
 if smelt.transcript then
@@ -81,24 +129,54 @@ if smelt.transcript then
   function smelt.transcript.references(opts)
     return internal.await("smelt.transcript.references", internal.transcript.__references, opts)
   end
+
+  local function loaded(name, request)
+    require_yieldable(name)
+    local result = smelt.task.external(function(id)
+      request(function(value) smelt.task.resume(id, { value = value }) end)
+    end)
+    if result.value == nil then return nil, "another session replaced the transcript" end
+    return result.value, nil
+  end
+
+  --- Return the display text of the loaded transcript window, newline-joined,
+  --- once the next frame has loaded it. Lays out every loaded block: prefer
+  --- `rows(first, last)` for bounded reads. Must run in a yieldable task.
+  --- Returns `nil, err` when the session changes first.
+  ---@tier ui_host
+  ---@type fun(): string?, string?
+  function smelt.transcript.loaded_text()
+    return loaded("smelt.transcript.loaded_text", internal.transcript.__request_loaded_text)
+  end
+
+  --- Return the blocks of the loaded transcript window as `{ record_index,
+  --- block_id, role, first_row, rows, first_line, streaming }`, once the next
+  --- frame has loaded it. Lays out every loaded block: prefer
+  --- `visible_blocks()`. `record_index` is the block's position in the whole
+  --- transcript but not a navigation handle; use committed view targets with
+  --- `reveal`. Must run in a yieldable task. Returns `nil, err` when the
+  --- session changes first.
+  ---@tier ui_host
+  ---@type fun(): table[]?, string?
+  function smelt.transcript.loaded_blocks()
+    return loaded("smelt.transcript.loaded_blocks", internal.transcript.__request_loaded_blocks)
+  end
 end
 
-if smelt.history then
+if smelt.prompt then
   --- Return distinct single-line prompts that extend `prefix`, most frequent
   --- first, then newest. Match ignoring ASCII case and runs of whitespace.
   --- A trailing space requires a word boundary. Blank prefixes return no
-  --- results. Return the latest original text of each continuation, skipping
-  --- results longer than `max_bytes` when set. `limit` defaults to 50.
+  --- results. Return the latest original text of each continuation.
   --- Indexing and lookup run off the UI thread. Must run in a yieldable task.
   ---@tier ui_host
-  ---@type fun(prefix: string, opts?: { limit?: integer, max_bytes?: integer }): string[]
-  function smelt.history.continuations(prefix, opts)
+  ---@type fun(prefix: string, opts?: smelt.prompt.history.ContinuationOpts): string[]
+  function smelt.prompt.history.continuations(prefix, opts)
     local rows = internal.await(
-      "smelt.history.continuations",
-      internal.history.__continuations,
+      "smelt.prompt.history.continuations",
+      internal.prompt.history.__continuations,
       prefix,
-      opts and opts.limit,
-      opts and opts.max_bytes
+      opts
     )
     return rows
   end
@@ -109,8 +187,12 @@ if smelt.history then
   --- Runs off the UI thread. Call from a yieldable task.
   ---@tier ui_host
   ---@type fun(text: string): smelt.text.Prediction?
-  function smelt.history.complete(text)
-    local prediction = internal.await("smelt.history.complete", internal.history.__complete, text)
+  function smelt.prompt.history.complete(text)
+    local prediction = internal.await(
+      "smelt.prompt.history.complete",
+      internal.prompt.history.__complete,
+      text
+    )
     return prediction
   end
 end
@@ -161,7 +243,7 @@ if smelt.session then
   --- `smelt.session.model_messages()` for the model-visible history after a
   --- checkpoint.
   ---@tier ui_host
-  ---@type fun(opts?: { limit?: integer }): table[]?, string?
+  ---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
   function smelt.session.messages(opts)
     return read_history("smelt.session.messages", internal.session.__prepare_messages, opts)
   end
@@ -174,7 +256,7 @@ if smelt.session then
   --- task. Returns `nil, err` when stored history cannot be read. Intended
   --- for lightweight auxiliary prompts such as input prediction.
   ---@tier ui_host
-  ---@type fun(opts?: { limit?: integer }): table[]?, string?
+  ---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
   function smelt.session.conversation(opts)
     return read_history("smelt.session.conversation", internal.session.__prepare_conversation, opts)
   end
@@ -182,9 +264,8 @@ if smelt.session then
   --- Read a page of rewindable user turns off the UI thread, newest page
   --- first and each page in chronological order. Uses the transcript index
   --- without decoding assistant output. Returns `{ turns, next_before? }`,
-  --- where each turn is `{ history_idx, label }`: `history_idx` is the
-  --- coordinate `rewind_to` takes and `label` the first line of the user
-  --- message. Pass `next_before` to read older turns. Must run in a
+  --- where each turn is `{ history_index, label }`: `history_index` is what
+  --- `rewind_to` takes and `label` the first line of the user message. Pass `next_before` to read older turns. Must run in a
   --- yieldable task. Returns `nil, err` when stored turns cannot be read.
   ---@see smelt.session.rewind_to
   ---@tier ui_host
@@ -197,24 +278,21 @@ if smelt.session then
   end
 
   --- Save a copy of the current session as a new one, and stay in this one.
-  --- `opts.messages`, in the shape `smelt.engine.ask` takes, follow the
-  --- copied conversation; without any history yet, the new session holds
-  --- them alone. `opts.title` replaces the copied title. A running turn goes
-  --- on, and the copy holds the steps it has finished. Must run in a
+  --- Without any history yet, the new session holds `opts.messages` alone. A
+  --- running turn goes on, and the copy holds the steps it has finished. Must run in a
   --- yieldable task. Returns the id of the new session once it is saved, or
   --- `nil, err`, such as in an ephemeral session.
-  ---@see smelt.session.load
+  ---@see smelt.sessions.load
   ---@tier ui_host
-  ---@type fun(opts?: { messages?: table[], title?: string }): string?, string?
+  ---@type fun(opts?: smelt.session.ForkAsideOpts): string?, string?
   function smelt.session.fork_aside(opts)
     require_yieldable("smelt.session.fork_aside")
-    opts = opts or {}
-    local result = smelt.task.external(function(id)
-      internal.session.__start_fork_aside(id, opts.messages, opts.title)
-    end)
+    local result = smelt.task.external(function(id) internal.session.__start_fork_aside(id, opts) end)
     return result.id, result.err
   end
+end
 
+if smelt.sessions then
   --- List saved sessions other than the current one, newest first, reading
   --- the store off the UI thread. Must run in a yieldable task. Rows are
   --- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
@@ -228,52 +306,41 @@ if smelt.session then
   --- Returns `nil, err` when the store cannot be read.
   ---@tier ui_host
   ---@type fun(): table[]?, string?
-  function smelt.session.list()
-    return internal.await("smelt.session.list", internal.session.__list)
+  function smelt.sessions.list()
+    return internal.await("smelt.sessions.list", internal.sessions.__list)
   end
 
   --- One matching saved session.
-  ---@class smelt.session.SearchMatch
+  ---@class smelt.sessions.SearchMatch
   ---@field id string Saved session ID.
-  ---@field history_idx integer Latest matching history item (zero-based), for `smelt.session.render_preview_into`.
+  ---@field history_index integer Latest matching history item, for `smelt.sessions.render_preview`.
   ---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
 
-  --- Find saved sessions whose conversation text (`smelt.session.text`)
+  --- Find saved sessions whose conversation text (`smelt.sessions.text`)
   --- contains `query`, ignoring case, using the full-text index off the UI
   --- thread. Must run in a yieldable task. Returns one match per session
   --- in no particular order; queries shorter than three characters match
   --- nothing. Returns `nil, err` when the index cannot be read.
   ---@tier ui_host
-  ---@type fun(query: string): smelt.session.SearchMatch[]?, string?
-  function smelt.session.search(query)
-    return internal.await("smelt.session.search", internal.session.__search, query)
+  ---@type fun(query: string): smelt.sessions.SearchMatch[]?, string?
+  function smelt.sessions.search(query)
+    return internal.await("smelt.sessions.search", internal.sessions.__search, query)
   end
 end
 
 if smelt.worktree then
   --- Create or open a managed git worktree off the UI thread, then request a
-  --- coherent cwd transition. Must run in a yieldable task. `opts.name` is
-  --- required and is normalized to a safe folder and branch name;
-  --- `opts.base` defaults to main, master, or HEAD. New worktrees go in
-  --- `dir()`. Returns `{ name, branch, path, base, created }`, or
+  --- coherent cwd transition. Must run in a yieldable task. New worktrees go
+  --- in `dir()`. Returns `{ name, branch, path, base, created }`, or
   --- `nil, err`. The cwd, Lua project config, prompt inputs, permissions,
   --- and watcher roots commit together. Sequential tool results wait for
   --- the commit; concurrent cwd-changing model tools are rejected. Other
   --- callers commit at an idle safe point.
   ---@see smelt.worktree.dir
   ---@tier ui_host
-  ---@type fun(opts: { name: string, base?: string }): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
+  ---@type fun(opts: smelt.worktree.EnterOpts): { name: string, branch: string, path: string, base: string, created: boolean }?, string?
   function smelt.worktree.enter(opts)
-    require_yieldable("smelt.worktree.enter")
-    local name = smelt.text.trim(opts and opts.name or "")
-    if name == "" then return nil, "worktree name is required" end
-    local base = smelt.text.trim(opts.base or "")
-    local entered, err = internal.await(
-      "smelt.worktree.enter",
-      internal.worktree.__enter,
-      name,
-      base ~= "" and base or nil
-    )
+    local entered, err = internal.await("smelt.worktree.enter", internal.worktree.__enter, opts)
     if not entered then return nil, err end
     local switched, switch_err = smelt.session.switch_cwd(entered.path)
     if not switched then return nil, switch_err end
@@ -290,20 +357,20 @@ if smelt.worktree then
   end
 end
 
--- Read and base64-encode a file as a `data:` URL off the main thread. Without
--- `mime`, the MIME type is sniffed from the image bytes, falling back to the
--- file extension. Returns `(url, nil)` or `(nil, err)`.
+--- Read and base64-encode a file as a `data:` URL off the main thread. Without
+--- `mime`, the MIME type is sniffed from the image bytes, falling back to the
+--- file extension. Returns `nil, err` when the file cannot be read.
 ---@type fun(path: string, mime?: string): string?, string?
-function smelt.image.read_as_data_url_async(path, mime)
-  return internal.await("smelt.image.read_as_data_url_async", internal.image.__read_as_data_url, path, mime)
+function smelt.image.read_as_data_url(path, mime)
+  return internal.await("smelt.image.read_as_data_url", internal.image.__read_as_data_url, path, mime)
 end
 
--- Decode an image off the main thread into a small display copy for
--- `smelt.layout.image`. Returns `{ data, width, height }` with the source
--- dimensions, or `(nil, err)` when the file cannot be read or decoded.
+--- Decode an image off the main thread into a small display copy for
+--- `smelt.layout.image`. Returns `{ data, width, height }` with the source
+--- dimensions, or `nil, err` when the file cannot be read or decoded.
 ---@type fun(path: string): { data: string, width: integer, height: integer }?, string?
-function smelt.image.display_snapshot_async(path)
-  return internal.await("smelt.image.display_snapshot_async", internal.image.__display_snapshot, path)
+function smelt.image.display_snapshot(path)
+  return internal.await("smelt.image.display_snapshot", internal.image.__display_snapshot, path)
 end
 
 -- Apply a notebook edit (cell insert/replace/delete) described by `args` off
@@ -314,51 +381,32 @@ function internal.notebook.apply_edit(args, expected_revision)
   return internal.await("notebook.apply_edit", internal.notebook.__apply_edit, args or {}, expected_revision)
 end
 
--- Spawn `command` as a contained background shell job. Yields while smelt
--- selects and verifies the containment backend, then returns an opaque job ID.
--- `opts.notify_on_completion` defaults to true. Set false for detached services
--- that should neither keep the session waiting nor start a turn when they exit.
--- Inside a tool call the job runs in the call's sandbox (see
--- `smelt.sandbox`); `opts.sandbox = false` runs it unconfined. Must be
--- called from inside `smelt.spawn(fn)` or a `tool.execute`.
----@type fun(command: string, opts?: { notify_on_completion?: boolean, sandbox?: boolean }): string
+--- Spawn `command` as a contained background shell job. Yields while smelt
+--- selects and verifies the containment backend, then returns an opaque job ID.
+--- Inside a tool call the job runs in the call's sandbox (see
+--- `smelt.sandbox`). Must run in a yieldable task.
+---@type fun(command: string, opts?: smelt.process.SpawnBgOpts): string
 function smelt.process.spawn_bg(command, opts)
   local id, err = internal.await("smelt.process.spawn_bg", internal.process.__spawn_bg, command, opts)
   if err ~= nil then error(err, 2) end
   return id
 end
 
--- Run `cmd` with `args` off the main thread. Yields the calling
--- coroutine until the child exits; must be called from inside
--- `smelt.spawn(fn)` or a `tool.execute`. `opts` accepts `cwd`, `env`,
--- `timeout_ms`, `stdin`, `max_output_bytes` (default 100 KB, maximum
--- 32 MB) and `sandbox`. Inside a tool call the child runs in the call's
--- sandbox (see `smelt.sandbox`); `sandbox = false` runs it unconfined.
--- Returns `({ stdout, stderr, exit_code, timed_out }, nil)` on success or
--- `(nil, err)` on spawn failure. If the calling coroutine is cancelled
--- (e.g. by `smelt.task.timeout` or by `:remove()` on the parent spawn),
--- the child process is killed (SIGTERM to its process group) and
--- this call raises `{ kind = "cancelled" }` - same as every
--- other yielding API.
----@type fun(cmd: string, args: string[]?, opts: table?): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
+--- Run `cmd` with `args` off the main thread and wait until it exits. Must run
+--- in a yieldable task. Inside a tool call the child runs in the call's
+--- sandbox (see `smelt.sandbox`). Returns `nil, err` when it cannot start.
+--- Cancelling the task (e.g. by `smelt.task.timeout` or `:remove()` on the
+--- parent spawn) kills the child's process group and raises
+--- `{ kind = "cancelled" }`, like every other yielding function.
+---@type fun(cmd: string, args?: string[], opts?: smelt.process.RunOpts): { stdout: string, stderr: string, exit_code: integer, timed_out: boolean }?, string?
 function smelt.process.run(cmd, args, opts)
   return internal.await("smelt.process.run", internal.process.__run, cmd, args, opts)
 end
 
---- Options of `smelt.process.spawn`. Handlers run in one task, in the order
---- the events happen; a handler that yields delays the next events.
----@class smelt.process.SpawnOpts
----@field cwd? string Working directory, relative to the runtime cwd. Defaults to it.
----@field env? table<string, string> Extra environment variables.
----@field sandbox? boolean Inside a tool call the child runs in the call's sandbox; false runs it unconfined.
----@field on_stdout? fun(data: string) Output bytes as they arrive, unchanged: a chunk can end inside a UTF-8 character or a message.
----@field on_stderr? fun(data: string) Error output, like `on_stdout`.
----@field on_exit? fun(exit: { code?: integer, signal?: integer }) Called once, after the last output. `code` when the child exited, `signal` when a signal ended it.
-
 --- A child process started by `smelt.process.spawn`. It is also a `Reg`.
 ---@class smelt.process.Process
 ---@field pid fun(self: smelt.process.Process): integer? The process id, when the OS reports one.
----@field write fun(self: smelt.process.Process, data: string): boolean, string? Queue `data` for stdin without blocking. Returns `false, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
+---@field write fun(self: smelt.process.Process, data: string): true?, string? Queue `data` for stdin without blocking. Returns `nil, err` if stdin is closed or its queue is full. A rejected write queues no bytes.
 ---@field close_stdin fun(self: smelt.process.Process) Close stdin once the queued data is written.
 ---@field kill fun(self: smelt.process.Process) SIGTERM its process group, then SIGKILL it after 2 s. `on_exit` follows.
 ---@field remove fun(self: smelt.process.Process): boolean Kill the process and stop calling its handlers. True the first time.
@@ -383,11 +431,11 @@ function Process:remove() return self._reg:remove() end
 --- that talk over stdin and stdout. Unlike `smelt.process.run`, it returns
 --- at once and does not yield. The child runs in its own process group and
 --- belongs to the Lua generation that started it: `/reload`, shutdown and
---- `:remove()` kill it. Returns `(process, nil)`, or `(nil, err)` when it
+--- `:remove()` kill it. Handlers run in one task, in the order the events
+--- happen; a handler that yields delays the next events. Returns `(process, nil)`, or `(nil, err)` when it
 --- cannot start.
----@type fun(cmd: string, args: string[]?, opts: smelt.process.SpawnOpts?): smelt.process.Process?, string?
+---@type fun(cmd: string, args?: string[], opts?: smelt.process.SpawnOpts): smelt.process.Process?, string?
 function smelt.process.spawn(cmd, args, opts)
-  if type(cmd) ~= "string" then error("smelt.process.spawn: cmd must be a string", 2) end
   opts = opts or {}
   local id, pid, err = internal.process.__child_spawn(cmd, args, opts)
   if not id then return nil, err end
@@ -429,7 +477,7 @@ end
 --- With `patches = false`, only list the changed files of the working tree,
 --- which is faster: no changed lines, line totals or commit lists, and a renamed
 --- file shows as a deleted and a new one.
----@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]?, patches: boolean? }?): smelt.git.Snapshot?, string?
+---@type fun(opts?: smelt.git.DiffOpts): smelt.git.Snapshot?, string?
 function smelt.git.diff(opts)
   return internal.await("smelt.git.diff", internal.git.__diff, opts or {})
 end
@@ -438,7 +486,7 @@ end
 --- its root, branch, upstream, remotes with browser URLs, and default branch.
 --- Yields inside `smelt.spawn`. Reads local refs and config only; no fetch
 --- runs. Returns `nil, err` outside a Git repository.
----@type fun(opts: { cwd: string? }?): smelt.git.Repo?, string?
+---@type fun(opts?: smelt.git.RepoOpts): smelt.git.Repo?, string?
 function smelt.git.repo(opts)
   return internal.await("smelt.git.repo", internal.git.__repo, opts or {})
 end
@@ -448,7 +496,7 @@ end
 --- Pass returned `head`, `base_id` as `base`, and an accumulated `skip` for stable pagination.
 --- `more` indicates another page. No network operations are performed.
 --- `paths` keeps only commits that touch those pathspecs, relative to `cwd`.
----@type fun(opts: { cwd: string?, base: string?, branch: boolean?, head: string?, skip: integer?, paths: string[]? }?): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
+---@type fun(opts?: smelt.git.HistoryOpts): { commits: smelt.git.Commit[], base: string?, base_id: string?, head: string?, more: boolean }?, string?
 function smelt.git.history(opts)
   return internal.await("smelt.git.history", internal.git.__history, opts or {})
 end
@@ -482,15 +530,15 @@ end
 --- repository state. Snapshots never change: load a fresh one with
 --- `smelt.git.diff` to show the result.
 ---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }, action: "stage"|"unstage"|"toggle"): true?, string?
-function smelt.git.index(diff, sel, action)
-  return change("smelt.git.index", diff, sel, action)
+function smelt.git.stage(diff, sel, action)
+  return change("smelt.git.stage", diff, sel, action)
 end
 
 --- Throw away the unstaged changes `sel` picks from a Git snapshot, chosen
---- as `smelt.git.index` chooses them, all in the unstaged section: tracked
+--- as `smelt.git.stage` chooses them, all in the unstaged section: tracked
 --- files return to their staged content and new files, untracked or added
 --- with `git add -N`, are deleted. Staged changes stay. Returns like
---- `smelt.git.index`.
+--- `smelt.git.stage`.
 ---@type fun(diff: smelt.diff.Diff, sel: { files: integer[]?, rows: integer[]? }): true?, string?
 function smelt.git.discard(diff, sel)
   return change("smelt.git.discard", diff, sel, "discard")
@@ -501,38 +549,32 @@ end
 --- so load a history page first and its totals after. `commits` are full or
 --- abbreviated hexadecimal IDs; revision syntax is rejected. `paths` counts
 --- only lines within those pathspecs, relative to `cwd`.
----@type fun(opts: { cwd: string?, commits: string[], paths: string[]? }): table<string, { additions: integer, deletions: integer, binary: boolean }>?, string?
+---@type fun(opts: smelt.git.StatsOpts): table<string, smelt.diff.Totals>?, string?
 function smelt.git.stats(opts)
   return internal.await("smelt.git.stats", internal.git.__stats, opts)
 end
 
--- Perform an HTTP GET against `url`. Yields the calling coroutine until the
--- response lands; the runtime stays responsive throughout. `opts` accepts
--- `headers`, `timeout_ms`, `max_redirects`, `max_response_bytes`, and
--- `max_retries`. The total timeout includes retries. `truncated` reports that
--- the body limit was reached. Non-UTF-8 response bytes are base64 encoded in
--- `body` and reported by `body_encoding = "base64"`. Cancellation of the parent
--- task drops the in-flight request and raises `{ kind = "cancelled" }` from
--- this call.
----@type fun(url: string, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
+--- Perform an HTTP GET against `url`. Must run in a yieldable task; cancelling
+--- it drops the request and raises `{ kind = "cancelled" }`. `truncated`
+--- reports that the body limit was reached. A non-UTF-8 body is base64 encoded
+--- in `body` and reported by `body_encoding = "base64"`.
+---@type fun(url: string, opts?: smelt.http.RequestOpts): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 function smelt.http.get(url, opts)
   return internal.await("smelt.http.get", internal.http.__get, url, opts)
 end
 
--- Perform an HTTP POST against `url` with `body` bytes. Yields the calling
--- coroutine until the response lands. Same return shape as `smelt.http.get`.
----@type fun(url: string, body: string?, opts: table?): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
+--- Perform an HTTP POST against `url` with `body` bytes. Same return shape as `smelt.http.get`.
+---@type fun(url: string, body?: string, opts?: smelt.http.RequestOpts): { status: integer, final_url: string, body: string, body_encoding: string?, headers: table, truncated: boolean }?, string?
 function smelt.http.post(url, body, opts)
   return internal.await("smelt.http.post", internal.http.__post, url, body, opts)
 end
 
 --- Run an authenticated request against a provider-owned endpoint using
 --- smelt-managed credentials. Credentials stay in Rust; Lua receives only
---- the HTTP status and body. `opts.path` must be an absolute path without a
---- URL scheme; `opts.method` defaults to `GET`.
----@type fun(provider: string, opts: { path: string, method: string?, body: string? }): { status: integer, body: string }?, string?
+--- the HTTP status and body.
+---@type fun(provider: string, opts: smelt.auth.RequestOpts): { status: integer, body: string }?, string?
 function smelt.auth.request(provider, opts)
-  return internal.await("smelt.auth.request", internal.auth.__request, provider, opts or {})
+  return internal.await("smelt.auth.request", internal.auth.__request, provider, opts)
 end
 
 --- Fetch parsed managed-provider usage. Credentials stay in Rust; Lua receives
@@ -549,19 +591,9 @@ function smelt.auth.managed_usage(provider)
 end
 
 --- Redeem one usage limit reset credit of `provider` (`codex` or `claude-code`)
---- using credentials matching `opts.scope`, a `usage_scope(provider)` value.
---- `opts.credit_id` names the reset option to spend when the report lists
---- `reset_credits.options`. Reuse `opts.request_id` when retrying an uncertain
---- outcome to avoid a second redemption. Returns the provider's message, or
+--- using credentials matching `opts.scope`. Returns the provider's message, or
 --- `nil, err`.
----@type fun(provider: string, opts: { scope: string, request_id: string, credit_id: string? }): string?, string?
+---@type fun(provider: string, opts: smelt.auth.RedeemOpts): string?, string?
 function smelt.auth.redeem_usage_reset(provider, opts)
-  return internal.await(
-    "smelt.auth.redeem_usage_reset",
-    internal.auth.__redeem_usage_reset,
-    provider,
-    opts.scope,
-    opts.request_id,
-    opts.credit_id
-  )
+  return internal.await("smelt.auth.redeem_usage_reset", internal.auth.__redeem_usage_reset, provider, opts)
 end

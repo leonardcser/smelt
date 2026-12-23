@@ -20,5 +20,5 @@ return function(name, desc, spec)
         { smelt.ui.slot(footer), height = "fit" },
       },
     })
-  end, { desc = desc })
+  end, { description = desc })
 end

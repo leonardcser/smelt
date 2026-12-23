@@ -15,7 +15,7 @@ smelt.cmd.register("reflect", function(ctx)
   end
   smelt.engine.submit_command({ name = "reflect", body = body, display = display })
 end, {
-  desc = "step back and rethink recent changes before moving on",
+  description = "step back and rethink recent changes before moving on",
   args = { "<focus>" },
   busy = "queue_request",
 })

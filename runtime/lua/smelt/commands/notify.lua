@@ -29,6 +29,6 @@ smelt.cmd.register("notify", function(ctx)
     smelt.notify.error("usage: /notify [once|on|off|clear|status]")
   end
 end, {
-  desc = "override turn-end notifications for this session",
+  description = "override turn-end notifications for this session",
   args = { "once", "on", "off", "clear", "status" },
 })

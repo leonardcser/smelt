@@ -6,4 +6,4 @@ smelt.cmd.register("tip", function()
   end
   local key = (tip.key or "") ~= "" and (tip.key .. ": ") or ""
   smelt.notify.info("tip: " .. key .. tip.text)
-end, { desc = "show a discovery tip" })
+end, { description = "show a discovery tip" })

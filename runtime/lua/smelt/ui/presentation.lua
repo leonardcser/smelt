@@ -22,15 +22,20 @@ local function merge(opts, key, value)
   end
 end
 
+---@class smelt.ui.PresentationOpts
+---@field placement? string `docked`, `center`, `page` or a destination such as `screen.right`.
+---@field width? integer|string Columns, or a percentage such as `"70%"`.
+---@field height? integer|string Rows, or a percentage such as `"40%"`.
+---@field window? smelt.win.Opts Picker window options.
+
 --- Configure the next open of a named host. See `ui.slots()` for supported
 --- options. `"*"` defaults apply only to hosts supporting each option.
---- `placement` accepts `docked`, `center`, `page` or a destination such as
---- `screen.right`. Picker `window` options merge by property, not by style
---- attribute. Removing the registration restores earlier preferences.
----@type fun(name: string, opts: { placement?: string, width?: integer|string, height?: integer|string, window?: table }): smelt.Reg
+--- Picker `window` options merge by property, not by style attribute.
+--- Removing the registration restores earlier preferences.
+---@type fun(name: string, opts: smelt.ui.PresentationOpts): smelt.Reg
 function smelt.ui.configure(name, opts)
   assert(type(name) == "string" and name ~= "", "expected a non-empty host name")
-  assert(type(opts) == "table", "ui.configure: expected presentation options")
+  opts = __smelt_internal.options("smelt.ui.PresentationOpts", opts)
   local values = {}
   local supported = catalog[name] and catalog[name].options
   for key, value in pairs(opts) do
@@ -39,10 +44,6 @@ function smelt.ui.configure(name, opts)
       internal.check_height(value)
     elseif key == "placement" then
       internal.check_placement(name, value)
-    elseif key == "window" then
-      assert(type(value) == "table", "expected picker window options")
-    else
-      error("unknown presentation option: " .. tostring(key), 2)
     end
     merge(values, key, value)
   end

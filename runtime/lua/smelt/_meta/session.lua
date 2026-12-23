@@ -8,9 +8,9 @@
 local session = {}
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Accept messages that other local agents send with `smelt.sessions.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.
+--- Accept messages that other local agents send with `smelt.peers.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@see smelt.sessions.message
+---@see smelt.peers.message
 ---@type fun(accept: boolean): nil
 session.accept_messages = nil
 
@@ -20,18 +20,11 @@ session.accept_messages = nil
 ---@type fun(question: string): string?, string?
 session.ask = nil
 
---- Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
+--- Install a model-context checkpoint without deleting transcript history. Future model requests use the summary plus the model-visible messages from the boundary on. Returns whether it was installed: false when the boundary changes nothing or `guard` is dead. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.session.model_messages
----@type fun(spec: table): boolean?
+---@type fun(spec: smelt.session.CheckpointSpec): boolean
 session.checkpoint = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Cancel a pending session preview and release the viewport bound by `smelt.session.render_preview_into` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@see smelt.session.render_preview_into
----@type fun(win: smelt.win.Win): nil
-session.clear_preview = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Measure the next-turn prompt inputs without making a model request. Returns ordered `sections` (`kind`, `name`, `bytes`), `tools` (`name`, `bytes`), `system_bytes`, `tool_bytes` (JSON array), `history_bytes` (model-visible message JSON), `message_count`, and `native`. Section kinds are `system`, `skills`, `instructions`, or `plugins`. Includes active Lua and MCP tools filtered for the current mode. Byte counts are not provider token counts; use approximately one token per four bytes. Native backends own additional hidden context not measured here. Explicitly materializes model-visible history, so call on demand rather than in render loops.
@@ -42,7 +35,7 @@ session.context_breakdown = nil
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(name: string, text: string?, opts: table?): nil
+---@type fun(name: string, text: string?): nil
 session.context_note = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
@@ -59,28 +52,13 @@ session.control = nil
 --- rows, found within the newest 1 MiB of history. Must run in a yieldable
 --- task. Returns `nil, err` when stored history cannot be read. Intended
 --- for lightweight auxiliary prompts such as input prediction.
----@type fun(opts?: { limit?: integer }): table[]?, string?
+---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
 session.conversation = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Delete the saved session with `id`. Returns `true`, or `nil, err` when the session cannot be deleted, such as the current one.
+--- Queue an event for the next model request, starting a turn if idle. Only the transcript shows the output of `process_ended`. Returns true, or `(nil, err)`.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(id: string): boolean?, string?
-session.delete = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Queue an event for the next model request, starting a turn if idle. Returns `true` or `false, reason`.
----
---- Pass `body` and `event` with the matching fields:
----
---- - `custom`: `topic`, `label`
---- - `agent_message`: `from`
---- - `monitor_event`: `process_id`, `name`
---- - `agent_waiting` or `agent_ended`: `agent_id`, `title`, plus `status` for `agent_ended`
---- - `process_ended`: `process_id`, `termination`, optional `exit_code`. Only the transcript shows the output.
---- - `notice`: no extra fields
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(spec: table): boolean, string?
+---@type fun(spec: smelt.session.DeliverSpec): boolean?, string?
 session.deliver = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
@@ -91,14 +69,11 @@ session.fork = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Save a copy of the current session as a new one, and stay in this one.
---- `opts.messages`, in the shape `smelt.engine.ask` takes, follow the
---- copied conversation; without any history yet, the new session holds
---- them alone. `opts.title` replaces the copied title. A running turn goes
---- on, and the copy holds the steps it has finished. Must run in a
+--- Without any history yet, the new session holds `opts.messages` alone. A
+--- running turn goes on, and the copy holds the steps it has finished. Must run in a
 --- yieldable task. Returns the id of the new session once it is saved, or
 --- `nil, err`, such as in an ephemeral session.
----@see smelt.engine.ask
----@type fun(opts?: { messages?: table[], title?: string }): string?, string?
+---@type fun(opts?: smelt.session.ForkAsideOpts): string?, string?
 session.fork_aside = nil
 
 --- Stable session id used by canonical storage and provider cache routing.
@@ -111,27 +86,6 @@ session.id = nil
 session.info = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- List saved sessions other than the current one, newest first, reading
---- the store off the UI thread. Must run in a yieldable task. Rows are
---- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
---- parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
---- `subtitle` is the start of the first user message. `project` is
---- `{ name, root, current }`: the repository's main checkout the session
---- ran in (the directory itself outside Git), and whether it is the
---- current working directory's project. `worktree` names the linked
---- worktree the session ran in. `gone` is true once that directory, or
---- that worktree, no longer exists.
---- Returns `nil, err` when the store cannot be read.
----@type fun(): table[]?, string?
-session.list = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Request a UI switch to saved session `id`. Reads and prepares persisted state in the background, then resets transient state when the destination is ready.
---- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(id: string): nil
-session.load = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return transcript messages as `{ role, content?, reasoning_content?,
 --- tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
 --- hidden context notes. Reads the whole history off the UI thread;
@@ -141,17 +95,12 @@ session.load = nil
 --- `smelt.session.model_messages()` for the model-visible history after a
 --- checkpoint.
 ---@see smelt.session.model_messages
----@type fun(opts?: { limit?: integer }): table[]?, string?
+---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
 session.messages = nil
 
 --- Return the model-visible message list for the next request as full `protocol::Message` rows, preserving multipart content, provider reasoning blocks, and tool metadata. If the session has a context checkpoint, this is the checkpoint summary plus retained live tail; otherwise it is the persisted transcript. Read-only.
 ---@type fun(): table
 session.model_messages = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Bind persisted session `id` to `opts.buf` and `opts.win` as a virtualized transcript preview. `opts.width` controls wrapping; `opts.height` is the viewport height; a new binding opens at the tail, or at the last literal `opts.query` match in history item `opts.history_idx` (zero-based). Resize refreshes preserve its viewport; `opts.updated_at_ms` identifies cached session revisions. Once bound, wheel and scrollbar navigation use the same stateful viewport projection as the open transcript. Returns `{ status = 'ready', total_rows, scroll_top, row_base, materialized_rows }`, `{ status = 'pending' }` while the background preview service reads persisted content, or `{ status = 'unavailable', reason }` when persisted content cannot be read.
----@type fun(id: string, opts: table): table?
-session.render_preview_into = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Cancel any in-flight agent and clear the session to a blank slate. Logs an `agent_stop` event with reason `user_cancel_and_clear`.
@@ -172,26 +121,16 @@ session.resume_argv = nil
 session.retry_persistence = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted. `opts.restore_vim_insert = true` re-enters Vim Insert mode.
+--- Cancel and rewind the active user turn only before output starts and with no queued input. Returns whether the rewind was accepted.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(opts: table?): boolean
+---@type fun(opts: smelt.session.RewindOpts?): boolean
 session.rewind_active_turn_if_clean = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Rewind the session to the user turn at `history_idx`, a `turns()` coordinate, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged. `opts.restore_vim_insert = true` re-enters vim insert mode after the rewind.
+--- Rewind the session to the user turn at `history_index`, as `turns()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
----@type fun(history_idx: integer, opts: table?): nil
+---@type fun(history_index: integer, opts: smelt.session.RewindOpts?): nil
 session.rewind_to = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Find saved sessions whose conversation text (`smelt.session.text`)
---- contains `query`, ignoring case, using the full-text index off the UI
---- thread. Must run in a yieldable task. Returns one match per session
---- in no particular order; queries shorter than three characters match
---- nothing. Returns `nil, err` when the index cannot be read.
----@see smelt.session.text
----@type fun(query: string): smelt.session.SearchMatch[]?, string?
-session.search = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Set the session title, update the task label and save the session. Read the title and slug with `info()`. `opts.slug` defaults to one derived from the title. `opts.history_count` ties the title to that history length, the `info().history_count` read when the turn it names was submitted, so a rewind past it restores the earlier title.
@@ -220,17 +159,11 @@ session.submit = nil
 session.switch_cwd = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
---- Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.
----@type fun(id: string): string?
-session.text = nil
-
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Read a page of rewindable user turns off the UI thread, newest page
 --- first and each page in chronological order. Uses the transcript index
 --- without decoding assistant output. Returns `{ turns, next_before? }`,
---- where each turn is `{ history_idx, label }`: `history_idx` is the
---- coordinate `rewind_to` takes and `label` the first line of the user
---- message. Pass `next_before` to read older turns. Must run in a
+--- where each turn is `{ history_index, label }`: `history_index` is what
+--- `rewind_to` takes and `label` the first line of the user message. Pass `next_before` to read older turns. Must run in a
 --- yieldable task. Returns `nil, err` when stored turns cannot be read.
 ---@type fun(before?: integer): { turns: table[], next_before: integer? }?, string?
 session.turns = nil

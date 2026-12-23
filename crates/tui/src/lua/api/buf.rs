@@ -10,7 +10,7 @@ use crate::lua::LuaShared;
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
 use smelt_core::lua::doc::{record_class, Tier};
-use smelt_core::lua::lua_type::{LuaClassDecl, LuaClassField, LuaType};
+use smelt_core::lua::lua_type::{LuaClassDecl, LuaType};
 use smelt_core::lua::module::LuaMod;
 use std::sync::Arc;
 
@@ -77,61 +77,56 @@ pub struct LuaMarkOpts {
     pub yank_as: Option<String>,
 }
 
-/// Options accepted by `smelt.buf.new(opts?)`.
-struct LuaBufNewOpts(mlua::Table);
-
-impl LuaType for LuaBufNewOpts {
-    fn lua_type() -> String {
-        record_class(LuaClassDecl {
-            name: "smelt.buf.NewOpts",
-            visibility: smelt_core::lua::doc::visibility_for_type("smelt.buf.NewOpts"),
-            doc: "Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.",
-            fields: vec![
-                LuaClassField {
-                    name: "name",
-                    ty: "string".into(),
-                    optional: true,
-                                        doc: "Stable name used to reuse this buffer across `/reload`.",
-                },
-                LuaClassField {
-                    name: "readonly",
-                    ty: "boolean".into(),
-                    optional: true,
-                                        doc: "When true, UI editing operations cannot mutate the buffer.",
-                },
-                LuaClassField {
-                    name: "undo",
-                    ty: "integer".into(),
-                    optional: true,
-                                        doc: "Most undo steps kept for edits made in the buffer (defaults to 100; 0 turns undo off).",
-                },
-                LuaClassField {
-                    name: "mode",
-                    ty: "\"plain\"|\"ansi\"|\"markdown\"|\"md\"|\"code\"".into(),
-                    optional: true,
-                                        doc: "Attach a parser-backed renderer to the buffer. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.",
-                },
-                LuaClassField {
-                    name: "lang",
-                    ty: "string".into(),
-                    optional: true,
-                                        doc: "Syntax language token required by `mode = \"code\"`.",
-                },
-                LuaClassField {
-                    name: "diff_base",
-                    ty: "string".into(),
-                    optional: true,
-                                        doc: "When `mode = \"code\"`, render the buffer source as an inline diff against this base text.",
-                },
-            ],
-        });
-        "smelt.buf.NewOpts".into()
-    }
+/// How a buffer turns its source into styled rows. `ansi` renders terminal output, turning its ANSI color and style escapes into styles.
+#[derive(Clone, Copy, Debug, LuaAlias)]
+#[lua(name = "smelt.buf.Mode")]
+pub(super) enum BufMode {
+    Plain,
+    Ansi,
+    Markdown,
+    Code,
 }
 
-impl FromLua for LuaBufNewOpts {
-    fn from_lua(value: mlua::Value, lua: &Lua) -> LuaResult<Self> {
-        Ok(Self(mlua::Table::from_lua(value, lua)?))
+/// Options for `smelt.buf.new(opts?)`. Named buffers survive `/reload`; anonymous buffers retire with their generation.
+#[derive(Default, LuaOpts)]
+#[lua(name = "smelt.buf.NewOpts")]
+pub(super) struct BufOpts {
+    /// Stable name used to reuse this buffer across `/reload`.
+    pub(super) name: Option<String>,
+    /// UI editing operations cannot mutate the buffer. Defaults to false.
+    pub(super) readonly: Option<bool>,
+    /// Most undo steps kept for edits made in the buffer. Defaults to 100; 0 turns undo off.
+    pub(super) undo: Option<usize>,
+    /// Render the source with a parser. Without it, rows are the source lines.
+    pub(super) mode: Option<BufMode>,
+    /// Syntax language, required by `mode = "code"`.
+    pub(super) lang: Option<String>,
+    /// With `mode = "code"`, render the source as an inline diff against this text.
+    pub(super) diff_base: Option<String>,
+}
+
+impl BufOpts {
+    fn format(&mut self) -> LuaResult<Option<crate::format::BufFormat>> {
+        use crate::format::BufFormat;
+        let (lang, diff_base) = (self.lang.take(), self.diff_base.take());
+        let code = matches!(self.mode, Some(BufMode::Code));
+        if !code && (lang.is_some() || diff_base.is_some()) {
+            return Err(LuaError::external(
+                "smelt.buf.NewOpts: `lang` and `diff_base` need mode = \"code\"",
+            ));
+        }
+        Ok(match self.mode {
+            None => None,
+            Some(BufMode::Plain) => Some(BufFormat::Plain),
+            Some(BufMode::Ansi) => Some(BufFormat::Ansi),
+            Some(BufMode::Markdown) => Some(BufFormat::Markdown),
+            Some(BufMode::Code) => Some(BufFormat::Code {
+                lang: lang.ok_or_else(|| {
+                    LuaError::external("smelt.buf.NewOpts: mode = \"code\" needs `lang`")
+                })?,
+                diff_base,
+            }),
+        })
     }
 }
 
@@ -344,6 +339,7 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
         visibility: smelt_core::lua::doc::visibility_for_type("smelt.buf.Buf"),
         doc: "Buffer handle returned by `smelt.buf.new(opts?)`. Handles to the same buffer compare equal with `==`. Setter methods return the same handle for chaining.",
         fields: smelt_core::class_methods! {
+            "smelt.buf.Buf";
             "source" => fn() -> Option<String>, "Return the buffer's full source, or `nil` if the buffer is gone.",
             "set_source" => fn(text: String) -> LuaBuf, "Replace the buffer's full source and return the handle for chaining. A plain buffer shows the new text right away; a buffer with a mode such as `markdown` renders it on its next layout. On the built-in prompt buffer, this routes through `smelt.prompt.set_text` semantics so cursor, undo, attachments, and completer state stay coherent.",
             "lines" => fn() -> Option<Vec<String>>, "Return the buffer's lines as strings, or `nil` if the buffer is gone.",
@@ -364,8 +360,8 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
             "new",
             "Create a buffer and return a `Buf` userdata. `opts.name` opts the buffer into hot-reload survival: while a buffer of that name exists, the call returns it, declared by these options alone (left-out options back at their defaults), and keeps its text. A Lua reload retires every buffer the new config does not declare again; an unnamed buffer is never redeclared, so each generation builds its own.",
             &["opts"],
-            move |_, opts: Option<LuaBufNewOpts>| -> LuaResult<LuaBuf> {
-                let id = create_or_open(&s, opts.as_ref().map(|opts| &opts.0))?;
+            move |_, opts: Option<BufOpts>| -> LuaResult<LuaBuf> {
+                let id = create_or_open(&s, opts.unwrap_or_default())?;
                 Ok(LuaBuf { id })
             },
         )?;
@@ -379,27 +375,13 @@ UiHost-only - buffers are terminal-screen backing stores that windows render int
 /// survival path); otherwise allocates a fresh one.
 pub(super) fn create_or_open(
     shared: &Arc<LuaShared>,
-    opts: Option<&mlua::Table>,
+    mut opts: BufOpts,
 ) -> LuaResult<crate::smelt_edit::BufId> {
-    let format = match opts {
-        Some(t) => match t.get::<Option<String>>("mode")? {
-            Some(mode) => Some(
-                crate::format::BufFormat::from_lua_spec(&mode, t)
-                    .map_err(|e| LuaError::RuntimeError(format!("buf: {e}")))?,
-            ),
-            None => None,
-        },
-        None => None,
-    };
-    let readonly: bool = opts
-        .and_then(|t| t.get::<bool>("readonly").ok())
-        .unwrap_or(false);
+    let format = opts.format()?;
+    let readonly = opts.readonly.unwrap_or(false);
     let undo_limit = opts
-        .and_then(|t| t.get::<Option<u64>>("undo").ok())
-        .flatten()
-        .map_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT, |n| {
-            n as usize
-        });
+        .undo
+        .unwrap_or(crate::smelt_edit::UndoHistory::DEFAULT_LIMIT);
     let declare = move |buffer: &mut crate::smelt_edit::Buffer| {
         buffer.readonly = readonly;
         match &format {
@@ -410,11 +392,7 @@ pub(super) fn create_or_open(
             buffer.history = crate::smelt_edit::UndoHistory::new(undo_limit);
         }
     };
-    let name: Option<String> = opts
-        .and_then(|t| t.get::<Option<String>>("name").ok())
-        .flatten();
-
-    let name = smelt_core::lua::reg::RegistrationScope::name(name);
+    let name = smelt_core::lua::reg::RegistrationScope::name(opts.name);
 
     // Optional access lets bootstrap chunks call `smelt.buf.new` before the
     // frontend host is in scope. The buffer is created on the launch reload.

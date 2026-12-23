@@ -19,7 +19,7 @@ fun(spec: smelt.transcript.GroupSpec): smelt.Reg
 
 Types: [`smelt.transcript.GroupSpec`](types.md#smelttranscriptgroupspec), [`smelt.Reg`](types.md#smeltreg)
 
-Register or replace a declarative transcript group type. This only declares
-planning metadata; Rust owns deterministic adjacent-run planning and the
-composed root transcript renderer presents resulting group nodes.
+Register a transcript group. This only declares how adjacent blocks group;
+the composed root transcript renderer presents the group nodes. Registering
+an existing name replaces that group until the returned `Reg` is removed.
 

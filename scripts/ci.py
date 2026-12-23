@@ -73,10 +73,12 @@ def local_paths():
 LUA_DOCS = (
     "crates/core/src/config.rs",
     "crates/core/src/lua/",
+    "crates/lua-cats/src/",
     "crates/lua-doc-derive/src/",
     "crates/tui/src/lua/",
     "crates/tui/src/theme.rs",
     "crates/xtask/src/gen_lua_docs.rs",
+    "crates/xtask/src/lua_api_lint.rs",
     "runtime/lua/smelt/",
     "docs/docs/reference/api/",
     "docs/docs/customize/settings.md",
