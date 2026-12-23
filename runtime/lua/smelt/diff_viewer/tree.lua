@@ -11,6 +11,7 @@ local preview = require("smelt.diff_viewer.preview")
 ---@class smelt.diff_viewer.Files
 ---@field diff smelt.diff.Diff
 ---@field tree smelt.diff.Tree The tree the sidebar shows for `diff`.
+---@field listed? boolean `diff` only lists files; their patches still load.
 ---@field file? integer The file the preview last showed.
 ---@field row? integer The sidebar row the panes last showed.
 

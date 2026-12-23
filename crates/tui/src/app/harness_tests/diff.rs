@@ -44,6 +44,7 @@ fn diff_closed(app: &TestApp) -> bool {
     }) && probe.named_win("smelt.diff.header").is_none()
 }
 
+/// Wait until the first snapshot has loaded, patches included, and `done`.
 async fn wait_for_diff(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -53,7 +54,8 @@ async fn wait_for_diff(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) {
         app.feed_one(SourceEvent::LuaWakeup);
         app.tick_signals();
         paint_diff(app);
-        if done(app) {
+        let loading = app.render_to_frame().rows[0].contains("loading");
+        if !loading && done(app) {
             return;
         }
         assert!(
@@ -1511,20 +1513,10 @@ async fn diff_merge_conflict_remains_visible_with_untracked_files() {
     app.set_terminal_size(120, 35);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        app.feed_one(SourceEvent::LuaWakeup);
-        paint_diff(&mut app);
-        if app.render_to_frame().text().contains("z-new") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{}",
-            app.render_to_frame().text()
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("z-new")
+    })
+    .await;
     let text = app.render_to_frame().text();
     assert!(
         text.contains("U conflict.rs") && text.contains("<<<<<<<"),
@@ -1565,20 +1557,10 @@ async fn diff_merge_conflict_remains_visible_with_untracked_files() {
         before
     );
     app.type_char('s');
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        app.feed_one(SourceEvent::LuaWakeup);
-        paint_diff(&mut app);
-        if app.render_to_frame().text().contains("unstaged 1") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{}",
-            app.render_to_frame().text()
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("unstaged 1")
+    })
+    .await;
     assert!(git(&["ls-files", "--unmerged"]).stdout.is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs\n");
 }
@@ -2053,20 +2035,10 @@ async fn diff_tree_staging_keeps_sidebar_scroll() {
     app.set_terminal_size(110, 24);
     app.type_text("/diff");
     app.press(KeyCode::Enter);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        app.feed_one(SourceEvent::LuaWakeup);
-        paint_diff(&mut app);
-        if app.render_to_frame().text().contains("unstaged 80") {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "{}",
-            app.render_to_frame().text()
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    wait_for_diff(&mut app, |app| {
+        app.render_to_frame().text().contains("unstaged 80")
+    })
+    .await;
     let sidebar = sidebar(&app);
     let rect = app.ui_probe().win(sidebar).unwrap().viewport.unwrap().rect;
     // Land inside each section, independent of the wheel's acceleration.
@@ -3689,6 +3661,49 @@ fn diff_empty_error_and_close_while_loading() {
     assert!(diff_closed(&app));
 }
 
+#[test]
+fn diff_lists_files_while_their_patches_load() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 24);
+    app.run_lua_result(
+        r#"
+        local function file(name, body) return 'diff --git a/' .. name .. ' b/' .. name .. '\n' .. body end
+        local first, second = '@@ -1 +1 @@\n-old\n+first line\n', '@@ -1 +1 @@\n-old\n+second line\n'
+        smelt.git.diff = function(opts)
+            if opts.patches == false then
+                return { root = '.', diff = smelt.diff.parse(file('a.rs', '') .. file('b.rs', '')) }
+            end
+            while not finish do smelt.sleep(10) end
+            if finish == 'fail' then return nil, 'no patches' end
+            return { root = '.', diff = smelt.diff.parse(file('a.rs', first) .. file('b.rs', second)) }
+        end
+        "#,
+    )
+    .unwrap();
+    let mut finish = |outcome: &str| {
+        app.run_lua_result("finish = nil; smelt.cmd.run('diff')")
+            .unwrap();
+        app.settle_lua();
+        let listed = app.render_to_frame().text();
+        assert!(listed.contains("a.rs") && listed.contains("b.rs"));
+        assert!(listed.contains("loading") && !listed.contains("line"));
+        app.type_char('j');
+        app.run_lua_result(&format!("finish = '{outcome}'"))
+            .unwrap();
+        app.feed_one(SourceEvent::Tick(20));
+        drive_lua_tasks(&mut app);
+        let cursor = app.ui_probe().win(sidebar(&app)).unwrap().cursor_abs_row();
+        let frame = app.render_to_frame().text();
+        app.type_char('q');
+        (cursor, frame)
+    };
+    let (cursor, frame) = finish("load");
+    assert_eq!(cursor, 2, "the cursor stays on the second file");
+    assert!(frame.contains("second line"), "{frame}");
+    let (_, frame) = finish("fail");
+    assert!(frame.contains("load failed: no patches"), "{frame}");
+}
+
 /// A deterministic allocation guard accompanies the timed benchmark below:
 /// million-line navigation must never rebuild a million buffer/Lua rows.
 #[test]
@@ -4958,6 +4973,54 @@ async fn diff_repeated_stage_keys_stage_consecutive_files_in_order() {
         .unwrap()
         .rows(row..row + 1, app.ui_probe().theme())[0];
     assert!(header.text.contains("e.rs"), "{header:?}");
+}
+
+/// The file list shows before the patches do, and its files stage already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn diff_stages_files_whose_patches_still_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .current_dir(dir.path())
+            .args(["-c", "user.name=test", "-c", "user.email=test@test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    std::fs::write(dir.path().join("a.rs"), "old\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "first"]);
+    std::fs::write(dir.path().join("a.rs"), "new\n").unwrap();
+    std::fs::write(dir.path().join("b.rs"), "new\n").unwrap();
+    let mut app = TestApp::builder().with_cwd(dir.path()).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result(
+        r#"
+        local diff = smelt.git.diff
+        smelt.git.diff = function(opts)
+            while opts.patches ~= false and not load_patches do smelt.sleep(10) end
+            return diff(opts)
+        end
+    "#,
+    )
+    .unwrap();
+    app.type_text("/diff");
+    app.press(KeyCode::Enter);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !app.render_to_frame().text().contains("unstaged 2") {
+        assert!(std::time::Instant::now() < deadline);
+        app.feed_one(SourceEvent::LuaWakeup);
+        paint_diff(&mut app);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    app.type_text("ss");
+    app.run_lua_result("load_patches = true").unwrap();
+    app.feed_one(SourceEvent::Tick(20));
+    wait_for_diff_section(&mut app, "staged 2").await;
+    assert_eq!(git(&["diff", "--cached", "--name-only"]), "a.rs\nb.rs\n");
 }
 
 /// A failed change drops the changes queued after it, since they assumed it

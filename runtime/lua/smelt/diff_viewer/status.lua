@@ -15,6 +15,7 @@ local display = util.display
 ---@class smelt.diff_viewer.Status: smelt.diff_viewer.View, smelt.diff_viewer.Files
 ---@field tracking? smelt.git.Snapshot The branch and upstream of the shown snapshot.
 ---@field label? string The commit the preview shows, for the header.
+---@field list_task smelt.Slot Lists the changed files while the first snapshot loads.
 ---@field stats_task smelt.Slot Loads line totals of the listed commits.
 -- How much of a conflicted file is searched for markers.
 local MARKER_BYTES = 4 * 1024 * 1024
@@ -25,6 +26,7 @@ Status.__index = Status
 -- Make the view table `v` of `viewer` a Status view.
 function Status.attach(viewer, v)
   v.viewer = viewer
+  v.list_task = slot.new()
   v.stats_task = slot.new()
   return setmetatable(v, Status)
 end
@@ -245,15 +247,30 @@ function Status:resume(reading, row, index)
   self.preview:pan(reading.left)
 end
 
--- Show a new snapshot. The sidebar keeps what its cursor is on, and the
--- preview keeps its reading position in the file it reads.
-function Status:install(snapshot)
+-- List the changed files until the first snapshot has their patches.
+function Status:load_list()
+  local viewer = self.viewer
+  self.list_task:run(nil, function()
+    return smelt.git.diff({ cwd = viewer.cwd, paths = viewer.paths, patches = false })
+  end, function(snapshot)
+    -- The load of the patches reports a failure.
+    if not snapshot then return end
+    self:install(snapshot, true)
+    viewer:render_header()
+  end)
+end
+
+-- Show a new snapshot, which only lists files when `listed`. The sidebar
+-- keeps what its cursor is on, and the preview keeps its reading position in
+-- the file it reads.
+function Status:install(snapshot, listed)
   local diff, old, old_tree = snapshot.diff, self.diff, self.tree
   local keep = self:selection()
   local row = self.sidebar:cursor() or 1
   local scroll = old_tree and self.sidebar:scroll()
   local reading = self:reading(diff)
   self.diff, self.tracking, self.stale, self.file = diff, snapshot, false, nil
+  self.listed = listed or false
   self.tree = diff:tree(old_tree and old_tree:collapsed() or nil)
   self.sidebar:document(self.tree:document())
   local shown = self.tree
@@ -269,9 +286,10 @@ end
 -- Show the result of a snapshot load.
 function Status:snapshot_loaded(snapshot, err)
   local viewer = self.viewer
+  self.list_task:cancel()
   if snapshot then
     self:install(snapshot)
-  elseif not self.diff then
+  elseif not self.diff or self.listed then
     if viewer.standalone then
       viewer:fail("smelt diff: " .. util.summary(err))
       return
@@ -410,6 +428,7 @@ function Status:back() end
 function Status:resized() end
 
 function Status:stop()
+  self.list_task:cancel()
   self.stats_task:cancel()
   preview.cancel(self)
 end

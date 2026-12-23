@@ -69,8 +69,14 @@ function M.show_diff(v, diff, key)
 end
 
 -- Show file `index` of the file set `files` from its start: its header row
--- at the top and the left edge in view.
+-- at the top and the left edge in view. The pane stays blank while the
+-- patches of `files` load.
 function M.show_file(v, files, index)
+  if files.listed then
+    M.notice(v, "")
+    files.file = index
+    return
+  end
   M.cancel(v)
   if v.shown ~= files or v.shown_diff ~= files.diff then
     v.shown, v.shown_diff = files, files.diff

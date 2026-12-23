@@ -735,6 +735,7 @@ function Viewer:open(opts, repo)
   self:focus_pane(current, "files")
   if opts.revision then self.views.history:show_revision(opts.revision) end
   self.worker:refresh()
+  self.views.status:load_list()
   if not opts.revision then current:enter() end
 end
 
