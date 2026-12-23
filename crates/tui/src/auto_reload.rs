@@ -3,16 +3,19 @@
 //! overrides) and pushes a debounced wake-up signal into the TUI run loop,
 //! which then schedules a config reload (`TuiApp::schedule_lua_config_reload`).
 //!
-//! Owned by `TuiApp` so the watcher stays alive for the session and the
-//! drop guard tears down the `notify::RecommendedWatcher` on shutdown.
+//! Owned by `TuiApp` so the watches stay alive for the session and the drop
+//! guard ends them on shutdown.
 
-use notify::{Config, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-use smelt_core::fs_watch::{wait_for_change, Signal as AutoReloadMsg};
+use notify::EventKind;
+use smelt_core::fs_watch::{
+    subscribe, wait_for_change, Signal as AutoReloadMsg, Subscription, Target,
+};
 use std::collections::{hash_map::DefaultHasher, BTreeMap};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver as StdReceiver, Sender as StdSender};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
@@ -21,8 +24,8 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 /// tempfile in place" bursts (vim's `:w` typically fires 2–4 events).
 const DEBOUNCE: Duration = Duration::from_millis(250);
 
-/// Handle returned by [`spawn`]. Owns the watcher worker; dropping it
-/// stops the OS subscription and asks the debouncer thread to exit.
+/// Handle returned by [`spawn`]. Dropping it asks the debouncer thread to
+/// exit, which ends the watches.
 pub struct AutoReloadHandle {
     tx: StdSender<AutoReloadMsg>,
     _worker: std::thread::JoinHandle<()>,
@@ -134,7 +137,7 @@ impl WatchPaths {
 }
 
 /// The Lua config tree whose content can trigger an automatic reload. This is
-/// separate from the OS subscriptions: when `.smelt/` does not exist yet we
+/// separate from the watched paths: when `.smelt/` does not exist yet we
 /// subscribe to its parent non-recursively, but only paths inside these roots
 /// are config.
 #[derive(Clone, Debug)]
@@ -211,14 +214,14 @@ impl ConfigSnapshot {
 /// the watch set and comparing it to the last accepted snapshot.
 #[derive(Clone, Debug)]
 struct AutoReloadFilter {
-    watch_set: ConfigWatchSet,
+    watch_set: Arc<ConfigWatchSet>,
     snapshot: ConfigSnapshot,
     project_config: Option<PathBuf>,
     project_config_watched: bool,
 }
 
 impl AutoReloadFilter {
-    fn new(watch_set: ConfigWatchSet, project_config_watched: bool) -> Self {
+    fn new(watch_set: Arc<ConfigWatchSet>, project_config_watched: bool) -> Self {
         let snapshot = ConfigSnapshot::capture(&watch_set);
         let project_config = watch_set
             .roots
@@ -300,65 +303,84 @@ fn snapshot_file(path: &Path) -> Option<FileSnapshot> {
     })
 }
 
-/// Spawn the watcher and debouncer. Returns the drop guard plus a
+/// The watches that report possible config changes to `tx`.
+struct ConfigWatches {
+    watch_set: Arc<ConfigWatchSet>,
+    tx: StdSender<AutoReloadMsg>,
+    subscriptions: Vec<Subscription>,
+}
+
+impl ConfigWatches {
+    /// Watches `path` if it exists. Returns whether it does so now.
+    fn add(&mut self, path: &Path, recursive: bool) -> bool {
+        if !path.exists() {
+            return false;
+        }
+        let target = Target {
+            path: path.to_owned(),
+            recursive,
+            name: None,
+        };
+        let watch_set = Arc::clone(&self.watch_set);
+        let tx = self.tx.clone();
+        let subscribed = subscribe(target, move |event| {
+            if watch_set.event_may_affect_config(event) {
+                let _ = tx.send(AutoReloadMsg::Changed);
+            }
+        });
+        match subscribed {
+            Ok(subscription) => {
+                self.subscriptions.push(subscription);
+                true
+            }
+            Err(error) => {
+                protocol::log::entry(
+                    protocol::log::Level::Warn,
+                    "auto_reload.watch_failed",
+                    &serde_json::json!({ "path": path, "error": error.to_string() }),
+                );
+                false
+            }
+        }
+    }
+}
+
+/// Start the watches and the debouncer. Returns the drop guard plus a
 /// receiver that yields `()` each time a debounced filesystem change
 /// warrants a reload.
 pub fn spawn(paths: WatchPaths) -> Option<(AutoReloadHandle, UnboundedReceiver<()>)> {
     let (raw_tx, raw_rx) = std::sync::mpsc::channel::<AutoReloadMsg>();
     let (signal_tx, signal_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
 
-    let watch_set = ConfigWatchSet::from_paths(&paths);
-    let callback_watch_set = watch_set.clone();
-
-    let callback_tx = raw_tx.clone();
-    let mut watcher = match RecommendedWatcher::new(
-        move |res: notify::Result<notify::Event>| {
-            let Ok(event) = res else { return };
-            if !callback_watch_set.event_may_affect_config(&event) {
-                return;
-            }
-            let _ = callback_tx.send(AutoReloadMsg::Changed);
-        },
-        Config::default(),
-    ) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("auto-reload: failed to create watcher: {e}");
-            return None;
-        }
+    let watch_set = Arc::new(ConfigWatchSet::from_paths(&paths));
+    let mut watches = ConfigWatches {
+        watch_set: Arc::clone(&watch_set),
+        tx: raw_tx.clone(),
+        subscriptions: Vec::new(),
     };
-
-    let mut subscribed_any = false;
     for path in &paths.roots {
-        if paths.project_config.as_ref() == Some(path) {
-            continue;
-        }
-        if try_watch(&mut watcher, path, RecursiveMode::Recursive) {
-            subscribed_any = true;
+        if paths.project_config.as_ref() != Some(path) {
+            watches.add(path, true);
         }
     }
     let mut project_config_watched = false;
-    if let Some(p) = paths.project_config.as_ref() {
-        if p.exists() {
-            if try_watch(&mut watcher, p, RecursiveMode::Recursive) {
-                subscribed_any = true;
-                project_config_watched = true;
-            }
-        } else if let Some(parent) = p.parent() {
-            if try_watch(&mut watcher, parent, RecursiveMode::NonRecursive) {
-                subscribed_any = true;
-            }
+    if let Some(path) = &paths.project_config {
+        if path.exists() {
+            project_config_watched = watches.add(path, true);
+        } else if let Some(parent) = path.parent() {
+            watches.add(parent, false);
         }
     }
-
-    if !subscribed_any {
+    if watches.subscriptions.is_empty() {
         return None;
     }
 
     let filter = AutoReloadFilter::new(watch_set, project_config_watched);
     let worker = std::thread::Builder::new()
         .name("smelt-auto-reload".to_string())
-        .spawn(move || debounce_loop(raw_rx, signal_tx, filter, watcher))
+        .spawn(move || {
+            debounce_loop(raw_rx, signal_tx, filter, |path| watches.add(path, true));
+        })
         .ok()?;
 
     Some((
@@ -368,16 +390,6 @@ pub fn spawn(paths: WatchPaths) -> Option<(AutoReloadHandle, UnboundedReceiver<(
         },
         signal_rx,
     ))
-}
-
-fn try_watch(watcher: &mut RecommendedWatcher, path: &Path, mode: RecursiveMode) -> bool {
-    if !path.exists() {
-        return false;
-    }
-    match watcher.watch(path, mode) {
-        Ok(()) => true,
-        Err(_) => false,
-    }
 }
 
 /// Keep only events that can plausibly affect Lua config behavior. Drops
@@ -399,17 +411,6 @@ fn relevant_path(path: &Path, roots: &[PathBuf]) -> bool {
 /// event arrives, wait for [`DEBOUNCE`] of silence before forwarding;
 /// any event landing inside the window resets the timer.
 fn debounce_loop(
-    raw_rx: StdReceiver<AutoReloadMsg>,
-    signal_tx: UnboundedSender<()>,
-    filter: AutoReloadFilter,
-    mut watcher: RecommendedWatcher,
-) {
-    debounce_loop_inner(raw_rx, signal_tx, filter, |path| {
-        try_watch(&mut watcher, path, RecursiveMode::Recursive)
-    });
-}
-
-fn debounce_loop_inner(
     raw_rx: StdReceiver<AutoReloadMsg>,
     signal_tx: UnboundedSender<()>,
     mut filter: AutoReloadFilter,
@@ -575,7 +576,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let init = dir.path().join("init.lua");
         std::fs::write(&init, "one\n").unwrap();
-        let watch_set = ConfigWatchSet::from_roots(vec![dir.path().to_path_buf()]);
+        let watch_set = Arc::new(ConfigWatchSet::from_roots(vec![dir.path().to_path_buf()]));
         let mut filter = AutoReloadFilter::new(watch_set, false);
 
         assert!(!filter.changed_since_last_scan());
@@ -591,7 +592,8 @@ mod tests {
         let init = dir.path().join("init.lua");
         std::fs::write(&init, "before\n").unwrap();
         let roots = vec![dir.path().to_path_buf()];
-        let mut filter = AutoReloadFilter::new(ConfigWatchSet::from_roots(roots.clone()), false);
+        let mut filter =
+            AutoReloadFilter::new(Arc::new(ConfigWatchSet::from_roots(roots.clone())), false);
         let rescan = notify::Event {
             kind: EventKind::Other,
             paths: Vec::new(),
@@ -609,7 +611,7 @@ mod tests {
     fn snapshot_filter_detects_new_project_config_directory() {
         let dir = tempfile::tempdir().unwrap();
         let project_config = dir.path().join(".smelt");
-        let watch_set = ConfigWatchSet::from_roots(vec![project_config.clone()]);
+        let watch_set = Arc::new(ConfigWatchSet::from_roots(vec![project_config.clone()]));
         let mut filter = AutoReloadFilter::new(watch_set.clone(), false);
         let mkdir = notify::Event {
             kind: EventKind::Create(notify::event::CreateKind::Folder),
@@ -659,13 +661,13 @@ mod tests {
         let init = dir.path().join("init.lua");
         std::fs::write(&init, "before\n").unwrap();
         let filter = AutoReloadFilter::new(
-            ConfigWatchSet::from_roots(vec![dir.path().to_path_buf()]),
+            Arc::new(ConfigWatchSet::from_roots(vec![dir.path().to_path_buf()])),
             true,
         );
         let (raw_tx, raw_rx) = std::sync::mpsc::channel();
         let (signal_tx, mut signal_rx) = tokio::sync::mpsc::unbounded_channel();
         let task = std::thread::spawn(move || {
-            debounce_loop_inner(raw_rx, signal_tx, filter, |_| false);
+            debounce_loop(raw_rx, signal_tx, filter, |_| false);
         });
 
         std::fs::write(&init, "after\n").unwrap();

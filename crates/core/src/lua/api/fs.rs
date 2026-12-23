@@ -122,9 +122,12 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     .as_ref()
                     .and_then(|t| t.get::<Option<String>>("name").ok().flatten())
                     .map(Into::into);
-                let path = s.resolve_project_path(path);
-                let added =
-                    lock(&s.watchers).add(path, recursive, name, s.resume_sink(), s.is_live());
+                let target = crate::fs_watch::Target {
+                    path: s.resolve_project_path(path),
+                    recursive,
+                    name,
+                };
+                let added = lock(&s.watchers).add(target, s.resume_sink(), s.is_live());
                 Ok(match added {
                     Ok(id) => (Some(id), None),
                     Err(error) => (None, Some(error)),
