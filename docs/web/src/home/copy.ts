@@ -1,5 +1,5 @@
 // The words of the homepage.
-import { memory } from "../benchmarks/agents";
+import { agents, memory } from "../benchmarks/agents";
 import { links, REPO } from "../site";
 
 const [smelt, second] = memory.results;
@@ -13,12 +13,12 @@ export const methods = [
 
 export const what = {
   title: "A lightweight coding agent for your terminal",
-  text: "Ask for a change in plain words. smelt edits your files and runs your commands, with the model you already use.",
+  text: "Starts instantly and stays light in long sessions. Make it yours with Lua.",
 };
-export const demo = "Here it finds a bug, fixes it and runs the tests. By default, it asks before it edits.";
+export const demo = "Here it finds a bug, fixes it and runs the tests.";
 export const light = {
-  title: "Light, even in long sessions",
-  text: `After 64 turns, smelt holds ${smelt.value} MiB. The next lightest agent holds ${second.value}.`,
+  title: "Half the memory of the next lightest agent",
+  text: `After 64 turns, smelt holds ${smelt.value} MiB and ${agents[second.id].name} holds ${second.value} MiB.`,
   more: "See every benchmark",
 };
 export const move = {
