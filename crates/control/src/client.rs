@@ -361,18 +361,18 @@ impl Client {
     pub async fn requests(&self) -> Result<Vec<Request>, SessionError> {
         self.invoke(Operation::Requests).await
     }
-    /// Decide a request as [`Self::requests`] showed it, signing with the hex
-    /// Ed25519 `seed`.
+    /// Decide the request with ID `request`. The approver makes `signature`
+    /// with [`sign`](super::sign), so its key can stay on another machine.
     pub async fn answer(
         &self,
-        request: &Request,
+        request: impl Into<String>,
         allow: bool,
-        seed: &str,
+        signature: impl Into<String>,
     ) -> Result<Decision, SessionError> {
         self.invoke(Operation::Answer {
-            request: request.id().to_owned(),
+            request: request.into(),
             allow,
-            signature: super::sign(seed, &self.session, request, allow)?,
+            signature: signature.into(),
         })
         .await
     }

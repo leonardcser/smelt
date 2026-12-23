@@ -350,7 +350,9 @@ async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
                         .iter()
                         .find(|request| request.id() == required("request"))
                         .ok_or("request is no longer pending")?;
-                    client.answer(request, name == "approve", &seed).await?
+                    let allow = name == "approve";
+                    let signature = control::sign(&seed, client.session(), request, allow)?;
+                    client.answer(request.id(), allow, signature).await?
                 }
                 _ => unreachable!("registered local command"),
             };
