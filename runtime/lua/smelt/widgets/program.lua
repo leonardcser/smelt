@@ -50,13 +50,25 @@ function View:back()
   if not self.program:resume() and self.program:status() then self.overlay:close() end
 end
 
+--- Whether the program left text. Once it ended, its window holds its output.
+function View:printed()
+  local buf, row = self.program:win():buf(), 1
+  local line = buf and buf:line(row)
+  while line do
+    if line:find("%S") then return true end
+    row = row + 1
+    line = buf:line(row)
+  end
+  return false
+end
+
 function View:ended()
   local status, when = self.program:status(), self.opts.keep or "output"
   if status.error then
     when = "never"
     smelt.notify.error(status.error)
   end
-  if (when ~= "never" and status.code ~= 0) or (when == "output" and self.program:text():find("%S")) then
+  if (when ~= "never" and status.code ~= 0) or (when == "output" and self:printed()) then
     self.surface:invalidate()
   else
     self.overlay:close()

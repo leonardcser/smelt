@@ -315,20 +315,22 @@ fn for_each_glyph<'a>(
             each(start, " ", cell);
             continue;
         }
+        if cell.c.is_ascii() && cell.zerowidth().is_none_or(<[char]>::is_empty) {
+            each(start, cell.c.encode_utf8(&mut [0; 4]), cell);
+            continue;
+        }
         glyph.clear();
         push_cell(cell, &mut glyph);
         let mut end = start + cell_width(cell);
-        if !glyph.is_ascii() {
-            while let Some((column, next)) = cells.peek().filter(|(_, next)| !next.c.is_ascii()) {
-                let own = glyph.len();
-                push_cell(next, &mut glyph);
-                if graphemes(&glyph).count() > 1 {
-                    glyph.truncate(own);
-                    break;
-                }
-                end = column + cell_width(next);
-                cells.next();
+        while let Some((column, next)) = cells.peek().filter(|(_, next)| !next.c.is_ascii()) {
+            let own = glyph.len();
+            push_cell(next, &mut glyph);
+            if graphemes(&glyph).count() > 1 {
+                glyph.truncate(own);
+                break;
             }
+            end = column + cell_width(next);
+            cells.next();
         }
         if usize::from(display_width(&glyph)) > end - start {
             glyph.clear();

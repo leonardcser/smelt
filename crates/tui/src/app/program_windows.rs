@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use crossterm::event::{Event, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-use smelt_buffer::buffer::LineDecoration;
+use smelt_buffer::buffer::{LineDecoration, SpanMeta};
+use smelt_core::theme::intern_anonymous_style;
 use smelt_pty::Terminal;
 use smelt_term::grid::GridSlice;
 
@@ -133,27 +134,24 @@ impl TuiApp {
     fn load_program_output(&mut self, win: WinId) -> Option<OutputPosition> {
         let output = self.program(win)?.snapshot();
         let buf = self.ui.win_buf_mut(win)?;
-        let mut text = Vec::with_capacity(output.lines.len());
-        let mut rows = Vec::with_capacity(output.lines.len());
-        for line in output.lines {
-            text.push(line.text);
-            rows.push((line.spans, line.continues));
-        }
-        buf.set_all_lines(text);
-        for (row, (spans, continues)) in rows.into_iter().enumerate() {
-            for (cells, style) in spans {
-                buf.add_highlight(row, cells.start, cells.end, style);
+        let mut rebuild = buf.begin_rendered_lines_rebuild();
+        rebuild.lines.clear();
+        for (row, line) in output.lines.into_iter().enumerate() {
+            for (cells, style) in line.spans {
+                let group = intern_anonymous_style(style);
+                let meta = SpanMeta::default();
+                rebuild
+                    .metadata
+                    .push_highlight(row, cells.start, cells.end, group, meta);
             }
-            if continues {
-                buf.set_decoration(
-                    row,
-                    LineDecoration {
-                        soft_wrapped: true,
-                        ..LineDecoration::default()
-                    },
-                );
-            }
+            let decoration = LineDecoration {
+                soft_wrapped: line.continues,
+                ..LineDecoration::default()
+            };
+            rebuild.metadata.push_decoration(row, decoration);
+            rebuild.lines.push(line.text);
         }
+        buf.finish_rendered_lines_rebuild(rebuild);
         Some(OutputPosition {
             top: output.screen as u64,
             row: output.cursor.0,
