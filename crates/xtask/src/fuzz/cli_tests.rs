@@ -16,7 +16,7 @@ fn cli_entry() {
     };
     std::fs::write(
         Path::new(&root).join("cli.pid"),
-        std::process::id().to_string(),
+        format!("{}\n", std::process::id()),
     )
     .unwrap();
     let args = serde_json::from_str(&std::env::var("FUZZ_CLI_TEST_ARGS").unwrap()).unwrap();
@@ -65,7 +65,7 @@ impl Fixture {
         script(&root.join("tools/target"), TARGET);
         script(
             &root.join("tools/descendants"),
-            "sleep 60 &\nprintf '%s' \"$!\" > \"$FUZZ_CLI_TEST_ROOT/grandchild.pid\"\nwait\n",
+            "sleep 60 &\nprintf '%s\\n' \"$!\" > \"$FUZZ_CLI_TEST_ROOT/grandchild.pid\"\nwait\n",
         );
         script(&root.join("llvm/lib/rustlib/test-host/bin/llvm-cov"), LLVM);
         Self {
@@ -144,10 +144,7 @@ impl Fixture {
 
     fn assert_descendants_stopped(&self) {
         for name in ["child.pid", "grandchild.pid"] {
-            let pid: i32 = std::fs::read_to_string(self.root().join(name))
-                .unwrap()
-                .parse()
-                .unwrap();
+            let pid = recorded_pid(&self.root().join(name)).unwrap();
             let deadline = Instant::now() + Duration::from_secs(3);
             while live(pid) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(10));
@@ -157,13 +154,19 @@ impl Fixture {
     }
 }
 
+/// The process ID in the file at `path`, once its writer is done.
+fn recorded_pid(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .strip_suffix('\n')?
+        .parse()
+        .ok()
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
         for name in ["child.pid", "grandchild.pid"] {
-            if let Ok(pid) = std::fs::read_to_string(self.root().join(name))
-                .unwrap_or_default()
-                .parse::<i32>()
-            {
+            if let Some(pid) = recorded_pid(&self.root().join(name)) {
                 if live(pid) {
                     // SAFETY: the fixture records only its own subprocess IDs.
                     unsafe {
@@ -476,17 +479,16 @@ fn session_hangup_cleans_up_workers() {
 
 fn interrupt(fixture: &Fixture, args: &[&str], signal: i32) {
     let command = fixture.command(args, "hang");
-    let ready = fixture.root().join("grandchild.pid");
+    let [cli, child, grandchild] =
+        ["cli.pid", "child.pid", "grandchild.pid"].map(|name| fixture.root().join(name));
     let worker = std::thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !ready.exists() && Instant::now() < deadline {
+        let launched = || recorded_pid(&child).is_some() && recorded_pid(&grandchild).is_some();
+        while !launched() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(ready.exists(), "command did not launch its worker");
-        let pid: i32 = std::fs::read_to_string(ready.with_file_name("cli.pid"))
-            .unwrap()
-            .parse()
-            .unwrap();
+        assert!(launched(), "command did not launch its worker");
+        let pid = recorded_pid(&cli).unwrap();
         // SAFETY: signal the isolated CLI fixture, never the test runner.
         assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
     });
@@ -535,7 +537,7 @@ done
 if [ "$FUZZ_CLI_TEST_MODE" = slow-build ]; then sleep 2; fi
 if [ "$mode" = coverage ] && [ "$FUZZ_CLI_TEST_MODE" = hang ]; then
   sh "$FUZZ_CLI_TEST_ROOT/tools/descendants" &
-  printf '%s' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
+  printf '%s\n' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
   wait
 fi
 directory="$directory/$host/release"
@@ -615,7 +617,7 @@ if [ -n "$fork" ]; then
   if [ "$FUZZ_CLI_TEST_MODE" = countdown ]; then sleep 30; fi
   if [ "$FUZZ_CLI_TEST_MODE" = hang ]; then
     sh "$FUZZ_CLI_TEST_ROOT/tools/descendants" &
-    printf '%s' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
+    printf '%s\n' "$!" > "$FUZZ_CLI_TEST_ROOT/child.pid"
     wait
   fi
   exit 43
