@@ -15,6 +15,7 @@
 //!
 //! Without an engine, [`backend`] reports why, and [`command`] fails.
 
+use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
@@ -47,7 +48,7 @@ impl Backend {
 }
 
 /// What a sandboxed command may touch. Paths that do not exist are ignored.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     /// Directories (or files) the command may create, change and delete
     /// entries beneath. `None` leaves writes unrestricted.

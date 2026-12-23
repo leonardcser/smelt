@@ -43,27 +43,8 @@ fn sandbox_for(
     super::sandbox::current(shared, None)
 }
 
-/// The shell the settings pick, with the session's environment. Commands
-/// run unconfined in it until given a sandbox.
 pub(super) fn configured_shell() -> process::ShellSpec {
-    let (shell, env) = crate::host::try_with_core(|core| {
-        (
-            core.config.settings.shell.clone(),
-            core.session_control.shell_env(),
-        )
-    })
-    .unwrap_or_default();
-    let mut words = shell.split_whitespace().map(String::from);
-    let mut spec = match words.next() {
-        Some(program) => process::ShellSpec {
-            program,
-            args: words.collect(),
-            ..Default::default()
-        },
-        None => process::ShellSpec::default(),
-    };
-    spec.env = env;
-    spec
+    crate::host::try_with_core(|core| core.shell_spec()).unwrap_or_default()
 }
 
 fn current_shell_spec(
@@ -105,7 +86,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "list",
-        "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, exit_code?, termination? }`. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
+        "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
         &["opts"],
         |lua, opts: Option<LuaListOpts>| -> LuaResult<mlua::Table> {
             let finished = opts.is_some_and(|opts| opts.finished.unwrap_or(false));
@@ -118,6 +99,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 row.set("pid", p.pid)?;
                 row.set("command", p.command)?;
                 row.set("elapsed_ms", p.elapsed_ms)?;
+                row.set("awaited", p.awaited)?;
                 row.set("exit_code", p.exit_code)?;
                 row.set("termination", p.termination.map(|end| end.as_str()))?;
                 out.set(i + 1, row)?;

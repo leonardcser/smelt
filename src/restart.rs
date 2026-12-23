@@ -13,11 +13,13 @@ pub struct Restart {
     /// Only this part is safe to print on failure.
     resume: Vec<String>,
     flags: Vec<OsString>,
+    handoff: Option<PathBuf>,
 }
 
 impl Restart {
     pub fn new(
         resume: Vec<String>,
+        handoff: Option<PathBuf>,
         config: Vec<String>,
         explicit: Vec<(String, Option<OsString>)>,
         runtime: &smelt_core::RuntimeState,
@@ -58,7 +60,11 @@ impl Restart {
             }
             flags.push(arg);
         }
-        Self { resume, flags }
+        Self {
+            resume,
+            flags,
+            handoff,
+        }
     }
 
     fn command(&self, exe: &Path, program_resume_token: Option<&OsStr>) -> Command {
@@ -71,6 +77,9 @@ impl Restart {
         }
         if let Some(token) = program_resume_token {
             command.env(tui::program_resume::TOKEN_ENV, token);
+        }
+        if let Some(path) = &self.handoff {
+            command.env(tui::app::handoff::PATH_ENV, path);
         }
         command
     }
@@ -86,15 +95,19 @@ impl Restart {
         let _ = std::io::stdout().flush();
         let mut command = self.command(exe, program_resume_token);
         #[cfg(unix)]
-        {
+        let error = {
             use std::os::unix::process::CommandExt;
             command.exec()
-        }
+        };
         #[cfg(not(unix))]
-        match command.status() {
+        let error = match command.status() {
             Ok(status) => std::process::exit(status.code().unwrap_or(1)),
             Err(error) => error,
+        };
+        if let Some(path) = &self.handoff {
+            let _ = std::fs::remove_file(path);
         }
+        error
     }
 
     /// The command a user can run instead when the restart fails.
@@ -112,6 +125,7 @@ mod tests {
         let restart = Restart {
             resume: vec!["smelt".into(), "--resume".into(), "abc".into()],
             flags: vec!["--lua".into(), "private()".into()],
+            handoff: Some("/run/smelt-handoff-1.json".into()),
         };
         let command = restart.command(
             Path::new("/opt/smelt/bin/smelt"),
@@ -124,10 +138,16 @@ mod tests {
         );
         assert_eq!(
             command.get_envs().collect::<Vec<_>>(),
-            [(
-                std::ffi::OsStr::new(tui::program_resume::TOKEN_ENV),
-                Some(std::ffi::OsStr::new("token-0123456789abcdefghij"))
-            )]
+            [
+                (
+                    OsStr::new(tui::program_resume::TOKEN_ENV),
+                    Some(OsStr::new("token-0123456789abcdefghij"))
+                ),
+                (
+                    OsStr::new(tui::app::handoff::PATH_ENV),
+                    Some(OsStr::new("/run/smelt-handoff-1.json"))
+                )
+            ]
         );
         assert_eq!(restart.hint().as_deref(), Some("smelt --resume abc"));
     }

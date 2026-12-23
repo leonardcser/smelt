@@ -1,6 +1,7 @@
 use crate::input::History;
 use crossterm::event::Event;
 
+use super::handoff::Draft;
 use super::queue::{QueueStage, QueuedInput, QueuedRow};
 use super::PlaceholderState;
 use crate::input::{Action, PromptCut, PromptState};
@@ -174,6 +175,36 @@ impl PromptRuntime {
             .install_source(ctx, text, draft.cursor, attachments);
         ctx.buf.history = draft.history;
         true
+    }
+
+    /// The prompt's text, unless it is empty, for a process that takes over.
+    pub(super) fn unsent(&self, ctx: EditCtxRef<'_>) -> Option<Draft> {
+        let text = ctx.buf.attached_text();
+        (!text.is_empty()).then(|| Draft::new(&text, ctx.win.cpos(), self.input.from_paste))
+    }
+
+    /// The stash, for a process that takes over.
+    pub(super) fn stashed(&self) -> Option<Draft> {
+        let (text, cursor, from_paste) = self.input.stashed()?;
+        Some(Draft::new(text, cursor, from_paste))
+    }
+
+    /// Puts back the prompt and the stash the previous process had.
+    pub(super) fn take_over(
+        &mut self,
+        ctx: &mut EditCtx<'_>,
+        unsent: Option<Draft>,
+        stashed: Option<Draft>,
+    ) {
+        if let Some(draft) = unsent {
+            let (cursor, from_paste) = (draft.cursor, draft.from_paste);
+            self.input.restore_attached(ctx, draft.into_text(), cursor);
+            self.input.from_paste = from_paste;
+        }
+        if let Some(draft) = stashed {
+            let (cursor, from_paste) = (draft.cursor, draft.from_paste);
+            self.input.set_stash(draft.into_text(), cursor, from_paste);
+        }
     }
 
     pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {

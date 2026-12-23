@@ -1,5 +1,6 @@
 //! How the app ends once it quits.
 
+use super::handoff::Handoff;
 use super::TuiApp;
 
 /// What ends the app.
@@ -37,6 +38,8 @@ pub struct QuitExit {
 pub(crate) struct Exit {
     kind: ExitKind,
     status: Option<QuitExit>,
+    /// What a restart hands to the new process.
+    handoff: Handoff,
 }
 
 impl TuiApp {
@@ -62,6 +65,17 @@ impl TuiApp {
         Ok(())
     }
 
+    /// Collect what the new process needs if a restart ends the app.
+    pub(super) async fn prepare_restart(&mut self) {
+        if self.exit_kind() != ExitKind::Restart {
+            return;
+        }
+        let handoff = self.hand_off().await;
+        if let Some(exit) = &mut self.exit {
+            exit.handoff = handoff;
+        }
+    }
+
     pub(super) fn terminate(&mut self) {
         self.exit.get_or_insert_default().kind = ExitKind::Terminated;
     }
@@ -84,12 +98,17 @@ impl TuiApp {
         self.exit.as_ref()?.status.as_ref()
     }
 
-    /// The resume command and current selections if `smelt.restart()`
-    /// requested a restart and no signal ended the app first.
-    pub fn restart(&self) -> Option<(Vec<String>, &smelt_core::RuntimeState)> {
-        if self.exit_kind() != ExitKind::Restart {
+    /// The resume command, current selections and state to hand over if
+    /// `smelt.restart()` requested a restart and no signal ended the app first.
+    pub fn restart(&self) -> Option<(Vec<String>, &smelt_core::RuntimeState, &Handoff)> {
+        let exit = self.exit.as_ref()?;
+        if exit.kind != ExitKind::Restart {
             return None;
         }
-        Some((self.conversation.restart_argv()?, &self.core.config))
+        Some((
+            self.conversation.restart_argv()?,
+            &self.core.config,
+            &exit.handoff,
+        ))
     }
 }

@@ -4,9 +4,30 @@
 use crate::actions::{Effect, Target};
 use crate::runtime::Core;
 use protocol::{BackgroundOutcome, NativeProcess, UiCommand};
-use smelt_tools::process::{BackgroundJobState, JobInfo, JobOutput};
+use smelt_tools::process::{BackgroundJobState, JobInfo, JobOutput, ShellSpec};
 
 impl Core {
+    /// The shell the settings pick, with the session's environment. Commands
+    /// run unconfined in it until given a sandbox.
+    pub fn shell_spec(&self) -> ShellSpec {
+        let mut words = self
+            .config
+            .settings
+            .shell
+            .split_whitespace()
+            .map(String::from);
+        let mut spec = match words.next() {
+            Some(program) => ShellSpec {
+                program,
+                args: words.collect(),
+                ..Default::default()
+            },
+            None => ShellSpec::default(),
+        };
+        spec.env = self.session_control.shell_env();
+        spec
+    }
+
     /// Where background job `id` of session `session` stands: a job of
     /// smelt's supervisor, or an agent or shell command of the native
     /// session, whose IDs are namespaced `provider:task`.
@@ -41,6 +62,7 @@ impl Core {
             command: process.command.clone(),
             elapsed_ms: self.native_elapsed_ms(process),
             running: true,
+            awaited: true,
             exit_code: None,
             termination: None,
         }));

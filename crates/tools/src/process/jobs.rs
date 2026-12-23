@@ -6,6 +6,7 @@ use super::LossyLines;
 use crate::output_limit::{limit_text_tail_with_max_bytes, OutputLimiter, DEFAULT_MAX_BYTES};
 use crate::workspace::{Process, ProcessKind, ProcessOutput, ProcessSpec, Terminator, Workspace};
 use protocol::JobTermination;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -123,6 +124,25 @@ impl Default for ShellSpec {
     }
 }
 
+const JOB_ID_PREFIX: &str = "proc_";
+
+fn next_job_id() -> String {
+    format!(
+        "{JOB_ID_PREFIX}{}",
+        NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Keeps new jobs from taking `id`.
+fn reserve_job_id(id: &str) {
+    if let Some(sequence) = id
+        .strip_prefix(JOB_ID_PREFIX)
+        .and_then(|sequence| sequence.parse::<u64>().ok())
+    {
+        NEXT_JOB_ID.fetch_max(sequence.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
 struct ForegroundFollower {
     order: u64,
     detach_tx: Option<watch::Sender<bool>>,
@@ -148,6 +168,31 @@ enum JobVisibility {
     RemoveOnFinish,
 }
 
+/// How a job starts.
+enum JobStart {
+    /// A caller waits for the job. A tool call that can leave it running
+    /// names itself.
+    Foreground { waiting_call: Option<String> },
+    /// Nobody waits. `notify` delivers the completion to the job's owner.
+    Background { notify: bool },
+    /// An unattended job of the process this one took over from.
+    Again {
+        id: String,
+        output_path: Option<PathBuf>,
+    },
+}
+
+/// A running job that reports to nobody, such as a server, with what it takes
+/// to run it again in the process that takes over the session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnattendedJob {
+    pub id: String,
+    pub command: String,
+    pub cwd: PathBuf,
+    pub sandbox: Option<smelt_sandbox::Policy>,
+    pub output_path: Option<PathBuf>,
+}
+
 enum JobLifecycle {
     Running {
         stop_tx: Option<mpsc::Sender<()>>,
@@ -167,6 +212,10 @@ struct Job {
     visibility: JobVisibility,
     waiting_call: Option<String>,
     command: String,
+    /// How to run the job again, if it is unattended.
+    unattended: Option<UnattendedJob>,
+    /// Whether the job ran in the process this one took over from.
+    again: bool,
     started_at: Instant,
     /// The session position when the job started. See
     /// [`JobSupervisor::set_position`].
@@ -220,6 +269,8 @@ pub struct JobInfo {
     pub command: String,
     pub elapsed_ms: u64,
     pub running: bool,
+    /// Whether the agent still gets the result.
+    pub awaited: bool,
     pub exit_code: Option<i32>,
     pub termination: Option<JobTermination>,
 }
@@ -275,6 +326,22 @@ pub(crate) struct OutputLog {
 impl OutputLog {
     fn new() -> io::Result<Arc<Self>> {
         Self::create(None)
+    }
+
+    /// An empty log at `path`, where an earlier process kept one.
+    fn at(path: &Path) -> io::Result<Arc<Self>> {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path)?;
+        Ok(Arc::new(Self {
+            path: tempfile::TempPath::try_from_path(path)?,
+            final_published: Mutex::new(false),
+        }))
     }
 
     fn create(contents: Option<&str>) -> io::Result<Arc<Self>> {
@@ -429,6 +496,7 @@ impl Job {
             command: self.command.clone(),
             elapsed_ms: self.elapsed_ms(),
             running: !self.is_finished(),
+            awaited: self.awaited(),
             exit_code: self.exit_code(),
             termination: self.termination(),
         }
@@ -775,16 +843,54 @@ impl JobSupervisor {
         started_at: Instant,
         notify_on_completion: bool,
     ) -> io::Result<String> {
-        self.spawn_job(
-            command,
-            shell,
-            cwd,
-            started_at,
-            Some(notify_on_completion),
-            None,
-        )
-        .await
-        .map(|(id, _)| id)
+        let start = JobStart::Background {
+            notify: notify_on_completion,
+        };
+        self.spawn_job(command, shell, cwd, started_at, start)
+            .await
+            .map(|(id, _)| id)
+    }
+
+    /// The running jobs nobody waits for, such as servers.
+    pub fn unattended(&self) -> Vec<UnattendedJob> {
+        let jobs = self.0.jobs.lock().unwrap();
+        let mut unattended: Vec<_> = jobs
+            .values()
+            .filter(|job| !job.is_finished())
+            .filter(|job| !matches!(job.visibility, JobVisibility::RemoveOnFinish))
+            .filter_map(|job| Some((job.started_at, job.unattended.clone()?)))
+            .collect();
+        unattended.sort_by_key(|(started_at, _)| *started_at);
+        unattended.into_iter().map(|(_, job)| job).collect()
+    }
+
+    /// Runs an unattended job of the process this one took over from in
+    /// `shell`, confined as before. It keeps its id and output path, so
+    /// whoever knew them can go on using them.
+    pub async fn run_again(
+        &self,
+        job: UnattendedJob,
+        shell: &ShellSpec,
+        started_at: Instant,
+    ) -> io::Result<()> {
+        let shell = ShellSpec {
+            sandbox: job.sandbox,
+            ..shell.clone()
+        };
+        let start = JobStart::Again {
+            id: job.id,
+            output_path: job.output_path,
+        };
+        self.spawn_job(&job.command, &shell, &job.cwd, started_at, start)
+            .await
+            .map(drop)
+    }
+
+    /// Whether job `id` ran in the process this one took over from and runs
+    /// again here.
+    pub fn runs_again(&self, id: &str) -> bool {
+        let jobs = self.0.jobs.lock().unwrap();
+        jobs.get(id).is_some_and(|job| job.again)
     }
 
     pub fn has_pending_continuation(&self) -> bool {
@@ -861,7 +967,8 @@ impl JobSupervisor {
         started_at: Instant,
         waiting_call: Option<String>,
     ) -> io::Result<JobFollower> {
-        self.spawn_job(command, shell, cwd, started_at, None, waiting_call)
+        let start = JobStart::Foreground { waiting_call };
+        self.spawn_job(command, shell, cwd, started_at, start)
             .await
             .map(|(_, follower)| follower.expect("foreground jobs have a follower"))
     }
@@ -872,8 +979,7 @@ impl JobSupervisor {
         shell: &ShellSpec,
         cwd: &Path,
         started_at: Instant,
-        background: Option<bool>,
-        waiting_call: Option<String>,
+        start: JobStart,
     ) -> io::Result<(String, Option<JobFollower>)> {
         let running_permit = Arc::clone(&self.0.running_slots)
             .try_acquire_owned()
@@ -883,8 +989,28 @@ impl JobSupervisor {
                     format!("shell job limit reached ({MAX_RUNNING_JOBS})"),
                 )
             })?;
-        let id = self.next_id();
-        let log = background.map(|_| OutputLog::new()).transpose()?;
+        let again = matches!(start, JobStart::Again { .. });
+        let (id, log, background, waiting_call) = match start {
+            JobStart::Foreground { waiting_call } => (next_job_id(), None, None, waiting_call),
+            JobStart::Background { notify } => {
+                (next_job_id(), Some(OutputLog::new()?), Some(notify), None)
+            }
+            JobStart::Again { id, output_path } => {
+                reserve_job_id(&id);
+                let log = match output_path.map(|path| OutputLog::at(&path)) {
+                    Some(Ok(log)) => log,
+                    _ => OutputLog::new()?,
+                };
+                (id, Some(log), Some(false), None)
+            }
+        };
+        let unattended = (background == Some(false)).then(|| UnattendedJob {
+            id: id.clone(),
+            command: command.to_owned(),
+            cwd: cwd.to_path_buf(),
+            sandbox: shell.sandbox.clone(),
+            output_path: log.as_ref().map(|log| log.path.to_path_buf()),
+        });
         let mut args = shell.args.clone();
         args.push(command.to_string());
         let mut process = self
@@ -970,6 +1096,8 @@ impl JobSupervisor {
             visibility,
             waiting_call,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
+            unattended,
+            again,
             started_at,
             position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
@@ -1019,11 +1147,6 @@ impl JobSupervisor {
             asked |= switch.send(true).is_ok();
         }
         asked
-    }
-
-    fn next_id(&self) -> String {
-        let sequence = NEXT_JOB_ID.fetch_add(1, Ordering::Relaxed);
-        format!("proc_{sequence}")
     }
 
     pub(crate) fn output_path(&self, id: &str) -> Option<PathBuf> {
@@ -1178,6 +1301,22 @@ impl JobSupervisor {
         for mut request in jobs {
             request.signal();
             request.terminator.terminate();
+        }
+    }
+
+    /// Clears every job and waits until their processes are gone, so ports
+    /// and other resources they held are free again.
+    pub async fn clear_and_wait(&self) {
+        let running: Vec<_> = {
+            let jobs = self.0.jobs.lock().unwrap();
+            jobs.values()
+                .filter(|job| !job.is_finished())
+                .map(|job| job.finished_rx.clone())
+                .collect()
+        };
+        self.clear();
+        for mut finished in running {
+            let _ = finished.wait_for(Option::is_some).await;
         }
     }
 }
@@ -1497,6 +1636,8 @@ mod tests {
             },
             waiting_call: None,
             command: "cmd".into(),
+            unattended: None,
+            again: false,
             started_at,
             position: 0,
             finished_rx: finished_rx(),
@@ -2557,13 +2698,48 @@ mod tests {
     }
 
     #[test]
-    fn supervisor_next_id_is_monotonic_and_unique() {
-        let r = supervisor();
-        let id1 = r.next_id();
-        let id2 = r.next_id();
+    fn job_ids_are_unique() {
+        let id1 = next_job_id();
+        let id2 = next_job_id();
         assert!(id1.starts_with("proc_"));
         assert!(id2.starts_with("proc_"));
         assert_ne!(id1, id2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_unattended_jobs_run_again_under_the_same_id_and_output_path() {
+        let shell = ShellSpec::default();
+        let dir = tempfile::tempdir().unwrap();
+        let previous = process_group_supervisor();
+        for (command, notify) in [("sleep 60", true), ("echo up; sleep 60", false)] {
+            previous
+                .spawn_background_with_notification(
+                    command,
+                    &shell,
+                    dir.path(),
+                    Instant::now(),
+                    notify,
+                )
+                .await
+                .unwrap();
+        }
+        let pids: Vec<_> = previous.list().iter().filter_map(|job| job.pid).collect();
+        let jobs = previous.unattended();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].command, "echo up; sleep 60");
+        previous.clear_and_wait().await;
+        assert_eq!(pids.len(), 2);
+        assert!(!pids.into_iter().any(process_exists));
+
+        let next = process_group_supervisor();
+        next.run_again(jobs[0].clone(), &shell, Instant::now())
+            .await
+            .unwrap();
+        assert_eq!(next.unattended(), jobs);
+        assert!(next.runs_again(&jobs[0].id));
+        assert!(!next.list()[0].awaited);
+        next.clear_and_wait().await;
     }
 
     #[tokio::test]

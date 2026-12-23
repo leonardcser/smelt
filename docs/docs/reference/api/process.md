@@ -29,7 +29,7 @@ fun(opts: smelt.process.ListOpts?): table
 
 Types: [`smelt.process.ListOpts`](types.md#smeltprocesslistopts)
 
-List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, exit_code?, termination? }`. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
+List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
 
 ## `smelt.process.output`
 

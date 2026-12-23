@@ -1469,11 +1469,11 @@ impl TuiApp {
         }
         let session = self.conversation.session().id.clone();
         for job in jobs {
-            // Supervisor IDs start at proc_1 again after a restart.
-            let state = if job
+            let since_launch = job
                 .called_at_ms
-                .is_some_and(|at| !self.core.started_since_launch(at))
-            {
+                .is_none_or(|at| self.core.started_since_launch(at));
+            // Other processes gave their jobs the same IDs, from proc_1 on.
+            let state = if !since_launch && !self.core.jobs.runs_again(&job.job_id) {
                 smelt_tools::process::BackgroundJobState::Gone
             } else {
                 self.core.background_job_state(&session, &job.job_id)
@@ -1489,6 +1489,7 @@ impl TuiApp {
             };
             let ended_at_ms = job
                 .called_at_ms
+                .filter(|_| since_launch)
                 .zip(elapsed)
                 .map(|(start, duration)| start.saturating_add(duration.as_millis() as u64));
             self.conversation

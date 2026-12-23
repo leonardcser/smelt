@@ -4,7 +4,8 @@ expression: upgrade_status_dialog(&mut app)
 ---
 ─ upgrade ───────────────────────────────────────── stable ─
  running       v0.6.2
+ installed     v0.7.0
 
  × status unavailable
                status file unavailable
- ○ read                               enter upgrade  f1 keys
+ ○ read                               enter restart  f1 keys

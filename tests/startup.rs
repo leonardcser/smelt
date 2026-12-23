@@ -2174,6 +2174,30 @@ end)
     }
 }
 
+/// Runs `command` in a terminal until it exits successfully.
+fn run_in_pty_until_exit(command: Command) {
+    let (mut master, mut process) = spawn_in_pty(command);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut captured = Vec::new();
+    loop {
+        drain_pty(&mut master, &mut captured);
+        if let Some(status) = process.child.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "smelt exited with {status}: {}",
+                String::from_utf8_lossy(&captured)
+            );
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "restart timed out: {}",
+            String::from_utf8_lossy(&captured)
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn interactive_restart_keeps_explicit_flags_and_current_selections() {
     let root = tempfile::tempdir().unwrap();
@@ -2222,29 +2246,63 @@ end)
         "--set",
         "vim=false",
     ]);
-    let (mut master, mut process) = spawn_in_pty(command);
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let mut captured = Vec::new();
-    loop {
-        drain_pty(&mut master, &mut captured);
-        if let Some(status) = process.child.try_wait().unwrap() {
-            assert!(
-                status.success(),
-                "smelt exited with {status}: {}",
-                String::from_utf8_lossy(&captured)
-            );
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "restart timed out: {}",
-            String::from_utf8_lossy(&captured)
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    run_in_pty_until_exit(command);
     assert_eq!(
         std::fs::read_to_string(root.path().join("restarted")).unwrap(),
         "write:@direct/local:false:old:42"
+    );
+}
+
+#[test]
+fn interactive_restart_keeps_unsent_text_and_runs_servers_again() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("profile");
+    std::fs::create_dir(&config).unwrap();
+    std::fs::write(
+        config.join("init.lua"),
+        r#"
+smelt.settings.autoupgrade = "off"
+local function starts() return select(2, (smelt.fs.read("starts") or ""):gsub("\n", "")) end
+local function wait_for_starts(n)
+  while starts() < n do smelt.sleep(10) end
+end
+smelt.events.on("session_started", function()
+  smelt.spawn(function()
+    if not smelt.fs.read("starts") then
+      smelt.prompt.set_text("stashed")
+      smelt.prompt.stash()
+      smelt.prompt.set_text("draft é")
+      smelt.process.spawn_bg("echo up >> starts; exec sleep 60", { notify_on_completion = false })
+      wait_for_starts(1)
+      smelt.fs.write("before", smelt.process.list()[1].id)
+      smelt.restart()
+      return
+    end
+    wait_for_starts(2)
+    local jobs = smelt.process.list()
+    local draft = smelt.prompt.text()
+    smelt.prompt.set_text("")
+    smelt.prompt.unstash()
+    smelt.fs.write("after", table.concat({ #jobs, jobs[1].id, draft, smelt.prompt.text() }, ":"))
+    smelt.quit()
+  end)
+end)
+"#,
+    )
+    .unwrap();
+    let mut command = isolated_smelt_command(root.path());
+    command.env("TERM", "xterm-256color").args([
+        "--config",
+        "profile",
+        "--api-base=http://127.0.0.1:9/v1",
+        "-m",
+        "local",
+    ]);
+    run_in_pty_until_exit(command);
+    let read = |name: &str| std::fs::read_to_string(root.path().join(name)).unwrap();
+    assert_eq!(
+        read("after"),
+        format!("1:{}:draft é:stashed", read("before"))
     );
 }
 

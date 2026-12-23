@@ -23,7 +23,7 @@ local state = {
 	held = false,
 }
 
-local MAX_LABEL_WIDTH = 64
+local MAX_LABEL_WIDTH = 80
 local FIRE_HEADROOM = 4
 local SIM_TOP_PAD = FIRE_HEADROOM * 2
 local SIM_RAMP_TICKS = 10

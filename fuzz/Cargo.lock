@@ -2456,6 +2456,9 @@ dependencies = [
 [[package]]
 name = "smelt-sandbox"
 version = "0.0.0-dev"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "smelt-session"

@@ -3869,12 +3869,15 @@ mod tests {
     /// (`_G.check_armed`), the progress poll `_G.upgrade_progress_tick`
     /// (`_G.progress_armed`), the `autoupgrade` listener `_G.settings_changed`,
     /// the `autoupgrade_channel` listener `_G.channel_changed`,
-    /// the status-file watcher `_G.upgrade_watch`, the banner source
-    /// `_G.upgrade_banner` (rebuilt `_G.banner_refreshes` times), and the
-    /// persistent state `_G.seen`. The restart poll is `_G.upgrade_restart_tick`
-    /// (`_G.restart_armed`); `_G.idle` holds what the idle checks read,
-    /// `_G.cli.config` is what `smelt config check` returns, and
-    /// `_G.restarts` counts `smelt.restart()` calls.
+    /// the status-file watcher `_G.upgrade_watch`, the executable's
+    /// `_G.exe_watch`, the watcher of `/restart all` requests `_G.all_watch`,
+    /// the banner source `_G.upgrade_banner` (rebuilt `_G.banner_refreshes`
+    /// times), and the persistent stores `_G.stores`. `_G.upgrade_ready()`
+    /// runs the `ready` handlers. The restart poll is
+    /// `_G.upgrade_restart_tick`, every `_G.restart_poll_ms` (nil while off);
+    /// `_G.idle` holds what the idle checks read, `_G.cli.config` is what
+    /// `smelt config check` returns, and `_G.restarts` counts
+    /// `smelt.restart()` calls.
     fn load_upgrade_plugin(rt: &LuaRuntime, setup: &str) {
         install_test_notify(rt);
         rt.lua
@@ -3885,17 +3888,21 @@ mod tests {
                     smelt.build.display = "v0.6.2"
                     smelt.build.release = true
                     smelt.os.exe_path = function() return "/opt/smelt/bin/smelt" end
-                    _G.seen = {{ version = "0.6.2" }}
+                    _G.stores = {{ last_version = {{ version = "0.6.2" }}, restart = {{}} }}
                     smelt.state.persistent = function(name)
-                      assert(name == "last_version", name)
+                      assert(_G.stores[name], name)
                       return {{
-                        get = function(_, key) return _G.seen[key] end,
-                        set = function(_, key, value) _G.seen[key] = value end,
+                        get = function(_, key) return _G.stores[name][key] end,
+                        set = function(_, key, value) _G.stores[name][key] = value end,
                       }}
                     end
+                    local ready = {{}}
                     smelt.events.on = function(name, fn)
-                      if name == "ready" then _G.upgrade_ready = fn end
+                      if name == "ready" then ready[#ready + 1] = fn end
                     end
+                    function _G.upgrade_ready() for _, fn in ipairs(ready) do fn() end end
+                    smelt.path.state_dir = function() return "/state" end
+                    smelt.fs.mkdir = function(dir) return dir == "/state/plugins" or nil end
                     smelt.banner = smelt.banner or {{}}
                     smelt.banner.source = function(_, fn) _G.upgrade_banner = fn end
                     _G.banner_refreshes = 0
@@ -3905,15 +3912,14 @@ mod tests {
                         _G.upgrade_progress_tick, _G.progress_armed = fn, true
                         return {{ remove = function() _G.progress_armed = false end }}
                       end
-                      assert(ms == 15000, ms)
-                      _G.upgrade_restart_tick, _G.restart_armed = fn, true
-                      return {{ remove = function() _G.restart_armed = false end }}
+                      _G.upgrade_restart_tick, _G.restart_poll_ms = fn, ms
+                      return {{ remove = function() _G.restart_poll_ms = nil end }}
                     end
-                    _G.restart_armed = false
                     _G.idle = {{
                       turn = false, busy = false, modal = false, focused = false, idle_ms = 0,
-                      prompt = "", queued = {{}}, signals = {{}},
+                      prompt = "", queued = {{}}, signals = {{}}, jobs = {{}},
                     }}
+                    smelt.process.list = function() return _G.idle.jobs end
                     smelt.engine.state = function() return {{ turn_active = _G.idle.turn }} end
                     smelt.work = {{ is_busy = function() return _G.idle.busy end }}
                     smelt.prompt.is_modal = function() return _G.idle.modal end
@@ -3939,9 +3945,19 @@ mod tests {
                       else error(name) end
                     end
                     smelt.fs.watch = function(path, fn, opts)
-                      assert(path == "/opt/smelt/bin" and opts.recursive == false, path)
-                      assert(opts.name == ".smelt-upgrade.status.json", opts.name)
-                      _G.upgrade_watch = fn
+                      assert(opts.recursive == false, path)
+                      if path == "/state/plugins" then
+                        assert(opts.name == "restart.json", opts.name)
+                        _G.all_watch = fn
+                        return
+                      end
+                      assert(path == "/opt/smelt/bin", path)
+                      if opts.name == "smelt" then
+                        _G.exe_watch = fn
+                      else
+                        assert(opts.name == ".smelt-upgrade.status.json", opts.name)
+                        _G.upgrade_watch = fn
+                      end
                     end
                     _G.upgrade_lock = true
                     smelt.fs.stat = function(path)
@@ -4015,11 +4031,15 @@ mod tests {
     const CONFIG_CHECK: &str = "config check --config /home/u/work --lua x = 1";
     const INSTALLED: &str = r#"_G.cli.status = status_report('{"operation_id":"w","stage":"installed","target":"v0.6.3","running":false}', 'v0.6.3')"#;
 
+    fn restart_poll_ms(rt: &LuaRuntime) -> Option<i64> {
+        lua_eval(rt, "return _G.restart_poll_ms")
+    }
+
     #[test]
     fn upgrade_auto_restarts_an_idle_session_once_the_user_leaves() {
         let rt = LuaRuntime::new();
         load_upgrade_plugin(&rt, &format!("{INSTALLED}; _G.idle.focused = true"));
-        assert!(lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(restart_poll_ms(&rt), Some(15_000));
         assert_eq!(
             upgrade_banner(&rt).as_deref(),
             Some("→ v0.6.3  restarts when idle")
@@ -4033,17 +4053,16 @@ mod tests {
             "_G.idle.busy = true",
             "_G.idle.modal = true",
             "_G.idle.signals.pending_interaction = 'question'",
-            "_G.idle.signals.running_procs = 1",
+            "_G.idle.jobs = { { id = 'proc_1', running = true, awaited = true } }",
             "_G.idle.signals.running_agents = 2",
             "_G.idle.signals.auto_continue_status = { phase = 'scheduled' }",
             "_G.idle.queued = { 'next' }",
-            "_G.idle.prompt = 'draft'",
         ] {
             rt.lua
                 .load(format!(
                     "local saved = _G.idle
                      _G.idle = {{ turn = false, busy = false, modal = false, focused = false,
-                       idle_ms = 0, prompt = ' ', queued = {{}}, signals = {{}} }}
+                       idle_ms = 0, prompt = '', queued = {{}}, signals = {{}}, jobs = {{}} }}
                      {busy}
                      _G.upgrade_restart_tick()
                      _G.idle = saved"
@@ -4053,10 +4072,86 @@ mod tests {
             assert!(cli_calls(&rt).is_empty(), "{busy}");
         }
 
-        rt.lua.load("_G.upgrade_restart_tick()").exec().unwrap();
+        // The new process gets the unsent prompt and runs servers again.
+        rt.lua
+            .load(
+                "_G.idle.prompt = 'draft'
+                 _G.idle.jobs = { { id = 'proc_1', running = true, awaited = false } }
+                 _G.upgrade_restart_tick()",
+            )
+            .exec()
+            .unwrap();
         assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
         assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
         assert!(drain_warnings(&rt).is_empty());
+    }
+
+    #[test]
+    fn upgrade_follows_an_executable_replaced_by_another_installer() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(&rt, "_G.upgrade_lock = false");
+        rt.lua
+            .load(
+                r#"
+                _G.cli.status = status_report('null', 'v0.6.3')
+                _G.exe_watch()
+                "#,
+            )
+            .exec()
+            .unwrap();
+        assert_eq!(cli_calls(&rt), [UPGRADE_STATUS]);
+        assert_eq!(
+            upgrade_banner(&rt).as_deref(),
+            Some("→ v0.6.3  restarts when idle")
+        );
+        assert_eq!(restart_poll_ms(&rt), Some(15_000));
+    }
+
+    #[test]
+    fn upgrade_leaves_moving_to_an_older_version_to_the_user() {
+        for (running, installed, automatic) in [
+            ("v0.6.2", "v0.6.1", false),
+            ("v0.10.0", "v0.9.9", false),
+            ("v0.6.2-12-abc1234", "v0.6.2-3-def5678", false),
+            ("v0.9.9", "v0.10.0", true),
+            ("v0.6.2-3-def5678", "v0.6.2-12-abc1234", true),
+        ] {
+            let rt = LuaRuntime::new();
+            load_upgrade_plugin(
+                &rt,
+                &format!(
+                    "smelt.build.display = '{running}'; _G.cli.status = status_report('null', '{installed}')"
+                ),
+            );
+            assert_eq!(restart_poll_ms(&rt).is_some(), automatic, "{installed}");
+            let action = if automatic {
+                "restarts when idle"
+            } else {
+                "/restart"
+            };
+            assert_eq!(
+                upgrade_banner(&rt),
+                Some(format!("→ {installed}  {action}"))
+            );
+        }
+    }
+
+    #[test]
+    fn upgrade_reads_the_status_again_when_the_installation_changes_meanwhile() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            "_G.pending = {}
+             function _G.after_load() smelt.spawn = function(fn) table.insert(_G.pending, fn) end end",
+        );
+        rt.lua
+            .load(
+                "_G.exe_watch(); _G.exe_watch(); _G.upgrade_watch()
+                 while #_G.pending > 0 do table.remove(_G.pending, 1)() end",
+            )
+            .exec()
+            .unwrap();
+        assert_eq!(cli_calls(&rt), [UPGRADE_STATUS, UPGRADE_STATUS]);
     }
 
     #[test]
@@ -4075,7 +4170,7 @@ mod tests {
             drain_warnings(&rt),
             ["v0.6.3 installed, but this session cannot restart into it: the installed version cannot load your config: init.lua:3: boom"]
         );
-        assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(restart_poll_ms(&rt), None);
         assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
     }
 
@@ -4086,34 +4181,95 @@ mod tests {
             &rt,
             &format!("smelt.settings.autoupgrade = 'install'; {INSTALLED}"),
         );
-        assert!(!lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(restart_poll_ms(&rt), None);
         assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
 
         rt.lua
             .load("smelt.settings.autoupgrade = 'auto'; _G.settings_changed()")
             .exec()
             .unwrap();
-        assert!(lua_eval::<bool>(&rt, "return _G.restart_armed"));
+        assert_eq!(restart_poll_ms(&rt), Some(15_000));
     }
 
     #[test]
-    fn restart_command_restarts_now_unless_the_session_is_busy() {
+    fn restart_command_waits_until_the_session_is_idle() {
         let rt = LuaRuntime::new();
         load_upgrade_plugin(
             &rt,
-            "smelt.settings.autoupgrade = 'off'; _G.idle.focused = true; _G.idle.turn = true",
+            "smelt.settings.autoupgrade = 'off'; _G.idle.focused = true
+             _G.idle.jobs = { { id = 'proc_1', running = true, awaited = true } }",
         );
         assert!(rt.run_command("restart", None));
         assert!(cli_calls(&rt).is_empty());
         assert_eq!(
-            drain_warnings(&rt),
-            ["cannot restart while smelt is working"]
+            drain_notifications(&rt),
+            ["restarts when idle · 1 command running · /restart now to stop it"]
         );
+        assert_eq!(
+            upgrade_banner(&rt).as_deref(),
+            Some("· restarts after 1 command")
+        );
+        assert_eq!(restart_poll_ms(&rt), Some(2_000));
 
-        rt.lua.load("_G.idle.turn = false").exec().unwrap();
-        assert!(rt.run_command("restart", None));
+        rt.lua
+            .load("_G.idle.jobs = {}; _G.upgrade_restart_tick()")
+            .exec()
+            .unwrap();
+        assert!(cli_calls(&rt).is_empty(), "the user is typing");
+        rt.lua
+            .load("_G.idle.idle_ms = 3000; _G.upgrade_restart_tick()")
+            .exec()
+            .unwrap();
         assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
         assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+    }
+
+    #[test]
+    fn restart_now_stops_running_work_but_keeps_queued_prompts() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(
+            &rt,
+            "_G.idle.turn = true; _G.idle.signals.running_agents = 1; _G.idle.queued = { 'next' }",
+        );
+        assert!(rt.run_command("restart", Some("now".into())));
+        assert_eq!(
+            drain_warnings(&rt),
+            ["cannot restart while prompts are queued"]
+        );
+        rt.lua.load("_G.idle.queued = {}").exec().unwrap();
+        assert!(rt.run_command("restart", Some("now".into())));
+        assert_eq!(cli_calls(&rt), [CONFIG_CHECK]);
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
+    }
+
+    #[test]
+    fn restart_all_reaches_sessions_started_before_the_request() {
+        for (requested_after_ms, restarts) in [(-1, 0), (5, 1)] {
+            let rt = LuaRuntime::new();
+            load_upgrade_plugin(&rt, "smelt.settings.autoupgrade = 'off'");
+            rt.lua
+                .load(format!(
+                    "_G.upgrade_ready()
+                     _G.stores.restart.requested_at_ms = 1700000000000 + {requested_after_ms}
+                     _G.all_watch(); _G.all_watch()"
+                ))
+                .exec()
+                .unwrap();
+            assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), restarts);
+        }
+    }
+
+    #[test]
+    fn restart_cancel_keeps_the_session_on_its_version() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(&rt, &format!("{INSTALLED}; _G.idle.turn = true"));
+        assert!(rt.run_command("restart", None));
+        assert!(rt.run_command("restart", Some("cancel".into())));
+        assert_eq!(restart_poll_ms(&rt), None);
+        assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
+        drain_notifications(&rt);
+        assert!(rt.run_command("restart", Some("cancel".into())));
+        assert_eq!(drain_notifications(&rt), ["no restart is waiting"]);
     }
 
     #[test]
@@ -4681,7 +4837,7 @@ mod tests {
             load_upgrade_plugin(
                 &rt,
                 &format!(
-                    r#"smelt.build.release = {release}; smelt.build.version = "{running}"; _G.seen = {{ version = {seen} }}"#
+                    r#"smelt.build.release = {release}; smelt.build.version = "{running}"; _G.stores.last_version = {{ version = {seen} }}"#
                 ),
             );
             assert_eq!(
@@ -4690,7 +4846,10 @@ mod tests {
                 "{running} after {seen}"
             );
             rt.lua.load("_G.upgrade_ready()").exec().unwrap();
-            assert_eq!(lua_eval::<String>(&rt, "return _G.seen.version"), recorded);
+            assert_eq!(
+                lua_eval::<String>(&rt, "return _G.stores.last_version.version"),
+                recorded
+            );
         }
     }
 

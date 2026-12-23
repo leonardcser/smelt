@@ -10,3 +10,6 @@ repository = "https://github.com/leonardcser/smelt"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }

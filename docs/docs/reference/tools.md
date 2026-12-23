@@ -200,7 +200,8 @@ the next call.
   needed. Use this for long builds or tests
 - `background_no_followup` also returns a job ID, but the job does not make
   the session wait or deliver a result to the agent on exit. Use this for
-  servers or watchers. You can still inspect their output with `read_file`
+  servers or watchers. You can still inspect their output with `read_file`.
+  When smelt restarts itself, it runs these jobs again under the same IDs
 - Linux cgroup OOM termination is reported separately from an ordinary signal
 - At most 64 shell jobs run concurrently; excess spawns fail instead of allowing
   unbounded process and output growth

@@ -198,9 +198,23 @@ temporary directory if unset), readable only by you on Unix.
 ### Upgrades
 
 smelt checks for a new release at startup and every hour, and installs it in
-the background. Running sessions then restart into it once they are idle:
-nothing runs, the prompt is empty, and you have left the terminal. Each one
-resumes where it was. `/restart` does it right away.
+the background. Running sessions then restart into it once nothing runs and you
+have left the terminal, and resume where they were. They also follow other
+installs that replace the executable, such as `cargo install`, but never move to
+an older version by themselves.
+
+| Command           | Effect                                                              |
+| ----------------- | ------------------------------------------------------------------- |
+| `/restart`        | Restart this session, once it is idle                               |
+| `/restart now`    | Restart this session now and stop its turn, commands and agents     |
+| `/restart all`    | Restart every open session, each once it is idle                    |
+| `/restart cancel` | Stop waiting to restart, and stay on the running version            |
+| `/upgrade status` | Show the installed version and what this session still waits for    |
+
+A restart waits for commands and agents that report back. It does not wait for
+servers and other `background_no_followup` commands: it stops them and runs them
+again with the same command, directory and sandbox. It also keeps the unsent
+prompt and the stash.
 
 A restart keeps the flags the session started with, except those that only
 start it: the message, `--prompt-file`, `-C`, `--worktree` and `--resume`.

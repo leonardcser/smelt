@@ -409,9 +409,30 @@ impl PromptState {
                 ops::undo(ctx);
                 self.from_paste = stash.from_paste;
             }
-            _ => self.restore_attached(ctx, stash.text, stash.cpos),
+            _ => {
+                let alone = ctx.buf.source().is_empty();
+                self.restore_attached(ctx, stash.text, stash.cpos);
+                self.from_paste = alone && stash.from_paste;
+            }
         }
         true
+    }
+
+    /// The stashed draft: its text, the cursor in it, and whether it was
+    /// pasted.
+    pub(crate) fn stashed(&self) -> Option<(&AttachedText, usize, bool)> {
+        let stash = self.stash.as_ref()?;
+        Some((&stash.text, stash.cpos, stash.from_paste))
+    }
+
+    /// Stash a draft that was never in this prompt.
+    pub(crate) fn set_stash(&mut self, text: AttachedText, cpos: usize, from_paste: bool) {
+        self.stash = Some(Stash {
+            text,
+            cpos,
+            from_paste,
+            history: None,
+        });
     }
 
     /// Restore rewound text, with visible attachment labels turned back into

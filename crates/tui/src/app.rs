@@ -12,6 +12,7 @@ pub(crate) mod editor_windows;
 pub(crate) mod engine_events;
 pub(crate) mod events;
 mod exit;
+pub mod handoff;
 #[cfg(test)]
 mod harness_tests;
 pub(crate) mod history;
@@ -2754,6 +2755,7 @@ impl TuiApp {
         http_client: engine::HttpClient,
         initial_message: Option<String>,
         program_resume: Option<crate::program_resume::ProgramResume>,
+        handoff: Option<handoff::Handoff>,
     ) {
         let mut program_resume = program_resume.filter(|_| self.agent_session());
         smelt_view::display_layout::restore_kitty_detection(self.core.recent.state_root());
@@ -2824,6 +2826,9 @@ impl TuiApp {
             }
             self.warn_if_api_base_normalized();
             self.notify_unavailable_cwd();
+            if let Some(handoff) = handoff {
+                self.take_over(handoff).await;
+            }
 
             self.core.signals.emit_dyn(
                 "session_started",
@@ -3183,6 +3188,7 @@ impl TuiApp {
                 matches!(self.platform.write_terminal_control(bytes), Ok(true))
             });
         }
+        self.prepare_restart().await;
         let persistence_error = self.finalize_graceful_shutdown().err();
         let session_id = self.conversation.session().id.clone();
         let archive_error = tokio::time::timeout(

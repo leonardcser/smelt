@@ -62,7 +62,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/version`                                                             | Show the running build identity as a notification                                                            |
 | `/changelog`                                                           | Open the release notes of recent smelt releases                                                              |
 | `/upgrade [check\|status]`                                             | Update smelt, check for updates, or view installation progress                                               |
-| `/restart`                                                             | Restart smelt into the installed version and resume this session                                             |
+| `/restart [now\|all\|cancel]`                                          | Restart smelt into the installed version once idle, and resume; see [upgrades](cli.md#upgrades)              |
 | `/exit`, `/quit`                                                       | Exit (also `:q`, `:qa`, `:wq`, `:wqa`); asks again over a running command or a stashed prompt                |
 
 ### Context size

@@ -2623,6 +2623,7 @@ dependencies = [
 name = "smelt-sandbox"
 version = "0.0.0-dev"
 dependencies = [
+ "serde",
  "tempfile",
 ]
 

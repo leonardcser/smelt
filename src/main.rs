@@ -246,6 +246,8 @@ fn main() {
     // Do this before starting any threads.
     let program_resume_token = std::env::var_os(tui::program_resume::TOKEN_ENV);
     std::env::remove_var(tui::program_resume::TOKEN_ENV);
+    let handoff_path = std::env::var_os(tui::app::handoff::PATH_ENV);
+    std::env::remove_var(tui::app::handoff::PATH_ENV);
     logging::install();
     let program_resume = program_resume_token
         .clone()
@@ -284,7 +286,7 @@ fn main() {
     if maybe_run_lsp_daemon_command(&runtime) {
         return;
     }
-    let restart = runtime.block_on(async_main(program_resume));
+    let restart = runtime.block_on(async_main(program_resume, handoff_path.map(PathBuf::from)));
     // Background work ends with the runtime, as it does on exit.
     drop(runtime);
     if let Some(restart) = restart {
@@ -304,6 +306,7 @@ fn main() {
 /// Returns the command that continues the session when it asked to restart.
 async fn async_main(
     program_resume: Option<tui::program_resume::ProgramResume>,
+    handoff_path: Option<PathBuf>,
 ) -> Option<restart::Restart> {
     // Argv's launch flags apply before anything reads the environment: `-C`
     // moves the process, and `--config` or `--clean` picks the user config.
@@ -786,8 +789,18 @@ async fn async_main(
         if agent_session {
             println!();
         }
-        app.run(startup_http_client, initial_message, program_resume)
-            .await;
+        let handoff = handoff_path.and_then(|path| {
+            tui::app::handoff::Handoff::take(&path)
+                .inspect_err(|error| eprintln!("smelt: read handoff: {error}"))
+                .ok()
+        });
+        app.run(
+            startup_http_client,
+            initial_message,
+            program_resume,
+            handoff,
+        )
+        .await;
         drop(stderr_redirect);
         // Fire the exit-time `unload` event. The TUI is torn down at this
         // point so stdout is in cooked mode - plugins (e.g. the bundled
@@ -805,9 +818,15 @@ async fn async_main(
                 std::process::exit(exit.code);
             }
         }
-        if let Some((argv, runtime)) = app.restart() {
+        if let Some((argv, runtime, handoff)) = app.restart() {
+            let handoff = handoff
+                .save(env.runtime_dir())
+                .inspect_err(|error| eprintln!("smelt: write handoff: {error}"))
+                .ok()
+                .flatten();
             return Some(restart::Restart::new(
                 argv,
+                handoff,
                 restart_config,
                 args.explicit_flags,
                 runtime,

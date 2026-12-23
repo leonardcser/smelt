@@ -7,7 +7,7 @@ mod jobs;
 
 pub use jobs::{
     with_ending, BackgroundJobState, JobCompletion, JobInfo, JobOutput, JobRunConfig, JobRunOutput,
-    JobSupervisor, ShellSpec, LIVE_OUTPUT_TRUNCATION_NOTICE,
+    JobSupervisor, ShellSpec, UnattendedJob, LIVE_OUTPUT_TRUNCATION_NOTICE,
 };
 
 use crate::output_limit::{limit_text_tail_with_max_bytes, DEFAULT_MAX_BYTES, TRUNCATION_NOTICE};

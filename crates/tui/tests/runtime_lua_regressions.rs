@@ -1981,17 +1981,17 @@ fn banner_labels_stay_single_line_with_ellipsis_across_resizes() {
         r#"
         smelt.banner.source("upgrade", function() return string.rep("v", 100) end)
         smelt.banner.refresh()
-        assert(banner_layout[2][1].opts.size[1] == 64)
-        assert(banner_lines[2] == string.rep("v", 63) .. "…")
+        assert(banner_layout[2][1].opts.size[1] == 80)
+        assert(banner_lines[2] == string.rep("v", 79) .. "…")
 
         banner_width = 30
         banner_resize()
         assert(banner_layout[2][1].opts.size[1] == 30)
         assert(banner_lines[2] == string.rep("v", 29) .. "…")
 
-        banner_width = 80
+        banner_width = 100
         banner_resize()
-        assert(banner_lines[2] == string.rep("v", 63) .. "…")
+        assert(banner_lines[2] == string.rep("v", 79) .. "…")
 
         local replacement = smelt.banner.source("upgrade", function() return "update ready" end)
         smelt.banner.refresh()
@@ -1999,7 +1999,7 @@ fn banner_labels_stay_single_line_with_ellipsis_across_resizes() {
         assert(#banner_lines == 2)
         replacement:remove()
         smelt.banner.refresh()
-        assert(banner_lines[2] == string.rep("v", 63) .. "…")
+        assert(banner_lines[2] == string.rep("v", 79) .. "…")
         "#,
     )
     .exec()
