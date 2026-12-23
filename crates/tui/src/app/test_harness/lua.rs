@@ -161,8 +161,9 @@ impl TestApp {
         self.drain_signals_pending();
     }
 
-    pub(crate) fn apply_lua_command(&mut self, command: &str) {
-        self.tui.apply_lua_command(command);
+    pub(crate) fn run_prompt_command(&mut self, line: &str) {
+        let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
+        self.tui.run_prompt_command(line, now);
     }
 
     /// Pump and drive Lua until nothing is runnable: no queued signals,

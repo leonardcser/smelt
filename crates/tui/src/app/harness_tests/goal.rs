@@ -710,7 +710,7 @@ fn lua_command_continuation_carries_last_turn_elapsed_without_using_queue() {
     )));
 
     app.wait_for_turn_dispatch();
-    assert!(app.prompt_probe().queue_is_empty());
+    assert!(app.queue_is_empty());
     assert_eq!(
         app.working_probe().elapsed(),
         Some(std::time::Duration::from_millis(750))

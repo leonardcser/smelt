@@ -198,15 +198,26 @@
 ---@field description? string Human-readable description for `--help`.
 ---@field value_optional? boolean String/Integer flags only. When true, the flag may be passed without a value (`smelt -r` valid alongside `smelt -r abc`); the value-less form yields `""` for String and `0` for Integer. Defaults to `false`. Ignored for Boolean flags.
 
+--- Arguments of a registered command.
+---@class smelt.cmd.Context
+---@field name string Registered name without a slash.
+---@field text? string Original trailing text for terminal input only.
+---@field args string[] Parsed operands. Without a spec, terminal text is one argument and machine words are unchanged.
+---@field flags table<string, any> Values of declared flags, keyed by name.
+---@field rest string[] Arguments following `--` when the spec declares `rest`.
+---@field source string Host-assigned origin: `terminal`, `lua` or `control`.
+
 --- Options accepted by `smelt.cmd.register`.
 ---@class smelt.cmd.RegisterOpts
 ---@field desc? string Human-readable description shown in `/help` and the slash-command picker.
 ---@field args? string[] Positional argument labels used for help text and completion hints. Defaults to the usage of `spec`.
----@field spec? smelt.cli.CommandSpec How the command reads its arguments, the table `smelt.cli.register_command` takes; its `name` is ignored, so one spec serves every alias. The handler then also gets the parsed `args`, `flags` and `rest`, and a parse error is shown instead of running it.
+---@field spec? smelt.cli.CommandSpec How the command reads its arguments, the table `smelt.cli.register_command` takes. Its `name` is ignored, so one spec serves every alias. The parser populates `ctx.args`, `ctx.flags` and `ctx.rest` before the handler runs.
 ---@field complete? table Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning `{ items, searching?, scanning? }`. Requires `spec`.
 ---@field args_fn? fun(): string[] Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`.
----@field busy? string Busy behavior while an agent turn is running: `run` (default), `reject`, `queue_request`, or `queue_command`.
----@field busy_fn? fun(value: string?): string? Synchronously choose busy behavior from the trailing command arguments. Returning nil uses `busy`; errors or invalid results reject the command.
+---@field busy? string Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`.
+---@field busy_fn? fun(value: string?): string? Synchronously choose busy behavior from the trailing terminal text or first programmatic word. Returning nil uses `busy`; errors or invalid results reject the command.
+---@field headless? boolean Allow execution without a terminal UI. Defaults to false.
+---@field control? boolean Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions.
 ---@field startup_ok? boolean If true, the command may run before the runtime has finished bootstrapping. Defaults to `false`.
 ---@field hidden? boolean If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`.
 ---@field override? boolean If true, replace an existing command with the same name. Defaults to `false`.
@@ -538,15 +549,6 @@
 ---@field set_text fun(text: string): nil Replace the current input text. Newlines are collapsed to spaces and the cursor moves to the end.
 ---@field on fun(event: smelt.input.Event, func: fun(value: table)): smelt.Reg Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`.
 ---@field key fun(chord: string, func: fun(value: table)): smelt.Reg Bind `func` to `chord` on the underlying input window. Returns a Reg handle.
-
---- Independent project-local endpoint. Close it on unload.
----@class smelt.ipc.Endpoint
----@field id fun(self: smelt.ipc.Endpoint): string Opaque address for this lifetime only.
----@field publish fun(self: smelt.ipc.Endpoint, metadata: string) Advertise up to 8192 bytes of metadata.
----@field list fun(self: smelt.ipc.Endpoint): table<string,string> Yield for other live addresses mapped to metadata.
----@field send fun(self: smelt.ipc.Endpoint, id: string, bytes: string): boolean, string? Queue up to 8192 bytes, or return false and an error.
----@field on_message fun(self: smelt.ipc.Endpoint, handler: fun(from: string, bytes: string)) Install the endpoint's single reader. Messages are handled in order.
----@field close fun(self: smelt.ipc.Endpoint) Stop reading and withdraw the address.
 
 --- Opaque block-layout node returned by `smelt.layout.*` constructors and accepted by transcript renderers, tool previews, and other content-layout APIs.
 ---@class smelt.layout.Node
@@ -1051,6 +1053,16 @@
 ---@class smelt.session.SetTitleOpts
 ---@field slug? string Session slug. Defaults to one derived from the title.
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
+
+--- A live session as `smelt.sessions.list` returns it.
+---@class smelt.sessions.Row
+---@field id string
+---@field title? string
+---@field cwd string
+---@field branch string Empty outside Git.
+---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention"
+---@field control boolean The session also accepts local control.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
 
 --- A SQLite connection. Operations except close yield and raise on error.
 --- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.
@@ -1674,7 +1686,7 @@
 ---@alias smelt.program.Event "exit"|"title"|"mode"
 
 --- Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
----@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
+---@alias smelt.signal.Name string|"agent_status"|"auto_continue_status"|"branch"|"confirm_requested"|"cursor_pos"|"cwd"|"cwd_branch"|"cwd_managed_worktree"|"cwd_project"|"cwd_root"|"cwd_worktree"|"cwd_worktree_path"|"docked_dialog"|"fast_mode"|"history_epoch"|"input_epoch"|"keymap_pending"|"mode"|"model"|"pending_interaction"|"prompt_attachment"|"prompt_queue_revision"|"prompt_resize_active"|"prompt_stashed"|"reasoning"|"running_agents"|"running_procs"|"session_epoch"|"session_slug"|"session_title"|"settings_auto_compact"|"settings_auto_continue"|"settings_auto_reload"|"settings_autoupgrade"|"settings_autoupgrade_channel"|"settings_brave_search_api_key_env"|"settings_cache_ttl_long"|"settings_compact_ahead"|"settings_compact_keep_recent_groups"|"settings_compact_threshold"|"settings_control"|"settings_control_approver"|"settings_fast_mode"|"settings_file_icon_colors"|"settings_file_icons"|"settings_kitty_graphics"|"settings_math_rendering"|"settings_request_audit"|"settings_shell"|"settings_show_cost"|"settings_show_prediction"|"settings_show_slug"|"settings_show_tips"|"settings_show_tokens"|"settings_show_tps"|"settings_system_clipboard"|"settings_terminal_title"|"settings_vim"|"settings_web_fetch_render"|"settings_web_fetch_renderer_command"|"settings_web_search_provider"|"settings_worktree_root"|"task_label"|"terminal_focused"|"tokens_used"|"tps"|"viewport_pos"|"vim_mode"|"vim_pending_input"|"work_busy"|"work_continuation_token"|"work_elapsed_ms"|"work_foreground_count"|"work_foreground_elapsed_ms"|"work_label"|"work_outcome"|"work_pause_kind"|"work_retry_attempt"|"work_retry_remaining_ms"|"work_state"
 
 ---@alias smelt.text.ReferenceKind "path"|"name"|"url"|"email"|"code"
 

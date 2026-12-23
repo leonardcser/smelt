@@ -347,6 +347,9 @@ impl TuiApp {
         arrived_at: std::time::Instant,
     ) -> bool {
         let _perf = smelt_perf::perf::begin("tui:dispatch_engine_event");
+        if self.conversation.runtime.answer_question(&ev) {
+            return true;
+        }
         if super::render_loop::is_engine_continuation(&ev) {
             self.frame_scheduler.request_stream();
         }
@@ -685,7 +688,7 @@ impl TuiApp {
                 self.flush_streaming_text();
                 // A rejected delta leaves the input in the queue.
                 if self.append_engine_history_items(first, items) > 0 {
-                    for queued in self.prompt.steered(ids) {
+                    for queued in self.queue_mut().steered(ids) {
                         if let crate::app::QueuedInput::Command {
                             line, sent_at_ms, ..
                         } = queued
@@ -734,7 +737,7 @@ impl TuiApp {
                     | EngineEvent::TurnPreparationError { message, .. },
                 ) = (end, ev)
                 {
-                    self.working.finish(TurnOutcome::Errored);
+                    self.working.finish(TurnOutcome::Failed);
                     self.report_turn_error(message, kind);
                 }
                 return EngineEventResult {
@@ -796,7 +799,7 @@ impl TuiApp {
                 SessionControl::Continue
             }
             EngineEvent::Turn(TurnEvent::Withdrawn { ids, .. }) => {
-                self.prompt.withdrawn(&ids);
+                self.queue_mut().withdrawn(&ids);
                 self.restore_returned_inputs();
                 SessionControl::Continue
             }
@@ -1166,7 +1169,7 @@ impl TuiApp {
         kind: Option<protocol::ModelErrorKind>,
         retry_at_ms: Option<u64>,
     ) {
-        self.working.finish(TurnOutcome::Errored);
+        self.working.finish(TurnOutcome::Failed);
         if crate::app::agent::is_resumable_turn_error(kind) {
             self.record_turn_end(crate::app::TurnEnd::Errored { kind, retry_at_ms });
             self.save_session();

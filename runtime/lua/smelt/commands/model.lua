@@ -36,11 +36,13 @@ end
 
 smelt.cmd.register_picker("model", {
   desc     = "switch model",
+  headless = true, control = true,
+  args     = { "provider/model" },
   args_fn  = model_keys,
   items    = build_items,
   apply    = function(arg) smelt.model.set(arg) end,
   prepare  = function()
     if #models_list() == 0 then smelt.notify.error("no models available") end
   end,
-  on_enter = function(item) if item.key then smelt.cmd.run("/model " .. item.key) end end,
+  on_enter = function(item) if item.key then smelt.cmd.run("model", { item.key }) end end,
 })

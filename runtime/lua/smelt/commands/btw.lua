@@ -223,8 +223,8 @@ local function open_chat(first_question)
   }):wait()
 end
 
-smelt.cmd.register("btw", function(args)
-  local question = smelt.text.trim(args or "")
+smelt.cmd.register("btw", function(ctx)
+  local question = smelt.text.trim(ctx.args[1] or "")
   if question == "" then
     smelt.notify.error("usage: /btw <question>")
     return

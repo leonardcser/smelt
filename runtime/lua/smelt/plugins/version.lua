@@ -89,12 +89,12 @@ smelt.cmd.register("version", function()
     actions = {
       changelog = function(dialog)
         dialog:close()
-        smelt.cmd.run("/changelog")
+        smelt.cmd.run("changelog")
       end,
       upgrade = function(dialog)
         if not newer() then return false end
         dialog:close()
-        smelt.cmd.run("/upgrade")
+        smelt.cmd.run("upgrade")
       end,
       copy = function()
         smelt.clipboard.write(identity())

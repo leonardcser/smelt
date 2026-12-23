@@ -2,8 +2,8 @@
 
 local goal = require("smelt.goal")
 
-smelt.cmd.register("goal", function(arg)
-  goal.command(arg)
+smelt.cmd.register("goal", function(ctx)
+  goal.command(ctx.args[1])
 end, {
   desc = "manage the persistent session goal: set, status, progress, summary, pause, resume, block, done, clear (aliases: cancel, stop), or auto",
   args = { "[objective|set <objective>|status|progress <label>|summary <label>|pause|resume|block [reason]|done|clear|cancel|stop|auto on|auto off]" },

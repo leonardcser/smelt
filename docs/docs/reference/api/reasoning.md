@@ -9,7 +9,7 @@ description: "Reasoning-effort selector. Lua API reference for smelt.reasoning i
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-Reasoning-effort selector. `smelt.signal.get("reasoning")` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.
+Reasoning-effort selector. `smelt.signal.get("reasoning")` reads the active effort, `smelt.reasoning.set(v)` sets it in a live session, and `smelt.reasoning.cycle_list()` lists the configured cycle.
 
 ## `smelt.reasoning.cycle`
 
@@ -59,11 +59,11 @@ Return `{ efforts, default }` for the active model. `efforts` contains supported
 fun(effort: string): nil
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Set the active reasoning effort. The change is applied immediately to the UI and persisted according to the active remember policy.
+Select a reasoning effort supported by the active model.
 
 ## `smelt.reasoning.source`
 

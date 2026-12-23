@@ -539,14 +539,12 @@ impl TestApp {
     /// Push text that the engine already holds as a steer of the active turn.
     pub fn steer(&mut self, text: &str) {
         if !text.is_empty() {
-            self.tui
-                .prompt
-                .try_queue_request(crate::app::QueuedInput::request_from_text(
-                    text.to_string(),
-                    text.to_string(),
-                    protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
-                ));
-            let _ = self.tui.prompt.steer_requests();
+            let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
+            self.tui.queue_mut().try_push(
+                crate::app::QueueStage::Request,
+                crate::app::QueuedInput::request_from_text(text, text, now),
+            );
+            let _ = self.tui.queue_mut().steer_requests();
         }
     }
 
@@ -594,7 +592,7 @@ impl TestApp {
     /// engine's `Steered` would, without their history items.
     pub fn commit_steers(&mut self, count: usize) {
         let ids = self.queued_steer_ids();
-        self.tui.prompt.steered(&ids[..count.min(ids.len())]);
+        self.tui.queue_mut().steered(&ids[..count.min(ids.len())]);
     }
 
     /// Change the active agent mode.

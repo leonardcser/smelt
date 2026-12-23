@@ -85,8 +85,9 @@ pub fn send(core: &mut Core, context: AskContext, request: AskRequest) -> Result
         model.target(api_key),
         &catalog,
     )?;
-    core.engine.send(command);
-    Ok(())
+    core.engine
+        .try_send(command)
+        .map_err(|_| "engine disconnected before accepting the question".into())
 }
 
 pub fn select_model(config: &RuntimeState, reference: Option<&str>) -> Result<ActiveModel, String> {
@@ -142,7 +143,7 @@ pub fn prepare_request(
         response_format: request.response_format,
         stream: request.stream,
         visible_retries: request.visible_retries,
-        inherited: request.inherited.map(Box::new),
+        inherited: request.inherited.map(std::sync::Arc::new),
         reply: request.reply,
     })))
 }

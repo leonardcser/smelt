@@ -208,6 +208,8 @@ async fn standalone_tool_rejects_mixed_batch_then_repairs_and_finishes_at_limit(
         json!({"private":false})
     );
     assert_eq!(out.stats.tool_calls, 4);
+    assert_eq!(out.stats.tools_rejected, 2);
+    assert_eq!(out.stats.tools_started, 2);
     assert!(out.final_text().is_err());
     assert!(!serde_json::to_string(&out.history)
         .unwrap()
@@ -821,6 +823,9 @@ async fn composed_policies_short_circuit_and_cannot_finish_a_denied_call() {
         .run()
         .await;
     assert_eq!(out.final_text().unwrap(), "denied");
+    assert_eq!(out.stats.tool_calls, 1);
+    assert_eq!(out.stats.tools_rejected, 1);
+    assert_eq!(out.stats.tools_started, 0);
 }
 
 #[tokio::test]

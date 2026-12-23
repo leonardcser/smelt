@@ -148,7 +148,7 @@ impl TuiApp {
                 "send or clear the prompt draft before continuing with archived history".into(),
             );
         }
-        if !self.prompt.queue_is_empty() {
+        if self.queue().has_waiting() {
             return Err(
                 "send or remove queued messages before continuing with archived history".into(),
             );
@@ -401,7 +401,7 @@ mod tests {
             .unwrap()
             .contains("queued"));
         assert_eq!(app.session_snapshot().id, source);
-        assert_eq!(app.tui.prompt.queued_texts(), ["do not lose this"]);
+        assert_eq!(app.tui.queued_texts(), ["do not lose this"]);
         let text = excerpt("你好你好", 7);
         assert!(text.starts_with("你好"));
         assert!(text.contains("truncated"));

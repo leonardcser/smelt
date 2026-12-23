@@ -148,15 +148,19 @@ impl SessionReader {
                     },
                 ))
             })?;
-        let checkpoint = self
-            .value("checkpoint")?
-            .map(|json| serde_json::from_str(&json))
-            .transpose()?;
+        let json = |name| -> Result<Option<serde_json::Value>> {
+            self.value(name)?
+                .map(|json| Ok(serde_json::from_str(&json)?))
+                .transpose()
+        };
+        let checkpoint = json("checkpoint")?;
+        let turns = json("turns")?;
         Ok(SessionState {
             identity,
             metadata,
             first_user_message: self.value("first_user_message")?,
             checkpoint,
+            turns,
             head,
             turn_metas: self.side_rows(SideTable::TurnMetas)?,
             metadata_snapshots: self.side_rows(SideTable::MetadataSnapshots)?,

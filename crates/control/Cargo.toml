@@ -1,0 +1,21 @@
+[package]
+name = "smelt-control"
+version = "0.0.0-dev"
+edition = "2021"
+rust-version.workspace = true
+publish = false
+description = "Observe and control opted-in local smelt sessions"
+
+[dependencies]
+ring = "0.17.14"
+serde.workspace = true
+serde_json.workspace = true
+smelt-jsonrpc.workspace = true
+smelt-paths.workspace = true
+smelt-protocol.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net", "io-std"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+smelt-test-support.workspace = true
+tempfile.workspace = true

@@ -11,8 +11,10 @@ name = "smelt_harness"
 [dependencies]
 chrono = "0.4.45"
 mlua.workspace = true
+ring = "0.17.14"
 serde.workspace = true
 serde_json.workspace = true
+smelt-control.workspace = true
 smelt-core.workspace = true
 smelt-engine.workspace = true
 smelt-jsonrpc.workspace = true

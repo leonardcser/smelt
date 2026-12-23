@@ -6,6 +6,19 @@ local rows = require("smelt.widgets.rows")
 
 local TARGET = smelt.ui.declare("session", { host = "viewer", panels = { "info" } })
 
+smelt.cmd.register('control', function(ctx)
+  local args = ctx.args[1]
+  local enabled
+  if args == 'on' or args == 'off' then
+    enabled = args == 'on'
+  elseif args and args ~= '' then
+    smelt.notify.error('usage: /control [on|off]')
+    return
+  end
+  local active = smelt.session.control(enabled)
+  smelt.notify.info('Local session control: ' .. (active and 'on' or 'off'))
+end, { desc = 'show or change local session control', args = { '[on|off]' } })
+
 smelt.keymap.scope("session.info", {
   desc = "/session viewer",
   extends = "dialog.view",

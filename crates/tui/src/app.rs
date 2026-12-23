@@ -2,6 +2,7 @@ pub(crate) mod agent;
 pub(crate) mod appearance;
 pub(crate) use agent::CommandScope;
 pub(crate) mod content_keys;
+mod control;
 pub(crate) mod conversation;
 pub(crate) mod custom_commands;
 pub(crate) mod cwd;
@@ -256,6 +257,10 @@ pub struct TuiApp {
     pub(crate) workspace: crate::app::cwd::WorkspaceState,
     /// The requested exit, once there is one.
     pub(crate) exit: Option<Exit>,
+    /// Whether `/control` turned local control on or off, until smelt exits.
+    pub(crate) control_override: Option<bool>,
+    /// A plugin takes messages from other agents.
+    pub(crate) accepts_messages: bool,
     pub(crate) pending_session_save: bool,
     /// The Lua subcommand, such as `smelt diff`, that the app runs instead
     /// of an agent session. The Lua launch inputs name it.
@@ -437,6 +442,7 @@ impl PlaceholderState {
 #[cfg(any(test, feature = "harness"))]
 pub(crate) use queue::MAX_QUEUED_MESSAGES;
 pub(crate) use queue::{QueueStage, QueuedInput, QueuedTurnOptions};
+use smelt_harness::session_host::schedule;
 
 pub(crate) use exit::Exit;
 pub use exit::QuitExit;
@@ -753,8 +759,8 @@ pub(crate) enum DeferredDialog {
 }
 
 impl DeferredDialog {
-    fn reason(&self) -> smelt_core::public_status::PublicReason {
-        use smelt_core::public_status::PublicReason;
+    fn reason(&self) -> smelt_control::public_status::PublicReason {
+        use smelt_control::public_status::PublicReason;
         match self {
             Self::Confirm { .. } => PublicReason::Permission,
             Self::Lua { .. } => PublicReason::Question,
@@ -1021,64 +1027,20 @@ impl TuiApp {
         self.has_visible_session_history()
     }
 
-    /// Queue a message the user sent. Accepting it moves on from a cancelled
-    /// or failed turn, so the queue runs.
-    pub(crate) fn queue_explicit_submission(
-        &mut self,
-        queued: QueuedInput,
-        target: QueueStage,
-    ) -> bool {
-        let accepted = match target {
-            QueueStage::Turn => self.prompt.try_queue_turn(queued),
-            QueueStage::Request => self.queue_input_for_request(queued),
-        };
-        if accepted {
-            self.conversation.runtime.turns.submitted();
-        }
-        accepted
-    }
-
-    pub(crate) fn queue_input_for_request(&mut self, queued: QueuedInput) -> bool {
-        use smelt_harness::queue::RequestRoute;
-        match self
-            .conversation
-            .runtime
-            .turns
-            .request_route(self.turn_input_is_active())
-        {
-            RequestRoute::WaitForRetry => self.prompt.try_queue_request(queued),
-            RequestRoute::NextTurn => self.prompt.try_queue_turn(queued),
-            RequestRoute::Steer => {
-                let accepted = self.prompt.try_queue_request(queued);
-                if accepted {
-                    self.steer_queued_requests();
-                }
-                accepted
+    /// Sends the user's queued input back to the prompt. Steers the engine holds
+    /// return once it withdraws them; those it commits stay in the transcript
+    /// instead. Returns whether any of it was queued.
+    pub(crate) fn drain_queued_inputs_into_prompt(&mut self) -> bool {
+        for (_, queued) in self.queue().pending() {
+            if let QueuedInput::PreparingCommand(command) = queued {
+                command.preparation.cancel();
             }
         }
-    }
-
-    /// Hands the active turn every queued request it does not have yet.
-    pub(crate) fn steer_queued_requests(&mut self) {
-        // Dispatch sends these after StartTurn. Until then there is no recipient.
-        if self.turn_submission_is_pending() {
-            return;
-        }
-        for (id, input) in self.prompt.steer_requests() {
-            smelt_harness::session::TurnControl::Steer { id, input }.apply(self);
-        }
-    }
-
-    /// Sends every queued input back to the prompt. Steers the engine holds
-    /// return once it withdraws them; those it commits stay in the transcript
-    /// instead. Returns whether any input was queued.
-    pub(crate) fn drain_queued_inputs_into_prompt(&mut self) -> bool {
-        if self.prompt.queue_is_empty() {
+        let Some(ids) = self.queue_mut().withdraw_for_user() else {
             return false;
-        }
-        let ids = self.prompt.return_to_prompt();
+        };
         if !ids.is_empty() {
-            smelt_harness::session::TurnControl::Withdraw { ids }.apply(self);
+            smelt_harness::session_host::turn::TurnControl::Withdraw { ids }.apply(self);
         }
         self.restore_returned_inputs();
         true
@@ -1087,7 +1049,7 @@ impl TuiApp {
     /// Puts the input returning to the prompt there, once the engine answered
     /// for every steer among it.
     pub(crate) fn restore_returned_inputs(&mut self) {
-        let queued = self.prompt.take_returned();
+        let queued = self.queue_mut().take_returned();
         if queued.is_empty() {
             return;
         }
@@ -1161,21 +1123,7 @@ impl TuiApp {
     }
 
     pub(crate) fn current_context_note_text(&self) -> String {
-        let mut text = smelt_harness::context_notes::cwd_note_for_project(
-            self.workspace.cwd_path(),
-            self.core.projects.active(),
-        );
-        for project in self.core.projects.iter().skip(1) {
-            text.push_str(&format!(
-                "\nAttached project: {}",
-                project.active_root.display()
-            ));
-        }
-        for (path, access) in self.core.permissions.directories() {
-            let mode = access.as_str();
-            text.push_str(&format!("\nAdditional access ({mode}): {}", path.display()));
-        }
-        text
+        smelt_harness::context_notes::workspace_note(self.workspace.cwd_path(), &self.core)
     }
 
     fn latest_context_note_text(&self, name: &str) -> Option<&str> {
@@ -1256,9 +1204,26 @@ impl TuiApp {
         Ok(())
     }
 
-    pub(crate) fn start_queued_input(&mut self, queued: QueuedInput) -> Result<(), QueuedInput> {
+    pub(crate) fn start_queued_input(
+        &mut self,
+        mut queued: QueuedInput,
+    ) -> Result<(), QueuedInput> {
         self.clear_prompt_prediction();
-        match &queued {
+        match &mut queued {
+            QueuedInput::Literal(literal) => {
+                let reply = literal.reply.take();
+                let has_receipt = reply.is_some();
+                let started = self.begin_agent_turn_from(
+                    &literal.text,
+                    Content::text(literal.text.clone()),
+                    literal.sent_at_ms,
+                    queue::InputSource::Literal(reply),
+                );
+                // A receipt reports the refusal. Without one, the text waits.
+                if !has_receipt && !started.is_accepted() {
+                    return Err(queued);
+                }
+            }
             QueuedInput::Request(req) => {
                 use agent::{TurnRejection, TurnStart};
                 use prompt_runtime::PendingPromptRecovery;
@@ -1271,11 +1236,11 @@ impl TuiApp {
                         req.sent_at_ms,
                     ),
                     QueuedTurnOptions::Default if !req.content.is_empty() => self
-                        .begin_agent_turn_with_placement(
+                        .begin_agent_turn_from(
                             &req.display,
                             req.content.clone(),
                             req.sent_at_ms,
-                            req.image_placement(),
+                            queue::InputSource::Prompt(req.image_placement()),
                         ),
                     QueuedTurnOptions::Default => return Ok(()),
                 };
@@ -1317,27 +1282,28 @@ impl TuiApp {
 
     /// Starts the next queued input, even while background work is busy.
     pub(crate) fn start_next_queued_input(&mut self) -> bool {
-        if self.conversation.runtime.turns.pause.is_some() {
+        if self.quit_is_pending() {
             return false;
         }
-        let Some((stage, queued)) = self.prompt.pop_next_for_turn() else {
+        let Some((stage, queued)) = schedule::next(self) else {
             return false;
         };
         let was_animating = self.working.is_animating();
         if !was_animating
-            && self.working.last_outcome() == Some(crate::app::working::TurnOutcome::Done)
+            && self.working.last_outcome() == Some(crate::app::working::TurnOutcome::Complete)
         {
             self.working
                 .continue_from_last(crate::app::working::TurnPhase::Working);
         }
         if let Err(queued) = self.start_queued_input(queued) {
-            self.prompt.queue_front(stage, queued);
+            self.queue_mut().push_front(stage, queued);
         }
         if self.working.is_animating()
             && !self.conversation.is_active()
             && !self.turn_submission_is_pending()
         {
-            self.working.finish(crate::app::working::TurnOutcome::Done);
+            self.working
+                .finish(crate::app::working::TurnOutcome::Complete);
         }
         true
     }
@@ -1361,16 +1327,8 @@ impl TuiApp {
 
     pub(crate) fn model_status_snapshot(&self) -> ModelStatusSnapshot {
         let selection = &self.core.config.model_selection;
-        let (availability, reason) =
-            match selection.active.as_ref().map(|model| &model.availability) {
-                Some(smelt_core::ModelAvailability::Available) => ("available", None),
-                Some(smelt_core::ModelAvailability::StaleCatalog) => ("stale_catalog", None),
-                Some(smelt_core::ModelAvailability::Unavailable { reason }) => {
-                    ("unavailable", Some(reason.status_reason().to_string()))
-                }
-                None if selection.requested_key.is_some() => ("pending", None),
-                None => ("none", None),
-            };
+        let (availability, reason) = selection.status();
+        let reason = reason.map(str::to_owned);
         let providers = smelt_core::ManagedModels::provider_kinds()
             .into_iter()
             .map(|provider| {
@@ -1620,6 +1578,8 @@ impl TuiApp {
             overlays: crate::app::overlay_runtime::OverlayRuntime::default(),
             workspace,
             exit: None,
+            control_override: None,
+            accepts_messages: false,
             pending_session_save: false,
             standalone,
             paint_registry: crate::lua::paint::PaintRegistry::default(),
@@ -1755,7 +1715,7 @@ impl TuiApp {
             .signals
             .publish_if_changed("keymap_pending", keymap_pending);
         let fast_mode = self.fast_mode_active();
-        let prompt_queue_revision = self.prompt.queue_revision();
+        let prompt_queue_revision = self.queue().revision();
         self.core.signals.publish_if_changed("fast_mode", fast_mode);
         self.publish_selection_signals();
         self.core
@@ -1962,9 +1922,11 @@ impl TuiApp {
             WorkState::Busy
         } else {
             match outcome {
-                Some(TurnOutcome::Done) if self.continuation_is_scheduled() => WorkState::Working,
-                Some(TurnOutcome::Done) => WorkState::Done,
-                Some(TurnOutcome::Cancelled | TurnOutcome::Errored) => WorkState::Interrupted,
+                Some(TurnOutcome::Complete) if self.continuation_is_scheduled() => {
+                    WorkState::Working
+                }
+                Some(TurnOutcome::Complete) => WorkState::Done,
+                Some(TurnOutcome::Cancelled | TurnOutcome::Failed) => WorkState::Interrupted,
                 None => WorkState::Idle,
             }
         };
@@ -1991,8 +1953,8 @@ impl TuiApp {
         let (state, label) = self.resolve_work_state();
         let outcome_str = match (state, self.working.last_outcome()) {
             (WorkState::Working, _) => "",
-            (_, Some(TurnOutcome::Done)) => "done",
-            (_, Some(TurnOutcome::Cancelled | TurnOutcome::Errored)) => "interrupted",
+            (_, Some(TurnOutcome::Complete)) => "done",
+            (_, Some(TurnOutcome::Cancelled | TurnOutcome::Failed)) => "interrupted",
             _ => "",
         };
 
@@ -2057,24 +2019,14 @@ impl TuiApp {
     /// Call it right after changing any of them, so Lua and tool snapshots
     /// see the new value before the next frame.
     pub(crate) fn publish_selection_signals(&mut self) {
-        let model = self
-            .core
-            .config
-            .active_model()
-            .map(|model| model.key.clone());
-        let mode = self.core.config.mode.as_str().to_string();
-        let reasoning = self.core.config.reasoning_effort.label().to_string();
-        let signals = &mut self.core.signals;
-        signals.publish_if_changed("model", model);
-        signals.publish_if_changed("mode", mode);
-        signals.publish_if_changed("reasoning", reasoning);
+        self.core.publish_selection_signals();
     }
 
     /// The public status from the user's side: `blocked` while the agent
     /// waits on them (a permission request or question, shown or queued),
     /// `working` while it works or will continue on its own, else `idle`.
     fn agent_status(&self) -> &'static str {
-        use smelt_core::public_status::{PublicReason, PublicState};
+        use smelt_control::public_status::{PublicReason, PublicState};
 
         match self.public_status_state_reason() {
             (
@@ -2086,8 +2038,8 @@ impl TuiApp {
         }
     }
 
-    fn public_attention_reason(&self) -> Option<smelt_core::public_status::PublicReason> {
-        use smelt_core::public_status::PublicReason;
+    fn public_attention_reason(&self) -> Option<smelt_control::public_status::PublicReason> {
+        use smelt_control::public_status::PublicReason;
 
         if !self.core.confirms.is_clear() {
             Some(PublicReason::Permission)
@@ -2101,81 +2053,67 @@ impl TuiApp {
     fn public_status_state_reason(
         &self,
     ) -> (
-        smelt_core::public_status::PublicState,
-        Option<smelt_core::public_status::PublicReason>,
+        smelt_control::public_status::PublicState,
+        Option<smelt_control::public_status::PublicReason>,
     ) {
         use crate::app::working::WorkState;
-        use smelt_core::public_status::{PublicReason, PublicState};
+        use smelt_control::public_status::PublicState;
 
         if let Some(reason) = self.public_attention_reason() {
             return (PublicState::NeedsAttention, Some(reason));
         }
 
         let (work_state, _) = self.resolve_work_state();
-        match work_state {
+        let outcome = match work_state {
             WorkState::Working | WorkState::Retrying | WorkState::Paused | WorkState::Busy => {
-                (PublicState::Busy, None)
+                return (PublicState::Busy, None)
             }
-            WorkState::Done | WorkState::Idle | WorkState::Interrupted
-                if self.conversation.runtime.turns.pause.is_some()
-                    && self.continuation_is_scheduled() =>
+            _ if self.conversation.runtime.turns.pause.is_some()
+                && self.continuation_is_scheduled() =>
             {
-                (PublicState::Waiting, None)
+                return (PublicState::Waiting, None)
             }
-            WorkState::Done | WorkState::Idle
-                if self
-                    .core
-                    .session_control
-                    .is_completed(&self.conversation.session().id) =>
-            {
-                (PublicState::Completed, None)
+            WorkState::Idle | WorkState::Done | WorkState::Interrupted => {
+                self.working.last_outcome()
             }
-            WorkState::Done | WorkState::Idle if self.core.has_pending_continuation() => {
-                (PublicState::Waiting, None)
-            }
-            WorkState::Done if !self.platform.terminal_is_focused() => (
-                PublicState::NeedsAttention,
-                Some(PublicReason::TurnComplete),
-            ),
-            WorkState::Done => (PublicState::Idle, Some(PublicReason::TurnComplete)),
-            WorkState::Interrupted => match self.working.last_outcome() {
-                Some(crate::app::working::TurnOutcome::Errored) => {
-                    (PublicState::NeedsAttention, Some(PublicReason::Error))
-                }
-                _ => (PublicState::Idle, Some(PublicReason::Interrupted)),
-            },
-            WorkState::Idle => (PublicState::Idle, None),
-        }
+        };
+        self.conversation.runtime.public_state(
+            &self.core,
+            outcome,
+            Some(self.platform.terminal_is_focused()),
+        )
     }
 
     fn publish_public_status(&mut self) {
-        let (state, reason) = self.public_status_state_reason();
-        let session = self.conversation.session();
-        let report = smelt_core::public_status::StatusReport {
-            state,
-            reason,
-            focused: self.platform.terminal_is_focused(),
-            running_procs: self.core.running_process_count() as u32,
-            running_agents: self.core.running_agent_count(&session.id) as u32,
-            workspace: {
-                let active = self.core.projects.active();
-                smelt_core::public_status::PublicWorkspace {
-                    cwd: self.workspace.cwd().to_owned(),
-                    root: active.active_root.display().to_string(),
-                    project: active.project_name.clone(),
-                    branch: active.branch.clone(),
-                    worktree: active.worktree_name.clone().unwrap_or_default(),
-                }
-            },
-            session: session.into(),
-        };
-        self.platform.publish_status(report);
+        self.platform.publish_status(self.live_report());
+    }
+
+    pub(crate) fn session_status(&self) -> smelt_core::host::SessionStatus {
+        smelt_core::host::SessionStatus {
+            mode_pending: self.mode_pending(),
+            reasoning_pending: self.reasoning_effort_pending(),
+            context_recalculating: self.working.is_compacting()
+                || self.busy_stack.context_recalculating(),
+            ..smelt_core::host::SessionStatus::read(&self.core, self.conversation.session())
+        }
+    }
+
+    pub(crate) fn live_report(&self) -> smelt_control::public_status::StatusReport {
+        self.conversation.runtime.status_report(
+            &self.core,
+            self.workspace.cwd().to_owned(),
+            Some(self.platform.terminal_is_focused()),
+            self.public_status_state_reason(),
+        )
     }
 
     /// Drain pending signal notifications and invoke subscribers.
     pub(crate) fn drain_signals_pending(&mut self) {
         let work = self.lua.shared().begin_work();
-        smelt_harness::session_host::signals::drain(self);
+        if self.core.signals.has_pending() {
+            let lua = self.lua.execution();
+            crate::lua::scope_app(self, || lua.drain_signals());
+        }
         self.finish_lua_work(&work);
     }
 
@@ -2809,6 +2747,7 @@ impl TuiApp {
         )
         .await;
         self.use_terminal_colors(color_probe.colors());
+        self.sync_control();
         let agent_session = self.agent_session();
         if agent_session {
             if let Err(error) = self.core.session_control.initialize() {
@@ -2887,7 +2826,8 @@ impl TuiApp {
                 .filter(|name| self.lua.has_command(name))
             {
                 if self.lua.command_startup_ok(name) == Some(true) {
-                    self.apply_lua_command(trimmed);
+                    let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+                    self.run_prompt_command(trimmed, sent_at_ms);
                 } else {
                     self.notify_error(format!(
                         "\"{}\" has no effect as a startup argument",
@@ -2904,7 +2844,7 @@ impl TuiApp {
                     .filter(|manager| !manager.controller_status().is_ready())
                     .cloned();
                 if let Some(manager) = pending_mcp {
-                    self.prompt.queue_front(
+                    self.queue_mut().push_front(
                         QueueStage::Turn,
                         QueuedInput::request(msg, content, sent_at_ms),
                     );
@@ -3063,6 +3003,14 @@ impl TuiApp {
                         self.dispatch_ui_window_events(false);
                         self.render_normal();
                     }
+                }
+
+                call = smelt_harness::control::Endpoint::receive(&mut self.conversation.runtime.control) => {
+                    call.serve(self).await;
+                    if self.quit_is_pending() {
+                        break 'main;
+                    }
+                    self.request_continuation_render();
                 }
 
                 event = self.platform.receive() => {

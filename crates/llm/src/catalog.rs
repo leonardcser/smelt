@@ -174,6 +174,12 @@ impl Service {
     }
 
     fn lookup(self: &Arc<Self>, request: Request) -> Option<ModelEntry> {
+        let entry = self.local(request);
+        self.schedule_refresh();
+        entry
+    }
+
+    fn local(&self, request: Request) -> Option<ModelEntry> {
         loop {
             let cached = self
                 .state
@@ -181,7 +187,6 @@ impl Service {
                 .unwrap_or_else(|e| e.into_inner())
                 .cached(&request);
             if let Some(entry) = cached {
-                self.schedule_refresh();
                 return entry;
             }
             let mut source = self.source()?;
@@ -205,14 +210,10 @@ impl Service {
             }
             // Another lookup or refresh may have completed while this reader
             // waited. Never insert metadata from an obsolete archive.
-            let entry = if let Some(cached) = state.cached(&request) {
-                cached
-            } else {
-                state.remember(request.clone(), entry.clone());
-                entry
-            };
-            drop(state);
-            self.schedule_refresh();
+            if let Some(cached) = state.cached(&request) {
+                return cached;
+            }
+            state.remember(request, entry.clone());
             return entry;
         }
     }
@@ -394,11 +395,21 @@ pub fn init(cache_dir: Option<PathBuf>, client: reqwest::Client) {
 /// A provider with no catalog key can never resolve, so it neither opens the
 /// catalog nor schedules a download.
 pub fn lookup(provider_type: &str, api_base: &str, model: &str) -> Option<ModelEntry> {
+    SERVICE
+        .get()?
+        .lookup(request(provider_type, api_base, model)?)
+}
+
+/// Inspect local metadata without scheduling network work.
+pub fn local(provider_type: &str, api_base: &str, model: &str) -> Option<ModelEntry> {
+    SERVICE
+        .get()?
+        .local(request(provider_type, api_base, model)?)
+}
+
+fn request(provider_type: &str, api_base: &str, model: &str) -> Option<Request> {
     let providers = catalog_keys(provider_type, api_base);
-    if providers.is_empty() {
-        return None;
-    }
-    SERVICE.get()?.lookup(Request {
+    (!providers.is_empty()).then(|| Request {
         providers,
         model: model.to_string(),
     })
@@ -610,6 +621,19 @@ mod tests {
 
         assert!(json.is_none());
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn inspecting_local_metadata_never_schedules_a_download() {
+        let service = Service::new(None, crate::http::client(), String::new());
+        for _ in 0..2 {
+            let row = service.local(Request {
+                providers: vec!["openai".into()],
+                model: "gpt-4o".into(),
+            });
+            assert!(row.unwrap().pricing.is_some());
+            assert!(!service.state.lock().unwrap().refresh_scheduled);
+        }
     }
 
     #[test]

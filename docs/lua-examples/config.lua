@@ -46,6 +46,12 @@ smelt.settings.remember = {
 -- Settings
 -- These are the built-in defaults. Every key can also be overridden
 -- for one launch with `--set key=value`.
+-- Allow local clients running as this user to read and drive this TUI on Unix. Permission decisions require a separate approver.
+smelt.settings.control = false
+
+-- Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals.
+smelt.settings.control_approver = ""
+
 -- Vi keybindings in the prompt.
 smelt.settings.vim = false
 

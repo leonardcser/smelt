@@ -188,6 +188,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Submit the prompt as Enter does: send it, queue it while the agent works, or run the command it holds. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.",
         &["text"],
         |_, text: Option<String>| -> LuaResult<()> {
+            smelt_core::lua::require_local()?;
             crate::lua::with_app(|app| {
                 app.lua.shared().queue_prompt_submit(text, crate::app::QueueStage::Turn)
             })?
@@ -199,6 +200,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Steer the current response with the prompt as Ctrl+Enter does: the agent reads it at its next request instead of waiting for the turn to end. Starts a turn when the agent is idle; does nothing when the prompt is empty. With `text`, the prompt holds `text` first. The app submits after the current Lua callback returns.",
         &["text"],
         |_, text: Option<String>| -> LuaResult<()> {
+            smelt_core::lua::require_local()?;
             crate::lua::with_app(|app| {
                 app.lua.shared().queue_prompt_submit(text, crate::app::QueueStage::Request)
             })?
@@ -276,8 +278,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Return the queued prompts, oldest first, as `{ text, kind }` rows, including while execution is paused. `kind` is `request` for rows added to the current turn's next request, or `turn` for rows waiting for the next turn.",
         &[],
         |lua, ()| -> LuaResult<Vec<mlua::Table>> {
-            let rows =
-                crate::lua::try_with_app(|app| app.prompt.queued_rows()).unwrap_or_default();
+            let rows = crate::lua::try_with_app(|app| app.queued_rows()).unwrap_or_default();
             rows.into_iter()
                 .map(|row| {
                     let t = lua.create_table()?;

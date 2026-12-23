@@ -30,7 +30,8 @@ end, { name = "nightshift", order = 900 })
 -- The clock moves the strength between frames.
 smelt.timer.every(60000, function() paint:invalidate() end)
 
-smelt.cmd.register("nightshift", function(arg)
+smelt.cmd.register("nightshift", function(ctx)
+  local arg = ctx.args[1]
   if arg and arg ~= "" then
     mode = arg:lower()
   else

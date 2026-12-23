@@ -11,7 +11,7 @@ use crate::lua::module::LuaMod;
 use crate::lua::reg::LuaReg;
 use crate::lua::LuaHandle;
 use crate::lua::LuaShared;
-use crate::signals::SignalKind;
+use crate::signals::{SignalKind, Signals};
 use mlua::prelude::*;
 use std::sync::Arc;
 
@@ -96,7 +96,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Publish `value` for signal `name`. Unavailable while a generation loads: declare the starting value with `smelt.signal.new` in a module body, and publish from hooks and callbacks.",
             &["name", "value"],
             move |lua, (name, value): (LuaSignalName, mlua::Value)| -> LuaResult<()> {
-                require_declared_state(&name.0)?;
+                require_declared_state(lua, &name.0)?;
                 signal_set(lua, &name.0, value, shared.generation_id())
             },
         )?;
@@ -112,11 +112,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                   (names, handler): (OneOrMany<LuaSignalName>, SignalHandler)|
                   -> LuaResult<LuaReg> {
                 for name in &names.0 {
-                    require_declared_state(name)?;
+                    require_declared_state(lua, name)?;
                 }
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
                 let names = names.0.into_iter().map(|name| name.0).collect();
-                Ok(LuaReg::new(subscription(names, handle, shared.generation_id())))
+                Ok(LuaReg::new(subscription(lua, names, handle, shared.generation_id())))
             },
         )?;
     }
@@ -129,9 +129,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "on_shared",
             &["name", "handler"],
             move |lua, (name, handler): (LuaSignalName, LuaCallback<(mlua::Value, mlua::Value), ()>)| {
-                require_declared_state(&name.0)?;
+                require_declared_state(lua, &name.0)?;
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                Ok(LuaReg::unscoped(subscription(vec![name.0], handle, shared.generation_id())))
+                Ok(LuaReg::unscoped(subscription(lua, vec![name.0], handle, shared.generation_id())))
             },
         )?;
     }
@@ -143,11 +143,11 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Declare a signal named `name` with `initial` as its starting value. No-op if the signal already exists.",
             &["name", "initial"],
             move |lua, (name, initial): (LuaSignalName, mlua::Value)| -> LuaResult<()> {
-                require_kind(&name.0, SignalKind::State)?;
+                require_kind(lua, &name.0, SignalKind::State)?;
                 let key = lua.create_registry_value(initial)?;
                 let generation = shared.generation_id();
-                crate::host::try_with_core(|core| {
-                    core.signals.declare_if_missing_for_generation(
+                with_signals(lua, |signals| {
+                    signals.declare_if_missing_for_generation(
                         name.0,
                         SignalKind::State,
                         LuaSignalValue { key, generation },
@@ -162,33 +162,47 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     Ok(())
 }
 
+/// During headless startup the VM owns the declarations until Core is built.
+pub(super) fn with_signals<T>(lua: &Lua, f: impl FnOnce(&mut Signals) -> T) -> Option<T> {
+    if crate::host::host_access_active() {
+        crate::host::try_with_core(|core| f(&mut core.signals))
+    } else {
+        lua.app_data_mut::<Signals>()
+            .map(|mut staged| f(&mut staged))
+    }
+}
+
 /// Subscribe one handler to every name in `names`; the returned undo drops
 /// every subscription.
 pub(super) fn subscription(
+    lua: &Lua,
     names: Vec<String>,
     handle: LuaHandle,
     generation: u64,
-) -> impl FnOnce() -> bool {
-    let handle = std::rc::Rc::new(handle);
-    let subscribed: Vec<(String, u64)> = names
-        .into_iter()
-        .filter_map(|name| {
-            let id = crate::host::try_with_core(|core| {
-                core.signals.subscribe_kind_for_generation(
-                    &name,
-                    crate::signals::SubscriberKind::Lua(std::rc::Rc::clone(&handle)),
-                    generation,
-                )
+) -> impl FnOnce() -> bool + 'static {
+    let handler = crate::signals::SubscriberKind::Lua(std::rc::Rc::new(handle));
+    let subscribed = with_signals(lua, |signals| {
+        names
+            .into_iter()
+            .filter_map(|name| {
+                let id =
+                    signals.subscribe_kind_for_generation(&name, handler.clone(), generation)?;
+                Some((name, id))
             })
-            .flatten()?;
-            Some((name, id))
-        })
-        .collect();
+            .collect::<Vec<_>>()
+    })
+    .unwrap_or_default();
+    let lua = lua.weak();
     move || {
-        subscribed.iter().fold(false, |removed, (name, id)| {
-            crate::host::try_with_core(|core| core.signals.unsubscribe(name, *id)).unwrap_or(false)
-                | removed
+        let Some(lua) = lua.try_upgrade() else {
+            return false;
+        };
+        with_signals(&lua, |signals| {
+            subscribed.iter().fold(false, |removed, (name, id)| {
+                signals.unsubscribe(name, *id) | removed
+            })
         })
+        .unwrap_or(false)
     }
 }
 
@@ -205,8 +219,8 @@ fn kind_mismatch(name: &str, expected: SignalKind) -> LuaError {
 
 /// Reject a name already declared as the other kind, pointing at the module that owns it.
 /// Undeclared names pass: the caller decides what that means.
-pub(super) fn require_kind(name: &str, expected: SignalKind) -> LuaResult<()> {
-    match crate::host::try_with_core(|core| core.signals.kind(name)).flatten() {
+pub(super) fn require_kind(lua: &Lua, name: &str, expected: SignalKind) -> LuaResult<()> {
+    match with_signals(lua, |signals| signals.kind(name)).flatten() {
         Some(actual) if actual != expected => Err(kind_mismatch(name, expected)),
         _ => Ok(()),
     }
@@ -214,8 +228,8 @@ pub(super) fn require_kind(name: &str, expected: SignalKind) -> LuaResult<()> {
 
 /// Require `name` to be a declared state signal, so a typo fails loudly instead of leaving a
 /// subscription that never fires or a write that is dropped.
-fn require_declared_state(name: &str) -> LuaResult<()> {
-    match crate::host::try_with_core(|core| core.signals.kind(name)) {
+fn require_declared_state(lua: &Lua, name: &str) -> LuaResult<()> {
+    match with_signals(lua, |signals| signals.kind(name)) {
         Some(None) => Err(LuaError::RuntimeError(format!(
             "signal `{name}` is not declared; create it with smelt.signal.new(name, initial)"
         ))),
@@ -225,7 +239,7 @@ fn require_declared_state(name: &str) -> LuaResult<()> {
 }
 
 fn signal_get(lua: &Lua, name: &str, generation: u64) -> LuaResult<mlua::Value> {
-    match crate::host::try_with_core(|core| core.signals.get_state_lua(name, lua, generation)) {
+    match with_signals(lua, |signals| signals.get_state_lua(name, lua, generation)) {
         None => Ok(mlua::Value::Nil),
         Some(Ok(value)) => Ok(value),
         Some(Err(_)) => Err(kind_mismatch(name, SignalKind::State)),

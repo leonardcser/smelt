@@ -199,21 +199,18 @@ pub(crate) fn command_spec(
     })
 }
 
-/// The handler arguments of `command`: its free arguments, its flag values
-/// by name and its arguments after `--`.
-pub(crate) fn command_to_lua(
-    lua: &Lua,
-    command: &CommandArgs,
-) -> LuaResult<(mlua::Table, mlua::Table, mlua::Table)> {
+/// Shared projection for CLI subcommands and registered command contexts.
+pub(crate) fn command_to_lua(lua: &Lua, command: CommandArgs) -> LuaResult<mlua::Table> {
     let flags = lua.create_table()?;
     for (name, value) in &command.flags {
         flags.set(name.as_str(), value_to_lua(lua, value)?)?;
     }
-    Ok((
-        lua.create_sequence_from(command.args.iter().map(String::as_str))?,
-        flags,
-        lua.create_sequence_from(command.rest.iter().map(String::as_str))?,
-    ))
+    let out = lua.create_table()?;
+    out.set("name", command.name)?;
+    out.set("args", command.args)?;
+    out.set("flags", flags)?;
+    out.set("rest", command.rest)?;
+    Ok(out)
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -321,13 +318,7 @@ subcommand after the binary has parsed argv.",
                 let Some(command) = s.cli_command.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
                     return Ok(mlua::Value::Nil);
                 };
-                let (args, flags, rest) = command_to_lua(lua, &command)?;
-                let out = lua.create_table()?;
-                out.set("name", command.name)?;
-                out.set("args", args)?;
-                out.set("flags", flags)?;
-                out.set("rest", rest)?;
-                Ok(mlua::Value::Table(out))
+                command_to_lua(lua, command).map(mlua::Value::Table)
             },
         )?;
     }

@@ -278,6 +278,19 @@ Flag specification accepted by `smelt.cli.register_flag`.
 | `description` | `string` |  | Human-readable description for `--help`. |
 | `value_optional` | `boolean` |  | String/Integer flags only. When true, the flag may be passed without a value (`smelt -r` valid alongside `smelt -r abc`); the value-less form yields `""` for String and `0` for Integer. Defaults to `false`. Ignored for Boolean flags. |
 
+### `smelt.cmd.Context`
+
+Arguments of a registered command.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Registered name without a slash. |
+| `text` | `string` |  | Original trailing text for terminal input only. |
+| `args` | `string[]` | yes | Parsed operands. Without a spec, terminal text is one argument and machine words are unchanged. |
+| `flags` | `table<string, any>` | yes | Values of declared flags, keyed by name. |
+| `rest` | `string[]` | yes | Arguments following `--` when the spec declares `rest`. |
+| `source` | `string` | yes | Host-assigned origin: `terminal`, `lua` or `control`. |
+
 ### `smelt.cmd.RegisterOpts`
 
 Options accepted by `smelt.cmd.register`.
@@ -286,11 +299,13 @@ Options accepted by `smelt.cmd.register`.
 | --- | --- | --- | --- |
 | `desc` | `string` |  | Human-readable description shown in `/help` and the slash-command picker. |
 | `args` | `string[]` |  | Positional argument labels used for help text and completion hints. Defaults to the usage of `spec`. |
-| `spec` | [smelt.cli.CommandSpec](types.md#smeltclicommandspec) |  | How the command reads its arguments, the table `smelt.cli.register_command` takes; its `name` is ignored, so one spec serves every alias. The handler then also gets the parsed `args`, `flags` and `rest`, and a parse error is shown instead of running it. |
+| `spec` | [smelt.cli.CommandSpec](types.md#smeltclicommandspec) |  | How the command reads its arguments, the table `smelt.cli.register_command` takes. Its `name` is ignored, so one spec serves every alias. The parser populates `ctx.args`, `ctx.flags` and `ctx.rest` before the handler runs. |
 | `complete` | `table` |  | Path completion by 1-based position, or `rest` after `--`. Each entry is `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning `{ items, searching?, scanning? }`. Requires `spec`. |
 | `args_fn` | `fun(): string[]` |  | Return live argument labels for this command's hint. Overrides `args`; errors or invalid results fall back to `args`. |
-| `busy` | `string` |  | Busy behavior while an agent turn is running: `run` (default), `reject`, `queue_request`, or `queue_command`. |
-| `busy_fn` | `fun(value: string?): string?` |  | Synchronously choose busy behavior from the trailing command arguments. Returning nil uses `busy`; errors or invalid results reject the command. |
+| `busy` | `string` |  | Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`. |
+| `busy_fn` | `fun(value: string?): string?` |  | Synchronously choose busy behavior from the trailing terminal text or first programmatic word. Returning nil uses `busy`; errors or invalid results reject the command. |
+| `headless` | `boolean` |  | Allow execution without a terminal UI. Defaults to false. |
+| `control` | `boolean` |  | Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions. |
 | `startup_ok` | `boolean` |  | If true, the command may run before the runtime has finished bootstrapping. Defaults to `false`. |
 | `hidden` | `boolean` |  | If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`. |
 | `override` | `boolean` |  | If true, replace an existing command with the same name. Defaults to `false`. |
@@ -769,19 +784,6 @@ Single-line input handle returned by `smelt.input.new(opts)`.
 | `set_text` | `fun(text: string): nil` | yes | Replace the current input text. Newlines are collapsed to spaces and the cursor moves to the end. |
 | `on` | `fun(event: smelt.input.Event, func: fun(value: table)): smelt.Reg` | yes | Subscribe to `change`, `submit`, or `cancel`. Callback payload carries `ctx.text`. |
 | `key` | `fun(chord: string, func: fun(value: table)): smelt.Reg` | yes | Bind `func` to `chord` on the underlying input window. Returns a Reg handle. |
-
-### `smelt.ipc.Endpoint`
-
-Independent project-local endpoint. Close it on unload.
-
-| Field | Type | Required | Description |
-| --- | --- | --- | --- |
-| `id` | `fun(self: smelt.ipc.Endpoint): string` | yes | Opaque address for this lifetime only. |
-| `publish` | `fun(self: smelt.ipc.Endpoint, metadata: string)` | yes | Advertise up to 8192 bytes of metadata. |
-| `list` | `fun(self: smelt.ipc.Endpoint): table<string,string>` | yes | Yield for other live addresses mapped to metadata. |
-| `send` | `fun(self: smelt.ipc.Endpoint, id: string, bytes: string): boolean, string?` | yes | Queue up to 8192 bytes, or return false and an error. |
-| `on_message` | `fun(self: smelt.ipc.Endpoint, handler: fun(from: string, bytes: string))` | yes | Install the endpoint's single reader. Messages are handled in order. |
-| `close` | `fun(self: smelt.ipc.Endpoint)` | yes | Stop reading and withdraw the address. |
 
 ### `smelt.layout.Node`
 
@@ -1505,6 +1507,20 @@ Options for `smelt.session.set_title`.
 | --- | --- | --- | --- |
 | `slug` | `string` |  | Session slug. Defaults to one derived from the title. |
 | `history_count` | `integer` |  | History length the title belongs to, as `info().history_count` reported it. Defaults to the current length. |
+
+### `smelt.sessions.Row`
+
+A live session as `smelt.sessions.list` returns it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | yes |  |
+| `title` | `string` |  |  |
+| `cwd` | `string` | yes |  |
+| `branch` | `string` | yes | Empty outside Git. |
+| `state` | `"idle"\|"busy"\|"waiting"\|"completed"\|"needs_attention"` | yes |  |
+| `control` | `boolean` | yes | The session also accepts local control. |
+| `same_project` | `boolean` | yes | It works in this session's repository, including linked worktrees, or in the same directory outside Git. |
 
 ### `smelt.sqlite.Database`
 
@@ -2394,7 +2410,7 @@ Variants: `"exit"` \| `"title"` \| `"mode"`
 
 Name of a state signal. Open alias - plugin-defined signals declared via `smelt.signal.new` are accepted alongside the well-known runtime signals listed here.
 
-Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"docked_dialog"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"pending_interaction"` \| `"prompt_attachment"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_ahead"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_shell"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"terminal_focused"` \| `"tokens_used"` \| `"tps"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_foreground_count"` \| `"work_foreground_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
+Open alias - accepts any `string`. Well-known names: `"agent_status"` \| `"auto_continue_status"` \| `"branch"` \| `"confirm_requested"` \| `"cursor_pos"` \| `"cwd"` \| `"cwd_branch"` \| `"cwd_managed_worktree"` \| `"cwd_project"` \| `"cwd_root"` \| `"cwd_worktree"` \| `"cwd_worktree_path"` \| `"docked_dialog"` \| `"fast_mode"` \| `"history_epoch"` \| `"input_epoch"` \| `"keymap_pending"` \| `"mode"` \| `"model"` \| `"pending_interaction"` \| `"prompt_attachment"` \| `"prompt_queue_revision"` \| `"prompt_resize_active"` \| `"prompt_stashed"` \| `"reasoning"` \| `"running_agents"` \| `"running_procs"` \| `"session_epoch"` \| `"session_slug"` \| `"session_title"` \| `"settings_auto_compact"` \| `"settings_auto_continue"` \| `"settings_auto_reload"` \| `"settings_autoupgrade"` \| `"settings_autoupgrade_channel"` \| `"settings_brave_search_api_key_env"` \| `"settings_cache_ttl_long"` \| `"settings_compact_ahead"` \| `"settings_compact_keep_recent_groups"` \| `"settings_compact_threshold"` \| `"settings_control"` \| `"settings_control_approver"` \| `"settings_fast_mode"` \| `"settings_file_icon_colors"` \| `"settings_file_icons"` \| `"settings_kitty_graphics"` \| `"settings_math_rendering"` \| `"settings_request_audit"` \| `"settings_shell"` \| `"settings_show_cost"` \| `"settings_show_prediction"` \| `"settings_show_slug"` \| `"settings_show_tips"` \| `"settings_show_tokens"` \| `"settings_show_tps"` \| `"settings_system_clipboard"` \| `"settings_terminal_title"` \| `"settings_vim"` \| `"settings_web_fetch_render"` \| `"settings_web_fetch_renderer_command"` \| `"settings_web_search_provider"` \| `"settings_worktree_root"` \| `"task_label"` \| `"terminal_focused"` \| `"tokens_used"` \| `"tps"` \| `"viewport_pos"` \| `"vim_mode"` \| `"vim_pending_input"` \| `"work_busy"` \| `"work_continuation_token"` \| `"work_elapsed_ms"` \| `"work_foreground_count"` \| `"work_foreground_elapsed_ms"` \| `"work_label"` \| `"work_outcome"` \| `"work_pause_kind"` \| `"work_retry_attempt"` \| `"work_retry_remaining_ms"` \| `"work_state"`.
 
 ### `smelt.text.ReferenceKind`
 

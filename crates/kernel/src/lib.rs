@@ -16,6 +16,7 @@ mod control;
 mod errors;
 mod estimate;
 mod outcome;
+pub mod queue;
 mod result_dedup;
 mod services;
 mod settings;

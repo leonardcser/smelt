@@ -48,9 +48,9 @@ smelt.keymap.set("", "<Esc><Esc>", function(ctx)
   end
 
   if restore_insert then
-    smelt.cmd.run("rewind insert quiet")
+    smelt.cmd.run("rewind", { "insert", "quiet" })
   else
-    smelt.cmd.run("rewind quiet")
+    smelt.cmd.run("rewind", { "quiet" })
   end
 end, { desc = "unqueue / jump to latest / cancel work / rewind" })
 

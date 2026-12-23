@@ -94,11 +94,18 @@ pub struct RegisteredCommand {
     pub busy: CommandBusyBehavior,
     pub busy_fn: Option<LuaHandle>,
     pub startup_ok: bool,
+    pub headless: bool,
+    pub control: bool,
     /// If true, hidden from the completer but still dispatchable by name.
     pub hidden: bool,
-    /// How the handler reads its arguments. With a spec, the handler gets
-    /// them parsed, as `(args, flags, rest)`; without, the text as typed.
+    /// How the handler reads operands and flags.
     pub spec: Option<CommandSpec>,
+}
+
+impl RegisteredCommand {
+    pub fn available(&self, frontend: crate::FrontendKind) -> bool {
+        self.headless || frontend.is_interactive()
+    }
 }
 
 pub struct RegisteredWinRenderer {
@@ -947,6 +954,20 @@ impl LuaShared {
         Arc::clone(&self.session.workspace)
     }
 
+    pub fn authorize_workspace_change(
+        &self,
+        update: &crate::projects::WorkspaceUpdate,
+    ) -> Result<(), String> {
+        if let Some(call) = crate::lua::current_tool_invocation() {
+            if call.execution_mode != protocol::ToolExecutionMode::Sequential
+                || !self.take_workspace_change(call.invocation_id, update)
+            {
+                return Err("tool call not authorized for this workspace change".into());
+            }
+        }
+        Ok(())
+    }
+
     /// Consume the exact operation evaluated for this invocation, never its
     /// ambient sandbox access. A child task cannot reuse the approval.
     pub fn take_workspace_change(
@@ -1014,6 +1035,9 @@ impl LuaShared {
         mut command: RegisteredCommand,
         override_existing: bool,
     ) -> Result<u64, String> {
+        if name.is_empty() || name.contains(['/', '\0']) || name.contains(char::is_whitespace) {
+            return Err("expected a nonempty command name without /, whitespace or NUL".into());
+        }
         let token = self.next_registry_token();
         command.token = token;
         let mut commands = self
@@ -1111,6 +1135,22 @@ fn apply_env_var(name: &str, value: Option<&str>) {
 }
 
 impl LuaShared {
+    /// Background timers need not keep an idle owner alive. An unfinished
+    /// command, its controlled children or an outstanding ask still do.
+    pub fn has_pending_operations(&self) -> bool {
+        !self
+            .ask_callbacks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || self
+                .tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .has_pending_commands()
+            || self.session.usage.redeeming()
+    }
+
     pub fn has_pending_task_events(&self) -> bool {
         !self
             .task_inbox

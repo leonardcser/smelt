@@ -163,9 +163,11 @@ fn file_finder_and_content_search_list_what_rules_and_filters_leave() {
         "#,
     )
     .unwrap();
-    for command in ["files", "search needle"] {
-        app.run_lua_result(&format!("smelt.cmd.run('{command}')"))
-            .unwrap();
+    for command in [
+        "smelt.cmd.run('files')",
+        "smelt.cmd.run('search', {'needle'})",
+    ] {
+        app.run_lua_result(command).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let frame = loop {
             app.feed_one(SourceEvent::LuaWakeup);

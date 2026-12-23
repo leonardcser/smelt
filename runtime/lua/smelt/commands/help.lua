@@ -297,8 +297,8 @@ function M.toggle(all)
   })
 end
 
-smelt.cmd.register("help", function(text)
-  M.toggle(tostring(text or ""):match("^%s*all%s*$") ~= nil)
+smelt.cmd.register("help", function(ctx)
+  M.toggle(ctx.args[1] == "all")
 end, { desc = "show keybindings", args = { "[all]" } })
 smelt.keymap.set("", "<F1>", function() M.toggle() end, { desc = "Show keys" })
 

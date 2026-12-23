@@ -18,7 +18,7 @@ smelt-llm.workspace = true
 smelt-mcp = { workspace = true, optional = true }
 smelt-protocol.workspace = true
 smelt-tools = { workspace = true, optional = true }
-tokio = { workspace = true, features = ["time"] }
+tokio = { workspace = true, features = ["sync", "time"] }
 
 [features]
 default = ["typed-tools"]

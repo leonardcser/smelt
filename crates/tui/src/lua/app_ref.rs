@@ -7,6 +7,7 @@
 use crate::app::TuiApp;
 use crate::lua::ui_ops;
 use scoped_tls_hkt::scoped_thread_local;
+use smelt_harness::session_host::{operations, schedule};
 
 pub(crate) enum DeferredLuaOperation {
     WindowKeymap {
@@ -52,13 +53,34 @@ impl smelt_core::host::LuaSession for TuiApp {
     }
 
     fn status(&self) -> smelt_core::host::SessionStatus {
-        smelt_core::host::SessionStatus {
-            mode_pending: self.mode_pending(),
-            reasoning_pending: self.reasoning_effort_pending(),
-            context_recalculating: self.working.is_compacting()
-                || self.busy_stack.context_recalculating(),
-            ..smelt_core::host::SessionStatus::read(&self.core, self.conversation.session())
+        self.session_status()
+    }
+
+    fn submit(&mut self, text: String, reply: smelt_core::host::TurnReply) -> Result<(), String> {
+        if !self.agent_session() {
+            return Err("no agent session is running".into());
         }
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+        schedule::submit(
+            self,
+            schedule::Literal {
+                text,
+                sent_at_ms,
+                reply: Some(reply),
+            },
+        )
+    }
+
+    fn ask_private(&mut self, text: String, done: smelt_core::host::QuestionReply) {
+        operations::ask(self, text, done);
+    }
+
+    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
+        self.lua.shared().queue_command(command)
+    }
+
+    fn operations(&mut self) -> &mut dyn smelt_core::host::SessionOps {
+        self
     }
 
     fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
@@ -75,20 +97,8 @@ impl smelt_core::host::LuaSession for TuiApp {
         self.install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
     }
 
-    fn engine_state(&self) -> smelt_core::host::EngineState {
-        let conversation = &self.conversation;
-        smelt_harness::session_host::SessionFrontend::runtime(self)
-            .turns
-            .engine_state(
-                self.turn_lifecycle_is_active(),
-                conversation.command.name.clone(),
-            )
-    }
-
     fn turn_epoch(&self) -> String {
-        smelt_harness::session_host::SessionFrontend::runtime(self)
-            .turns
-            .epoch()
+        self.conversation.runtime.turns.epoch()
     }
 
     fn ask(

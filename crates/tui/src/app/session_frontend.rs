@@ -2,23 +2,110 @@
 
 use protocol::ToolOutcome;
 use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
+use smelt_harness::session_host::operations::ExitIntent;
 use smelt_harness::session_host::{SessionFrontend, SessionRuntime};
 
 use super::transcript::TranscriptDocument;
-use super::TuiApp;
+use super::{EventOutcome, QueuedInput, TuiApp};
 
-impl SessionFrontend for TuiApp {
-    type Records = TranscriptDocument;
-
+impl smelt_core::host::SessionOps for TuiApp {
     fn core(&mut self) -> &mut smelt_core::Core {
         &mut self.core
     }
 
-    fn runtime(&self) -> &SessionRuntime<TranscriptDocument> {
+    fn modes(&self) -> smelt_core::modes::Modes {
+        self.lua.modes()
+    }
+
+    fn engine_state(&self) -> smelt_core::host::EngineState {
+        self.conversation.runtime.turns.engine_state(
+            self.turn_lifecycle_is_active(),
+            self.conversation.command.name.clone(),
+        )
+    }
+
+    fn set_model(&mut self, model: smelt_core::ActiveModel) -> Result<(), String> {
+        self.apply_resolved_model(model, true);
+        Ok(())
+    }
+
+    fn set_mode(&mut self, mode: protocol::AgentMode) {
+        self.set_mode(mode, true);
+    }
+
+    fn set_reasoning(&mut self, effort: protocol::ReasoningEffort) -> Result<(), String> {
+        self.set_reasoning_effort(effort, true)
+    }
+
+    fn fast_mode(&self) -> bool {
+        self.fast_mode()
+    }
+
+    fn set_fast_mode(&mut self, enabled: bool) {
+        self.set_fast_mode(enabled);
+    }
+
+    fn update_workspace(
+        &mut self,
+        update: smelt_core::projects::WorkspaceUpdate,
+    ) -> Result<(), String> {
+        self.update_workspace(update)
+    }
+}
+
+impl SessionFrontend for TuiApp {
+    type Records = TranscriptDocument;
+
+    type Input = QueuedInput;
+
+    fn cancel_turn(&mut self) {
+        self.apply_event_outcome(EventOutcome::CancelAgent);
+    }
+
+    fn answer_permission(
+        &mut self,
+        handle: u64,
+        choice: smelt_core::ConfirmChoice,
+    ) -> Result<(), String> {
+        self.resolve_pending_confirm(handle, choice, None)
+            .then_some(())
+            .ok_or_else(|| "permission request is no longer pending".into())
+    }
+
+    fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String> {
+        self.enqueue_delivery(note).map_err(Into::into)
+    }
+
+    fn exit(&mut self, intent: ExitIntent) -> Result<(), String> {
+        self.exit_for_control(intent)
+    }
+
+    fn input_queued(&mut self) {
+        self.start_next_queued_input_if_idle();
+    }
+
+    fn resumes_turns(&self) -> bool {
+        true
+    }
+
+    /// Input sent while compacting joins the turn that follows.
+    fn turn_takes_input(&self) -> bool {
+        self.turn_input_is_active()
+    }
+
+    fn status_report(&self) -> smelt_control::public_status::StatusReport {
+        self.live_report()
+    }
+
+    fn session_status(&self) -> smelt_core::host::SessionStatus {
+        self.session_status()
+    }
+
+    fn runtime(&self) -> &SessionRuntime<TranscriptDocument, QueuedInput> {
         &self.conversation.runtime
     }
 
-    fn runtime_mut(&mut self) -> &mut SessionRuntime<TranscriptDocument> {
+    fn runtime_mut(&mut self) -> &mut SessionRuntime<TranscriptDocument, QueuedInput> {
         &mut self.conversation.runtime
     }
 
@@ -37,10 +124,6 @@ impl SessionFrontend for TuiApp {
 
     fn completion_can_apply(&self) -> bool {
         TuiApp::completion_can_apply(self)
-    }
-
-    fn has_queued_request(&self) -> bool {
-        self.prompt.has_queued_request()
     }
 
     fn request_hook_resolved(&mut self) {

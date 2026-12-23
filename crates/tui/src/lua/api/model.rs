@@ -25,13 +25,7 @@ fn pdf_tool_results(provider_type: &str, api_base: &str) -> bool {
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    let m = LuaMod::public(
-        lua,
-        smelt,
-        "model",
-        "Model selector. `smelt.signal.get(\"model\")` reads the active model key, `smelt.model.set(v)` switches, and `smelt.model.list()` returns the available models.",
-        Tier::UiHost,
-    )?;
+    let m = LuaMod::extend(lua, smelt.get("model")?, "smelt.model", Tier::UiHost);
     let host = LuaMod::extend(lua, m.tbl.clone(), "smelt.model", Tier::Host);
     host.fn_("list",
         "Return picker-visible `{ key, name, display_name?, provider, api_base, provider_type }` records. Hidden catalog models remain selectable by explicit key.",
@@ -96,12 +90,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             else {
                 return Ok(None);
             };
-            let resolved = smelt_llm::resolve_pricing(
-                active.catalog_name(),
-                &active.provider_type,
-                &active.api_base,
-                &active.config,
-            );
+            let resolved = active.pricing();
             let t = lua.create_table()?;
             t.set("input", resolved.pricing.input)?;
             t.set("output", resolved.pricing.output)?;
@@ -126,51 +115,17 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             else {
                 return Ok(None);
             };
-            let modalities = active.input_modalities();
-            let catalog = smelt_llm::catalog::lookup(
-                &active.provider_type,
-                &active.api_base,
-                active.catalog_name(),
-            );
-            let max_tokens = active
-                .config
-                .max_tokens
-                .or_else(|| catalog.as_ref().and_then(|entry| entry.output_tokens));
-            let context_window = active
-                .config
-                .context_window
-                .or(runtime_context_window)
-                .or_else(|| catalog.as_ref().and_then(|entry| entry.context_window));
-            let supports_reasoning = active
-                .config
-                .supports_reasoning
-                .or_else(|| catalog.as_ref().and_then(|entry| entry.supports_reasoning));
-            let data = (
-                modalities,
-                active.provider_type,
-                active.api_base,
-                active.api_key_env,
-                active.model_name,
-                max_tokens,
-                context_window,
-                supports_reasoning,
-                active.config.tool_calling(),
-                active.config.input_modalities.is_some(),
-                catalog.and_then(|entry| entry.input_modalities).is_some(),
-            );
-            let (
-                modalities,
-                provider_type,
-                api_base,
-                api_key_env,
-                model,
-                max_tokens,
-                context_window,
-                supports_reasoning,
-                tool_calling,
-                has_config_modalities,
-                has_catalog_modalities,
-            ) = data;
+            let catalog = smelt_llm::catalog::lookup(&active.provider_type, &active.api_base, active.catalog_name()).unwrap_or_default();
+            let smelt_core::runtime_state::ModelCapabilities {
+                input_modalities: modalities, max_tokens, context_window, supports_reasoning,
+                catalog_modalities: has_catalog_modalities,
+            } = active.capabilities(runtime_context_window, catalog);
+            let provider_type = active.provider_type;
+            let api_base = active.api_base;
+            let api_key_env = active.api_key_env;
+            let model = active.model_name;
+            let tool_calling = active.config.tool_calling();
+            let has_config_modalities = active.config.input_modalities.is_some();
 
             let t = lua.create_table()?;
             t.set("model", model)?;
@@ -284,37 +239,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             context_window.set("observed_revision", probe.observed_revision)?;
             out.set("context_window", context_window)?;
             Ok(out)
-        },
-    )?;
-    m.declaration_fn(
-        "fast",
-        "Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let (supported, active) = crate::lua::try_with_app(|app| (app.fast_mode_supported(), app.fast_mode_active()))
-                .unwrap_or((false, false));
-            let out = lua.create_table()?;
-            out.set("supported", supported)?;
-            out.set("active", active)?;
-            Ok(out)
-        },
-    )?;
-    m.live_only_fn(
-        "set_fast",
-        "Enable or disable accelerated inference for the current session. See `fast()`.",
-        &["enabled"],
-        |_, enabled: bool| -> LuaResult<()> {
-            crate::lua::with_app(|app| app.set_fast_mode(enabled))
-        },
-    )?;
-    m.live_only_fn(
-        "set",
-        "Switch the active model by key. Errors when the name cannot be resolved.",
-        &["name"],
-        |_, name: String| -> LuaResult<()> {
-            crate::lua::try_with_app(|app| app.apply_model_ref(&name))
-                .ok_or_else(|| LuaError::external("smelt.model.set: app not initialized"))?
-                .map_err(LuaError::external)
         },
     )?;
     Ok(())

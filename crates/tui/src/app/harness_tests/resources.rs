@@ -793,7 +793,8 @@ fn bundled_btw_ask_on_claude_code_uses_the_active_model_unless_preferred() {
             assert!(app.run_lua(&format!("smelt.model.set_preferred(\"btw\", {key:?})")));
         }
 
-        app.apply_lua_command("btw what changed?");
+        app.run_lua_result("smelt.cmd.run('btw', {'what changed?'})")
+            .unwrap();
         app.drive_lua_tasks();
 
         let models: Vec<_> = engine_ask_models_and_efforts(app.drain_engine_sends())

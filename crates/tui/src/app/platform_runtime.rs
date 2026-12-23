@@ -66,9 +66,9 @@ pub(super) struct PlatformRuntime {
     job_completion_rx: tokio::sync::mpsc::UnboundedReceiver<smelt_tools::process::JobCompletion>,
     app_event_tx: tokio::sync::mpsc::UnboundedSender<AppEvent>,
     app_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<AppEvent>>,
-    public_status: Option<smelt_core::public_status::StatusPublisher>,
+    public_status: Option<smelt_control::public_status::StatusPublisher>,
     #[cfg(test)]
-    pub(super) status_updates: Option<Vec<smelt_core::public_status::StatusReport>>,
+    pub(super) status_updates: Option<Vec<smelt_control::public_status::StatusReport>>,
     http_client: Option<engine::HttpClient>,
     context_window_tx: Option<tokio::sync::mpsc::UnboundedSender<ContextWindowUpdate>>,
     context_window_rx: Option<tokio::sync::mpsc::UnboundedReceiver<ContextWindowUpdate>>,
@@ -96,7 +96,7 @@ impl PlatformRuntime {
             });
         // Only agent sessions are listed by `smelt status`.
         let public_status = match agent_session.then(|| {
-            smelt_core::public_status::StatusPublisher::new_in(env.runtime_dir(), env.pid())
+            smelt_control::public_status::StatusPublisher::new_in(env.runtime_dir(), env.pid())
         }) {
             None => None,
             Some(Ok(publisher)) => Some(publisher),
@@ -160,6 +160,10 @@ impl PlatformRuntime {
 
     pub(super) fn claim_failed_terminal(&mut self) {
         self.terminal = None;
+    }
+
+    pub(super) fn is_live_session(&self) -> bool {
+        self.terminal.is_some() && self.public_status.is_some()
     }
 
     pub(super) fn terminal_is_focused(&self) -> bool {
@@ -328,10 +332,10 @@ impl PlatformRuntime {
     pub(super) fn public_status_path(&self) -> Option<&std::path::Path> {
         self.public_status
             .as_ref()
-            .map(smelt_core::public_status::StatusPublisher::path)
+            .map(smelt_control::public_status::StatusPublisher::path)
     }
 
-    pub(super) fn publish_status(&mut self, report: smelt_core::public_status::StatusReport) {
+    pub(super) fn publish_status(&mut self, report: smelt_control::public_status::StatusReport) {
         #[cfg(test)]
         if let Some(updates) = self.status_updates.as_mut() {
             updates.push(report.clone());

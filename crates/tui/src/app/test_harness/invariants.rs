@@ -374,9 +374,9 @@ impl TestApp {
         const PENDING_DIALOGS_CAP: usize = 64;
 
         assert!(
-            self.tui.prompt.queued_len() <= crate::app::MAX_QUEUED_MESSAGES,
+            self.tui.queue().len() <= crate::app::MAX_QUEUED_MESSAGES,
             "queued_inputs {} > cap {}",
-            self.tui.prompt.queued_len(),
+            self.tui.queue().len(),
             crate::app::MAX_QUEUED_MESSAGES,
         );
         assert!(

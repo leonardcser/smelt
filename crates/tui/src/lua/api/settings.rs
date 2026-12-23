@@ -325,6 +325,9 @@ fn unknown_key_err(key: &str) -> LuaError {
 }
 
 fn apply_setting(shared: &SharedRef, key: String, parsed: SettingValue) -> LuaResult<()> {
+    if matches!(key.as_str(), "control" | "control_approver") {
+        smelt_core::lua::require_local()?;
+    }
     shared
         .settings_overrides
         .lock()

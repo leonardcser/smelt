@@ -69,12 +69,12 @@ Use a Lua command when you need to open UI, change runtime state or call other
 commands. Register it from `init.lua` or a plugin:
 
 ```lua
-smelt.cmd.register("hello", function(arg)
-  local name = (arg and arg ~= "") and arg or "world"
+smelt.cmd.register("hello", function(ctx)
+  local name = ctx.args[1] or "world"
   smelt.notify.info("hello, " .. name .. "!")
 end, { desc = "say hi" })
 ```
 
-Use `smelt.cmd.run("name args")` to call another command. See
+Use `smelt.cmd.run("hello", { "Ada Lovelace" })` to call another command. See
 [Commands and events](../extend/commands-and-events.md) for options such as busy
 behaviour and hidden commands.

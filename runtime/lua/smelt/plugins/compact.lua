@@ -354,13 +354,20 @@ end
 
 -- ── /compact command ──────────────────────────────────────────────────
 
-local function manual(arg)
+local function manual(ctx)
+	if #ctx.args > 1 then error("usage: /compact [instructions]", 0) end
 	set_consecutive_failures(0)
 	local history = smelt.session.model_messages()
-	if not history or #history == 0 then return smelt.notify.error("nothing to compact") end
+	if not history or #history == 0 then
+		if ctx.source == "control" then error("nothing to compact", 0) end
+		return smelt.notify.error("nothing to compact")
+	end
 	local tokens = smelt.session.status().context.tokens
-	local job = start_job({ kind = "manual", started_tokens = tokens }, history, arg)
-	if not job then return smelt.notify.info("nothing old enough to compact") end
+	local job = start_job({ kind = "manual", started_tokens = tokens }, history, ctx.args[1])
+	if not job then
+		if ctx.source == "control" then error("nothing old enough to compact", 0) end
+		return smelt.notify.info("nothing old enough to compact")
+	end
 	job.data.trigger_tokens = tokens
 	install(job, "manual", function(action)
 		if action and action.action == "abort" then smelt.notify.error(action.message) end
@@ -454,6 +461,7 @@ smelt.signal.on({ "session_epoch", "history_epoch" }, invalidate)
 smelt.events.on("session_started", reset_session)
 smelt.cmd.register("compact", manual, {
 	desc = "compact conversation history",
+	headless = true, control = true,
 	args = { "<instructions>" },
 	busy = "reject",
 })

@@ -7,6 +7,19 @@
 ---@class smelt.session
 local session = {}
 
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Accept messages that other local agents send with `smelt.sessions.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@see smelt.sessions.message
+---@type fun(accept: boolean): nil
+session.accept_messages = nil
+
+--- Ask a private question against the current model context. Uses tokens
+--- but runs no tools and adds nothing to history. Call from a yielding task.
+--- Returns the answer or nil, err.
+---@type fun(question: string): string?, string?
+session.ask = nil
+
 --- Install a model-context checkpoint without deleting transcript history. Takes `{ kind?, summary, first_live_message_index, tokens_before?, guard? }`; future model requests use the summary plus the original model-visible suffix starting at the 1-based `first_live_message_index`. When `guard` from `smelt.guard` is provided, the checkpoint is installed only while the guard is alive; otherwise it returns `nil`. Returns `true` when a checkpoint was installed, or `nil` when the boundary would be a no-op. Use `smelt.session.model_messages()` to read the model-visible messages after checkpointing.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@see smelt.session.model_messages
@@ -31,6 +44,12 @@ session.context_breakdown = nil
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(name: string, text: string?, opts: table?): nil
 session.context_note = nil
+
+--- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
+--- Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.
+--- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
+---@type fun(enabled: boolean?): boolean
+session.control = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Return user and assistant text from semantic history, excluding system
@@ -183,6 +202,16 @@ session.set_title = nil
 --- Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, context = { state, tokens?, previous_tokens?, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count while `ready`, and `nil` before the first usage report. While recalculating, `tokens` is `nil` and `previous_tokens` keeps the last reading for display. Markers are `*` for pending config and `?` for stale readings.
 ---@type fun(): table
 session.status = nil
+
+--- Queue literal text as a user turn and wait for that turn's result.
+--- No slash commands, shell escapes or file expansion. `text` is nil if
+--- the assistant returned no text. Returns nil, message on failure, plus
+--- { turn, kind?, retry_at_ms? } if the turn started. Cancellation has
+--- kind "cancelled". Retry times are Unix milliseconds.
+--- Use in a yielding command or spawned task in a terminal or persistent
+--- headless session, not a tool. Cancelling the wait doesn't cancel the turn.
+---@type fun(text: string): { turn: integer, text: string? }?, string?, { turn: integer, kind: string?, retry_at_ms: integer? }?
+session.submit = nil
 
 --- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The transition is pending when this returns. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd }`, the resolved target, or `nil, err` when the path is not a usable directory.

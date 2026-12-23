@@ -1,6 +1,7 @@
 use crate::app::{
     EventOutcome, PendingChordPolicy, PromptWorkState, QueueStage, QueuedInput, TuiApp,
 };
+use smelt_harness::session_host::schedule;
 
 use crate::app::agent::TurnStart;
 use crate::app::lua_bridge::KeymapReach;
@@ -147,6 +148,7 @@ impl TuiApp {
         match outcome {
             EventOutcome::Noop => false,
             EventOutcome::Quit => {
+                self.request_quit(None);
                 self.discard_turn(crate::app::TurnEnd::Cancelled);
                 true
             }
@@ -216,11 +218,11 @@ impl TuiApp {
                     attachments: Vec::new(),
                     image_indices: Vec::new(),
                 });
-            match self.begin_agent_turn_with_placement(
+            match self.begin_agent_turn_from(
                 &submission.display,
                 submission.content,
                 sent_at_ms,
-                placement,
+                super::queue::InputSource::Prompt(placement),
             ) {
                 TurnStart::Started => {
                     self.commit_prompt_submission(cut);
@@ -271,9 +273,7 @@ impl TuiApp {
     pub(super) fn finish_outside_dispatch(&mut self, outcome: EventOutcome) {
         self.emit_prompt_text_changed_if_dirty();
         self.emit_split_resizes();
-        if self.apply_event_outcome(outcome) {
-            self.request_quit(None);
-        }
+        self.apply_event_outcome(outcome);
     }
 
     fn commit_prompt_submission(&mut self, cut: crate::input::PromptCut) {
@@ -651,8 +651,11 @@ impl TuiApp {
         if submission.content.is_empty() {
             return EventOutcome::Noop;
         }
-        if self.queue_explicit_submission(QueuedInput::from_prompt(submission, sent_at_ms), target)
-        {
+        if schedule::enqueue(
+            self,
+            target,
+            QueuedInput::from_prompt(submission, sent_at_ms),
+        ) {
             self.commit_prompt_submission(cut);
             self.emit_prompt_submit(Some(target));
         }
@@ -660,16 +663,16 @@ impl TuiApp {
     }
 
     fn handle_empty_submit(&mut self) -> EventOutcome {
-        if !self.prompt.queue_is_empty() {
+        if self.queue().has_waiting() {
             self.conversation.runtime.turns.queue_released();
         }
         match self.prompt_work_state() {
             PromptWorkState::TurnActive => {
                 self.clear_prompt_prediction();
-                if self.prompt.has_queued_request() {
+                if self.queue().has_request() {
                     return self.send_queued_request_now();
                 }
-                if self.prompt.front_turn_can_be_request() {
+                if self.queue().front_turn_is_request() {
                     self.promote_next_queued_turn_to_request();
                 }
                 return EventOutcome::Noop;
@@ -688,7 +691,7 @@ impl TuiApp {
             PromptWorkState::Idle => {}
         }
 
-        if !self.prompt.queue_is_empty() {
+        if self.queue().has_waiting() {
             self.start_next_queued_input_if_idle();
             return EventOutcome::Noop;
         }
@@ -704,7 +707,7 @@ impl TuiApp {
     /// waits for go on in the background. With none, the turn is interrupted,
     /// unless the agent is about to read the steer anyway.
     fn send_queued_request_now(&mut self) -> EventOutcome {
-        let steer = self.prompt.front_request_id();
+        let steer = self.queue().request_ids().next();
         let moved = self.core.detach_foreground();
         let nothing_blocks = self.conversation.active().is_some_and(|turn| {
             !turn.pending.is_empty()
@@ -724,8 +727,8 @@ impl TuiApp {
     }
 
     fn promote_next_queued_turn_to_request(&mut self) {
-        if self.prompt.promote_turn_to_request() {
-            self.steer_queued_requests();
+        if self.queue_mut().promote_turn_to_request() {
+            schedule::steer(self);
         }
     }
 
@@ -734,9 +737,9 @@ impl TuiApp {
             return;
         }
         // The cancel ends every steer of the turn, which the next turns take up.
-        let interrupted = self.prompt.suspend_for_interrupt();
+        let interrupted = self.queue_mut().take_for_interrupt();
         self.discard_turn(crate::app::TurnEnd::Cancelled);
-        if self.prompt.restore_after_interrupt(interrupted) {
+        if self.queue_mut().restore_interrupted(interrupted) {
             self.conversation.runtime.turns.pause = None;
             self.start_next_queued_input();
         }
@@ -1618,6 +1621,7 @@ mod tests {
     use crate::app::working::TurnPhase;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use protocol::AgentMode;
+    use smelt_harness::session_host::schedule;
     use std::sync::{Mutex, MutexGuard, OnceLock};
 
     #[test]
@@ -1679,7 +1683,11 @@ mod tests {
     }
 
     fn queue_stages(app: &TestApp) -> Vec<String> {
-        app.tui.prompt.queued_kinds()
+        app.tui
+            .queued_rows()
+            .iter()
+            .map(|row| row.stage.as_str().to_owned())
+            .collect()
     }
 
     fn insert_prompt_image(app: &mut TestApp, label: &str) {
@@ -2143,7 +2151,7 @@ mod tests {
         app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
 
         assert_eq!(
-            app.tui.prompt.queued_len(),
+            app.tui.queue().len(),
             crate::app::queue::MAX_QUEUED_MESSAGES
         );
         assert_eq!(
@@ -2196,7 +2204,8 @@ mod tests {
         let mut app = TestApp::builder().build();
         assert!(app.run_lua(
             r#"
-                smelt.cmd.register("request-body", function(arg)
+                smelt.cmd.register("request-body", function(ctx)
+                    local arg = ctx.args[1]
                     smelt.engine.submit_command({
                         name = "request-body",
                         body = "expanded " .. (arg or ""),
@@ -2464,21 +2473,25 @@ mod tests {
                     app.tui.conversation.runtime.turns.pause = Some(pause);
                     if full {
                         for _ in 0..crate::app::queue::MAX_QUEUED_MESSAGES {
-                            assert!(app.tui.prompt.try_queue_turn(QueuedInput::request(
-                                "queued",
-                                protocol::Content::text("queued"),
-                                0,
-                            )));
+                            assert!(app.tui.queue_mut().try_push(
+                                crate::app::QueueStage::Turn,
+                                QueuedInput::request(
+                                    "queued",
+                                    protocol::Content::text("queued"),
+                                    0,
+                                )
+                            ));
                         }
                     }
                     assert_eq!(
-                        app.tui.queue_explicit_submission(
+                        schedule::enqueue(
+                            &mut app.tui,
+                            target,
                             QueuedInput::request(
                                 "follow-up",
                                 protocol::Content::text("follow-up"),
                                 0,
                             ),
-                            target,
                         ),
                         !full,
                     );
@@ -2624,7 +2637,8 @@ mod tests {
         let mut app = TestApp::builder().build();
         assert!(app.run_lua(
             r#"
-                smelt.cmd.register("qbody", function(arg)
+                smelt.cmd.register("qbody", function(ctx)
+                    local arg = ctx.args[1]
                     smelt.engine.submit_command({
                         name = "qbody",
                         body = "expanded " .. (arg or ""),
@@ -2740,9 +2754,10 @@ mod tests {
         let mut app = TestApp::builder().build();
         app.start_turn(1);
         let note = protocol::HistoryNote::notice("Background process 42 exited.");
-        app.tui
-            .prompt
-            .try_queue_turn(crate::app::QueuedInput::Delivery(note));
+        app.tui.queue_mut().try_push(
+            crate::app::QueueStage::Turn,
+            crate::app::QueuedInput::Delivery(note),
+        );
 
         app.clear_actions();
         app.press(KeyCode::Enter);

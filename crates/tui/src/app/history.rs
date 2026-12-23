@@ -10,7 +10,7 @@ use crate::app::TuiApp;
 use smelt_core::Block;
 use smelt_transcript::content::transcript::Transcript;
 
-use protocol::{AgentMode, HistoryItem};
+use protocol::HistoryItem;
 
 /// Identifies the history a background preparation read. Destructive changes
 /// bump the epoch, appends change the length, and compaction moves the
@@ -330,15 +330,25 @@ impl TuiApp {
         self.publish_shared_session_state();
     }
 
+    fn restore_session_selections(&mut self, loaded: &smelt_session::Session) {
+        let selections = self.core.session_selections(loaded);
+        if let Some(mode) = selections.mode {
+            self.set_mode(mode, false);
+        }
+        if let Some(key) = selections.model {
+            self.restore_session_model(&loaded.id, &key);
+        }
+        if let Some(effort) = selections.reasoning_effort {
+            self.set_reasoning_effort(effort, false)
+                .expect("restored reasoning reconciliation cannot fail");
+        }
+    }
+
     /// Stable requested key so session restore preserves provider/auth identity,
     /// including a selection that is pending managed-model refresh.
     fn restore_session_model(&mut self, session_id: &str, model_key: &str) {
-        let resolved_key =
-            smelt_core::config::resolve_model_ref(&self.core.config.available_models, model_key)
-                .ok()
-                .map(|resolved| resolved.key.clone());
-        if let Some(key) = resolved_key {
-            self.apply_model(&key, false);
+        if let Ok(active) = self.core.resolve_model(model_key) {
+            self.apply_resolved_model(active, false);
         } else if smelt_core::managed_model_selection_is_pending(
             &self.core.config.providers,
             &self.core.config.available_models,
@@ -496,13 +506,13 @@ impl TuiApp {
         // Lua tasks before clearing state so stale events and child processes
         // don't restore old data into the new session.
         if !self.conversation.is_active() {
-            smelt_harness::session::TurnControl::Cancel.apply(self);
+            smelt_harness::session_host::turn::TurnControl::Cancel.apply(self);
         }
         if !self.begin_session_replacement() {
             return;
         }
         self.core.reset_session_access();
-        self.prompt.clear_queue();
+        self.queue_mut().clear();
         self.working.clear();
         if let Some(w) = self.ui.win_mut(crate::app::PROMPT_WIN) {
             w.pin_scroll(0);
@@ -609,22 +619,7 @@ impl TuiApp {
         let old_id = self.conversation.session().id.clone();
         let preserve_prompt = old_id == loaded.id && self.session_is_read_only();
 
-        if self.core.startup_overrides.mode.is_none() {
-            if let Some(mode) = loaded.mode.as_deref().and_then(AgentMode::parse) {
-                self.set_mode(mode, false);
-            }
-        }
-        if !self.core.startup_overrides.fixes_model_selection() {
-            if let Some(ref model_key) = loaded.model {
-                self.restore_session_model(&loaded.id, model_key);
-            }
-        }
-        if self.core.startup_overrides.reasoning_effort.is_none() {
-            if let Some(effort) = loaded.reasoning_effort.clone() {
-                self.set_reasoning_effort(effort, false)
-                    .expect("restored reasoning reconciliation cannot fail");
-            }
-        }
+        self.restore_session_selections(&loaded);
 
         let (transcript, unrecorded) = match transcript {
             StoredTranscript::Records(transcript) => (*transcript, None),
@@ -645,7 +640,7 @@ impl TuiApp {
         self.bump_epoch("session_epoch");
         self.core.reset_session_access();
         if !preserve_prompt {
-            self.prompt.clear_queue();
+            self.queue_mut().clear();
             let mut pctx = crate::input::prompt_ctx_mut(&mut self.ui);
             self.prompt.input.clear(&mut pctx);
         }

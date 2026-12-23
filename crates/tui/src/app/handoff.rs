@@ -31,6 +31,8 @@ pub struct Handoff {
     pub(crate) stash: Option<Draft>,
     /// Servers and other commands the agent left running.
     pub(crate) jobs: Vec<UnattendedJob>,
+    /// `/control on` or `/control off`, over the setting.
+    pub(crate) control: Option<bool>,
 }
 
 /// Prompt text with its images.
@@ -113,6 +115,7 @@ impl TuiApp {
             draft: self.prompt.unsent(context),
             stash: self.prompt.stashed(),
             jobs: self.core.jobs.unattended(),
+            control: self.control_override,
         };
         let _ = tokio::time::timeout(JOBS_END_TIMEOUT, self.core.jobs.clear_and_wait()).await;
         handoff
@@ -124,6 +127,8 @@ impl TuiApp {
         self.prompt
             .take_over(&mut context, handoff.draft, handoff.stash);
         let _ = self.queue_prompt_text_changed_if_dirty();
+        self.control_override = handoff.control;
+        self.sync_control();
 
         let shell = self.core.shell_spec();
         let mut restarted = Vec::new();
@@ -168,6 +173,7 @@ mod tests {
                 sandbox: None,
                 output_path: None,
             }],
+            control: Some(true),
         };
         let path = handoff.save(dir.path()).unwrap().unwrap();
         #[cfg(unix)]

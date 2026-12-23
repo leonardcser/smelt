@@ -12,7 +12,7 @@ fn upgrade_status_view_shows_shared_download_progress() {
           assert(args[2] == "status", "status view must not start an installation")
           return { exit_code = 0, stdout = '{"current":"v0.6.2","status":{"operation_id":"shared-worker","channel":"stable","target":"v0.7.0","stage":"downloading","running":true,"downloaded_bytes":18874368,"total_bytes":33554432,"executable":"/opt/smelt/bin/smelt"}}' }
         end
-        smelt.cmd.run("upgrade status")
+        smelt.cmd.run("upgrade", {"status"})
     "#).unwrap();
     drive_lua_tasks(&mut app);
     insta::assert_snapshot!("upgrade_status_download", upgrade_status_dialog(&mut app));
@@ -55,7 +55,7 @@ fn upgrade_status_view_updates_guidance_without_reopening() {
         ),
     ] {
         assert!(app.run_lua(&format!(
-            "upgrade_reply = {reply}; smelt.cmd.run('upgrade status')"
+            "upgrade_reply = {reply}; smelt.cmd.run('upgrade', {{'status'}})"
         )));
         drive_lua_tasks(&mut app);
         insta::assert_snapshot!(name, upgrade_status_dialog(&mut app));
@@ -92,7 +92,7 @@ fn startup_banner_shows_compact_upgrade_status() {
         ),
     ] {
         assert!(app.run_lua(&format!(
-            "upgrade_reply = {reply}; smelt.cmd.run('upgrade status')"
+            "upgrade_reply = {reply}; smelt.cmd.run('upgrade', {{'status'}})"
         )));
         drive_lua_tasks(&mut app);
         app.press(KeyCode::Esc);
@@ -2782,8 +2782,8 @@ fn open_confirm_needs_attention_without_statusline_pending() {
     assert_eq!(
         app.public_status_state_reason(),
         (
-            smelt_core::public_status::PublicState::NeedsAttention,
-            Some(smelt_core::public_status::PublicReason::Permission)
+            smelt_control::public_status::PublicState::NeedsAttention,
+            Some(smelt_control::public_status::PublicReason::Permission)
         )
     );
     let text = app.render_to_frame().text();
@@ -3624,11 +3624,11 @@ fn public_status_open_question_needs_attention() {
     let (state, reason) = app.public_status_state_reason();
     assert_eq!(
         state,
-        smelt_core::public_status::PublicState::NeedsAttention
+        smelt_control::public_status::PublicState::NeedsAttention
     );
     assert_eq!(
         reason,
-        Some(smelt_core::public_status::PublicReason::Question)
+        Some(smelt_control::public_status::PublicReason::Question)
     );
 }
 
@@ -4151,7 +4151,7 @@ fn btw_command_preserves_model_history_prefix_and_appends_question() {
     let expected_prefix = protocol::history_to_messages(&app.model_history());
 
     {
-        app.apply_lua_command("btw what changed?");
+        app.run_prompt_command("/btw what changed?");
         app.drive_lua_tasks();
     }
 
@@ -4184,7 +4184,7 @@ fn btw_dialog_paints_a_selected_delta_before_a_coalesced_final_response() {
     app.push_assistant_text("Call `buf:source(text)`.");
 
     {
-        app.apply_lua_command("btw show me a tiny example");
+        app.run_prompt_command("/btw show me a tiny example");
         app.drive_lua_tasks();
     }
     let ask_id = app.pending_ask_id().expect("/btw registered ask callback");
@@ -4251,7 +4251,7 @@ fn btw_dialog_paints_a_selected_delta_before_a_coalesced_final_response() {
 fn btw_dialog_resets_rejected_draft_and_recovers_without_waiting_styles() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(70, 22);
-    app.apply_lua_command("btw explain the retry");
+    app.run_prompt_command("/btw explain the retry");
     app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("/btw registered ask callback");
     app.feed_one(SourceEvent::engine(protocol::EngineEvent::EngineAskDelta {
@@ -4334,7 +4334,7 @@ fn plain_buffer_source_shows_in_a_dialog() {
 fn btw_dialog_shows_a_failed_answer() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(70, 22);
-    app.apply_lua_command("btw explain the retry");
+    app.run_prompt_command("/btw explain the retry");
     app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("/btw registered ask callback");
     app.feed_one(SourceEvent::engine(
@@ -4367,7 +4367,7 @@ fn btw_dialog_streams_before_a_busy_engine_queue_reaches_the_final_response() {
     app.push_assistant_text("Call `buf:source(text)`.");
 
     {
-        app.apply_lua_command("btw show me a tiny example");
+        app.run_prompt_command("/btw show me a tiny example");
         app.drive_lua_tasks();
     }
     let ask_id = app.pending_ask_id().expect("/btw registered ask callback");
@@ -4423,7 +4423,7 @@ fn btw_follow_up_continues_the_answered_questions() {
     app.set_terminal_size(70, 30);
     app.session_append_history(protocol::HistoryItem::user(protocol::Content::text("u1")));
     app.push_assistant_text("a1");
-    app.apply_lua_command("btw first side question");
+    app.run_prompt_command("/btw first side question");
     app.drive_lua_tasks();
     let sends = app.drain_engine_sends();
     assert!(sends.iter().any(|send| matches!(
@@ -4496,7 +4496,7 @@ fn btw_dialog_shows_a_request_that_cannot_be_sent_and_takes_another() {
         app.render_to_frame().text()
     };
 
-    app.apply_lua_command("btw first question");
+    app.run_prompt_command("/btw first question");
     app.drive_lua_tasks();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("first question"), "{frame}");

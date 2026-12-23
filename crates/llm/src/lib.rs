@@ -41,7 +41,10 @@ pub use client::{
     ChatOptions, ChatProvider, ChatRequest, ChatRequestOptions, ChatTransport, CopilotInitiator,
     PreparedRequest, ProviderClient, RequestAttemptInfo,
 };
-pub use config::{effective_reasoning_effort, reasoning_catalog, resolved_input_modalities};
+pub use config::{
+    effective_reasoning_effort, merged_input_modalities, reasoning_catalog,
+    resolved_input_modalities,
+};
 pub(crate) use endpoint::endpoint_url;
 pub use endpoint::{api_base_normalization_hint, normalize_api_base, ApiBaseNormalizationHint};
 pub(crate) use error::{parse_retry_after, retry_delay_for, unix_now};
@@ -55,7 +58,9 @@ pub use kind::{
     is_kimi_code_api_base, AgentKind, ApiKeyAuth, AuthKind, BackendKind, ProviderDescriptor,
     ProviderKind, WireApi,
 };
-pub use pricing::{resolve as resolve_pricing, ModelPricing, PricingSource, ResolvedPricing};
+pub use pricing::{
+    resolve as resolve_pricing, resolve_rates, ModelPricing, PricingSource, Rates, ResolvedPricing,
+};
 pub(crate) use protocol::ModelConfig;
 pub use provider::Provider;
 pub use random::{random_bytes, random_uuid};

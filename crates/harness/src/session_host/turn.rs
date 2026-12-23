@@ -3,19 +3,24 @@
 use std::rc::Rc;
 
 use protocol::{TokenUsage, TurnMeta};
+use smelt_core::host::{SessionError, TurnAnswer, TurnPause, TurnReceipt, TurnReply};
 use smelt_core::runtime::Core;
 use smelt_core::signals;
 use smelt_session::document::{TurnStateMutation, UsageMutation};
 
-use super::SessionFrontend;
+use super::{SessionFrontend, SessionInput, SessionRuntime};
+use smelt_session::RecordLog;
 
 /// Turn identity belongs to the engine connection, not the stored conversation.
 /// Never reuse an id when switching documents: output may still be in flight.
 #[derive(Default)]
 pub struct SessionTurns {
     active: Option<u64>,
+    running: Option<RunningTurn>,
     last_issued: u64,
     last_terminal: Option<u64>,
+    /// Includes an input that failed before it became a turn.
+    last_outcome: Option<TurnOutcome>,
     meta: Option<TurnMeta>,
     context_updated: bool,
     cancelled: bool,
@@ -25,14 +30,35 @@ pub struct SessionTurns {
     cancel_generation: u64,
 }
 
+struct RunningTurn {
+    id: u64,
+    reply: TurnReply,
+    /// Where the history holds the latest answer.
+    answer: Option<usize>,
+}
+
 impl SessionTurns {
+    pub(super) fn observe_reply(&mut self, delta: &protocol::HistoryDelta) {
+        let Some(running) = self.running.as_mut() else {
+            return;
+        };
+        let last = delta
+            .items
+            .iter()
+            .rposition(|item| matches!(item, protocol::HistoryItem::Assistant(_)));
+        if let Some(position) = last {
+            running.answer = Some(delta.first_index + position);
+        }
+    }
+
     pub fn prepare(&mut self) {
         self.continuation = None;
         self.pause = None;
+        self.cancelled = false;
     }
 
     /// Whether a provider limit holds the turn back until it resumes.
-    fn waits_for_limit(&self) -> bool {
+    pub(super) fn waits_for_limit(&self) -> bool {
         self.pause
             .is_some_and(|pause| is_resumable_turn_error(pause.kind))
     }
@@ -56,17 +82,11 @@ impl SessionTurns {
         }
     }
 
-    /// A request can join the active turn or wait for a paused turn to resume.
-    /// Without either, it must start a new turn instead.
-    pub fn request_route(&self, active: bool) -> crate::queue::RequestRoute {
-        use crate::queue::RequestRoute;
-        if self.waits_for_limit() {
-            RequestRoute::WaitForRetry
-        } else if active {
-            RequestRoute::Steer
-        } else {
-            RequestRoute::NextTurn
-        }
+    /// Let one plugin request continue the conversation from here.
+    pub(crate) fn offer_continuation(&mut self) -> u64 {
+        self.last_token = self.last_token.wrapping_add(1).max(1);
+        self.continuation = Some(self.last_token);
+        self.last_token
     }
 
     pub fn consume_continuation(&mut self, token: u64) -> bool {
@@ -83,10 +103,7 @@ impl SessionTurns {
         smelt_core::host::EngineState {
             turn_active,
             continuation_token: self.continuation,
-            pause: self.pause.map(|pause| smelt_core::host::EnginePause {
-                error_kind: pause.kind.map(protocol::ModelErrorKind::as_str),
-                retry_at_ms: pause.retry_at_ms,
-            }),
+            pause: self.pause,
             command,
         }
     }
@@ -145,8 +162,40 @@ impl SessionTurns {
         self.last_terminal
     }
 
-    fn mark_terminal(&mut self, id: u64) {
-        self.last_terminal = Some(self.last_terminal.unwrap_or_default().max(id));
+    /// Preparation may reserve an ID. Only engine acceptance makes it observable.
+    pub fn running_id(&self) -> Option<u64> {
+        self.running.as_ref().map(|turn| turn.id)
+    }
+
+    /// The engine took the turn, so steers and cancellations can reach it.
+    fn accepted(&mut self, id: u64, reply: TurnReply) {
+        reply.started(id);
+        self.running = Some(RunningTurn {
+            id,
+            reply,
+            answer: None,
+        });
+    }
+
+    /// Follow a running turn to its end.
+    pub(super) fn receipt(&self, id: u64) -> Option<TurnReceipt> {
+        self.running
+            .as_ref()
+            .filter(|turn| turn.id == id)
+            .map(|turn| turn.reply.receipt())
+    }
+
+    pub fn last_outcome(&self) -> Option<TurnOutcome> {
+        self.last_outcome
+    }
+
+    /// Cancel a turn the engine has not accepted yet.
+    pub(crate) fn cancel_preparation(&mut self) {
+        self.cancelled = true;
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled
     }
 
     pub fn interrupted(&self) -> bool {
@@ -233,6 +282,7 @@ impl TurnControl {
 /// A turn a frontend starts: its input and what it runs with.
 pub struct TurnRequest {
     pub turn_id: u64,
+    pub reply: Option<TurnReply>,
     pub input: protocol::StartTurnInput,
     pub mode: protocol::AgentMode,
     pub model_target: protocol::ModelTarget,
@@ -248,23 +298,23 @@ pub struct TurnRequest {
 pub fn start<F: SessionFrontend>(
     frontend: &mut F,
     request: TurnRequest,
-) -> Result<(), engine::EngineDisconnected> {
-    frontend.turns().begin(request.turn_id);
+) -> Result<(), &'static str> {
+    let TurnRequest { turn_id, reply, .. } = request;
+    frontend.turns().begin(turn_id);
     let open = frontend.open_session_mut();
-    open.document_mut().record_started_turn(request.turn_id);
+    open.document_mut().record_started_turn(turn_id);
     let session_id = open.session().id.clone();
     let artifact_dir = open.artifact_dir();
     let ephemeral = open.is_ephemeral();
     let tool_visibility = frontend.tool_visibility();
     let fragments = frontend.lua().system_prompt_fragments();
     let core = frontend.core();
-    core.session_control
-        .begin_turn(&session_id, request.turn_id);
+    core.session_control.begin_turn(&session_id, turn_id);
     let native_prompt = smelt_llm::BackendKind::agent_of(&request.model_target.provider_type)
         .map(|agent| super::prompt::native(core, agent, &fragments))
         .unwrap_or_default();
     let payload = protocol::StartTurnPayload {
-        turn_id: request.turn_id,
+        turn_id,
         input: request.input,
         mode: request.mode,
         model_target: request.model_target,
@@ -281,17 +331,80 @@ pub fn start<F: SessionFrontend>(
         tool_visibility,
         tools: request.tools,
     };
-    core.engine
+    if core
+        .engine
         .try_send(protocol::UiCommand::StartTurn(Box::new(payload)))
+        .is_err()
+    {
+        let error = "engine stopped before accepting the request";
+        if let Some(reply) = reply {
+            reply.finish(Err(error.into()));
+        }
+        return Err(error);
+    }
+    let now = protocol::clock::unix_time_ms(core.clock.as_ref());
+    accepted(frontend.runtime_mut(), turn_id, now, reply);
+    Ok(())
+}
+
+/// The engine took the turn: it can be steered, cancelled and waited for.
+pub fn accepted<R: RecordLog, I: SessionInput>(
+    runtime: &mut SessionRuntime<R, I>,
+    id: u64,
+    started_at_ms: u64,
+    reply: Option<TurnReply>,
+) {
+    let reply = reply.unwrap_or_default();
+    let submission = runtime.submissions.started(&reply);
+    runtime
+        .open
+        .document_mut()
+        .turn_started(id, started_at_ms, submission);
+    runtime.turns.accepted(id, reply);
+    runtime.observations.started(id);
+}
+
+/// Record how turn `id` ended, and tell whoever waits for it.
+pub fn settle<R: RecordLog, I: SessionInput>(
+    runtime: &mut SessionRuntime<R, I>,
+    id: u64,
+    end: TurnEnd,
+    finished_at_ms: u64,
+) {
+    let turns = &mut runtime.turns;
+    turns.last_terminal = Some(turns.last_terminal.unwrap_or_default().max(id));
+    let Some(running) = turns.running.take_if(|turn| turn.id == id) else {
+        return;
+    };
+    let document = runtime.open.document_mut();
+    let pause = end.pause();
+    let summary = document.turn_finished(id, end.into(), pause, finished_at_ms, running.answer);
+    running.reply.finish(match pause {
+        None => running
+            .answer
+            .map_or(Ok(None), |index| document.answer_text(index))
+            .map(|text| TurnAnswer {
+                turn: id,
+                text,
+                text_omitted: false,
+            })
+            .map_err(SessionError::from),
+        Some(pause) => Err(SessionError::Turn { turn: id, pause }),
+    });
+    if let Some(summary) = summary {
+        runtime.observations.ended(summary);
+    }
 }
 
 /// Retire the active identity after the host has applied its final history
 /// and delivered Lua callbacks. A queued continuation defers completion.
 pub fn finish(host: &mut impl SessionFrontend, end: TurnEnd) {
+    host.turns().last_outcome = Some(end.into());
     let Some(id) = host.turns().active.take() else {
         return;
     };
-    host.turns().mark_terminal(id);
+    let now = protocol::clock::unix_time_ms(host.core().clock.as_ref());
+    settle(host.runtime_mut(), id, end, now);
     let session_id = host.session_id();
     let complete = end == TurnEnd::Complete && host.completion_can_apply();
     if let Some(warning) = host
@@ -356,6 +469,18 @@ pub(super) fn announce_error(core: &mut Core, message: &str) {
     );
 }
 
+pub use smelt_control::Outcome as TurnOutcome;
+
+impl From<TurnEnd> for TurnOutcome {
+    fn from(end: TurnEnd) -> Self {
+        match end {
+            TurnEnd::Complete => Self::Complete,
+            TurnEnd::Cancelled => Self::Cancelled,
+            TurnEnd::Errored { .. } | TurnEnd::NotStarted => Self::Failed,
+        }
+    }
+}
+
 /// The terminal outcome of a submitted turn, including retry information.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnEnd {
@@ -369,10 +494,16 @@ pub enum TurnEnd {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TurnPause {
-    pub kind: Option<protocol::ModelErrorKind>,
-    pub retry_at_ms: Option<u64>,
+impl TurnEnd {
+    fn pause(self) -> Option<TurnPause> {
+        let (kind, retry_at_ms) = match self {
+            Self::Complete => return None,
+            Self::NotStarted => (None, None),
+            Self::Cancelled => (Some(protocol::ModelErrorKind::Cancelled), None),
+            Self::Errored { kind, retry_at_ms } => (kind, retry_at_ms),
+        };
+        Some(TurnPause { kind, retry_at_ms })
+    }
 }
 
 pub fn is_resumable_turn_error(kind: Option<protocol::ModelErrorKind>) -> bool {
@@ -382,33 +513,22 @@ pub fn is_resumable_turn_error(kind: Option<protocol::ModelErrorKind>) -> bool {
     )
 }
 
-/// Publish the same outcome to Lua whether or not this host can schedule
-/// a continuation. The pause must be visible before the signal is delivered.
-pub fn announce_end(host: &mut impl SessionFrontend, end: TurnEnd, can_continue: bool) {
+/// Return unread steers to the queue and publish the outcome to Lua. The pause
+/// must be visible before the signal is delivered.
+pub fn announce_end(host: &mut impl SessionFrontend, end: TurnEnd) {
+    let can_continue = host.resumes_turns();
+    host.runtime_mut().queue.settle_turn();
     let turns = host.turns();
-    turns.pause = match end {
-        TurnEnd::Complete => None,
-        TurnEnd::NotStarted => Some(TurnPause {
-            kind: None,
-            retry_at_ms: None,
-        }),
-        TurnEnd::Cancelled => Some(TurnPause {
-            kind: Some(protocol::ModelErrorKind::Cancelled),
-            retry_at_ms: None,
-        }),
-        TurnEnd::Errored { kind, retry_at_ms } => Some(TurnPause { kind, retry_at_ms }),
-    };
+    turns.pause = end.pause();
     let (kind, retry_at_ms) = match end {
         TurnEnd::Errored { kind, retry_at_ms } => (kind, retry_at_ms),
         _ => (None, None),
     };
     let cancelled = turns.pause.is_some();
-    turns.continuation = if can_continue && (!cancelled || is_resumable_turn_error(kind)) {
-        turns.last_token = turns.last_token.wrapping_add(1).max(1);
-        Some(turns.last_token)
-    } else {
-        None
-    };
+    turns.continuation = None;
+    if can_continue && (!cancelled || is_resumable_turn_error(kind)) {
+        turns.offer_continuation();
+    }
     let signal = signals::TurnEnd {
         cancelled,
         continuation_token: turns.continuation,

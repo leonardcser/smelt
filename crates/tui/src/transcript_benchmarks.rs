@@ -4584,13 +4584,13 @@ fn run_turn_complete_hot_path(history_len: usize) -> (HotPathSample, smelt_perf:
     assert_hot_path_at_most(
         &snapshot,
         sample.operation,
-        "lua:session:conversation_rows_scanned",
+        "session:conversation_rows_scanned",
         16,
     );
     assert_hot_path_at_most(
         &snapshot,
         sample.operation,
-        "lua:session:conversation_rows_returned",
+        "session:conversation_rows_returned",
         16,
     );
     // Completion saves as soon as the prompt is idle. The UI must not wait

@@ -5,37 +5,27 @@ description: "Run the smelt coding agent without the TUI in scripts, CI pipeline
 
 # Headless and CI
 
-Run the agent without the TUI for scripts, CI pipelines and pre-commit hooks. It
-takes one message, does the work, prints the result and exits.
+`smelt --headless` runs one prompt, prints the result and exits. Use it in
+scripts, CI pipelines and pre-commit hooks.
+
+To keep a session running, use `smelt --headless --control` with an optional
+first prompt. Use [local session control](control.md) to send work, run commands
+and read results. The rest of this guide covers one-shot runs.
 
 ## Usage
 
+Pass a message or a prompt file. Without either, smelt exits 1.
+
 ```bash
 smelt --headless "explain this codebase"
-```
-
-Provide a message argument or use `--prompt-file`:
-
-```bash
+smelt --headless "summarize @src/main.rs"
 smelt --headless --prompt-file /runtime/prompt.txt
 ```
 
-For automation, prefer file input to keep task text out of the process command
-line. See [Initial message](../reference/cli.md#initial-message) for the input
-rules. Without either input, smelt exits 1.
-
-The message follows the same rules as the TUI input box, including `@file`
-attachments:
-
-```bash
-smelt --headless "summarize @src/main.rs"
-```
-
-Slash commands (`/resume`, `/clear`, etc.) are interactive-only and exit 1 with
-`"..." requires interactive mode`. The shell escape (`!cmd`) does work; it runs
-the command via `sh -c`, forwards its output, and exits without calling the
-model. Its process status matches the child command's exit status; failure to
-launch the shell or termination by a signal returns 1.
+- `@file` attaches files just as in the terminal.
+- [`--prompt-file`](../reference/cli.md#initial-message) keeps prompt text out of the process list.
+- Slash commands like `/resume` and `/clear` exit 1 with `"..." requires interactive mode`.
+- `!cmd` runs `sh -c` instead of calling the model. smelt forwards the output and returns the command's exit code, or 1 if the shell fails to start or a signal stops it.
 
 ## Examples
 
@@ -45,14 +35,14 @@ Pipe the final answer to a file:
 smelt --headless "summarize @src/main.rs" > summary.txt
 ```
 
-Stream structured events for programmatic consumption:
+Filter the JSON event stream:
 
 ```bash
 smelt --headless --format json "fix the bug" \
   | jq -c 'select(type == "object" and has("TurnComplete"))'
 ```
 
-Use in a CI pipeline, logging stderr for inspection:
+Save CI logs from stderr:
 
 ```bash
 smelt --headless --mode yolo --color=never \
@@ -80,26 +70,24 @@ smelt --headless \
   "fix the failing tests"
 ```
 
-The API key is read from the env var named by `--api-key-env` (or the configured
-provider's `api_key_env`). If authentication isn't resolved at startup, smelt
-prints the error to stderr and exits 1 before sending the message.
+smelt reads the API key from the environment variable named by `--api-key-env`
+or the provider's `api_key_env`. If authentication fails at startup, smelt
+prints the error to stderr and exits 1 without sending the prompt.
 
-See the [CLI reference](../reference/cli.md) for the full flag list. Sampling,
-reasoning effort, system prompt overrides, and `--set` all work in headless
-mode.
+You can also set sampling, reasoning effort, the system prompt and `--set`
+options. See the [CLI reference](../reference/cli.md).
 
 ## Permissions
 
-Headless mode never prompts: calls the [mode](../reference/permissions.md#modes)
-would ask about are denied, and the model is told why. A custom
-`smelt.permissions.check` still applies. Interactive-only tools
-(`ask_user_question`, `enter_worktree`, `switch_cwd`) are left out of the tool
-list.
+One-shot runs never prompt. If the [mode](../reference/permissions.md#modes)
+requires confirmation, smelt denies the call and tells the model why. Custom
+`smelt.permissions.check` rules still apply. The model can't use
+`ask_user_question`, `enter_worktree` or `switch_cwd`.
 
-`--mode write` is a good default for CI: the agent can edit the checkout and run
-builds and tests in the sandbox, and anything outside the workspace is denied.
+Use `--mode write` for CI. The agent can edit the checkout and run builds and
+tests in the sandbox, but can't work outside the workspace.
 
-For fully autonomous scripting, combine with `--mode yolo`:
+For fully autonomous runs, use `--mode yolo`:
 
 ```bash
 smelt --headless --mode yolo "fix the failing tests"
@@ -113,17 +101,8 @@ smelt --headless --mode yolo "fix the failing tests"
 smelt --headless "summarize this repo"
 ```
 
-- **stdout**: only the final assistant answer on success. Failed or interrupted
-  turns leave stdout empty.
-- **stderr**: thinking, tool activity (one line per call:
-  `✓ tool_name(args) (123ms)`), retries, token/cost summary, errors
-
-Use `--verbose` to include tool output on stderr.
-
-When both stdout and stderr are terminals (interactive use), the final message
-is printed to stderr so it appears alongside tool output. When either stream is
-piped or redirected, the final message goes to stdout. This gives you a clean
-answer suitable for files or downstream commands.
+- **Final answer:** On success, smelt prints the answer once to stdout if you pipe or redirect either stream. If both streams go to a terminal, it prints the answer to stderr alongside tool activity. Failed or interrupted turns leave stdout empty.
+- **Logs:** stderr shows thinking, retries, token usage, cost, errors and one line per tool call (`✓ tool_name(args) (123ms)`). Add `--verbose` for tool output.
 
 ### JSON
 
@@ -131,18 +110,12 @@ answer suitable for files or downstream commands.
 smelt --headless --format json "summarize this repo"
 ```
 
-Every event of the turn is emitted as one JSON value per line (JSONL) to stdout.
-Nothing else is written to stdout in this mode: no token summary, no final
-message reprint. The stream ends after `TurnComplete` or `TurnError`.
+stdout contains one JSON event per line (JSONL), ending with `TurnComplete`
+or `TurnError`. There's no extra token summary or repeated answer.
 
-Streamed text is provisional until a `"ResponseDraftAccepted"` event arrives. A
-`"ResponseDraftRejected"` event means: discard the text, reasoning and tool-call
-drafts of the current attempt (earlier accepted responses and finished tool output
-stay). A retry starts a fresh draft.
-
-Helper requests such as compaction summaries have their own drafts keyed by request
-id: `{"EngineAskDraftRejected":{"id":42}}` discards only that request's
-`EngineAskDelta` output, and `EngineAskResponse` carries its final message or error.
+- Treat streamed text as a draft until `ResponseDraftAccepted`.
+- On `ResponseDraftRejected`, discard this attempt's text, reasoning and tool calls. Keep earlier accepted responses and completed tool output. A retry starts a new draft.
+- Track helper requests such as compaction by ID. `{"EngineAskDraftRejected":{"id":42}}` discards only request 42's `EngineAskDelta` output. `EngineAskResponse` gives the final message or error.
 
 ## Configuration
 
@@ -153,9 +126,11 @@ smelt.settings.autoupgrade = "off"
 smelt.permissions.paths({ ["/opt/ci-cache"] = "allow" })
 ```
 
-UI-only APIs still require a terminal UI.
+In a live session, Lua callbacks can run commands marked `headless = true`,
+for example `smelt.cmd.run("reasoning", { "high" })`. External callers also
+need `control = true` on the command.
 
-For per-run settings, use `--set`; CLI overrides take precedence over Lua config:
+Use `--set` to override Lua settings for one run:
 
 ```bash
 smelt --headless --mode yolo \
@@ -163,18 +138,17 @@ smelt --headless --mode yolo \
   "fix the failing tests"
 ```
 
-If your config fails (syntax error, unknown setting, wrong type, or a UI-only call),
-headless exits 1 before running anything.
+Syntax errors, unknown settings, wrong types and UI-only calls in config
+make smelt exit 1 before starting work.
 
 ## Long runs and bad responses
 
-Automatic compaction is always on in headless mode, using the same
-`compact_threshold` and `compact_keep_recent_groups` settings as the TUI, so long
-tasks don't fail on context limits.
+smelt automatically summarizes older history to stay within context limits.
+It uses the same `compact_threshold` and `compact_keep_recent_groups` settings
+as the terminal.
 
-If the model returns a malformed tool call or an empty answer, smelt retries the
-request up to twice. If all attempts are unusable the run ends with exit code 3
-rather than reporting success.
+For a malformed tool call or empty answer, smelt retries up to twice. If no
+attempt succeeds, it exits 3.
 
 ## Exit codes
 
@@ -186,21 +160,21 @@ rather than reporting success.
 | 3    | The model turn failed after dispatch, including provider, stream, and engine failures                                             |
 | 130  | Interrupted by `SIGINT` / `SIGTERM` (Ctrl-C)                                                                                      |
 
-Shell escapes otherwise return the child command's status, so they may return
-nonzero codes not listed above. In text mode, model-turn details are written to
-stderr. In JSON mode, the stream ends with `TurnError`. On interrupt, smelt sends
-a cancel to the engine and exits 130.
+Shell escapes can return other exit codes. On interrupt, smelt cancels the turn.
 
 ## Sessions
 
-Headless runs are saved like interactive ones. Each run reports its session id:
-on stderr in text mode, and as a first `{"Session":{"id":"..."}}` line in JSON
-mode. Continue a session with `--resume`:
+smelt saves sessions by default. Find the ID on stderr in text mode or in the
+first JSON line (`{"Session":{"id":"..."}}`). Pass it to `--resume`:
 
 ```bash
 smelt --headless "find the flaky test"              # stderr: session 3f2a...
 smelt --headless --resume 3f2a... "now fix it"
 ```
+
+Resume restores the saved model and reasoning effort unless you override them
+at launch. If the saved model is unavailable, smelt warns and keeps the current
+model. Headless sessions keep the launcher's permission mode, not the saved one.
 
 `--ephemeral` runs without saving. A run whose session cannot be saved, for
 example because another smelt window has it open, exits 1.

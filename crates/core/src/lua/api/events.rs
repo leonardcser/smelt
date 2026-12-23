@@ -68,7 +68,7 @@ Two built-in events mark the life of a Lua generation. Every launch, `/reload` a
             "Publish `payload` for the custom event named `event`. Custom events are declared automatically on first emit. Only smelt publishes built-in events such as `turn_start` or `tool_end`, so passing a built-in event name raises an error.",
             &["event", "payload"],
             move |lua, (event, payload): (LuaEventName, mlua::Value)| -> LuaResult<()> {
-                super::signal::require_kind(&event.0, SignalKind::Event)?;
+                super::signal::require_kind(lua, &event.0, SignalKind::Event)?;
                 if crate::signals::builtin_event_names().contains(&event.0.as_str()) {
                     return Err(LuaError::RuntimeError(format!(
                         "`{}` is a built-in event that only smelt publishes; emit a custom event such as `my_plugin:event`",
@@ -111,13 +111,13 @@ Two built-in events mark the life of a Lua generation. Every launch, `/reload` a
             )|
                   -> LuaResult<LuaReg> {
                 for event in &events.0 {
-                    super::signal::require_kind(&event.0, SignalKind::Event)?;
+                    super::signal::require_kind(lua, &event.0, SignalKind::Event)?;
                 }
                 let generation = shared.generation_id();
                 let names: Vec<String> = events.0.into_iter().map(|event| event.0).collect();
-                crate::host::try_with_core(|core| {
+                super::signal::with_signals(lua, |signals| {
                     for name in &names {
-                        core.signals.declare_if_missing_for_generation(
+                        signals.declare_if_missing_for_generation(
                             name.clone(),
                             SignalKind::Event,
                             crate::signals::EventStub,
@@ -126,7 +126,7 @@ Two built-in events mark the life of a Lua generation. Every launch, `/reload` a
                     }
                 });
                 let handle = LuaHandle::from_func(lua, handler.into_inner())?;
-                Ok(LuaReg::new(super::signal::subscription(names, handle, generation)))
+                Ok(LuaReg::new(super::signal::subscription(lua, names, handle, generation)))
             },
         )?;
     }

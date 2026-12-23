@@ -1,6 +1,6 @@
 //! `smelt.mode` - the agent modes. `smelt.mode.register` adds a mode,
 //! `smelt.signal.get("mode")` reads the active one, `smelt.mode.set(v)` sets it
-//! in a TUI session, and `smelt.mode.cycle_list()` returns the cycle.
+//! in a live session, and `smelt.mode.cycle_list()` returns the cycle.
 
 use super::permissions::LuaAccess;
 use crate::lua::doc::Tier;
@@ -89,7 +89,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "mode",
-        "Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get(\"mode\")` reads the active mode, `smelt.mode.set(v)` sets it in a TUI session, and `smelt.mode.cycle_list()` lists the cycle.",
+        "Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get(\"mode\")` reads the active mode, `smelt.mode.set(v)` sets it in a live session, and `smelt.mode.cycle_list()` lists the cycle.",
         Tier::Host,
     )?;
     {
@@ -99,6 +99,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Register an agent mode. A new name goes at the end of the cycle, or after `spec.after`. Registering an existing name replaces it in place.",
             &["spec"],
             move |_, spec: LuaModeSpec| {
+                crate::lua::require_local()?;
                 let name = protocol::AgentMode::parse(&spec.name).ok_or_else(|| {
                     LuaError::RuntimeError(format!(
                         "smelt.mode.register: invalid mode name `{}`",
@@ -125,6 +126,18 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     .unwrap_or_else(|error| error.into_inner())
                     .register(mode, spec.after.as_deref());
                 Ok(())
+            },
+        )?;
+    }
+    {
+        m.live_only_fn(
+            "set",
+            "Select a registered agent mode for this session.",
+            &["mode"],
+            move |_, name: String| {
+                let mode = protocol::AgentMode::parse(&name)
+                    .ok_or_else(|| LuaError::runtime("invalid mode"))?;
+                crate::lua::control::set(crate::host::SessionChange::SetMode { mode })
             },
         )?;
     }

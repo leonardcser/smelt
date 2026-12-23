@@ -157,8 +157,8 @@ fn turn(prompt: &str) -> Turn {
 /// gated, a call reports that it started and waits to be released.
 struct ReadFile {
     execution: ToolExecutionMode,
-    started: Notify,
-    release: Notify,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
     /// The cancel token of each call.
     cancels: Mutex<Vec<CancellationToken>>,
 }
@@ -167,8 +167,8 @@ impl ReadFile {
     fn new(execution: ToolExecutionMode) -> Self {
         Self {
             execution,
-            started: Notify::new(),
-            release: Notify::new(),
+            started: Arc::default(),
+            release: Arc::default(),
             cancels: Mutex::default(),
         }
     }
@@ -256,6 +256,7 @@ async fn tool_call_result_reaches_the_model_and_the_history() {
     let outcome = smelt_kernel::run(turn("read a.txt"), services, &mut controls).await;
 
     outcome.result.as_ref().unwrap();
+    assert_eq!(outcome.stats.tools_started, 1);
     assert_eq!(
         recorder.milestones(),
         [
@@ -406,6 +407,296 @@ async fn cancelling_the_turn_cancels_its_running_call() {
     let cancels = tools.cancels.lock().unwrap();
     assert_eq!(cancels.len(), 1);
     assert!(cancels[0].is_cancelled());
+}
+
+#[tokio::test]
+async fn controlled_turn_steers_and_withdraws_before_the_next_request() {
+    let script = Script::new(vec![
+        tool_reply("i", "read_file", json!({"path":"a"})),
+        text_reply("done"),
+    ]);
+    let tool = ReadFile::new(ToolExecutionMode::Sequential);
+    let (started, release) = (tool.started.clone(), tool.release.clone());
+    let agent = smelt_sdk::Client::from(client(&script))
+        .agent(&model())
+        .tools(tool);
+    let mut withdrawn = vec![];
+    let (turn, handle) = agent
+        .turn("read")
+        .turn_id(12)
+        .on_event(|event| {
+            if let TurnEvent::Withdrawn { ids, .. } = event {
+                withdrawn.extend_from_slice(ids);
+            }
+        })
+        .controlled();
+    let (outcome, ()) = tokio::join!(turn, async {
+        started.notified().await;
+        assert_eq!(handle.id(), 12);
+        assert!(handle.steer(SteerId::new(1), "keep this"));
+        assert!(handle.steer(SteerId::new(2), "withdraw this"));
+        assert!(handle.withdraw(vec![SteerId::new(2)]));
+        release.notify_one();
+    });
+    assert!(!handle.cancel());
+    assert_eq!(outcome.final_text().unwrap(), "done");
+    assert_eq!(withdrawn, [SteerId::new(2)]);
+    let second = script.requests()[1].to_string();
+    assert!(second.contains("keep this") && !second.contains("withdraw this"));
+}
+
+#[tokio::test]
+async fn session_receipts_and_side_questions_are_bound_to_their_own_turns() {
+    let script = Script::new(vec![
+        text_reply("one"),
+        tool_reply("i", "read_file", json!({"path":"a"})),
+        message_reply("private"),
+        text_reply("three"),
+        text_reply("four"),
+    ]);
+    let tool = ReadFile::new(ToolExecutionMode::Sequential);
+    let started = tool.started.clone();
+    let (session, driver) = smelt_sdk::Client::from(client(&script))
+        .agent(&model())
+        .tools(tool)
+        .session();
+    let task = tokio::spawn(driver);
+    drop(session.submit("first").await.unwrap());
+    let second = session.submit("second").await.unwrap();
+    started.notified().await;
+    let active = session.active().unwrap();
+    assert_eq!(active.id(), 2);
+    let saved = session.snapshot();
+    assert_eq!(saved.turns, active.id());
+    assert_eq!(saved.history, session.last().unwrap().history);
+    assert!(
+        matches!(second.state(), smelt_sdk::SubmissionState::Running(turn) if turn.id() == active.id())
+    );
+    let withdrawn = session.submit("never sent").await.unwrap();
+    assert!(withdrawn.clone().cancel());
+    assert!(matches!(
+        withdrawn.wait().await,
+        Err(smelt_sdk::WaitError::Withdrawn)
+    ));
+    let other = session.clone();
+    let (third, aside) = tokio::join!(other.submit("third"), session.ask("private question"));
+    assert_eq!(aside.unwrap(), "private");
+    let fourth = session.submit("fourth").await.unwrap();
+    drop(other);
+    drop(session);
+    assert!(second.cancel());
+    let last = task.await.unwrap().unwrap();
+    assert!(!withdrawn.cancel());
+    assert!(!second.cancel());
+    assert!(Arc::ptr_eq(
+        &second.wait().await.unwrap(),
+        &second.wait().await.unwrap()
+    ));
+    assert!(Arc::ptr_eq(&last, &fourth.wait().await.unwrap()));
+    assert_eq!(
+        third.unwrap().wait().await.unwrap().final_text().unwrap(),
+        "three"
+    );
+    let cancelled = second.wait().await.unwrap();
+    assert!(matches!(
+        cancelled.result,
+        Err(smelt_sdk::TurnError::Interrupted)
+    ));
+    assert_eq!(cancelled.stats.tools_started, 1);
+    assert!(!active.cancel());
+    assert_eq!(last.final_text().unwrap(), "four");
+    let requests = script.requests();
+    let side = requests[2]["messages"].to_string();
+    assert!(side.contains("one") && !side.contains("second"));
+    assert!(requests[2].get("tools").is_none());
+    assert!(!request_text(&requests[3]).contains("private"));
+    assert!(request_text(&requests[4]).contains("three"));
+}
+
+#[tokio::test]
+async fn saved_history_and_turn_numbers_move_between_conversations_and_sessions() {
+    let script = Script::new(vec![
+        text_reply("seed reply"),
+        message_reply("private"),
+        text_reply("second reply"),
+        text_reply("third reply"),
+    ]);
+    let ids = Arc::new(Mutex::new(Vec::new()));
+    let seen = ids.clone();
+    let agent = Arc::new(
+        smelt_sdk::Client::from(client(&script))
+            .agent(&model())
+            .on_event(move |ctx, _| {
+                if let Some(id) = ctx.turn_id {
+                    let mut ids = seen.lock().unwrap();
+                    if ids.last() != Some(&id) {
+                        ids.push(id);
+                    }
+                }
+            }),
+    );
+    let mut chat = agent.conversation();
+    chat.send("seed prompt").await;
+    let mut saved = chat.snapshot();
+    saved.turns = 7; // History length need not match turn count after compaction.
+    let bytes = serde_json::to_vec(&saved).unwrap();
+    let (session, driver) = smelt_sdk::Session::from_state(
+        agent.clone(),
+        "restored",
+        serde_json::from_slice(&bytes).unwrap(),
+    );
+    assert!(session.last().is_none());
+    assert_eq!(session.ask("what happened?").await.unwrap(), "private");
+    let task = tokio::spawn(driver);
+    session
+        .submit("second prompt")
+        .await
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let saved = session.snapshot();
+    drop(session);
+    task.await.unwrap();
+    assert_eq!(saved.turns, 8);
+    let mut resumed = agent.conversation_from(saved);
+    resumed.send("third prompt").await;
+    assert_eq!(*ids.lock().unwrap(), [1, 8, 9]);
+    let requests = script.requests();
+    for request in &requests[1..] {
+        let text = request["messages"].to_string();
+        assert!(text.contains("seed reply") && !text.contains("private"));
+    }
+    assert!(request_text(&requests[3]).contains("second reply"));
+}
+
+#[tokio::test]
+async fn sessions_sharing_an_agent_identify_turns_and_questions_independently() {
+    let script = Script::new(vec![
+        text_reply("one"),
+        text_reply("two"),
+        message_reply("aside"),
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let events = seen.clone();
+    let agent = Arc::new(
+        smelt_sdk::Client::from(client(&script))
+            .agent(&model())
+            .on_event(move |ctx, _| {
+                let key = (ctx.session_id.to_owned(), ctx.turn_id);
+                let mut events = events.lock().unwrap();
+                if events.last() != Some(&key) {
+                    events.push(key);
+                }
+            }),
+    );
+    let (a, drive_a) = smelt_sdk::Session::new(agent.clone(), "a");
+    let (b, drive_b) = smelt_sdk::Session::new(agent, "b");
+    tokio::join!(drive_a, drive_b, async move {
+        a.submit("first").await.unwrap().wait().await.unwrap();
+        b.submit("second").await.unwrap().wait().await.unwrap();
+        a.ask("follow-up").await.unwrap();
+    });
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            ("a".into(), Some(1)),
+            ("b".into(), Some(1)),
+            ("a".into(), None)
+        ]
+    );
+    assert!(!request_text(&script.requests()[2]).contains("second"));
+}
+
+#[tokio::test]
+async fn a_side_question_snapshots_history_before_it_is_polled() {
+    let script = Script::new(vec![
+        text_reply("one"),
+        text_reply("two"),
+        message_reply("aside"),
+    ]);
+    let agent = smelt_sdk::Client::from(client(&script)).agent(&model());
+    let mut chat = agent.conversation();
+    chat.send("first").await;
+    let question = chat.ask("what happened?");
+    chat.send("second").await;
+    assert_eq!(question.await.unwrap(), "aside");
+    let messages = request_text(&script.requests()[2]);
+    assert!(messages.contains("first") && messages.contains("what happened?"));
+    assert!(!messages.contains("second"));
+}
+
+#[tokio::test]
+async fn withdrawal_releases_capacity_without_polling_the_driver() {
+    let script = Script::new(vec![]);
+    let (session, driver) = smelt_sdk::Client::from(client(&script))
+        .agent(&model())
+        .session();
+    let first = session.submit("withdraw").await.unwrap();
+    for _ in 1..smelt_sdk::queue::MAX_QUEUED_MESSAGES {
+        session.submit("pending").await.unwrap();
+    }
+    // Leave more callers waiting than there are slots. After withdrawal,
+    // only the first one should be admitted.
+    let mut blocked: std::collections::VecDeque<_> = (0..smelt_sdk::queue::MAX_QUEUED_MESSAGES + 2)
+        .map(|_| Box::pin(session.submit("blocked")))
+        .collect();
+    for caller in &mut blocked {
+        tokio::select! {
+            biased;
+            _ = caller => panic!("full queue admitted another input"),
+            _ = std::future::ready(()) => {}
+        }
+    }
+    assert!(first.cancel());
+    let timeout = std::time::Duration::from_secs(1);
+    let replacement = tokio::time::timeout(timeout, blocked.pop_front().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        first.wait().await,
+        Err(smelt_sdk::WaitError::Withdrawn)
+    ));
+    // The last caller must wake even if the others never poll again.
+    drop(driver);
+    assert!(tokio::time::timeout(timeout, blocked.pop_back().unwrap())
+        .await
+        .unwrap()
+        .is_err());
+    assert!(matches!(
+        replacement.wait().await,
+        Err(smelt_sdk::WaitError::DriverStopped)
+    ));
+}
+
+#[tokio::test]
+async fn dropping_the_driver_closes_pending_receipts() {
+    let script = Script::new(vec![tool_reply("i", "read_file", json!({"path":"a"}))]);
+    let tool = ReadFile::new(ToolExecutionMode::Sequential);
+    let started = tool.started.clone();
+    let (session, driver) = smelt_sdk::Client::from(client(&script))
+        .agent(&model())
+        .tools(tool)
+        .session();
+    let task = tokio::spawn(driver);
+    let running = session.submit("running").await.unwrap();
+    let queued = session.submit("queued").await.unwrap();
+    started.notified().await;
+    task.abort();
+    assert!(matches!(
+        running.wait().await,
+        Err(smelt_sdk::WaitError::DriverStopped)
+    ));
+    assert!(matches!(
+        queued.wait().await,
+        Err(smelt_sdk::WaitError::DriverStopped)
+    ));
+    assert!(session.active().is_none());
+    let saved = session.snapshot();
+    assert_eq!(saved.turns, 1);
+    assert!(saved.history.is_empty());
+    assert!(session.submit("late").await.is_err());
 }
 
 #[tokio::test]

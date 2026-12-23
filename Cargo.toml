@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control"]
 exclude = ["fuzz"]
 
 [workspace.package]
@@ -13,6 +13,7 @@ independent-crates = ["smelt-perf", "smelt-style", "smelt-ansi", "smelt-term"]
 smelt-protocol = { path = "crates/protocol" }
 smelt-llm = { path = "crates/llm" }
 smelt-kernel = { path = "crates/kernel" }
+smelt-control = { path = "crates/control" }
 smelt-mcp = { path = "crates/mcp" }
 smelt-jsonrpc = { path = "crates/jsonrpc" }
 smelt-engine = { path = "crates/engine" }
@@ -115,6 +116,7 @@ smelt-tools.workspace = true
 smelt-session.workspace = true
 smelt-harness.workspace = true
 smelt-cli.workspace = true
+smelt-control.workspace = true
 
 [profile.release]
 strip = true

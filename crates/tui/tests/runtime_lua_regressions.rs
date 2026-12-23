@@ -734,7 +734,7 @@ fn worktree_picker_marks_current_and_switches_to_existing_paths() {
     lua.load(
         r#"
         pick = 1
-        worktree_command("", {}, {})
+        worktree_command({ args = {}, flags = {} })
         local other, current, create = table.unpack(picked_items)
         assert(other.action == "switch" and other.description == "/repo/.worktrees/feature")
         assert(switched[1] == other.path)
@@ -756,7 +756,7 @@ fn worktree_picker_shows_list_error() {
         .load(
             r#"
             _G.pick = 2
-            worktree_command("", {}, {})
+            worktree_command({ args = {}, flags = {} })
             return picked_items[2].label, picked_items[2].description
             "#,
         )
@@ -809,13 +809,13 @@ fn copy_command_copies_recent_conversation_messages() {
     let (one, two, assistant, yank): (String, String, String, String) = lua
         .load(
             r#"
-            smelt.__commands.copy.fn("", {}, {})
+            smelt.__commands.copy.fn({ args = {}, flags = {} })
             local one = smelt.__copied
-            smelt.__commands.copy.fn("2", { "2" }, {})
+            smelt.__commands.copy.fn({ args = { "2" }, flags = {} })
             local two = smelt.__copied
-            smelt.__commands.copy.fn("--role assistant", {}, { role = "assistant" })
+            smelt.__commands.copy.fn({ args = {}, flags = { role = "assistant" } })
             local assistant = smelt.__copied
-            smelt.__commands.yank.fn("--headers 1", { "1" }, { headers = true })
+            smelt.__commands.yank.fn({ args = { "1" }, flags = { headers = true } })
             local yank = smelt.__copied
             return one, two, assistant, yank
             "#,
@@ -856,7 +856,7 @@ fn copy_command_reports_invalid_arguments() {
     let err: String = lua
         .load(
             r#"
-            smelt.__commands.copy("--role tool", {}, { role = "tool" })
+            smelt.__commands.copy({ args = {}, flags = { role = "tool" } })
             return smelt.__errors[1]
             "#,
         )
@@ -2312,15 +2312,15 @@ fn notify_command_controls_transient_notifications() {
     let (once, session, suppressed, cleared, desc, err): (bool, bool, bool, String, String, String) = lua
         .load(
             r#"
-            smelt.__commands.notify.fn()
+            smelt.__commands.notify.fn({ args = {} })
             once = smelt.notifications.status().once
-            smelt.__commands.notify.fn("on")
+            smelt.__commands.notify.fn({ args = { "on" } })
             session = smelt.notifications.status().session
-            smelt.__commands.notify.fn("off")
+            smelt.__commands.notify.fn({ args = { "off" } })
             suppressed = smelt.notifications.status().suppressed
-            smelt.__commands.notify.fn("clear")
+            smelt.__commands.notify.fn({ args = { "clear" } })
             cleared = smelt.notifications.status().mode
-            smelt.__commands.notify.fn("bad")
+            smelt.__commands.notify.fn({ args = { "bad" } })
             return once, session, suppressed, cleared, smelt.__commands.notify.opts.desc, smelt.__errors[1] or ""
             "#,
         )

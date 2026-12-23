@@ -13,7 +13,10 @@ and the workspace supplies file and process operations. None requires a server.
 flowchart TB
     H[Headless] --> C[SessionHandle / SessionEvents]
     A[ACP] --> C
-    G[Other local clients] --> C
+    G[Other embedded clients] --> C
+    D[Local CLI or stdio bridge] --> O[Opt-in owner socket]
+    O -->|headless| S
+    O -->|terminal| T
     C --> S[Session command loop]
     S --> R[Session runtime]
     T[TUI frame loop] --> R
@@ -22,10 +25,25 @@ flowchart TB
     R --> E[Engine]
     E --> K[Kernel] --> M[LLM]
     L --> B[Tools] --> W[Workspace]
+    R --> Q[Kernel input queue]
     SDK[smelt SDK] --> K
     SDK --> M
     SDK --> B
 ```
+
+## Embedding without the harness
+
+The [Rust SDK](../crates/sdk/README.md) exposes the kernel's turn controls
+without requiring Lua, storage or a running smelt process. Use `Agent::turn`
+for application-owned history, `Agent::conversation` for sequential chat or
+`Agent::session` for a bounded FIFO with a caller-run driver. A `TurnHandle`
+addresses one turn, never the next one. Side questions use a history snapshot.
+
+`smelt_sdk::Receipt` is cloneable. `state()` follows one submission, `cancel()`
+withdraws queued work or signals its exact turn, and repeated `wait()` calls
+return the same `Arc<Outcome>`. The harness delivers a `TurnAnswer` instead of
+an engine outcome. Both observe one submission, not the next turn to finish.
+The SDK queues whole turns and leaves steering to the host.
 
 ## Two ways to drive the harness
 
@@ -45,6 +63,77 @@ request hooks and records the terminal outcome. A native session failure
 between turns cannot end the next prompt. The record log is `TranscriptDocument`
 in the TUI and `NoRecords` in the channel loop.
 
+A [local controller](docs/guide/control.md) is not a third driver. It finds
+the process that owns a session through public status and sends that owner one
+operation per connection. Both loops use one dispatcher, in
+`smelt_harness::control`, for reads, side questions, slash commands and
+permission checks, and one [scheduler](#one-queue) for input. Neither
+discovery nor reading a conversation attaches an event receiver or opens a
+second writer. The restricted workflow completion socket inherited by tools is
+separate from this endpoint.
+
+smelt owns the protocol, its permissions, the Unix socket and
+`smelt control --stdio`, which a remote controller reaches over SSH. A gateway
+that adds TLS, logins, browsers or several machines belongs outside smelt and
+relays the same messages.
+
+## Building on live sessions
+
+`smelt_control::Client` addresses one session by its ID and looks up the owner
+for each request, so it keeps working after a restart. The writer lock allows
+one owner per session. The CLI, the stdio bridge and Lua's `smelt.sessions`
+share this crate. It has no engine, Lua or storage dependency.
+
+```rust
+let client = smelt_control::Client::connect(session)?;
+let mut stream = client.events().await?;
+let status = client.status().await?;
+let job = client.submit_keyed("Review the parser", "review-1").await?;
+let state = job.state().await?;
+let answer = job.wait().await?;
+```
+
+Use `client.submit(text)` without a retry key. Keep `job.id()` to reattach with
+`client.receipt(id)`. A retry key only deduplicates sends. Inspect, wait and
+cancel by the exact submission ID so a reused key cannot redirect a caller to
+a later turn.
+
+For a channel owner, `SessionHandle::snapshot()`, `observe()` and `ask()` work
+without enabling control. `snapshot.report.activity` includes the active turn,
+queue depth, history count and most recent finish ID and timestamp. Each observer
+has its own bounded, lossy stream of public events. After a gap, refresh the
+snapshot and call `turns(after, limit)` on `SessionHandle` or `Client`. The
+returned summaries are the same values as `Event::Ended`. Use `turn(id)` for
+the answer. Check `expired_through` before advancing the cursor. Switching
+documents closes the stream. Only `attach()` replaces the primary client for
+approvals.
+Native callers, control clients and `smelt.session.ask` use the same private
+question operation with the current model and inherited history. Answers are
+not turns, observer events or history entries. `/btw` chooses its own prompt
+and preferred model and streams the answer to a dialog.
+
+- **Owner:** `session_host::operations` handles already authorized work. A
+  literal turn stays a turn even without a waiter. Steering is a separate input.
+  The frontend schedules actions on its own loop. Dropping an unstarted reply
+  withdraws only that submission. The engine binds its turn ID at acceptance.
+- **Identity:** A session ID names the conversation, a submission ID one input
+  and a turn ID one run. The turn log in the session store links them, so
+  results and retry keys survive a restart. Input that has not become a turn is
+  known only to its owner. Waiting does not consume a result. `withdraw`
+  removes the exact queued input or checks that its turn is still current.
+  Never infer completion from `last`.
+- **Reading:** `smelt_session::conversation::Query` reads a committed store
+  snapshot with `saved`, or captures a live page with `live` for `finish` off
+  the owner thread. Choose display or content deliberately. Authorize each
+  page before reading. A cursor is not permission to read a session.
+- **Authority:** `send` speaks as the user. `message` speaks as another agent
+  and is all that a session without control accepts. Control is for trusted
+  callers, not a delegation grant. Changes that widen what a session may do
+  wait for a signature over the exact request, and a Lua command that needs one
+  fails instead of pausing.
+
+## Driving the owner
+
 The channel loop services engine events, Lua and commands between turns,
 while preparing a request and during foreground shell work. `RequestInput`
 prepares model history and expands file references from a snapshot. Cancelling
@@ -52,12 +141,16 @@ preparation stops submission without waiting for a blocking read to return.
 Only an accepted submission updates the session's read cache. A cancelled or
 stale worker cannot authorize an edit.
 
-`InputQueue` keeps client payloads through steering, withdrawal and interruption.
-A client that needs editable queued input can keep its own replay data in the
-payload. This is separate from the command loop's FIFO of deferred operations,
-which also orders session switches and shell commands. The request hooks decide
-whether compaction hands off to a queued request. A handoff finishes the turn
-normally without committing unsent steering inputs.
+### One queue
+
+`session_host::schedule` decides what runs next for both loops. Prompts,
+commands, submissions, notes and session switches wait in one `InputQueue`,
+which also tracks steering until the engine confirms or returns it. Input the
+user typed goes back to them after a cancelled or failed turn. Input from a
+program was accepted with a receipt, so it stays queued and runs next. A
+frontend that can resume a limited turn holds the queue until it does. The
+request hooks decide whether compaction hands off to a queued request. A
+handoff finishes the turn normally without committing unsent steering inputs.
 
 `PendingHistory` coalesces named context and mode changes, matches engine
 acknowledgements and decides which notes survive cancellation or trigger a
@@ -79,21 +172,24 @@ let (session, handle, events) = Session::new(core, lua, persistence);
 tokio::join!(session.run(), client(handle, events));
 ```
 
-| Command                               | Effect                                                                 |
-| ------------------------------------- | ---------------------------------------------------------------------- |
-| `send(prompt)`                        | Runs a turn; ends with `SessionEvent::TurnEnded`                       |
-| `control(TurnControl)`                | Steers a request, withdraws steers by ID, or cancels the running turn  |
-| `cancel()`                            | Cancels the running turn; idle sessions ignore controls                |
-| `list(query)`                         | Browses stored sessions without replacing the open one                 |
-| `answer(request_id, approval)`        | Answers `SessionEvent::Approval`                                       |
-| `set_mode(name)`                      | Switches mode from the next turn                                       |
-| `open(Open::New \| Open::Resume(id))` | Replaces the open stored session                                       |
-| `open(Open::Fork)`                    | Saves a nonempty persistent session and continues a copy               |
-| `rewind(index)`                       | Removes the user prompt at that history index and everything after it  |
-| `info()`, `history()`                 | Reads the session                                                      |
-| `shell(command, stdout, stderr)`      | Streams a `!` command to two async writers. Drop the future to cancel. |
-| `attach()`                            | Makes this client the one the session reports to                       |
-| `close()`                             | Saves, waits until durable, ends the session                           |
+| Command                                                                   | Effect                                                                 |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `send(prompt)`                                                            | Returns its `TurnReceipt`; also emits `SessionEvent::TurnEnded`        |
+| `control(TurnControl)`                                                    | Steers a request, withdraws steers by ID, or cancels the running turn  |
+| `cancel()`                                                                | Cancels the running turn; idle sessions ignore controls                |
+| `list(query)`                                                             | Browses stored sessions without replacing the open one                 |
+| `answer(request_id, approval)`                                            | Answers `SessionEvent::Approval`                                       |
+| `set_mode(AgentMode)`                                                     | Switches to a registered mode from the next turn                       |
+| `set_model(key)`, `set_reasoning(ReasoningEffort)`, `set_fast_mode(bool)` | Changes model selection and inference settings                         |
+| `attach_project(path)`, `detach_project(path)`                            | Changes project membership                                             |
+| `grant_directory(path, DirectoryAccess)`, `revoke_directory(path)`        | Updates independent directory grants                                   |
+| `open(Open::New \| Open::Resume(id))`                                     | Replaces the open stored session                                       |
+| `open(Open::Fork)`                                                        | Saves a nonempty persistent session and continues a copy               |
+| `rewind(index)`                                                           | Removes the user prompt at that history index and everything after it  |
+| `info()`, `history()`                                                     | Reads the session                                                      |
+| `shell(command, stdout, stderr)`                                          | Streams a `!` command to two async writers. Drop the future to cancel. |
+| `attach()`                                                                | Makes this client the one the session reports to                       |
+| `close()`                                                                 | Saves, waits until durable, ends the session                           |
 
 | Event                       | Meaning                                                            |
 | --------------------------- | ------------------------------------------------------------------ |
@@ -101,6 +197,16 @@ tokio::join!(session.run(), client(handle, events));
 | `Approval(ApprovalRequest)` | A call the policy leaves to the user                               |
 | `Notice { kind, body }`     | Something to tell the user                                         |
 | `TurnEnded(TurnEnd)`        | The turn ended: completed, interrupted, failed or never started    |
+
+The native handle is a trusted owner API. `SessionOps` is the part of the
+frontend that applies typed changes to a live session. The handle and direct
+controller methods use it without entering Lua. Lua setters borrow the same
+operations during a callback. Native callers need not construct command lines.
+
+On resume, `Core::session_selections` filters the stored choices against
+explicit launch options. Both frontends restore the model before reconciling
+reasoning effort. Only the TUI restores the saved permission mode. A channel
+client keeps its current mode across session switches.
 
 `Output` carries turn events and session reports. Tool dispatch, evaluation
 and permission requests stay in the harness, including those of a child

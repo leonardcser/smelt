@@ -373,7 +373,16 @@ impl TuiApp {
             };
             shared.request_frame();
             match command {
-                crate::lua::DeferredCommand::Line(line) => self.apply_lua_command(&line),
+                crate::lua::DeferredCommand::Run(command) => {
+                    use smelt_harness::session_host::SessionFrontend;
+                    let lua = self.lua();
+                    let busy = self.active_run().is_some();
+                    self.scope(|| lua.run_deferred_command(command, busy));
+                }
+                crate::lua::DeferredCommand::Ex(text) => self.run_command_line(
+                    &format!(":{text}"),
+                    crate::commands::CommandContext::cmdline(),
+                ),
                 crate::lua::DeferredCommand::SubmitPrompt { text, stage } => {
                     self.submit_prompt(text, stage)
                 }

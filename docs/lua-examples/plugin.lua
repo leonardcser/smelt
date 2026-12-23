@@ -5,9 +5,9 @@
 local state = smelt.state.get("example_plugin")
 state.pings = state.pings or 0
 
-local function ping(arg)
+local function ping(ctx)
   state.pings = (state.pings or 0) + 1
-  local target = (arg and arg ~= "") and arg or "smelt"
+  local target = ctx.args[1] or "smelt"
   smelt.notify.info(string.format("ping %s (%d)", target, state.pings))
 end
 

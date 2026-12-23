@@ -91,8 +91,10 @@ impl Restart {
         let _ = std::io::stderr().flush();
         // The session's first launch printed a blank line under the shell
         // command, and the new process prints one too. Step back onto it.
-        print!("\x1b[1F");
-        let _ = std::io::stdout().flush();
+        if !self.resume.iter().any(|arg| arg == "--headless") {
+            print!("\x1b[1F");
+            let _ = std::io::stdout().flush();
+        }
         let mut command = self.command(exe, program_resume_token);
         #[cfg(unix)]
         let error = {

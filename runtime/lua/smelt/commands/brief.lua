@@ -9,7 +9,8 @@ local function parse_arg(arg)
   return "user", arg
 end
 
-smelt.cmd.register("brief", function(arg)
+smelt.cmd.register("brief", function(ctx)
+  local arg = ctx.args[1]
   local body, err = smelt.skills.body("brief")
   if not body then
     smelt.notify.error(err or "brief skill not found")

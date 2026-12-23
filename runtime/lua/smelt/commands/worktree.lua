@@ -164,8 +164,9 @@ local function open_picker()
   end
 end
 
-local function command(text, args, flags)
-  if smelt.text.trim(text or "") == "" then
+local function command(ctx)
+  local args, flags = ctx.args, ctx.flags
+  if #args == 0 and not flags.base then
     open_picker()
     return
   end

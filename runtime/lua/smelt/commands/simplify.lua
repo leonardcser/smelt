@@ -1,6 +1,7 @@
 -- Built-in /simplify command.
 
-smelt.cmd.register("simplify", function(arg)
+smelt.cmd.register("simplify", function(ctx)
+  local arg = ctx.args[1]
   local body, err = smelt.skills.body("simplify")
   if not body then
     smelt.notify.error(err or "simplify skill not found")

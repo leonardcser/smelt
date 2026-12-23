@@ -30,6 +30,7 @@ pub struct Args {
     /// Flags the user supplied, including Lua flags, before defaults.
     pub explicit_flags: Vec<(String, Option<OsString>)>,
     pub headless: bool,
+    pub control: bool,
     pub acp: bool,
     pub ephemeral: bool,
     pub format: OutputFormat,
@@ -75,6 +76,7 @@ impl Args {
             no_system_prompt: matches.flag("no-system-prompt"),
             log_level: text("log-level").unwrap_or_default(),
             headless: matches.flag("headless"),
+            control: matches.flag("control"),
             acp: matches.flag("acp"),
             ephemeral: matches.flag("ephemeral"),
             format: match matches.value("format") {
@@ -134,10 +136,12 @@ impl Commands {
                     session: matches.value("session").map(str::to_string),
                     json: matches.flag("json"),
                 }),
-                (_, matches) => SessionCommand::Backup(SessionBackupArgs {
+                ("backup", matches) => SessionCommand::Backup(SessionBackupArgs {
                     output: matches.path("output").expect("`output` is required"),
                 }),
+                _ => SessionCommand::Live,
             }),
+            "control" => Self::Session(SessionCommand::Live),
             "status" => Self::Status(status::StatusArgs::read(matches)),
             "upgrade" => Self::Upgrade(upgrade::UpgradeArgs::read(matches)),
             _ => return None,
@@ -177,6 +181,7 @@ impl ExportJsonlArgs {
 }
 
 pub enum SessionCommand {
+    Live,
     Complete,
     Doctor(SessionDoctorArgs),
     Backup(SessionBackupArgs),
@@ -320,8 +325,9 @@ pub fn command() -> Command {
         .flag(Flag::new("bench").help("Print performance timing summary on exit"))
         .flag(
             Flag::new("headless")
-                .help("Run headless (no TUI), requires a message or --prompt-file"),
+                .help("Run without a terminal UI; requires a prompt unless --control is set"),
         )
+        .flag(Flag::new("control").help("Accept local control; keep a headless session running"))
         .flag(Flag::new("acp").help(
             "Run smelt as an Agent Client Protocol agent over stdio",
         ))
@@ -350,6 +356,8 @@ pub fn command() -> Command {
         .conflict("prompt-file", "message")
         .conflict("system-prompt", "no-system-prompt")
         .conflict("acp", "headless")
+        .conflict("control", "acp")
+        .conflict("control", "format")
         .conflict("acp", "message")
         .conflict("acp", "prompt-file")
         .conflict("acp", "format")
@@ -378,8 +386,8 @@ pub fn command() -> Command {
                 )),
         )
         .command(
-            Command::new("session")
-                .about("Inspect and maintain session storage")
+            crate::control::session_commands(Command::new("session"))
+                .about("Control live sessions and maintain session storage")
                 .command_required()
                 .command(
                     Command::new("complete")
@@ -405,6 +413,7 @@ pub fn command() -> Command {
                         ),
                 ),
         )
+        .command(crate::control::command())
         .command(status::command())
         .command(upgrade::command())
 }
@@ -496,6 +505,16 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<OsString> {
         words.iter().map(Into::into).collect()
+    }
+
+    #[test]
+    fn persistent_control_uses_neither_acp_nor_the_one_shot_output_sink() {
+        for words in [
+            &["--acp", "--control"][..],
+            &["--control", "--headless", "--format", "json"],
+        ] {
+            assert!(super::command().parse(argv(words)).is_err(), "{words:?}");
+        }
     }
 
     #[test]

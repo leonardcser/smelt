@@ -24,10 +24,6 @@ pub struct StartupOverrides {
 }
 
 impl StartupOverrides {
-    pub fn fixes_model_selection(&self) -> bool {
-        self.model.is_some()
-    }
-
     pub fn apply_to_active_model(&self, model: &mut ActiveModel) {
         if let Some(value) = &self.api_base {
             model.api_base = value.clone();
@@ -103,7 +99,53 @@ pub struct ActiveModel {
     pub agent: Option<protocol::AgentCommand>,
 }
 
+pub struct ModelCapabilities {
+    pub input_modalities: Vec<String>,
+    pub catalog_modalities: bool,
+    pub context_window: Option<u32>,
+    pub max_tokens: Option<u32>,
+    pub supports_reasoning: Option<bool>,
+}
+
 impl ActiveModel {
+    pub fn fast_mode_supported(&self) -> bool {
+        smelt_llm::BackendKind::from_config(&self.provider_type).supports_fast_mode()
+            && self.config.supports_fast_mode == Some(true)
+    }
+
+    pub fn capabilities(
+        &self,
+        runtime_window: Option<u32>,
+        catalog: smelt_llm::catalog::ModelEntry,
+    ) -> ModelCapabilities {
+        ModelCapabilities {
+            catalog_modalities: catalog.input_modalities.is_some(),
+            input_modalities: smelt_llm::merged_input_modalities(
+                &self.config,
+                catalog.input_modalities,
+            ),
+            context_window: self
+                .config
+                .context_window
+                .or(runtime_window)
+                .or(catalog.context_window),
+            max_tokens: self.config.max_tokens.or(catalog.output_tokens),
+            supports_reasoning: self
+                .config
+                .supports_reasoning
+                .or(catalog.supports_reasoning),
+        }
+    }
+
+    pub fn pricing(&self) -> smelt_llm::ResolvedPricing {
+        smelt_llm::resolve_pricing(
+            self.catalog_name(),
+            &self.provider_type,
+            &self.api_base,
+            &self.config,
+        )
+    }
+
     pub fn from_resolved(model: &config::ResolvedModel) -> Self {
         Self {
             key: model.key.clone(),
@@ -253,7 +295,21 @@ pub struct ModelSelectionState {
     pub active: Option<ActiveModel>,
 }
 
-/// Mutable user selections supplied to the pure resolver at startup.
+impl ModelSelectionState {
+    pub fn status(&self) -> (&'static str, Option<&'static str>) {
+        match self.active.as_ref().map(|model| &model.availability) {
+            Some(ModelAvailability::Available) => ("available", None),
+            Some(ModelAvailability::StaleCatalog) => ("stale_catalog", None),
+            Some(ModelAvailability::Unavailable { reason }) => {
+                ("unavailable", Some(reason.status_reason()))
+            }
+            None if self.requested_key.is_some() => ("pending", None),
+            None => ("none", None),
+        }
+    }
+}
+
+/// User choices remembered across launches or saved with a conversation.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct RuntimeSelections {
     pub model: Option<String>,
@@ -285,6 +341,28 @@ pub struct RuntimeState {
 impl RuntimeState {
     pub fn active_model(&self) -> Option<&ActiveModel> {
         self.model_selection.active.as_ref()
+    }
+
+    pub fn fast_mode_supported(&self) -> bool {
+        self.active_model()
+            .is_some_and(ActiveModel::fast_mode_supported)
+    }
+
+    pub fn restored_reasoning(&self, effort: ReasoningEffort) -> ReasoningEffort {
+        reconcile_reasoning_effort(effort, self.active_model())
+    }
+
+    pub fn check_reasoning(&self, effort: &ReasoningEffort) -> Result<(), String> {
+        if let Some(model) = self.active_model() {
+            if !model.reasoning_catalog().supports_reasoning_effort(effort) {
+                return Err(format!(
+                    "reasoning effort '{}' is not supported by model '{}'",
+                    effort.label(),
+                    model.key
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The model a session's token counts are taken on.

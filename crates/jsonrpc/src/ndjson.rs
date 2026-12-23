@@ -130,7 +130,31 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
     }
 
     pub async fn write(&mut self, message: &Value) -> Result<(), String> {
+        let bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        self.write_frame(bytes).await
+    }
+
+    /// Use the protocol's error response if the encoded line would exceed
+    /// the reader's limit. Check the complete envelope, including the newline.
+    pub async fn write_or_else(
+        &mut self,
+        message: &Value,
+        oversized: impl FnOnce() -> Value,
+    ) -> Result<(), String> {
         let mut bytes = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        if bytes.len() >= MAX_FRAME_BYTES {
+            bytes = serde_json::to_vec(&oversized()).map_err(|e| e.to_string())?;
+            if bytes.len() >= MAX_FRAME_BYTES {
+                return Err(format!(
+                    "{} error response exceeds the frame limit",
+                    self.name
+                ));
+            }
+        }
+        self.write_frame(bytes).await
+    }
+
+    async fn write_frame(&mut self, mut bytes: Vec<u8>) -> Result<(), String> {
         bytes.push(b'\n');
         let name = &self.name;
         let writer = self

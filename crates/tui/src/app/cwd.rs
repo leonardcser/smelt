@@ -293,23 +293,12 @@ impl TuiApp {
 
     pub(crate) fn update_workspace(
         &mut self,
-        change: smelt_core::projects::WorkspaceChange,
-        path: &std::path::Path,
+        update: smelt_core::projects::WorkspaceUpdate,
     ) -> Result<(), String> {
         if self.lua.pending_cwd_change().is_some() {
             return Err("cannot change workspace during a directory switch".into());
         }
-        let update = self.core.resolve_workspace_update(change, path)?;
-        if let Some(call) = smelt_core::lua::current_tool_invocation() {
-            if call.execution_mode != protocol::ToolExecutionMode::Sequential
-                || !self
-                    .lua
-                    .shared()
-                    .take_workspace_change(call.invocation_id, &update)
-            {
-                return Err("tool call not authorized for this workspace change".into());
-            }
-        }
+        self.lua.shared().authorize_workspace_change(&update)?;
         let previous = self.current_context_note_text();
         self.core.update_workspace(update)?;
         self.publish_context_note_change(&previous);

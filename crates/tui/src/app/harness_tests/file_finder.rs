@@ -87,7 +87,7 @@ fn enter_keeps_a_path_typed_in_full() {
     std::fs::create_dir(dir.path().join("src/notes")).unwrap();
     app.run_lua_result(
         r#"
-        smelt.cmd.register('probe', function(_, args) chosen = args[1] end,
+        smelt.cmd.register('probe', function(ctx) chosen = ctx.args[1] end,
             { spec = { args = 'PATH' }, complete = { 'path' } })
     "#,
     )
@@ -125,7 +125,7 @@ fn command_completion_uses_operand_kinds_and_quotes_parsed_paths() {
     std::fs::write(dir.path().join("my 'note'.rs"), "hi").unwrap();
     app.run_lua_result(
         r#"
-        smelt.cmd.register('probe', function(_, args, flags, rest) chosen = rest[2] end,
+        smelt.cmd.register('probe', function(ctx) chosen = ctx.rest[2] end,
             { spec = { args = 'DESTINATION', rest = 'INPUTS' }, complete = { 'dir', rest = 'path' } })
     "#,
     )
@@ -276,7 +276,8 @@ fn file_finder_keeps_input_and_result_visible_on_short_screens() {
 #[test]
 fn picker_returns_to_the_same_result_after_editing_inside_smelt() {
     let (dir, mut app) = fixture_app();
-    app.run_lua_result("smelt.cmd.run('files beta')").unwrap();
+    app.run_lua_result("smelt.cmd.run('files', {'beta'})")
+        .unwrap();
     wait_for_frame(&mut app, "beta preview");
     app.press(KeyCode::Enter);
     app.render_silent();
@@ -407,7 +408,7 @@ fn file_finder_has_no_default_bindings_and_starts_with_a_query() {
     app.run_lua_result(
         r#"
         assert(#smelt.keymap.prefixes('<leader>f', 'n') == 0)
-        smelt.cmd.run('files beta')
+        smelt.cmd.run('files', {'beta'})
     "#,
     )
     .unwrap();
@@ -506,10 +507,10 @@ fn mock_pending_file_search(app: &mut TestApp) {
 
 #[test]
 fn file_finder_keeps_stale_results_until_search_completes() {
-    for command in ["files", "files --git"] {
+    for command in ["{}", "{'--git'}"] {
         let (_dir, mut app) = fixture_app();
         mock_pending_file_search(&mut app);
-        app.run_lua_result(&format!("smelt.cmd.run('{command}')"))
+        app.run_lua_result(&format!("smelt.cmd.run('files', {command})"))
             .unwrap();
         wait_for_frame(&mut app, "alpha_preview");
         app.type_text("beta");
@@ -676,7 +677,8 @@ fn file_finder_git_excludes_untracked_files() {
             .unwrap()
             .success());
     }
-    app.run_lua_result("smelt.cmd.run('files --git')").unwrap();
+    app.run_lua_result("smelt.cmd.run('files', {'--git'})")
+        .unwrap();
     let frame = wait_for_frame(&mut app, "alpha_preview");
     assert!(frame.contains("alpha.rs"), "{frame}");
     assert!(!frame.contains("beta.txt"), "{frame}");
@@ -702,14 +704,14 @@ fn file_finder_uses_search_root_from_repository_subdirectory() {
             .unwrap()
             .success());
     }
-    for source in ["", "--git"] {
+    for args in ["{}", "{'--git'}"] {
         let mut app = TestApp::builder().with_cwd(&sub).build();
         app.set_terminal_size(120, 30);
         app.run_lua_result(&format!(
             r#"
             smelt.settings.editor.default = 'external'
             smelt.terminal.open_editor = function(path) opened_file = path; return true end
-            smelt.cmd.run('files {source}')
+            smelt.cmd.run('files', {args})
         "#
         ))
         .unwrap();
@@ -739,14 +741,15 @@ fn file_finder_search_errors_close_overlay_without_poll_leak() {
             calls = calls + 1
             return { items = {}, status = 'error', message = 'fixture Git error' }
         end
-        smelt.cmd.run('files --git')
+        smelt.cmd.run('files', {'--git'})
     "#,
     )
     .unwrap();
     assert!(!app.render_to_frame().text().contains(" preview "));
     app.advance_animation(1000);
     app.run_lua_result("assert(calls == 1)").unwrap();
-    app.run_lua_result("smelt.cmd.run('files --git')").unwrap();
+    app.run_lua_result("smelt.cmd.run('files', {'--git'})")
+        .unwrap();
     drive_lua_tasks(&mut app);
     app.run_lua_result("assert(calls == 2)").unwrap();
 }
@@ -1021,7 +1024,8 @@ fn search_warms_distant_hits_in_one_file() {
     std::fs::write(dir.path().join("hits.rs"), body).unwrap();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(120, 30);
-    app.run_lua_result("smelt.cmd.run('search _hit')").unwrap();
+    app.run_lua_result("smelt.cmd.run('search', {'_hit'})")
+        .unwrap();
     wait_for_frame(&mut app, "  1 fn first_hit");
     let ui = app.ui_probe();
     let win = ui.named_win("smelt.search.preview").unwrap();
@@ -1175,7 +1179,8 @@ fn search_git_covers_tracked_files_and_reports_no_matches() {
             .unwrap()
             .success());
     }
-    app.run_lua_result("smelt.cmd.run('search --git')").unwrap();
+    app.run_lua_result("smelt.cmd.run('search', {'--git'})")
+        .unwrap();
     wait_for_frame(&mut app, "type to search");
     app.type_text("task");
     let frame = wait_for_frame(&mut app, "2 matches");
@@ -1192,7 +1197,7 @@ fn search_git_covers_tracked_files_and_reports_no_matches() {
 #[test]
 fn search_rejects_unknown_flags() {
     let (_dir, mut app) = fixture_app();
-    app.run_lua_result("smelt.cmd.run('search --regx alpha')")
+    app.run_lua_result("smelt.cmd.run('search', {'--regx', 'alpha'})")
         .unwrap();
     let frame = wait_for_frame(&mut app, "/search: unexpected argument '--regx' found");
     assert!(!frame.contains(" preview "), "{frame}");

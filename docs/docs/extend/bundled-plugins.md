@@ -24,7 +24,8 @@ Add `require('smelt.plugins.peers')` to `init.lua` in each Unix TUI.
   recipient queued the message, not that it replied.
 
 Peers only see messages sent with `send_peer_message`. To reply, send a
-message to the ID shown next to `←`.
+message to the ID shown next to `←`. Headless workers and terminals with
+[local control](../guide/control.md) on are peers too, even without the plugin.
 
 Messages can wake idle agents and incur costs. Enable this only if you trust
 other processes running as your OS user.
@@ -186,7 +187,7 @@ smelt.keymap.set("n", "<leader>ff", function()
 end, { desc = "find workspace file" })
 
 smelt.keymap.set("n", "<leader>fg", function()
-  smelt.cmd.run("files --git")
+  smelt.cmd.run("files", { "--git" })
 end, { desc = "find Git-tracked file" })
 
 smelt.keymap.set("n", "<leader>fs", function()

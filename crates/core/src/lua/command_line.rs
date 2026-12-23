@@ -7,13 +7,18 @@ use smelt_cli::{Command, Flag, Matches};
 use std::collections::BTreeMap;
 
 /// A Lua-declared flag of smelt or of one command.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct FlagSpec {
     pub name: String,
     pub kind: FlagKind,
+    // Defaults may contain private values from the owner's config.
+    #[serde(skip)]
     pub default: FlagValue,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub short: Option<char>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub long: Option<String>,
     /// String/Integer flags only. When true, the flag may appear without a
     /// value (`smelt -r` valid alongside `smelt -r abc`); the absent-value
@@ -21,7 +26,8 @@ pub struct FlagSpec {
     pub value_optional: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
 pub enum FlagKind {
     Boolean,
     String,
@@ -152,6 +158,23 @@ const ARGS: &str = "args";
 const REST: &str = "rest";
 
 impl CommandSpec {
+    /// Static argument metadata in the shape of `smelt.cmd.register`'s `spec`.
+    pub fn discovery(&self) -> serde_json::Value {
+        let mut spec = serde_json::json!({ "raw": self.raw, "flags": self.flags });
+        if let Some(description) = &self.description {
+            spec["description"] = description.as_str().into();
+        }
+        for (key, operand) in [("args", &self.args), ("rest", &self.rest)] {
+            if let Some(operand) = operand {
+                spec[key] = operand.name.as_str().into();
+                if let Some(description) = &operand.description {
+                    spec[format!("{key}_description")] = description.as_str().into();
+                }
+            }
+        }
+        spec
+    }
+
     /// The parser command of this spec, such as the `smelt diff` subcommand.
     pub fn command(&self) -> Command {
         let mut command = Command::new(self.name.clone());
@@ -482,6 +505,15 @@ mod tests {
         ] {
             assert_eq!(spec.parse(text).unwrap_err(), error, "{text}");
         }
+    }
+
+    #[test]
+    fn raw_machine_operand_is_not_shell_text() {
+        let parsed = spec(true, false)
+            .parse_words(strings(&["--count", "2", "--", "-it's  \"quoted\" ☀"]))
+            .unwrap();
+        assert_eq!(parsed.args, strings(&["-it's  \"quoted\" ☀"]));
+        assert_eq!(parsed.flags["count"], FlagValue::Integer(2));
     }
 
     #[test]

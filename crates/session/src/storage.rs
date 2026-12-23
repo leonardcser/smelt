@@ -471,6 +471,7 @@ pub fn full_commit(session: &Session) -> SessionStoreResult<smelt_store::Session
             session.checkpoint.as_ref(),
             session.history.len(),
         )?),
+        turns: Some(json_value(&session.turns)?),
         history: Some(smelt_store::HistorySuffix {
             start: 0,
             items: session.history.clone(),
@@ -537,6 +538,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         metadata,
         first_user_message,
         checkpoint,
+        turns,
         head,
         turn_metas,
         metadata_snapshots,
@@ -554,6 +556,12 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         .map(|(_, value)| serde_json::from_value::<ContextCheckpointEvent>(value))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| corrupt("checkpoint events")(error.to_string()))?;
+    let mut turns: super::turns::TurnLog = turns
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| corrupt("turn results")(error.to_string()))?
+        .unwrap_or_default();
+    turns.close_interrupted();
     let accounting: SessionContextSnapshotState = metadata
         .accounting
         .map(serde_json::from_value)
@@ -596,6 +604,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         session_cost_usd: metadata.cost_usd,
         session_usage: accounting.session_usage,
         last_turn_id: metadata.last_turn_id,
+        turns: Arc::new(turns),
     })
 }
 

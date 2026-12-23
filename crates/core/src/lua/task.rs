@@ -3,6 +3,7 @@
 
 use mlua::prelude::*;
 use protocol::ToolOutcome;
+use smelt_kernel::queue::QueueStage;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -23,22 +24,6 @@ pub enum TaskScope {
     NativeSession,
 }
 
-/// What queued input waits for: the next model request or the next turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueueStage {
-    Turn,
-    Request,
-}
-
-impl QueueStage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Turn => "turn",
-            Self::Request => "request",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ToolInvocationContext {
     pub invocation_id: protocol::InvocationId,
@@ -56,6 +41,9 @@ pub struct ToolEvaluationRequest {
     pub mode: protocol::AgentMode,
 }
 
+/// Hears how a command another process ran ended.
+pub type CommandReply = Box<dyn FnOnce(Result<(), String>)>;
+
 pub enum TaskCompletion {
     ToolEvaluation(Box<ToolEvaluationRequest>),
     FireAndForget,
@@ -67,6 +55,7 @@ pub enum TaskCompletion {
     /// surfaces as ``cmd `<name>`: …`` instead of the opaque `task <id>: …`.
     Command {
         name: String,
+        reply: std::cell::Cell<Option<CommandReply>>,
         queue_target: QueueStage,
         sent_at_ms: Option<u64>,
     },
@@ -129,6 +118,7 @@ pub(crate) struct TaskDeadline {
 pub(crate) struct LuaTask {
     id: u64,
     thread: mlua::Thread,
+    controlled: bool,
     wait: TaskWait,
     completion: TaskCompletion,
     scope: TaskScope,
@@ -238,6 +228,7 @@ impl LuaTaskRuntime {
         self.put_back(LuaTask {
             id,
             thread,
+            controlled: super::controlled(),
             wait: TaskWait::Ready(initial_args),
             completion,
             scope,
@@ -333,6 +324,12 @@ impl LuaTaskRuntime {
 
     pub fn len(&self) -> usize {
         self.tasks.len()
+    }
+
+    pub(super) fn has_pending_commands(&self) -> bool {
+        self.tasks.values().any(|entry| {
+            entry.task.controlled || matches!(entry.task.completion, TaskCompletion::Command { .. })
+        })
     }
 
     /// Whether a task is ready or its timer is due at `now`.
@@ -498,18 +495,21 @@ pub(crate) fn step_task_owned(
         TaskScope::Generation => TaskScope::App,
         scope => scope,
     };
-    let previous_owner =
-        CURRENT_INVOCATION_OWNER.with(|owner| owner.replace(task.completion.invocation_id()));
-    let result: LuaResult<LuaMultiValue> = with_task_context(
-        cancel,
+    let context = TaskContext {
+        owner: task.completion.invocation_id(),
+        cancel: Some(cancel),
         queue_target,
         sent_at_ms,
         tool_invocation,
-        scope,
-        || task.thread.resume(resume_args),
-    );
-
-    CURRENT_INVOCATION_OWNER.with(|owner| owner.replace(previous_owner));
+        scope: Some(scope),
+        controlled: task.controlled,
+    };
+    let result: LuaResult<LuaMultiValue> = context.run(|| {
+        let result = task.thread.resume(resume_args);
+        // A retained callback may yield before it restores its caller's authority.
+        task.controlled = controlled();
+        result
+    });
     match result {
         Ok(mut values) => {
             if task.thread.is_finished() {
@@ -523,9 +523,12 @@ pub(crate) fn step_task_owned(
                     return None;
                 }
                 match &task.completion {
-                    TaskCompletion::FireAndForget
-                    | TaskCompletion::Child { .. }
-                    | TaskCompletion::Command { .. } => {}
+                    TaskCompletion::FireAndForget | TaskCompletion::Child { .. } => {}
+                    TaskCompletion::Command { reply, .. } => {
+                        if let Some(reply) = reply.take() {
+                            reply(Ok(()));
+                        }
+                    }
                     TaskCompletion::ToolEvaluation(request) => {
                         let result = match v {
                             LuaValue::Table(table) => Ok(table),
@@ -554,7 +557,8 @@ pub(crate) fn step_task_owned(
                 }
                 return None;
             }
-            match decode_yield(lua, values.pop_front().unwrap_or(LuaValue::Nil)) {
+            let yielded = values.pop_front().unwrap_or(LuaValue::Nil);
+            match decode_yield(lua, yielded) {
                 Ok(Yield::Sleep(d)) => {
                     if task.cancel.is_cancelled() {
                         let mut mv = LuaMultiValue::new();
@@ -594,90 +598,113 @@ pub(crate) fn step_task_owned(
     }
 }
 
-// Thread-local context for the executing coroutine; read by async Lua bindings.
-thread_local! {
-    static CURRENT_INVOCATION_OWNER: RefCell<Option<protocol::InvocationId>> = const { RefCell::new(None) };
-    static CURRENT_TASK_CANCEL: RefCell<Option<CancellationToken>> = const { RefCell::new(None) };
-    static CURRENT_COMMAND_QUEUE_TARGET: RefCell<Option<QueueStage>> = const { RefCell::new(None) };
-    static CURRENT_COMMAND_SENT_AT_MS: RefCell<Option<u64>> = const { RefCell::new(None) };
-    static CURRENT_TOOL_INVOCATION: RefCell<Option<ToolInvocationContext>> = const { RefCell::new(None) };
-    static CURRENT_TASK_SCOPE: RefCell<Option<TaskScope>> = const { RefCell::new(None) };
-}
-
-/// Install task context for the closure's duration.
-fn with_task_context<R>(
-    cancel: CancellationToken,
+#[derive(Clone, Default)]
+struct TaskContext {
+    owner: Option<protocol::InvocationId>,
+    cancel: Option<CancellationToken>,
     queue_target: Option<QueueStage>,
     sent_at_ms: Option<u64>,
     tool_invocation: Option<ToolInvocationContext>,
-    scope: TaskScope,
-    f: impl FnOnce() -> R,
-) -> R {
-    let previous_cancel = CURRENT_TASK_CANCEL.with(|c| c.replace(Some(cancel)));
-    let previous_target = CURRENT_COMMAND_QUEUE_TARGET.with(|c| c.replace(queue_target));
-    let previous_sent_at_ms = CURRENT_COMMAND_SENT_AT_MS.with(|c| c.replace(sent_at_ms));
-    let previous_tool_invocation = CURRENT_TOOL_INVOCATION.with(|c| c.replace(tool_invocation));
-    let previous_scope = CURRENT_TASK_SCOPE.with(|c| c.replace(Some(scope)));
-    let r = f();
-    CURRENT_TASK_SCOPE.with(|c| c.replace(previous_scope));
-    CURRENT_TOOL_INVOCATION.with(|c| c.replace(previous_tool_invocation));
-    CURRENT_COMMAND_SENT_AT_MS.with(|c| c.replace(previous_sent_at_ms));
-    CURRENT_COMMAND_QUEUE_TARGET.with(|c| c.replace(previous_target));
-    CURRENT_TASK_CANCEL.with(|c| c.replace(previous_cancel));
-    r
+    scope: Option<TaskScope>,
+    controlled: bool,
+}
+
+thread_local! {
+    static CURRENT: RefCell<TaskContext> = RefCell::default();
+}
+
+impl TaskContext {
+    fn run<R>(self, f: impl FnOnce() -> R) -> R {
+        struct Restore(TaskContext);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                CURRENT.replace(std::mem::take(&mut self.0));
+            }
+        }
+        let _restore = Restore(CURRENT.replace(self));
+        f()
+    }
+}
+
+pub fn controlled() -> bool {
+    CURRENT.with_borrow(|ctx| ctx.controlled)
+}
+
+pub(super) fn replace_control(value: bool) -> bool {
+    CURRENT.with_borrow_mut(|ctx| std::mem::replace(&mut ctx.controlled, value))
+}
+
+pub fn with_control<R>(f: impl FnOnce() -> R) -> R {
+    TaskContext {
+        controlled: true,
+        ..CURRENT.with_borrow(Clone::clone)
+    }
+    .run(f)
 }
 
 /// Install the task's cancellation token for the closure's duration.
 pub fn with_task_cancel<R>(cancel: CancellationToken, f: impl FnOnce() -> R) -> R {
-    with_task_context(cancel, None, None, None, TaskScope::App, f)
+    TaskContext {
+        owner: CURRENT.with_borrow(|ctx| ctx.owner),
+        cancel: Some(cancel),
+        scope: Some(TaskScope::App),
+        controlled: controlled(),
+        ..Default::default()
+    }
+    .run(f)
 }
 
 /// Current task's cancellation token; `None` when called outside `step_task`.
 pub fn current_task_cancel() -> Option<CancellationToken> {
-    CURRENT_TASK_CANCEL.with(|c| c.borrow().clone())
+    CURRENT.with_borrow(|ctx| ctx.cancel.clone())
 }
 
 /// Current slash-command queue target; `None` outside slash-command tasks.
 pub fn current_command_queue_target() -> Option<QueueStage> {
-    CURRENT_COMMAND_QUEUE_TARGET.with(|c| *c.borrow())
+    CURRENT.with_borrow(|ctx| ctx.queue_target)
 }
 
 /// Submission time of the current slash command, preserved across coroutine yields.
 pub fn current_command_sent_at_ms() -> Option<u64> {
-    CURRENT_COMMAND_SENT_AT_MS.with(|c| *c.borrow())
+    CURRENT.with_borrow(|ctx| ctx.sent_at_ms)
 }
 
 pub(crate) fn with_tool_invocation_context<R>(
     invocation: ToolInvocationContext,
     f: impl FnOnce() -> R,
 ) -> R {
-    let previous = CURRENT_TOOL_INVOCATION.with(|current| current.replace(Some(invocation)));
-    let result = f();
-    CURRENT_TOOL_INVOCATION.with(|current| current.replace(previous));
-    result
+    TaskContext {
+        tool_invocation: Some(invocation),
+        ..CURRENT.with_borrow(Clone::clone)
+    }
+    .run(f)
 }
 
 pub(crate) fn current_invocation_owner() -> Option<protocol::InvocationId> {
-    CURRENT_INVOCATION_OWNER
-        .with(|owner| *owner.borrow())
-        .or_else(|| current_tool_invocation().map(|invocation| invocation.invocation_id))
+    CURRENT.with_borrow(|ctx| {
+        ctx.owner.or_else(|| {
+            ctx.tool_invocation
+                .map(|invocation| invocation.invocation_id)
+        })
+    })
 }
 
 /// Current model tool invocation; `None` outside a tool callback or middleware.
 pub fn current_tool_invocation() -> Option<ToolInvocationContext> {
-    CURRENT_TOOL_INVOCATION.with(|current| *current.borrow())
+    CURRENT.with_borrow(|ctx| ctx.tool_invocation)
 }
 
 pub fn with_task_scope<R>(scope: TaskScope, f: impl FnOnce() -> R) -> R {
-    let previous = CURRENT_TASK_SCOPE.with(|current| current.replace(Some(scope)));
-    let result = f();
-    CURRENT_TASK_SCOPE.with(|current| current.replace(previous));
-    result
+    TaskContext {
+        scope: Some(scope),
+        ..CURRENT.with_borrow(Clone::clone)
+    }
+    .run(f)
 }
 
 /// Current task scope; `None` outside the Lua task runtime.
 pub fn current_task_scope() -> Option<TaskScope> {
-    CURRENT_TASK_SCOPE.with(|c| *c.borrow())
+    CURRENT.with_borrow(|ctx| ctx.scope)
 }
 
 fn cancelled_marker(lua: &Lua) -> LuaValue {
@@ -699,6 +726,12 @@ fn emit_task_timeout(task: &LuaTask, outputs: &mut Vec<TaskDriveOutput>) {
 }
 
 fn emit_task_failure(task: &LuaTask, msg: &str, outputs: &mut Vec<TaskDriveOutput>) {
+    if let TaskCompletion::Command { reply, .. } = &task.completion {
+        if let Some(reply) = reply.take() {
+            reply(Err(msg.into()));
+            return;
+        }
+    }
     outputs.push(TaskDriveOutput::NotifyError(format!(
         "{}: {msg}",
         task.completion.notification_label(task.id)
@@ -855,6 +888,55 @@ mod tests {
         .exec()
         .unwrap();
         lua
+    }
+
+    #[test]
+    fn retained_callback_keeps_restrictions_across_yield_and_restores_the_caller() {
+        let lua = lua_with_sleep();
+        lua.globals()
+            .set(
+                "restricted",
+                lua.create_function(|_, ()| Ok(controlled())).unwrap(),
+            )
+            .unwrap();
+        let callback = lua
+            .load(
+                r#"function()
+            assert(restricted())
+            smelt.sleep(1)
+            assert(restricted())
+            error('done')
+        end"#,
+            )
+            .eval()
+            .unwrap();
+        let callback = with_control(|| crate::lua::control::capture(&lua, callback)).unwrap();
+        let caller = lua
+            .load(
+                r#"function(callback)
+            assert(not restricted())
+            local ok, err = pcall(callback)
+            assert(not ok and err:match('done'))
+            assert(not restricted())
+        end"#,
+            )
+            .eval()
+            .unwrap();
+        let mut rt = LuaTaskRuntime::new();
+        rt.spawn(
+            &lua,
+            caller,
+            LuaMultiValue::from_vec(vec![LuaValue::Function(callback)]),
+            TaskCompletion::FireAndForget,
+        )
+        .unwrap();
+        let now = Instant::now();
+        assert!(rt.drive(&lua, now).is_empty());
+        assert!(!controlled());
+        let wake = rt.next_wakeup(now).unwrap();
+        assert!(rt.drive(&lua, wake).is_empty());
+        assert!(rt.is_empty());
+        assert!(!controlled());
     }
 
     #[test]

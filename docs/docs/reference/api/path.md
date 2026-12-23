@@ -99,6 +99,14 @@ fun(p: string): boolean
 
 Return `true` if `p` is an absolute path on the current platform.
 
+## `smelt.path.is_within`
+
+```lua
+fun(path: string, root: string): boolean
+```
+
+Return whether `path` is `root` or one of its descendants. Resolves both paths like `smelt.path.resolve` and compares whole components, without following symlinks.
+
 ## `smelt.path.join`
 
 ```lua
@@ -129,7 +137,7 @@ Return the parent directory of `p`, or `nil` if `p` has no parent component.
 fun(base: string, target: string): string
 ```
 
-Return the path of `target` expressed relative to `base`.
+Return `target` relative to `base`, using `..` for paths outside `base`. Both paths are normalized, but `~` is not expanded and relative paths are not resolved against the runtime cwd. Use `smelt.path.resolve` on both inputs first if needed.
 
 ## `smelt.path.resolve`
 

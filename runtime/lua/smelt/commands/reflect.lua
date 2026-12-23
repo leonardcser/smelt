@@ -1,6 +1,7 @@
 -- Built-in /reflect command.
 
-smelt.cmd.register("reflect", function(arg)
+smelt.cmd.register("reflect", function(ctx)
+  local arg = ctx.args[1]
   local body, err = smelt.skills.body("reflect")
   if not body then
     smelt.notify.error(err or "reflect skill not found")

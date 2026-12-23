@@ -62,8 +62,8 @@ local function format_messages(rows, headers)
   return table.concat(parts, "\n\n")
 end
 
-local function copy_messages(_, args, flags)
-  local opts, err = parse_args(args, flags)
+local function copy_messages(ctx)
+  local opts, err = parse_args(ctx.args, ctx.flags)
   if not opts then
     smelt.notify.error(err, "copy")
     return

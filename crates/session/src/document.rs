@@ -6,6 +6,7 @@
 //! uses [`NoRecords`].
 
 use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock, Weak};
 
 use protocol::{HistoryItem, ReasoningEffort, TokenUsage, TurnMeta};
 
@@ -175,6 +176,8 @@ impl RecordLog for NoRecords {
 /// in capture order, so the store head after a capture is known when it is taken.
 #[derive(Debug, Default)]
 struct DocumentChanges {
+    /// Off-thread reads must not combine an old live suffix with a rewritten store.
+    readers: OnceLock<Arc<()>>,
     /// Bumped by every change that needs saving.
     current: u64,
     /// `current` when the last save was captured.
@@ -193,6 +196,7 @@ struct DocumentChanges {
     /// Last captured values, so unchanged ones are not written again.
     first_user_message: Option<Option<std::sync::Arc<str>>>,
     checkpoint: Option<Option<serde_json::Value>>,
+    turns: Option<std::sync::Arc<super::turns::TurnLog>>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -222,6 +226,7 @@ impl DocumentChanges {
     }
 
     fn record(&mut self, history_dirty_from: Option<usize>) {
+        self.readers.take();
         self.current += 1;
         if let Some(index) = history_dirty_from {
             self.mark_history_dirty_from(index);
@@ -291,6 +296,7 @@ impl<R: RecordLog> SessionDocument<R> {
 
     /// Replaces the session with one that `store` does not hold yet.
     pub fn replace_session(&mut self, mut session: Session, store: Option<SessionStoreAddress>) {
+        self.changes.readers.take();
         self.records.set_store(store.clone());
         self.history = SessionHistory::new(std::mem::take(&mut session.history), store);
         self.session = session;
@@ -318,6 +324,8 @@ impl<R: RecordLog> SessionDocument<R> {
     fn track(&mut self, change: &DocumentChange) {
         if self.tracking && (change.session_dirty || change.history_dirty_from.is_some()) {
             self.changes.record(change.history_dirty_from);
+        } else if change.history_dirty_from.is_some() {
+            self.changes.readers.take();
         }
     }
 
@@ -441,6 +449,51 @@ impl<R: RecordLog> SessionDocument<R> {
         self.session.last_turn_id = self.session.last_turn_id.max(turn_id);
     }
 
+    /// The engine took turn `id`, which `submission` started.
+    pub fn turn_started(
+        &mut self,
+        id: u64,
+        started_at_ms: u64,
+        submission: Option<super::turns::Submission>,
+    ) {
+        std::sync::Arc::make_mut(&mut self.session.turns).start(id, started_at_ms, submission);
+        self.changes.record(None);
+    }
+
+    /// Turn `id` ended with its final answer at history index `answer`.
+    pub fn turn_finished(
+        &mut self,
+        id: u64,
+        outcome: protocol::session::Outcome,
+        pause: Option<protocol::session::TurnPause>,
+        finished_at_ms: u64,
+        answer: Option<usize>,
+    ) -> Option<protocol::session::TurnSummary> {
+        let summary = std::sync::Arc::make_mut(&mut self.session.turns).finish(
+            id,
+            outcome,
+            pause,
+            finished_at_ms,
+            answer,
+        );
+        self.changes.record(None);
+        summary
+    }
+
+    pub fn turns(&self) -> &super::turns::TurnLog {
+        &self.session.turns
+    }
+
+    /// The text of the assistant message at history index `index`.
+    pub fn answer_text(&self, index: usize) -> Result<Option<String>, String> {
+        Ok(match self.history_range(index..index + 1)?.pop() {
+            Some(HistoryItem::Assistant(step)) => step
+                .content
+                .map(|content| content.text_content().into_owned()),
+            _ => None,
+        })
+    }
+
     /// Applies `append` as its policy plans it: pushed, coalesced with the
     /// last item, or skipped when the history already says the same.
     pub fn apply_history_append(
@@ -476,6 +529,12 @@ impl<R: RecordLog> SessionDocument<R> {
 
     pub fn apply_history(&mut self, mutation: HistoryMutation) -> DocumentChange {
         let change = apply_history(&mut self.session, &mut self.history, mutation);
+        if let Some(start) = change
+            .history_dirty_from
+            .filter(|start| self.session.turns.answers_from(*start))
+        {
+            std::sync::Arc::make_mut(&mut self.session.turns).forget_answers(start);
+        }
         self.track(&change);
         change
     }
@@ -549,18 +608,28 @@ impl<R: RecordLog> SessionDocument<R> {
 
     // Save state.
 
+    /// Metadata alone doesn't create a session. Once a save has been captured,
+    /// even rewinding to an empty history must reach the store.
+    fn needs_persistence(&self) -> bool {
+        self.changes.captured_head != smelt_store::StoreHead::default()
+            || !self.history.is_empty()
+            || !self.records.is_empty()
+    }
+
     /// Whether some change is not durable yet.
     pub fn has_unsaved_work(&self) -> bool {
-        self.changes.current > self.changes.durable
-            || self.changes.resync
-            || !self.records.durable()
+        self.needs_persistence()
+            && (self.changes.current > self.changes.durable
+                || self.changes.resync
+                || !self.records.durable())
     }
 
     /// Whether some change is not captured into a save yet.
     pub fn has_uncaptured_work(&self) -> bool {
-        self.changes.current > self.changes.captured
-            || self.changes.resync
-            || self.records.has_changes()
+        self.needs_persistence()
+            && (self.changes.current > self.changes.captured
+                || self.changes.resync
+                || self.records.has_changes())
     }
 
     pub fn records_persisted(&self) -> bool {
@@ -569,6 +638,10 @@ impl<R: RecordLog> SessionDocument<R> {
 
     pub fn durable_head(&self) -> smelt_store::StoreHead {
         self.changes.durable_head
+    }
+
+    pub(crate) fn read_guard(&self) -> Weak<()> {
+        Arc::downgrade(self.changes.readers.get_or_init(Default::default))
     }
 
     /// Advances with every change that needs saving.
@@ -620,12 +693,6 @@ impl<R: RecordLog> SessionDocument<R> {
         if !self.has_uncaptured_work() {
             return Ok(None);
         }
-        if self.changes.captured_head == smelt_store::StoreHead::default()
-            && self.history_len() == 0
-            && self.records.is_empty()
-        {
-            return Ok(None);
-        }
         let change = apply_metadata(&mut self.session, metadata.into_mutation());
         if change.session_dirty {
             self.changes.record(None);
@@ -672,6 +739,7 @@ impl<R: RecordLog> SessionDocument<R> {
                 super::store_checkpoint(session.checkpoint.as_ref(), history_len)
                     .map_err(|error| error.to_string())?,
             );
+            let turns = previous.turns.as_ref() != Some(&session.turns);
             let commit = smelt_store::SessionCommit {
                 metadata: super::store_metadata(session).map_err(|error| error.to_string())?,
                 first_user_message: (resync || first_user_message != previous.first_user_message)
@@ -683,6 +751,10 @@ impl<R: RecordLog> SessionDocument<R> {
                     }),
                 checkpoint: (resync || checkpoint != previous.checkpoint)
                     .then(|| checkpoint.clone().flatten()),
+                turns: (resync || turns)
+                    .then(|| serde_json::to_value(&session.turns))
+                    .transpose()
+                    .map_err(encode)?,
                 history: suffix.history,
                 turn_metas: session.turn_metas.take_changes().map_err(encode)?,
                 metadata_snapshots: session.metadata_snapshots.take_changes().map_err(encode)?,
@@ -705,6 +777,7 @@ impl<R: RecordLog> SessionDocument<R> {
         changes.resync = false;
         changes.first_user_message = first_user_message;
         changes.checkpoint = checkpoint;
+        changes.turns = Some(self.session.turns.clone());
         changes.in_flight.push_back(InFlightSave {
             seq: changes.seq,
             generation: changes.current,
@@ -809,6 +882,7 @@ impl<R: RecordLog> SessionDocument<R> {
         );
         changes.first_user_message = None;
         changes.checkpoint = None;
+        changes.turns = None;
         true
     }
 
@@ -1728,6 +1802,22 @@ mod tests {
 
         assert_eq!(document.revision(), 0);
         assert!(!document.has_unsaved_work());
+    }
+
+    #[test]
+    fn metadata_waits_for_the_first_message_without_blocking_shutdown() {
+        let mut document = SessionDocument::new(session(), NoRecords::default(), None);
+        document.apply_metadata(MetadataMutation::SetCwd {
+            cwd: "/repo".into(),
+        });
+        assert!(!document.has_uncaptured_work());
+        assert!(!document.has_unsaved_work());
+        document.apply_history(HistoryMutation::AppendItem {
+            item: HistoryItem::user(Content::text("hello")),
+        });
+        assert!(document.has_uncaptured_work());
+        assert!(document.has_unsaved_work());
+        assert_eq!(document.session().cwd.as_deref(), Some("/repo"));
     }
 
     #[test]

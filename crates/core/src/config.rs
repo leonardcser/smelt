@@ -83,6 +83,7 @@ pub enum SettingEffect {
     TerminalTitle,
     Workspace,
     AutoReload,
+    Control,
     FutureRequests,
     Compaction,
     AutoContinue,
@@ -161,6 +162,8 @@ macro_rules! settings {
     (@write String, $f:expr, $v:expr) => {
         if let SettingValue::String(t) = $v { $f = t.clone(); true } else { false }
     };
+    (@effect control) => { SettingEffect::Control };
+    (@effect control_approver) => { SettingEffect::Control };
     (@effect vim) => { SettingEffect::Input };
     (@effect system_clipboard) => { SettingEffect::Input };
     (@effect math_rendering) => { SettingEffect::Render };
@@ -194,6 +197,10 @@ macro_rules! settings {
 }
 
 settings! {
+    /// Allow local clients running as this user to read and drive this TUI on Unix. Permission decisions require a separate approver.
+    control:               Bool   = false;
+    /// Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals.
+    control_approver:      String = "";
     /// Vi keybindings in the prompt.
     vim:                   Bool   = false;
     /// Sync prompt kills and yanks with the OS clipboard. Disable to keep `C-w`/`C-k`/`C-u`/`C-y` and vim `y`/`p` internal when OSC 52 clipboard writes are unreliable. Bracketed terminal paste still works.
@@ -1018,6 +1025,8 @@ mod tests {
             .map(|setting| (setting.key, setting.effect))
             .collect();
         let expected = [
+            ("control", SettingEffect::Control),
+            ("control_approver", SettingEffect::Control),
             ("vim", SettingEffect::Input),
             ("system_clipboard", SettingEffect::Input),
             ("math_rendering", SettingEffect::Render),

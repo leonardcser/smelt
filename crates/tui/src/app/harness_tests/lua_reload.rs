@@ -2250,7 +2250,7 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
 
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
     {
-        app.apply_lua_command("open_modal");
+        app.run_lua_result("smelt.cmd.run('open_modal')").unwrap();
         app.drive_lua_tasks();
     }
     assert!(
@@ -2286,7 +2286,7 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
         "closing the modal releases reload"
     );
 
-    app.apply_lua_command("open_modal");
+    app.run_lua_result("smelt.cmd.run('open_modal')").unwrap();
     app.drive_lua_tasks();
     assert!(app.ui_probe().active_modal().is_some());
 
@@ -2305,10 +2305,10 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
     assert!(!app.lua_transition_pending());
 
     // `/reload` is the user asking: while idle it closes the dialog first.
-    app.apply_lua_command("open_modal");
+    app.run_lua_result("smelt.cmd.run('open_modal')").unwrap();
     app.drive_lua_tasks();
     assert!(app.ui_probe().active_modal().is_some());
-    app.apply_lua_command("reload");
+    app.run_prompt_command("/reload");
     app.drive_lua_tasks();
     app.drain_idle_work();
     app.wait_for_workspace();
@@ -2320,7 +2320,7 @@ async fn lua_reload_waits_for_open_dialog_and_slash_reload_closes_it() {
 
     // Reload should have re-registered the command - reopen works.
     {
-        app.apply_lua_command("open_modal");
+        app.run_lua_result("smelt.cmd.run('open_modal')").unwrap();
         app.drive_lua_tasks();
     }
     assert!(

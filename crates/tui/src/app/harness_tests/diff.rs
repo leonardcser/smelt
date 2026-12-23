@@ -247,7 +247,7 @@ async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
 
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(140, 30);
-    app.run_lua_result("smelt.cmd.run('diff --history --branch')")
+    app.run_lua_result("smelt.cmd.run('diff', {'--history', '--branch'})")
         .unwrap();
     app.settle_lua();
     let frame = app.render_to_frame().text();
@@ -257,7 +257,8 @@ async fn diff_paths_limit_the_view_and_conflicting_views_are_errors() {
     );
     assert!(diff_win(&app, "files").is_none());
 
-    app.run_lua_result("smelt.cmd.run('diff -- src')").unwrap();
+    app.run_lua_result("smelt.cmd.run('diff', {'--', 'src'})")
+        .unwrap();
     wait_for_diff(&mut app, |app| {
         app.render_to_frame().text().contains("kept.rs")
     })
@@ -2917,7 +2918,7 @@ fn diff_closing_and_reload_release_native_documents() {
             .unwrap(),
     );
     let scratch = app.ui_probe().win(preview(&app)).unwrap().buf;
-    app.apply_lua_command("reload");
+    app.run_prompt_command("/reload");
     app.wait_for_workspace();
     assert!(diff_closed(&app));
     assert!(source.upgrade().is_none(), "reloaded document retained");
@@ -5246,7 +5247,7 @@ fn diff_history_enter_opens_the_commit_under_the_cursor() {
             end
             return { diff = smelt.diff.parse(text) }
         end
-        smelt.cmd.run('diff --history')
+        smelt.cmd.run('diff', {'--history'})
     "#,
     )
     .unwrap();
@@ -5332,7 +5333,7 @@ fn diff_list_move_while_totals_load_shows_the_new_commit() {
             local path = 'file' .. n .. '.rs'
             return { diff = smelt.diff.parse('diff --git a/' .. path .. ' b/' .. path .. '\n@@ -0,0 +1 @@\n+x\n') }
         end
-        smelt.cmd.run('diff --history')
+        smelt.cmd.run('diff', {'--history'})
     "#).unwrap();
     app.settle_lua();
     paint_diff(&mut app);

@@ -718,8 +718,8 @@ function restart_actions.now()
   end)
 end
 
-smelt.cmd.register("restart", function(args)
-  local action = restart_actions[smelt.text.trim(args or "")]
+smelt.cmd.register("restart", function(ctx)
+  local action = restart_actions[ctx.args[1] or ""]
   if not action then return smelt.notify.warn("usage: /restart [now|all|cancel]", "upgrade") end
   action()
 end, {
@@ -727,8 +727,8 @@ end, {
   args = { "now", "all", "cancel" },
 })
 
-smelt.cmd.register("upgrade", function(args)
-  local action = smelt.text.trim(args or "")
+smelt.cmd.register("upgrade", function(ctx)
+  local action = smelt.text.trim(ctx.args[1] or "")
   if action == "status" then
     if not status_view then
       local view = { refresh = function() end }
@@ -755,7 +755,7 @@ smelt.cmd.register("upgrade", function(args)
           local next_step = next_action(view.status)
           if next_step == "restart" then
             dialog:close()
-            smelt.cmd.run("/restart")
+            smelt.cmd.run("restart")
           elseif next_step then
             request("start", true)
           end
@@ -829,7 +829,7 @@ smelt.cmd.register("changelog", function()
       upgrade = function(dialog)
         if not update_known() then return false end
         dialog:close()
-        smelt.cmd.run("/upgrade")
+        smelt.cmd.run("upgrade")
       end,
     },
     on_close = function() if changelog_buf == buf then changelog_buf = nil end end,

@@ -7,21 +7,49 @@ description: "Register slash commands, subscribe to events and signals, and bind
 
 ## Slash commands
 
-`smelt.cmd.register` adds a `/name` command. The handler receives everything
-after `/name ` as a string (possibly empty).
+Register `/hello` by name, without the slash. Names can't be empty or contain
+`/`, whitespace or NUL.
 
 ```lua
-smelt.cmd.register("ps", function(_arg)
-  -- ...
-end, {
-  desc   = "manage background processes",
-  busy   = "run",  -- run (default), reject, queue_request, or queue_command
-  hidden = false,  -- hide from /help and the picker
-})
+smelt.cmd.register("hello", function(ctx)
+  smelt.notify.info("Hello, " .. (ctx.args[1] or "world"))
+end, { desc = "Say hello" })
 ```
 
-Call another command with `smelt.cmd.run("name args")`. For prompt-template
-commands that need no Lua, see [Custom commands](../customize/commands.md).
+Type `/hello Ada Lovelace` or call `smelt.cmd.run("hello", { "Ada Lovelace" })`.
+Both pass `"Ada Lovelace"` as `ctx.args[1]`.
+
+Handlers take one `ctx` table instead of separate `text, args, flags, rest` arguments:
+
+- `ctx.name` is the command name. `ctx.source` is `terminal`, `lua` or `control`.
+- `ctx.text` is the original text after the command, or `nil` outside the terminal.
+- Without a `spec`, `ctx.args` keeps terminal text as one argument and Lua or controller arguments separate.
+- With a `spec`, the `smelt.cli` parser fills `ctx.args`, typed `ctx.flags` and `ctx.rest` (words after `--`). Missing collections are empty.
+
+[Registration options](../reference/api/cmd.md):
+
+- `busy` defaults to `"run"`. During a turn, `"reject"` blocks the command. `"queue_request"` and `"queue_command"` queue terminal input only. Lua and controllers need `"run"`.
+- `hidden = true` hides the command from `/help` and the picker.
+- `headless = true` allows use without a terminal. `control = true` allows [external calls](../guide/control.md). Set both for external calls to headless sessions.
+
+For prompt templates without Lua, see [Custom commands](../customize/commands.md).
+
+## Submit a turn or ask a side question
+
+In a command handler or `smelt.spawn`, wait for your own result without
+blocking the session:
+
+```lua
+smelt.cmd.register("review", function()
+  local turn = assert(smelt.session.submit("Review the changes"))
+  local risk = assert(smelt.session.ask("What's the biggest risk?"))
+  smelt.notify.info(risk)
+end, { desc = "Review changes and highlight risk", headless = true })
+```
+
+- `submit` queues literal text and returns `{ turn, text }` in terminals and persistent headless sessions. Tools can't call it. Cancelling the wait leaves the turn alone.
+- On failure, `submit` returns `nil, message, details`. If the turn started, `details` includes `turn` and, when known, `kind` (such as `cancelled` or `rate_limited`) and `retry_at_ms` (Unix milliseconds). Otherwise `details` is `nil`.
+- `ask` returns a private answer or `nil, err`. Like `/btw`, it uses the current context without running tools or adding to history.
 
 ### Path arguments
 
@@ -32,8 +60,8 @@ second argument and each path after `--`. Labels in `spec.args` and `spec.rest`
 are just help text.
 
 ```lua
-smelt.cmd.register("inspect", function(_, args)
-  if args[1] then smelt.notify.info(args[1]) end
+smelt.cmd.register("inspect", function(ctx)
+  if ctx.args[1] then smelt.notify.info(ctx.args[1]) end
 end, { spec = { args = "SOURCE" }, complete = { "file" } })
 ```
 
@@ -95,6 +123,9 @@ The `cause` of `cwd_changed` is `"move"` when you, the agent or a plugin moved
 the session, `"restore"` when a loaded session brought back its directory, and
 `"rename"` when the directory itself was renamed. `root` and `previous_root` are
 `cwd_root` values and can be equal.
+For terminal, Lua and controller calls, `cmd_pre` and `cmd_post` receive the
+command name just before and after the handler's first step. If it yields,
+`cmd_post` fires at that pause, not on completion. Rejected calls fire neither.
 
 `prompt_submit` fires once per message. `kind` is `"send"` (now), `"turn"`
 (next turn) or `"request"` (steer). See the [event reference](../reference/api/events.md)

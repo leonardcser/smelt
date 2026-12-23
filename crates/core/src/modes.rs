@@ -3,6 +3,7 @@
 //! need more.
 
 use crate::permissions::Access;
+use std::sync::Arc;
 
 /// What happens to a call that needs more access than its mode allows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,22 +35,24 @@ pub struct Mode {
     pub above: Above,
 }
 
-/// The registered modes, in cycle order.
+/// A snapshot of the registered modes in cycle order. Readers can release
+/// the registry lock without copying every mode's label, icon and note.
 #[derive(Debug, Clone, Default)]
-pub struct Modes(Vec<Mode>);
+pub struct Modes(Arc<Vec<Mode>>);
 
 impl Modes {
     /// Add `mode`, after the mode named `after` when there is one, else at
     /// the end. A mode with the same name is replaced in place.
     pub fn register(&mut self, mode: Mode, after: Option<&str>) {
-        if let Some(existing) = self.0.iter_mut().find(|m| m.name == mode.name) {
+        let modes = Arc::make_mut(&mut self.0);
+        if let Some(existing) = modes.iter_mut().find(|m| m.name == mode.name) {
             *existing = mode;
             return;
         }
         let at = after
-            .and_then(|after| self.0.iter().position(|m| m.name.as_str() == after))
-            .map_or(self.0.len(), |index| index + 1);
-        self.0.insert(at, mode);
+            .and_then(|after| modes.iter().position(|m| m.name.as_str() == after))
+            .map_or(modes.len(), |index| index + 1);
+        modes.insert(at, mode);
     }
 
     pub fn get(&self, name: &str) -> Option<&Mode> {
@@ -87,7 +90,9 @@ mod tests {
         modes.register(mode("read", Access::Read), None);
         modes.register(mode("write", Access::Write), None);
         modes.register(mode("plan", Access::Read), Some("read"));
+        let snapshot = modes.clone();
         modes.register(mode("read", Access::Full), Some("write"));
+        assert_eq!(snapshot.get("read").unwrap().access, Access::Read);
         let names: Vec<&str> = modes.iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["read", "plan", "write"]);
         assert_eq!(modes.get("read").unwrap().access, Access::Full);

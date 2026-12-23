@@ -177,8 +177,8 @@ paint = smelt.paint.frame(function(s, ctx)
   end
 end, { name = "weather" })
 
-smelt.cmd.register("weather", function(arg)
-  local name = (arg or ""):match("%S+") or ""
+smelt.cmd.register("weather", function(ctx)
+  local name = (ctx.args[1] or ""):match("%S+") or ""
   local next_kind = KINDS[name]
   if next_kind and next_kind ~= kind then
     drops, lying, splashes = {}, {}, {}

@@ -725,7 +725,7 @@ normal-mode bindings for `:`, `/`, `?`, `n`, `N`, `*`, `#` and search dismissal.
 The default controller in `smelt.widgets.command_line` uses `smelt.input.new`
 for editing. It keeps separate histories for commands, shell escapes and each
 search direction. Tab ranks visible entries from `smelt.cmd.list()` and cycles
-through a `smelt.list` plus the original text. Use `smelt.cmd.run(":" .. text)`
+through a `smelt.list` plus the original text. Use `smelt.cmd.ex(text)`
 after closing your input so commands like `:close` target the previous view.
 
 Start a search **before** moving focus into the input. The handle stays bound to

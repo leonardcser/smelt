@@ -36,6 +36,63 @@ println!("{}", next.final_text()?);
 use `agent.turn(input).history(history).run().await`. You get an owned `Outcome`
 with updated history even on failure.
 
+## Control a turn or queue work
+
+Use `.controlled()` to get a turn future and a cloneable handle. Drive the
+future yourself. Your UI or another task can control only that turn.
+
+```rust
+let (turn, handle) = agent.turn("Compare the proposals").controlled();
+handle.steer(smelt_sdk::SteerId::new(1), "Focus on cost");
+let outcome = turn.await;
+```
+
+`cancel()`, `steer(id, input)`, `withdraw(ids)` and `send(Control)` tell you
+whether the command was queued, not whether it ran. Use a unique ID per steer
+within a turn. Keep input until `TurnEvent::Steered` or `Withdrawn`. If the
+turn ends first, your app decides what to do with it.
+
+For multiple callers, start a session and run its driver:
+
+```rust
+let (session, driver) = agent.session();
+let task = tokio::spawn(driver);
+drop(session.submit("Summarize both proposals").await?); // Fire and forget.
+let receipt = session.submit("Which costs less?").await?;
+println!("{}", receipt.wait().await?.final_text()?);
+let aside = session.ask("What assumptions did you make?").await?;
+drop(session);
+let last = task.await?;
+```
+
+- **Share:** Clone `session` for one conversation. For separate conversations on one `Arc<Agent>`, use `Session::new(agent.clone(), "chat-id")`. The ID covers turns and side questions.
+- **Queue:** `submit` waits for space, not execution. Turns run in order. Withdrawing a queued input frees its slot immediately. Clones of a receipt can `wait()` repeatedly for the same `Arc<Outcome>`.
+- **Control:** `receipt.state()` reports the submission's own progress. `receipt.cancel()` withdraws queued input without issuing a turn ID, or requests cancellation of its running turn. A withdrawn receipt returns `WaitError::Withdrawn`. A running turn still returns its outcome.
+- **Inspect:** `active()` returns the current turn handle. `last()` returns the latest outcome. History includes failed and interrupted turns.
+- **Stop:** Drop all session handles to finish accepted turns. Drop the driver to stop and close pending receipts.
+
+`session.ask` and `chat.ask` use history through the last finished turn at
+call time. They don't wait for the active turn, offer tools or change history.
+Use `agent.ask(&history, question)` to supply your own history.
+
+## Resume a conversation
+
+`chat.snapshot()` and `session.snapshot()` return a serializable `ConversationState`.
+Save it in your own store. It holds settled history and the last issued turn ID.
+An active turn reserves its ID, but its work isn't saved. Queued inputs, model
+settings and credentials aren't saved either.
+
+```rust
+let saved = chat.snapshot();
+let (session, driver) = agent.session_from(saved);
+let task = tokio::spawn(driver);
+```
+
+For sequential chat, use `agent.conversation_from(saved)`. For a shared agent,
+use `Session::from_state(agent.clone(), "chat-id", saved)`. Set the session ID
+separately. `ask` sees restored history immediately. `last()` stays `None`
+until the first new turn finishes.
+
 ## Add tools
 
 Agents start without tools. Ordinary tools return JSON to the model. Add
@@ -79,6 +136,11 @@ exhaustion and failure.
 `final_text()` and `tool_result::<T>()` read only this turn's completed result.
 They wrap turn errors in `OutcomeError::Turn`. Type and decoding errors leave
 `outcome.result` unchanged.
+
+`outcome.stats.tool_calls` counts calls within budget. `tools_rejected` counts
+calls rejected before they started. `tools_started` includes failures and
+interruptions, so it doesn't prove a tool changed anything. Cancellation can
+leave a call in neither group.
 
 **Truncated responses fail.** Usage counts and partial text stays in history,
 but no tools from that response run. A truncated summary never replaces history.

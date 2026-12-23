@@ -62,6 +62,12 @@ impl TestApp {
         self.tui.conversation.begin_turn();
         // Like `turn::start`, so an earlier cancel does not end this turn.
         self.tui.conversation.runtime.turns.begin(turn_id);
+        smelt_harness::session_host::turn::accepted(
+            &mut self.tui.conversation.runtime,
+            turn_id,
+            0,
+            None,
+        );
         self.tui
             .core
             .session_control
@@ -234,12 +240,12 @@ impl TestApp {
     /// Number of messages already promoted into the active turn's request
     /// queue. Used by `Steered` invariants that assert ack drain semantics.
     pub fn queued_request_count(&self) -> usize {
-        self.tui.prompt.queued_request_len()
+        self.tui.queue().request_ids().len()
     }
 
     /// The steer ids of the request queue, oldest first.
     pub fn queued_steer_ids(&self) -> Vec<protocol::SteerId> {
-        self.tui.prompt.queued_steer_ids()
+        self.tui.queue().request_ids().collect()
     }
 
     /// Whether Lua registered a tool named `name`.
@@ -259,14 +265,13 @@ impl TestApp {
 
     /// Whether no input of any stage waits behind the running work.
     pub fn queue_is_empty(&self) -> bool {
-        self.tui.prompt.queue_is_empty()
+        !self.tui.queue().has_waiting()
     }
 
     /// Whether completing the active turn would immediately start a queued
     /// input with non-empty display text.
     pub fn next_queued_input_starts_turn(&self) -> bool {
         self.tui
-            .prompt
             .queued_texts()
             .first()
             .is_some_and(|text| !text.is_empty())
@@ -316,13 +321,11 @@ impl TestApp {
         if text.is_empty() {
             return;
         }
-        self.tui
-            .prompt
-            .try_queue_turn(crate::app::QueuedInput::request_from_text(
-                text.clone(),
-                text,
-                protocol::clock::unix_time_ms(self.tui.core.clock.as_ref()),
-            ));
+        let now = protocol::clock::unix_time_ms(self.tui.core.clock.as_ref());
+        self.tui.queue_mut().try_push(
+            crate::app::QueueStage::Turn,
+            crate::app::QueuedInput::request_from_text(text.clone(), text, now),
+        );
     }
 
     /// Side-channel: seed prompt history without submitting through the engine.
@@ -1063,8 +1066,8 @@ impl TestApp {
     pub(crate) fn public_status_state_reason(
         &self,
     ) -> (
-        smelt_core::public_status::PublicState,
-        Option<smelt_core::public_status::PublicReason>,
+        smelt_control::public_status::PublicState,
+        Option<smelt_control::public_status::PublicReason>,
     ) {
         self.tui.public_status_state_reason()
     }
@@ -1074,7 +1077,8 @@ impl TestApp {
     }
 
     pub(crate) fn apply_model(&mut self, key: &str, record: bool) {
-        self.tui.apply_model(key, record);
+        let active = self.tui.core.resolve_model(key).unwrap();
+        self.tui.apply_resolved_model(active, record);
     }
 
     pub(crate) fn fast_mode(&self) -> bool {

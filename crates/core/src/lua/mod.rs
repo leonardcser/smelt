@@ -6,6 +6,7 @@ pub mod carried_state;
 pub mod checkpoint;
 pub mod children;
 pub mod command_line;
+mod control;
 pub mod doc;
 pub mod event_stream;
 pub mod hooks;
@@ -18,10 +19,15 @@ mod permission;
 pub mod reg;
 pub mod runtime;
 mod shared;
+mod signals;
 mod task;
 pub mod value;
 pub mod watchers;
 
+/// Maximum scheduled commands awaiting a frontend's next Lua pump.
+pub const MAX_PENDING_LUA_COMMANDS: usize = 256;
+
+pub use control::require_local;
 pub use permission::PermissionContext;
 pub use reg::LuaReg;
 
@@ -29,7 +35,7 @@ pub use command_line::{CommandArgs, CommandSpec, FlagKind, FlagSpec, FlagValue, 
 pub use hooks::HookRegistry;
 pub use runtime::{
     args_summary, ensure_builtins_extracted, init_lua_path, load_bootstrap_chunks, GenerationLoad,
-    LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck, PermissionTarget,
+    Invocation, LoadSource, LuaLoadFailureLocation, LuaRuntime, PermissionCheck, PermissionTarget,
     ToolVisibility, OPTIONAL_PLUGINS,
 };
 pub use shared::{
@@ -40,9 +46,9 @@ pub use shared::{
 };
 pub(crate) use task::step_task_owned;
 pub use task::{
-    current_command_queue_target, current_command_sent_at_ms, current_task_cancel,
-    current_task_scope, current_tool_invocation, with_task_cancel, with_task_scope, LuaTaskRuntime,
-    QueueStage, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope, ToolEnv,
+    controlled, current_command_queue_target, current_command_sent_at_ms, current_task_cancel,
+    current_task_scope, current_tool_invocation, with_control, with_task_cancel, with_task_scope,
+    CommandReply, LuaTaskRuntime, TaskCompletion, TaskDriveOutput, TaskEvent, TaskScope, ToolEnv,
     ToolEvaluationRequest, ToolInvocationContext,
 };
 
@@ -213,7 +219,7 @@ pub struct LuaHandle {
 
 impl LuaHandle {
     pub fn from_func(lua: &Lua, func: mlua::Function) -> LuaResult<Self> {
-        Self::new(lua, func)
+        Self::new(lua, control::capture(lua, func)?)
     }
 
     /// Keep `value` alive in the registry for as long as the handle lives.

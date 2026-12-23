@@ -5424,20 +5424,30 @@ fn headless_prints_notices_raised_while_config_loads() {
     assert!(stderr.contains("warning: config notice"), "{stderr}");
 }
 
-/// `smelt --acp` under test, driven as an editor drives it.
-struct AcpPeer {
+#[path = "support/control.rs"]
+mod control;
+
+/// A newline-delimited RPC process driven as an external client.
+struct RpcPeer {
     process: ChildProcessGroup,
     stdin: Option<std::process::ChildStdin>,
     messages: std::sync::mpsc::Receiver<serde_json::Value>,
     next_id: u64,
 }
 
-impl AcpPeer {
-    fn start(home: &Path, config: &Path) -> Self {
-        let mut child = isolated_smelt_command(home)
-            .env("SMELT_STREAM_TEST_KEY", "test-only")
-            .args(["--acp", "--model", "test/test-model", "--config"])
-            .arg(config)
+impl RpcPeer {
+    fn acp(home: &Path, config: &Path) -> Self {
+        Self::start(
+            home,
+            isolated_smelt_command(home)
+                .env("SMELT_STREAM_TEST_KEY", "test-only")
+                .args(["--acp", "--model", "test/test-model", "--config"])
+                .arg(config),
+        )
+    }
+
+    fn start(home: &Path, command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(home.join("stderr")).unwrap())
@@ -5518,7 +5528,7 @@ impl AcpPeer {
             if let Some(status) = self.process.child.try_wait().unwrap() {
                 return status;
             }
-            assert!(Instant::now() < deadline, "smelt --acp did not exit");
+            assert!(Instant::now() < deadline, "smelt RPC process did not exit");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5603,7 +5613,7 @@ smelt.tools.register({{
     )
     .unwrap();
 
-    let mut acp = AcpPeer::start(&cwd, &config);
+    let mut acp = RpcPeer::acp(&cwd, &config);
     writeln!(acp.stdin.as_mut().unwrap(), "not json").unwrap();
     let (initialized, seen) = acp.call("initialize", serde_json::json!({"protocolVersion": 1}));
     assert_eq!(seen[0]["error"]["code"], -32700, "{seen:?}");
@@ -5662,7 +5672,7 @@ smelt.tools.register({{
     let stderr = std::fs::read_to_string(cwd.join("stderr")).unwrap();
     assert!(status.success(), "{stderr}");
 
-    let mut acp = AcpPeer::start(&cwd, &config);
+    let mut acp = RpcPeer::acp(&cwd, &config);
     acp.call("initialize", serde_json::json!({"protocolVersion": 1}));
     let (listed, _) = acp.call("session/list", serde_json::json!({"cwd": cwd}));
     let listed = listed["sessions"]

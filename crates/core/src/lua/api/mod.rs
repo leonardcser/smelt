@@ -18,7 +18,6 @@ mod html;
 mod http;
 mod image;
 #[cfg(unix)]
-mod ipc;
 mod json;
 pub mod layout;
 mod log;
@@ -40,6 +39,7 @@ mod reg;
 mod rpc;
 pub(crate) mod sandbox;
 mod session;
+mod sessions;
 mod shell;
 mod signal;
 mod skills;
@@ -51,10 +51,12 @@ pub mod text;
 mod time;
 mod timer;
 pub use timer::set_timer;
+mod model;
 mod tools;
 mod transcript;
 mod transcript_groups;
 mod trust;
+mod workspace;
 
 use mlua::prelude::*;
 use std::sync::Arc;
@@ -72,7 +74,7 @@ pub fn register_host_api(
     crate::lua::reg::register_class_doc();
     agent::register(lua, smelt)?;
     engine::register(lua, smelt, shared)?;
-    session::register(lua, smelt)?;
+    session::register(lua, smelt, shared)?;
     auth::register(lua, smelt, shared)?;
     builtins::register(lua, smelt, shared)?;
     time::register(lua, smelt, shared)?;
@@ -90,7 +92,7 @@ pub fn register_host_api(
     http::register(lua, smelt, shared, cache_root)?;
     image::register(lua, smelt, shared)?;
     #[cfg(unix)]
-    ipc::register(lua, smelt, shared)?;
+    sessions::register(lua, smelt, shared)?;
     json::register(lua, smelt)?;
     layout::register(lua, smelt, shared)?;
     log::register(lua, smelt, shared)?;
@@ -107,6 +109,8 @@ pub fn register_host_api(
     path::register(lua, smelt, shared, paths)?;
     perf::register(lua, smelt)?;
     permissions::register(lua, smelt, shared)?;
+    workspace::register(lua, smelt)?;
+    model::register(lua, smelt)?;
     // After `permissions`: modes use its `Access` type.
     mode::register(lua, smelt, shared)?;
     phase::register(lua, smelt, shared)?;

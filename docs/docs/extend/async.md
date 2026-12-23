@@ -62,27 +62,28 @@ smelt.spawn(function()
 end)
 ```
 
-## Communicate between local plugins
+## Message other sessions
 
-On Unix, endpoints in the same namespace can communicate across one user's
-Git worktrees or, outside Git, within the same directory. Treat incoming
-data as untrusted.
+On Unix, `smelt.sessions` reaches the other live sessions of the same user.
+A session accepts messages while its local control is on or after
+`smelt.session.accept_messages(true)`:
 
 ```lua
-local ep
-smelt.events.on('ready', function()
+smelt.events.on('ready', function() smelt.session.accept_messages(true) end)
+
+smelt.cmd.register('announce', function(ctx)
   smelt.spawn(function()
-    ep = smelt.ipc.open('build-status.v1')
-    ep:on_message(function(from, text) smelt.notify.info(text) end)
-    ep:publish('listener')
+    for _, row in ipairs(smelt.sessions.list() or {}) do
+      if row.same_project and row.id ~= smelt.session.id() then
+        smelt.sessions.message(row.id, smelt.session.id(), table.concat(ctx.args, ' '))
+      end
+    end
   end)
 end)
-smelt.events.on('unload', function() if ep then ep:close() end end)
 ```
 
-In a tool or `smelt.spawn`, use `ep:list()` to find peers and
-`ep:send(address, bytes)` to queue a message. Success means queued, not
-received. Messages and metadata are each limited to 8 KiB.
+The recipient's model reads a message as coming from another agent, not from
+its user. The [peers plugin](bundled-plugins.md#peers) builds on this.
 
 ## Where you can wait
 

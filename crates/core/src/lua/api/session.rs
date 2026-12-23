@@ -6,6 +6,7 @@ use crate::host::{try_with_session, with_session, ContextWork};
 use crate::lua::doc::Tier;
 use crate::lua::module::LuaMod;
 use mlua::prelude::*;
+use std::sync::Arc;
 
 /// Lua handle of [`ContextWork`]. Collecting it ends the work.
 struct ContextWorkHandle(Box<dyn ContextWork>);
@@ -57,7 +58,11 @@ fn status_table(lua: &Lua, status: crate::host::SessionStatus) -> LuaResult<mlua
     Ok(out)
 }
 
-pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
+pub(super) fn register(
+    lua: &Lua,
+    smelt: &mlua::Table,
+    shared: &Arc<crate::lua::LuaShared>,
+) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
@@ -80,6 +85,52 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                 Some(status) => status_table(lua, status),
                 None => lua.create_table(),
             }
+        },
+    )?;
+    let question = Arc::clone(shared);
+    m.private_live_only_fn("__ask", &["text"], move |_, text: String| {
+        let id = question.next_external_id();
+        let sink = question.resume_sink();
+        with_session(|session| {
+            session.ask_private(
+                text,
+                Box::new(move |answer| {
+                    sink.resolve_json(
+                        id,
+                        match answer {
+                            Ok(text) => serde_json::json!({"value": text}),
+                            Err(err) => serde_json::json!({"err": err}),
+                        },
+                    );
+                }),
+            )
+        })?;
+        Ok(id)
+    })?;
+    let submission = Arc::clone(shared);
+    m.private_live_only_fn(
+        "__submit",
+        &["text"],
+        move |_, text: String| -> LuaResult<u64> {
+            if crate::lua::current_tool_invocation().is_some() {
+                return Err(LuaError::runtime("tools cannot submit user turns"));
+            }
+            let (reply, receipt) = crate::host::TurnReply::channel();
+            let id = submission.next_external_id();
+            let sink = submission.resume_sink();
+            if let Err(err) = with_session(|session| session.submit(text, reply))? {
+                sink.resolve_json(id, serde_json::json!({"err": err}));
+                return Ok(id);
+            }
+            sink.spawn_resolve(id, async move {
+                match receipt.wait().await {
+                    Ok(answer) => serde_json::json!({"value": answer}),
+                    Err(err) => {
+                        serde_json::json!({"err": err.to_string(), "details": err.details()})
+                    }
+                }
+            });
+            Ok(id)
         },
     )?;
     m.live_only_fn(

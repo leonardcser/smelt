@@ -1,4 +1,4 @@
-//! Auxiliary model requests Lua sends from a session.
+//! Auxiliary model requests from native callers and Lua plugins.
 
 use smelt_core::lua::ask::{AskContext, AskRequest};
 

@@ -356,7 +356,7 @@ local function bindings(dialog, spec)
   local actions = {
     close  = function() dialog:close() end,
     expand = function() dialog:toggle_expanded() end,
-    keys   = function() smelt.cmd.run("/help") end,
+    keys   = function() smelt.cmd.run("help") end,
   }
   for name, fn in pairs(spec.actions or {}) do
     actions[name] = function(event) return call("action " .. name, fn, event) end

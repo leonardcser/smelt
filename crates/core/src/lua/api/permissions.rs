@@ -134,6 +134,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             "Let calls of `target.tool`, or calls that touch only paths beneath `target.path`, run at up to `access` without asking until the session ends. A `deny` rule still wins.",
             &["target", "access"],
             move |_, (target, access): (LuaTarget, LuaAccess)| {
+                crate::lua::require_local()?;
                 let target = target.approval(&shared, "allow")?;
                 crate::host::try_with_core(|core| match target {
                     Approval::Tool(tool) => core.permissions.allow(&tool, access.into()),
@@ -164,6 +165,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         "Forget every session approval, for tools and for paths.",
         &[],
         |_, ()| {
+            crate::lua::require_local()?;
             crate::host::try_with_core(|core| core.permissions.clear_approvals());
             Ok(())
         },
@@ -181,6 +183,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             )|
                   -> LuaResult<BTreeMap<String, LuaRule>> {
                 let rules = rules.unwrap_or_default();
+                if !rules.is_empty() { crate::lua::require_local()?; }
                 for (pattern, edit) in &rules {
                     if pattern.is_empty() {
                         return Err(LuaError::RuntimeError(

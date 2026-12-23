@@ -1,4 +1,5 @@
 mod cli;
+mod control;
 mod logging;
 mod restart;
 mod setup;
@@ -182,6 +183,8 @@ fn run_session_doctor(args: SessionDoctorArgs) -> Result<(), String> {
 
 async fn run_session_command(command: SessionCommand) {
     let result = match command {
+        // Control must own stdin before any user or project code can run.
+        SessionCommand::Live => Err("local control does not accept Lua-defined flags".into()),
         SessionCommand::Complete => {
             smelt_core::session_control::complete_from_env()
                 .await
@@ -271,7 +274,7 @@ fn main() {
         return;
     }
 
-    if std::env::args_os().any(|arg| arg == "--bench") {
+    if startup::option_args(std::env::args_os()).any(|arg| arg == "--bench") {
         smelt_perf::perf::enable();
         smelt_perf::alloc::enable();
         smelt_perf::perf::timestamp_us();
@@ -283,7 +286,7 @@ fn main() {
         .build()
         .expect("create tokio runtime");
     drop(runtime_startup);
-    if maybe_run_lsp_daemon_command(&runtime) {
+    if control::try_run(&runtime) || maybe_run_lsp_daemon_command(&runtime) {
         return;
     }
     let restart = runtime.block_on(async_main(program_resume, handoff_path.map(PathBuf::from)));
@@ -435,6 +438,7 @@ async fn async_main(
         })
         .or_else(|| args.message.take());
     if args.headless
+        && !args.control
         && initial_message
             .as_deref()
             .is_none_or(|message| message.trim().is_empty())
@@ -704,6 +708,38 @@ async fn async_main(
         );
         let (session, handle, events) =
             smelt_harness::session::Session::new(core, lua_runtime, session_persistence);
+        if !args.acp && resume_flag.as_deref() == Some("") {
+            eprintln!("error: --resume needs a session id in headless mode");
+            std::process::exit(2);
+        }
+        if args.headless && args.control {
+            match session
+                .run_worker(
+                    handle,
+                    events,
+                    resume_flag,
+                    initial_message,
+                    headless_cancel,
+                )
+                .await
+            {
+                Ok(Some((id, runtime))) => {
+                    return Some(restart::Restart::new(
+                        vec!["smelt".into(), "--headless".into(), "--resume".into(), id],
+                        None,
+                        restart_config,
+                        args.explicit_flags,
+                        &runtime,
+                        system_prompt_path,
+                    ))
+                }
+                Ok(None) => return None,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         if args.acp {
             if resume_flag.is_some() {
                 eprintln!("error: --acp opens sessions through the client; drop --resume");
@@ -730,14 +766,7 @@ async fn async_main(
         let sink =
             smelt_harness::headless::HeadlessSink::new(output_format, color_mode, args.verbose);
         let client = smelt_harness::headless::HeadlessClient::new(sink, headless_cancel);
-        let resume = match resume_flag.as_deref() {
-            Some("") => {
-                eprintln!("error: --resume needs a session id in headless mode");
-                std::process::exit(2);
-            }
-            Some(id) => Some(smelt_harness::session::Open::Resume(id.to_owned())),
-            None => None,
-        };
+        let resume = resume_flag.map(smelt_harness::session::Open::Resume);
         let run = async move {
             if let Some(resume) = resume {
                 handle.open(resume).await?;

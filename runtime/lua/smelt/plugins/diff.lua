@@ -134,7 +134,8 @@ local function options(args, flags, rest)
   return o
 end
 
-smelt.cmd.register("diff", function(_, args, flags, rest)
+smelt.cmd.register("diff", function(ctx)
+  local args, flags, rest = ctx.args, ctx.flags, ctx.rest
   local o, err = options(args, flags, rest)
   if not o then return smelt.notify.error("/diff: " .. err) end
   o.repositories = {}

@@ -6,7 +6,8 @@ local function show_status()
   smelt.notify.info("turn notifications: " .. notifications.status().mode)
 end
 
-smelt.cmd.register("notify", function(arg)
+smelt.cmd.register("notify", function(ctx)
+  local arg = ctx.args[1]
   local action = "once"
   if arg and arg ~= "" then action = arg:lower() end
 

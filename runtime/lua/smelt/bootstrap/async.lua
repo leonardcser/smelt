@@ -28,6 +28,33 @@ local require_yieldable = internal.require_yieldable
 ---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
 ---@field tool? string Tool name for a tool field.
 
+--- A live session as `smelt.sessions.list` returns it.
+---@class smelt.sessions.Row
+---@field id string
+---@field title? string
+---@field cwd string
+---@field branch string Empty outside Git.
+---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention"
+---@field control boolean The session also accepts local control.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
+
+--- List the live sessions that accept messages, including this one. Unix only.
+--- Call from a tool or `smelt.spawn`.
+---@type fun(): smelt.sessions.Row[]?, string?
+function smelt.sessions.list()
+  return internal.await("smelt.sessions.list", internal.sessions.__list)
+end
+
+--- Send the session `id` a message of up to 4096 bytes from the agent `from`,
+--- usually this session's ID. Its model reads the message in the running turn
+--- or starts one. Returns `true` once the message is queued, or `nil, err`: a
+--- session takes at most eight messages a minute. Call from a tool or
+--- `smelt.spawn`.
+---@type fun(id: string, from: string, text: string): boolean?, string?
+function smelt.sessions.message(id, from, text)
+  return internal.await("smelt.sessions.message", internal.sessions.__message, id, from, text)
+end
+
 if smelt.text then
   --- Recognize paths, filenames, domains, HTTP(S) links and email addresses
   --- without opening files. `format = 'markdown'` also recognizes link
@@ -89,6 +116,32 @@ if smelt.history then
 end
 
 if smelt.session then
+  --- Queue literal text as a user turn and wait for that turn's result.
+  --- No slash commands, shell escapes or file expansion. `text` is nil if
+  --- the assistant returned no text. Returns nil, message on failure, plus
+  --- { turn, kind?, retry_at_ms? } if the turn started. Cancellation has
+  --- kind "cancelled". Retry times are Unix milliseconds.
+  --- Use in a yielding command or spawned task in a terminal or persistent
+  --- headless session, not a tool. Cancelling the wait doesn't cancel the turn.
+  ---@tier host
+  ---@type fun(text: string): { turn: integer, text: string? }?, string?, { turn: integer, kind: string?, retry_at_ms: integer? }?
+  function smelt.session.submit(text)
+    require_yieldable("smelt.session.submit")
+    if type(text) ~= "string" or not text:find("%S") then return nil, "expected nonblank text" end
+    return internal.await("smelt.session.submit", internal.session.__submit, text)
+  end
+
+  --- Ask a private question against the current model context. Uses tokens
+  --- but runs no tools and adds nothing to history. Call from a yielding task.
+  --- Returns the answer or nil, err.
+  ---@tier host
+  ---@type fun(question: string): string?, string?
+  function smelt.session.ask(question)
+    require_yieldable("smelt.session.ask")
+    if type(question) ~= "string" or not question:find("%S") then return nil, "expected nonblank text" end
+    return internal.await("smelt.session.ask", internal.session.__ask, question)
+  end
+
   -- Read session history rows off the UI thread. Returns the rows, or nil and
   -- an error when stored history cannot be read.
   local function read_history(name, prepare, opts)

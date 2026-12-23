@@ -37,7 +37,7 @@ Sampling overrides configured for the active model as `{ temperature, top_p, top
 fun(): table
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 Return `{ supported, active }`: whether the active model supports accelerated inference, and whether it is on for this session.
 
@@ -78,7 +78,7 @@ Resolved pricing for the active model as `{ input, output, cache_read, cache_wri
 fun(name: string): nil
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
@@ -90,7 +90,7 @@ Switch the active model by key. Errors when the name cannot be resolved.
 fun(enabled: boolean): nil
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 

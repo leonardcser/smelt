@@ -70,7 +70,7 @@ local function open(prefix)
     end
     local entries = history_for(prefix, text)
     if entries[#entries] ~= text then entries[#entries + 1] = text end
-    if search then search:confirm(text) else smelt.cmd.run(":" .. text) end
+    if search then search:confirm(text) else smelt.cmd.ex(text) end
   end
   local function navigate(delta)
     if menu then menu.step(delta); return end

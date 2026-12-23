@@ -669,6 +669,7 @@ impl TuiApp {
                             "source": "try_recv_drain",
                         }),
                     );
+                    self.conversation.runtime.questions_disconnected();
                     self.discard_turn(crate::app::TurnEnd::Errored {
                         kind: None,
                         retry_at_ms: None,
@@ -851,7 +852,7 @@ impl TuiApp {
             terminal_height: term_h,
             prompt_input_rows: input_rows,
             prompt_has_stash: self.prompt.input.has_stash(),
-            prompt_queue_revision: self.prompt.queue_revision(),
+            prompt_queue_revision: self.queue().revision(),
             dialog,
             dialog_buffers,
         };
@@ -2546,12 +2547,10 @@ mod tests {
         assert_eq!(app.lua_int_global("prompt_queue_renderer_calls"), Some(1));
         assert_eq!(app.lua_int_global("prompt_queue_layout_calls"), Some(1));
 
-        assert!(app
-            .tui
-            .prompt
-            .try_queue_turn(crate::app::QueuedInput::request_from_text(
-                "queued", "queued", 0
-            )));
+        assert!(app.tui.queue_mut().try_push(
+            crate::app::QueueStage::Turn,
+            crate::app::QueuedInput::request_from_text("queued", "queued", 0)
+        ));
         app.render_silent();
         assert_eq!(app.lua_int_global("prompt_queue_layout_calls"), Some(2));
         assert_eq!(app.lua_int_global("prompt_queue_renderer_calls"), Some(2));

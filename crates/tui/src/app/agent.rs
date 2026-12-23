@@ -10,6 +10,7 @@ use protocol::{Content, Decision, HistoryItem};
 use smelt_core::*;
 use smelt_harness::session_host::dispatch::Origin;
 use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
+use smelt_harness::session_host::schedule;
 
 /// The command a turn runs for and the request settings it scopes to the turn.
 /// A resumed turn keeps the scope of the turn it continues.
@@ -46,7 +47,8 @@ impl TurnStart {
     }
 }
 
-pub(crate) use smelt_harness::session_host::turn::{is_resumable_turn_error, TurnPause};
+pub(crate) use smelt_core::host::TurnPause;
+pub(crate) use smelt_harness::session_host::turn::is_resumable_turn_error;
 
 struct StagedTurnRollback {
     history_len: Option<usize>,
@@ -73,6 +75,8 @@ struct Submission {
     block_id: Option<smelt_transcript::transcript_model::BlockId>,
     restore_prompt: Option<PendingPromptRecovery>,
     interrupt_after_dispatch: Option<protocol::SteerId>,
+    /// Reports progress to whoever submitted the turn.
+    reply: Option<smelt_core::host::TurnReply>,
 }
 
 struct PendingTurn {
@@ -245,11 +249,19 @@ impl TuiApp {
         display: &str,
         content: Content,
         sent_at_ms: u64,
-        placement: Option<protocol::history::ImagePlacement>,
         model_target: protocol::ModelTarget,
+        source: super::queue::InputSource,
     ) -> TurnStart {
         self.prepare_user_visible_turn();
         let history_len = self.session_history_len();
+        let (placement, expand_files, reply) = match source {
+            super::queue::InputSource::Prompt(placement) => (
+                placement,
+                !smelt_core::file_ref::parse_at_file_refs(&content.text_content()).is_empty(),
+                None,
+            ),
+            super::queue::InputSource::Literal(reply) => (None, false, reply),
+        };
         let block_id = self.conversation.append_accepted_block(Block::user_message(
             &content,
             Some(display),
@@ -257,8 +269,6 @@ impl TuiApp {
             false,
             Some(sent_at_ms),
         ));
-        let expand_files =
-            !smelt_core::file_ref::parse_at_file_refs(&content.text_content()).is_empty();
         let input = if expand_files || content.image_count() > 0 {
             protocol::StartTurnInput::user_with_display(content.clone(), display)
                 .with_image_placement(placement)
@@ -279,6 +289,7 @@ impl TuiApp {
             turn,
             Submission {
                 block_id: Some(block_id),
+                reply,
                 ..Default::default()
             },
             expand_files,
@@ -355,6 +366,7 @@ impl TuiApp {
 
     /// Force can replace a direct prompt, but must not drop a dequeued message.
     pub(super) fn defer_queued_interrupt(&mut self) -> bool {
+        let front = self.queue().request_ids().next();
         let Some(pending) = self.conversation.submissions.pending.as_mut() else {
             return false;
         };
@@ -366,7 +378,7 @@ impl TuiApp {
         {
             return false;
         }
-        pending.submission.interrupt_after_dispatch = self.prompt.front_request_id();
+        pending.submission.interrupt_after_dispatch = front;
         true
     }
 
@@ -400,9 +412,11 @@ impl TuiApp {
     ) -> TurnStart {
         let started = match (prepared, submission.block_id) {
             (Ok(prepared), Some(block_id)) => {
-                self.stage_accepted_input(dispatch, block_id, prepared)
+                self.stage_accepted_input(dispatch, block_id, submission.reply, prepared)
             }
-            (Ok(prepared), None) => self.send_prepared_turn(dispatch, prepared.history),
+            (Ok(prepared), None) => {
+                self.send_prepared_turn(dispatch, submission.reply, prepared.history)
+            }
             (Err(message), block_id) => {
                 if let Some(block_id) = block_id {
                     self.conversation.remove_accepted_block(block_id);
@@ -410,7 +424,7 @@ impl TuiApp {
                 if let Some(rollback) = &dispatch.turn.rollback {
                     self.rollback_staged_turn(rollback);
                 }
-                self.end_failed_submission(submission.restore_prompt);
+                self.end_failed_submission(submission.reply, submission.restore_prompt, &message);
                 self.notify_turn_error_sticky(message);
                 false
             }
@@ -421,11 +435,11 @@ impl TuiApp {
         // A forced request replaces this turn. Never also steer it into this turn.
         if submission
             .interrupt_after_dispatch
-            .is_some_and(|id| self.prompt.front_request_id() == Some(id))
+            .is_some_and(|id| self.queue().request_ids().next() == Some(id))
         {
             self.interrupt_with_next_queued();
         } else {
-            self.steer_queued_requests();
+            schedule::steer(self);
         }
         TurnStart::Started
     }
@@ -434,6 +448,7 @@ impl TuiApp {
         &mut self,
         mut dispatch: PreparedTurnDispatch,
         block_id: smelt_transcript::transcript_model::BlockId,
+        reply: Option<smelt_core::host::TurnReply>,
         prepared: PreparedRequestInput,
     ) -> bool {
         let PreparedRequestInput {
@@ -483,7 +498,7 @@ impl TuiApp {
             .conversation
             .promote_accepted_block(block_id, history_index));
         dispatch.turn.rewind_history_idx = Some(history_index);
-        let started = self.send_prepared_turn(dispatch, history);
+        let started = self.send_prepared_turn(dispatch, reply, history);
         if started {
             for (path, state) in observations {
                 self.core.files.set(&path, state);
@@ -498,22 +513,35 @@ impl TuiApp {
         content: Content,
         sent_at_ms: u64,
     ) -> TurnStart {
-        self.begin_agent_turn_with_placement(display, content, sent_at_ms, None)
+        self.begin_agent_turn_from(
+            display,
+            content,
+            sent_at_ms,
+            super::queue::InputSource::Prompt(None),
+        )
     }
 
-    pub(crate) fn begin_agent_turn_with_placement(
+    pub(crate) fn begin_agent_turn_from(
         &mut self,
         display: &str,
         content: Content,
         sent_at_ms: u64,
-        placement: Option<protocol::history::ImagePlacement>,
+        source: super::queue::InputSource,
     ) -> TurnStart {
         let _perf = smelt_perf::perf::begin("agent:begin_turn");
-        if self.block_turn_start() {
-            return TurnStart::UNAVAILABLE;
-        }
-        let Some(model_target) = self.resolve_model_target() else {
-            return TurnStart::UNAVAILABLE;
+        let target = if self.block_turn_start() {
+            Err("session cannot start a turn".to_owned())
+        } else {
+            self.resolve_model_target()
+        };
+        let model_target = match target {
+            Ok(target) => target,
+            Err(error) => {
+                if let super::queue::InputSource::Literal(Some(reply)) = source {
+                    reply.finish(Err(error.into()));
+                }
+                return TurnStart::UNAVAILABLE;
+            }
         };
         let text = content.text_content();
         let submitted = match smelt_buffer::text::trim_whitespace(&text) {
@@ -544,7 +572,7 @@ impl TuiApp {
                 history,
             );
         }
-        self.accept_user_input(display, content, sent_at_ms, placement, model_target)
+        self.accept_user_input(display, content, sent_at_ms, model_target, source)
     }
 
     fn rollback_staged_turn(&mut self, rollback: &StagedTurnRollback) {
@@ -567,6 +595,9 @@ impl TuiApp {
         turn: PreparedTurn,
         submission: Submission,
     ) -> Option<(PreparedTurnDispatch, Submission)> {
+        if let Some(reply) = &submission.reply {
+            reply.preparing();
+        }
         self.conversation.command = turn.command.clone();
         let submitted = submission.block_id.map(|_| turn.input.provider_content());
         let operation_id = self
@@ -650,12 +681,20 @@ impl TuiApp {
         let _ = self.queue_prompt_text_changed_if_dirty();
     }
 
-    fn end_failed_submission(&mut self, recovery: Option<PendingPromptRecovery>) {
+    fn end_failed_submission(
+        &mut self,
+        reply: Option<smelt_core::host::TurnReply>,
+        recovery: Option<PendingPromptRecovery>,
+        message: &str,
+    ) {
+        if let Some(reply) = reply {
+            reply.finish(Err(message.into()));
+        }
         if let Some(recovery) = recovery {
             self.restore_rejected_input(recovery);
         }
         self.platform.set_sleep_inhibited(false);
-        self.working.finish(TurnOutcome::Errored);
+        self.working.finish(TurnOutcome::Failed);
     }
 
     /// Sends a materialized request snapshot to the engine, which makes its
@@ -663,6 +702,7 @@ impl TuiApp {
     fn send_prepared_turn(
         &mut self,
         dispatch: PreparedTurnDispatch,
+        reply: Option<smelt_core::host::TurnReply>,
         history: protocol::TurnHistory,
     ) -> bool {
         let turn_id = self.conversation.runtime.turns.next_id();
@@ -675,10 +715,11 @@ impl TuiApp {
         } = dispatch;
         self.conversation.applied_mode = mode.clone();
         self.conversation.applied_reasoning_effort = turn.reasoning_effort.clone();
-        if smelt_harness::session_host::turn::start(
+        if let Err(error) = smelt_harness::session_host::turn::start(
             self,
             smelt_harness::session_host::turn::TurnRequest {
                 turn_id,
+                reply,
                 input: turn.input,
                 mode,
                 model_target: turn.model_target,
@@ -689,15 +730,11 @@ impl TuiApp {
                 tools,
                 history,
             },
-        )
-        .is_err()
-        {
+        ) {
             self.conversation.set_active(None);
             self.platform.set_sleep_inhibited(false);
-            self.working.finish(TurnOutcome::Errored);
-            self.notify_application_error_sticky(
-                "engine stopped before accepting the request".into(),
-            );
+            self.working.finish(TurnOutcome::Failed);
+            self.notify_application_error_sticky(error.into());
             return false;
         }
         smelt_perf::perf::record_value("agent:dispatch:start_turn:turn_id", turn_id);
@@ -784,17 +821,20 @@ impl TuiApp {
     }
 
     pub(super) fn cancel_pending_turn_submission(&mut self) -> Option<PendingPromptRecovery> {
+        self.roll_back_submission()?.restore_prompt
+    }
+
+    fn roll_back_submission(&mut self) -> Option<Submission> {
         let pending = self.withdraw_submission()?;
         if let Some(rollback) = pending.phase.turn().and_then(|turn| turn.rollback.as_ref()) {
             self.rollback_staged_turn(rollback);
         }
-        pending.submission.restore_prompt
+        Some(pending.submission)
     }
 
     pub(super) fn fail_pending_turn_submission(&mut self, message: &str) {
-        if self.turn_submission_is_pending() {
-            let recovery = self.cancel_pending_turn_submission();
-            self.end_failed_submission(recovery);
+        if let Some(submission) = self.roll_back_submission() {
+            self.end_failed_submission(submission.reply, submission.restore_prompt, message);
             self.notify_turn_error_sticky(message.to_owned());
         }
     }
@@ -803,7 +843,7 @@ impl TuiApp {
         if self.block_turn_start() {
             return TurnStart::UNAVAILABLE;
         }
-        let Some(model_target) = self.resolve_model_target() else {
+        let Ok(model_target) = self.resolve_model_target() else {
             return TurnStart::UNAVAILABLE;
         };
         self.invalidate_prompt_prediction();
@@ -881,7 +921,7 @@ impl TuiApp {
             submission: Submission {
                 block_id: Some(block_id),
                 restore_prompt: Some(recovery),
-                interrupt_after_dispatch: None,
+                ..Default::default()
             },
         });
         self.request_urgent_render();
@@ -903,10 +943,8 @@ impl TuiApp {
             .preparing_command()
             .filter(|cmd| cmd.preparation == *preparation)
         else {
-            if self.prompt.finish_command_preparation(preparation, result)
-                && self.turn_input_is_active()
-            {
-                self.steer_queued_requests();
+            if self.finish_queued_command(preparation, result) && self.turn_input_is_active() {
+                schedule::steer(self);
             }
             return;
         };
@@ -933,7 +971,7 @@ impl TuiApp {
     pub(super) fn return_preparing_command_to_prompt(&mut self) {
         if self.preparing_command().is_some() {
             let recovery = self.cancel_pending_turn_submission();
-            self.end_failed_submission(recovery);
+            self.end_failed_submission(None, recovery, "command could not be prepared");
             self.request_urgent_render();
         }
     }
@@ -994,7 +1032,7 @@ impl TuiApp {
                 return self
                     .resolve_model_target()
                     .map(|target| (target, catalog))
-                    .ok_or(TurnRejection::Unavailable);
+                    .map_err(|_| TurnRejection::Unavailable);
             }
         };
         let resolved = match resolved {
@@ -1186,7 +1224,7 @@ impl TuiApp {
         self.cancel_request_hook();
         self.cancel_pending_rewind();
         self.platform.set_sleep_inhibited(false);
-        smelt_harness::session::TurnControl::Cancel.apply(self);
+        smelt_harness::session_host::turn::TurnControl::Cancel.apply(self);
         self.forget_native_work();
         self.cancel_turn_lua_tasks();
         self.conversation.runtime.turns.invalidate_callbacks();
@@ -1199,11 +1237,10 @@ impl TuiApp {
     /// conversation is rewound or left. What waited for a running turn goes
     /// with it.
     pub(crate) fn abandon_turn(&mut self) {
-        if self.conversation.is_active() {
-            self.prompt.clear_queue();
-        } else if !self.turn_submission_is_pending() {
+        if !self.conversation.is_active() && !self.turn_submission_is_pending() {
             return;
         }
+        self.queue_mut().clear();
         self.discard_turn(crate::app::TurnEnd::Cancelled);
     }
 
@@ -1259,11 +1296,12 @@ impl TuiApp {
             // "interrupted" rather than falling back to idle/done.
             self.working.finish(TurnOutcome::Cancelled);
             self.cancel_pending_turn_submission();
+            self.start_next_queued_input_if_idle();
         }
     }
 
     pub(crate) fn record_turn_end(&mut self, end: crate::app::TurnEnd) {
-        smelt_harness::session_host::turn::announce_end(self, end, true);
+        smelt_harness::session_host::turn::announce_end(self, end);
     }
 
     pub(crate) fn finish_turn(&mut self, end: crate::app::TurnEnd) -> bool {
@@ -1274,11 +1312,6 @@ impl TuiApp {
         // the end of the turn resolves below.
         self.flush_runtime_sync();
 
-        // The turn's steers end with it: the engine reported each one it
-        // committed, so the rest wait for the next turn again.
-        self.prompt.settle_turn();
-        self.restore_returned_inputs();
-
         match end {
             TurnEnd::Cancelled => self.cancel_turn_work(),
             TurnEnd::Complete | TurnEnd::Errored { .. } | TurnEnd::NotStarted => {
@@ -1286,7 +1319,11 @@ impl TuiApp {
             }
         }
 
+        // The turn's steers end with it: the engine reported each one it
+        // committed, so the rest wait for the next turn again.
         self.record_turn_end(end);
+        self.prompt.cleared_steer = None;
+        self.restore_returned_inputs();
         {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:pump_lua");
             self.pump_lua();
@@ -1301,20 +1338,20 @@ impl TuiApp {
 
         let notes = self.conversation.runtime.pending.finish(end);
         if let Some(note) = notes.follow_up {
-            self.prompt
-                .queue_front(crate::app::QueueStage::Turn, QueuedInput::Delivery(note));
+            self.queue_mut()
+                .push_front(crate::app::QueueStage::Turn, QueuedInput::Delivery(note));
         }
 
         let (meta, start_queued) = {
             let _perf = smelt_perf::perf::begin("tui:finish_turn:working_finish");
             match end {
                 TurnEnd::Complete => {
-                    let start_queued = !self.prompt.queue_is_empty() && !self.busy_stack.is_busy();
+                    let start_queued = self.queued_input_can_start();
                     let meta = if start_queued {
                         self.working
-                            .finish_and_continue(TurnOutcome::Done, TurnPhase::Working)
+                            .finish_and_continue(TurnOutcome::Complete, TurnPhase::Working)
                     } else {
-                        self.working.finish(TurnOutcome::Done)
+                        self.working.finish(TurnOutcome::Complete)
                     };
                     self.clear_prompt_prediction();
                     (meta, start_queued)
@@ -1323,11 +1360,11 @@ impl TuiApp {
                     let meta = self.working.finish(TurnOutcome::Cancelled);
                     self.drain_queued_inputs_into_prompt();
                     self.restore_session_metadata_after_rewind(self.session_history_len());
-                    (meta, false)
+                    (meta, self.queued_input_can_start())
                 }
                 TurnEnd::Errored { .. } | TurnEnd::NotStarted => {
-                    let meta = self.working.finish(TurnOutcome::Errored);
-                    (meta, false)
+                    let meta = self.working.finish(TurnOutcome::Failed);
+                    (meta, self.queued_input_can_start())
                 }
             }
         };
@@ -1348,11 +1385,15 @@ impl TuiApp {
         start_queued
     }
 
+    fn queued_input_can_start(&self) -> bool {
+        self.queue().has_waiting() && !schedule::is_held(self) && !self.busy_stack.is_busy()
+    }
+
     /// Whether nothing continues the work that just ended, so a session
     /// completion it requested can apply. Background work does not count: it
     /// clears the completion once it wakes the agent.
     pub(super) fn completion_can_apply(&self) -> bool {
-        self.prompt.queue_is_empty()
+        !self.queue().has_waiting()
             && !self.busy_stack.is_busy()
             && !self.continuation_is_scheduled()
             && self.public_attention_reason().is_none()
@@ -1401,12 +1442,10 @@ impl TuiApp {
         );
     }
 
-    pub(crate) fn resolve_model_target(&mut self) -> Option<protocol::ModelTarget> {
-        smelt_core::credentials::model_target(&mut self.core.config)
-            .map_err(|error| {
-                self.notify_operation_error_sticky(NotificationOperation::TurnStart, error)
-            })
-            .ok()
+    fn resolve_model_target(&mut self) -> Result<protocol::ModelTarget, String> {
+        smelt_core::credentials::model_target(&mut self.core.config).inspect_err(|error| {
+            self.notify_operation_error_sticky(NotificationOperation::TurnStart, error.clone())
+        })
     }
 
     pub(crate) fn resolve_api_key_for_env(
@@ -1449,8 +1488,8 @@ impl TuiApp {
         if self.agent_is_running() || self.conversation.runtime.turns.pause.is_some() {
             self.queue_history_append(protocol::HistoryAppend::append(HistoryItem::note(note)))
         } else {
-            self.prompt
-                .try_queue_turn(QueuedInput::Delivery(note))
+            self.queue_mut()
+                .try_push(crate::app::QueueStage::Turn, QueuedInput::Delivery(note))
                 .then_some(())
                 .ok_or("delivery queue full")
         }
@@ -1793,10 +1832,8 @@ impl TuiApp {
         }
         if self.conversation.runtime.turns.pause.is_some() {
             self.cancel_turn_work();
-        } else if self.prompt.queue_is_empty() {
+        } else if !self.drain_queued_inputs_into_prompt() {
             self.discard_turn(crate::app::TurnEnd::Cancelled);
-        } else {
-            self.drain_queued_inputs_into_prompt();
         }
     }
 }
@@ -2014,6 +2051,64 @@ mod tests {
     }
 
     #[test]
+    fn literal_submission_reports_missing_model_to_the_waiter() {
+        let mut app = crate::app::test_harness::TestApp::builder()
+            .without_model()
+            .build();
+        let (reply, receipt) = smelt_core::host::TurnReply::channel();
+        schedule::submit(
+            &mut app.tui,
+            schedule::Literal {
+                text: "hello".into(),
+                sent_at_ms: 0,
+                reply: Some(reply),
+            },
+        )
+        .unwrap();
+        app.tui.start_next_queued_input_if_idle();
+        assert!(
+            matches!(receipt.state(), smelt_core::host::SubmissionState::Failed { error } if error.to_string().contains("no model"))
+        );
+        assert!(!app.tui.queue().has_waiting());
+    }
+
+    #[test]
+    fn steer_that_cannot_start_a_turn_stays_queued() {
+        let mut app = crate::app::test_harness::TestApp::builder()
+            .without_model()
+            .build();
+        schedule::submit(
+            &mut app.tui,
+            schedule::Literal {
+                text: "hello".into(),
+                sent_at_ms: 0,
+                reply: None,
+            },
+        )
+        .unwrap();
+        app.tui.start_next_queued_input_if_idle();
+        assert_eq!(app.state().queued_inputs, ["hello"]);
+    }
+
+    #[test]
+    fn unqueueing_leaves_messages_from_agents_out_of_the_prompt() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        assert!(app.run_lua("_G.busy = smelt.work.busy('busy')"));
+        app.push_queued_message("mine".to_string());
+        app.tui
+            .enqueue_delivery(protocol::HistoryNote::delivery(
+                protocol::DeliveryEvent::AgentMessage {
+                    from: "peer".into(),
+                },
+                "theirs",
+            ))
+            .unwrap();
+        assert!(app.tui.drain_queued_inputs_into_prompt());
+        assert_eq!(app.state().prompt_text, "mine");
+        assert_eq!(app.tui.queue().len(), 1);
+    }
+
+    #[test]
     fn starting_user_turn_dismisses_turn_start_failure() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
         app.tui.notify_operation_error_sticky(
@@ -2209,7 +2304,7 @@ mod tests {
                     ),
                     "{flush:?}"
                 );
-                assert!(app.tui.prompt.queue_is_empty());
+                assert!(!app.tui.queue().has_waiting());
                 assert_eq!(
                     app.model_history().iter().filter(|item| matches!(item, HistoryItem::User { content, .. } if content.text_content() == "first request")).count(),
                     1
@@ -3138,113 +3233,6 @@ mod tests {
         assert!(expanded.contains("Called the read_file tool with the following input:"));
         assert!(expanded.contains("--- Cell 0 [markdown] id=intro ---"));
         assert!(app.tui.core.files.has(&path));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn peers_discover_and_message_live_sessions() {
-        use crate::app::test_harness::{Action, SourceEvent, TestApp};
-        use std::time::{Duration, Instant};
-        let project = tempfile::tempdir().unwrap();
-        let build = || {
-            let mut app = TestApp::builder()
-                .with_cwd(project.path())
-                .with_init_source("require('smelt.plugins.peers')")
-                .build();
-            app.fire_launch_ready();
-            app.start_turn(7);
-            app
-        };
-        let prefix = |app: &TestApp| {
-            let context = app.tui.agent_project_context();
-            (
-                context.system_prompt,
-                serde_json::to_vec(&context.tools).unwrap(),
-            )
-        };
-        let mut a = build();
-        a.drive_lua_tasks();
-        let before_join = prefix(&a);
-        let mut b = build();
-        b.drive_lua_tasks();
-        let before_message = prefix(&b);
-        let dispatch = |app: &mut TestApp, id, name: &str, args| {
-            app.feed_one(SourceEvent::engine(protocol::EngineEvent::ToolDispatch {
-                invocation_id: protocol::InvocationId::new(id),
-                request_id: id,
-                call_id: name.into(),
-                tool_name: name.into(),
-                args,
-            }));
-        };
-        let result = |app: &mut TestApp, name: &str| {
-            app.wait_for_tool_result(name);
-            app.actions()
-                .iter()
-                .find_map(|action| {
-                    let Action::EngineSend(cmd) = action else {
-                        return None;
-                    };
-                    let protocol::UiCommand::ToolResult {
-                        call_id,
-                        outcome:
-                            protocol::ToolOutcome {
-                                content, is_error, ..
-                            },
-                        ..
-                    } = cmd.as_ref()
-                    else {
-                        return None;
-                    };
-                    if call_id != name {
-                        return None;
-                    }
-                    assert!(!is_error, "{content}");
-                    Some(content.clone())
-                })
-                .unwrap()
-        };
-        let deadline = Instant::now() + Duration::from_secs(10);
-        dispatch(&mut a, 1, "list_peers", Default::default());
-        let listing: serde_json::Value =
-            serde_json::from_str(&result(&mut a, "list_peers")).unwrap();
-        let sender = listing["self"].as_str().unwrap();
-        let recipient = listing["peers"][0]["id"].as_str().unwrap();
-        assert_eq!(sender.len(), 8);
-        assert_eq!(recipient.len(), 8);
-        assert!(a.session_id().starts_with(sender));
-        assert!(b.session_id().starts_with(recipient));
-        dispatch(
-            &mut a,
-            2,
-            "send_peer_message",
-            [
-                ("to".into(), serde_json::json!(recipient)),
-                ("message".into(), serde_json::json!("hello")),
-            ]
-            .into_iter()
-            .collect(),
-        );
-        a.drive_lua_tasks();
-        while b.tui.conversation.runtime.pending.appends().is_empty() {
-            b.advance_lua(deadline, "incoming peer message");
-        }
-        assert_eq!(
-            result(&mut a, "send_peer_message"),
-            format!("Message queued for {recipient}")
-        );
-        assert_eq!(prefix(&a), before_join);
-        assert_eq!(prefix(&b), before_message);
-        assert!(delivery_blocks(&b).is_empty());
-        let pending = b.tui.conversation.runtime.pending.appends();
-        let note = pending.last().unwrap().item.as_note().unwrap();
-        assert_eq!(
-            note.delivery_event(),
-            Some(&protocol::DeliveryEvent::AgentMessage {
-                from: sender.to_owned()
-            })
-        );
-        assert_eq!(note.delivery_body().unwrap(), "hello");
     }
 
     #[test]

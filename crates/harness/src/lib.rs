@@ -8,8 +8,8 @@
 
 pub mod acp;
 pub mod context_notes;
+pub mod control;
 pub mod headless;
-pub mod queue;
 pub mod session;
 pub mod session_host;
 pub mod startup;

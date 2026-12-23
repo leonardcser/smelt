@@ -1,6 +1,6 @@
 ---
 title: "smelt.cmd: Lua API reference"
-description: "Register and list slash commands. Lua API reference for smelt.cmd in smelt, the Lua-scriptable terminal coding agent."
+description: "Register, list and run slash commands. Lua API reference for smelt.cmd in smelt, the Lua-scriptable terminal coding agent."
 ---
 
 # `smelt.cmd`
@@ -9,7 +9,7 @@ description: "Register and list slash commands. Lua API reference for smelt.cmd 
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-Register and list slash commands. `cmd.run` is injected by the TUI layer so it can access the live app state.
+Register, list and run slash commands.
 
 ## `smelt.cmd.command_line`
 
@@ -23,6 +23,18 @@ Types: [`smelt.Reg`](types.md#smeltreg)
 
 Remove the default command input, search input and navigation bindings with `smelt.cmd.command_line:remove()`.
 
+## `smelt.cmd.ex`
+
+```lua
+fun(text: string): nil
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Schedule a terminal Ex command after this callback. Pass the text after `:`, for example `close` or `!git log`. Only local UI code can submit Ex commands.
+
 ## `smelt.cmd.list`
 
 ```lua
@@ -31,19 +43,19 @@ fun(): table
 
 **Availability:** Everywhere, including headless mode.
 
-Return every registered slash command as a Lua array of `{ name, desc, args, args_fn, busy, busy_fn, startup_ok, hidden }` rows. Sorted by name. Argument and busy-policy callbacks are returned without being invoked.
+List registered commands by name. Each row has `{ name, desc, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.
 
 ## `smelt.cmd.register`
 
 ```lua
-fun(name: string, handler: fun(text: string?, args: string[]?, flags: table<string, any>?, rest: string[]?), opts: smelt.cmd.RegisterOpts?): smelt.Reg
+fun(name: string, handler: fun(value: smelt.cmd.Context), opts: smelt.cmd.RegisterOpts?): smelt.Reg
 ```
 
-Types: [`smelt.cmd.RegisterOpts`](types.md#smeltcmdregisteropts), [`smelt.Reg`](types.md#smeltreg)
+Types: [`smelt.cmd.Context`](types.md#smeltcmdcontext), [`smelt.cmd.RegisterOpts`](types.md#smeltcmdregisteropts), [`smelt.Reg`](types.md#smeltreg)
 
 **Availability:** Everywhere, including headless mode.
 
-Register a slash command `name` whose `handler` is invoked when the user runs it, with the text after the name. With `opts.spec`, a `smelt.cli.CommandSpec`, the handler is called as `handler(text, args, flags, rest)` with the arguments parsed as `smelt <name>` parses them; a parse error is shown as `/name: error` instead. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.
+Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.
 
 ## `smelt.cmd.register_picker`
 
@@ -60,19 +72,20 @@ called without arguments, or invokes `opts.apply(arg)` directly when given
 one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer function),
 `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
 `on_enter`, `on_dismiss`, `stay_open`,
-`busy`, and `startup_ok`. With `stay_open = true`, the item producer is
+`busy`, `startup_ok`, `headless`, and `control`. Headless and
+controlled calls require an argument and use `apply` only. With `stay_open = true`, the item producer is
 re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
 unregisters the command.
 
 ## `smelt.cmd.run`
 
 ```lua
-fun(line: string): nil
+fun(name: string, args?: string[]?): nil
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Schedule a slash command (with or without `/`), Ex command (`:`), or shell command: the output of `!command` goes to the transcript, and `:!command` runs on a page of its own, as `/shell command` does. The app executes the command after the current Lua callback returns.
+Schedule a registered command by name and optional array of argument words. Runs after this callback, retaining control restrictions. Detached work cannot request approval. Execution errors appear as notices.
 

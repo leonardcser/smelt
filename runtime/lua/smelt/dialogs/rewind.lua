@@ -6,9 +6,13 @@ local choice_kit = require("smelt.widgets.choices")
 local TARGET = smelt.ui.declare("rewind")
 local MUTED = { fg = "Comment" }
 
-smelt.cmd.register("rewind", function(args)
-  local restore_vim_insert = (args or ""):find("insert", 1, true) ~= nil or (smelt.vim.mode() == "insert")
-  local quiet = (args or ""):find("quiet", 1, true) ~= nil
+smelt.cmd.register("rewind", function(ctx)
+  local restore_vim_insert = smelt.vim.mode() == "insert"
+  local quiet = false
+  for _, arg in ipairs(ctx.args) do
+    if arg == "insert" then restore_vim_insert = true end
+    if arg == "quiet" then quiet = true end
+  end
   local guard = smelt.guard({ "turn", "session", "history" })
 
   smelt.spawn(function()

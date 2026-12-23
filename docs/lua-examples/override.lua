@@ -2,8 +2,8 @@
 -- Drop this into ~/.config/smelt/init.lua to try.
 
 -- /hello - greet with a notification.
-smelt.cmd.register("hello", function(arg)
-  local name = (arg and arg ~= "") and arg or "world"
+smelt.cmd.register("hello", function(ctx)
+  local name = ctx.args[1] or "world"
   smelt.notify.info("hello, " .. name .. "!")
 end)
 

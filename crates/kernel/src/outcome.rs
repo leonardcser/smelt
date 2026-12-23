@@ -47,7 +47,13 @@ pub enum BudgetKind {
 #[derive(Debug, Default)]
 pub struct TurnStats {
     pub rounds: usize,
+    /// Calls charged against the budget, including rejections.
     pub tool_calls: usize,
+    /// Calls dispatched to a tool, even if cancelled or failed. A dispatch
+    /// does not prove that an external side effect occurred.
+    pub tools_started: usize,
+    /// Calls rejected before dispatch (including malformed calls and policy denials).
+    pub tools_rejected: usize,
     pub provider_attempts: usize,
     pub compactions: usize,
 }

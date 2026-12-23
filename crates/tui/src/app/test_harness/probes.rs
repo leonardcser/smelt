@@ -372,7 +372,7 @@ impl TestApp {
             self.cancel();
         }
         self.force_prompt_keyboard_focus();
-        self.tui.prompt.clear_queue();
+        self.tui.queue_mut().clear();
         self.run_probe_lua("prompt reset", r#"smelt.prompt.set_text("")"#);
         if variant % 4 == 1 {
             self.install_prompt_cursor_trap(variant);

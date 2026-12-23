@@ -25,7 +25,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
             )));
         }
         app.set_context_token_baseline_for_harness(Some(400_000));
-        assert!(app.run_lua(r#"smelt.cmd.run('/model test/smaller')"#));
+        assert!(app.run_lua(r#"smelt.cmd.run('model', {'test/smaller'})"#));
         assert!(app.run_lua(r#"assert(smelt.signal.get("model") == 'test/smaller')"#));
         app.set_context_window(Some(128_000));
         app.start_turn(42);
@@ -1805,7 +1805,7 @@ async fn real_engine_context_failure_can_continue_with_archived_history() {
             None,
         );
     }
-    assert!(app.run_lua(r#"smelt.cmd.run('/model mock/smaller')"#));
+    assert!(app.run_lua(r#"smelt.cmd.run('model', {'mock/smaller'})"#));
     app.set_context_window(Some(128_000));
     let source = app.session_snapshot().id;
     app.start_submitted_turn("CURRENT_TASK");

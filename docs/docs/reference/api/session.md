@@ -11,6 +11,30 @@ description: "The running session: id, live status, model-visible messages and c
 
 The running session: id, live status, model-visible messages and context checkpoints. Metadata, turns, rewind and saved-session management are UiHost-only.
 
+## `smelt.session.accept_messages`
+
+```lua
+fun(accept: boolean): nil
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Accept messages that other local agents send with `smelt.sessions.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.
+
+## `smelt.session.ask`
+
+```lua
+fun(question: string): string?, string?
+```
+
+**Availability:** Everywhere, including headless mode.
+
+Ask a private question against the current model context. Uses tokens
+but runs no tools and adds nothing to history. Call from a yielding task.
+Returns the answer or nil, err.
+
 ## `smelt.session.checkpoint`
 
 ```lua
@@ -60,6 +84,18 @@ fun(name: string, text: string?, opts: table?): nil
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
 Set or clear a named hidden model-visible context note. `context_note(name, text)` creates or replaces that note for future turns; `context_note(name, nil)` clears it. Named notes do not replace each other, so plugins can maintain independent steering state. UiHost-only.
+
+## `smelt.session.control`
+
+```lua
+fun(enabled: boolean?): boolean
+```
+
+**Availability:** Terminal UI only; raises in headless mode.
+
+**Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
+
+Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.
 
 ## `smelt.session.conversation`
 
@@ -324,6 +360,22 @@ fun(): table
 **Availability:** Everywhere, including headless mode.
 
 Return compact live status for prompt/status bars: `{ model, resolved?, provider, api_base, mode = { name, pending, marker }, reasoning = { effort, pending, marker }, context = { state, tokens?, previous_tokens?, window, stale, marker }, cost }`. `resolved` names the model an alias currently runs. Context state is `ready` or `recalculating`. `context.tokens` is the latest provider-reported active-context count while `ready`, and `nil` before the first usage report. While recalculating, `tokens` is `nil` and `previous_tokens` keeps the last reading for display. Markers are `*` for pending config and `?` for stale readings.
+
+## `smelt.session.submit`
+
+```lua
+fun(text: string): { turn: integer, text: string? }?, string?, { turn: integer, kind: string?, retry_at_ms: integer? }?
+```
+
+**Availability:** Everywhere, including headless mode.
+
+Queue literal text as a user turn and wait for that turn's result.
+No slash commands, shell escapes or file expansion. `text` is nil if
+the assistant returned no text. Returns nil, message on failure, plus
+{ turn, kind?, retry_at_ms? } if the turn started. Cancellation has
+kind "cancelled". Retry times are Unix milliseconds.
+Use in a yielding command or spawned task in a terminal or persistent
+headless session, not a tool. Cancelling the wait doesn't cancel the turn.
 
 ## `smelt.session.switch_cwd`
 

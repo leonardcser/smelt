@@ -62,6 +62,7 @@ struct Slot {
 /// One queued callback inside a `PendingFire`.
 pub struct PendingCallback {
     pub kind: SubscriberKind,
+    pub controlled: bool,
     generation: u64,
 }
 
@@ -100,6 +101,33 @@ impl Signals {
                 .unwrap_or(mlua::Value::Nil)
         });
         s
+    }
+
+    /// Headless config runs before the runtime can supply built-in values.
+    /// Declare their names so kind checks and subscriptions work at load time.
+    pub(crate) fn for_declarations() -> Self {
+        let mut signals = Self::new();
+        for name in builtin_state_names() {
+            signals.declare(name, ());
+        }
+        for name in builtin_event_names() {
+            signals.declare_event(name);
+        }
+        signals
+    }
+
+    /// Install declarations before the first live subscriber, retaining the
+    /// IDs held by Lua registration handles and the host's built-in values.
+    pub(crate) fn install_declarations(&mut self, declarations: Self) {
+        debug_assert_eq!(self.next_id, 0);
+        self.next_id = declarations.next_id;
+        for (name, slot) in declarations.slots {
+            if let Some(builtin) = self.slots.get_mut(&name) {
+                builtin.subscribers.extend(slot.subscribers);
+            } else {
+                self.slots.insert(name, slot);
+            }
+        }
     }
 
     fn register_lua_projector<T, F>(&mut self, project: F)
@@ -227,6 +255,7 @@ impl Signals {
             .iter()
             .map(|s| PendingCallback {
                 kind: s.kind.clone(),
+                controlled: crate::lua::controlled(),
                 generation: s.generation,
             })
             .collect()
@@ -866,18 +895,16 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
             .map_or(mlua::Value::Nil, mlua::Value::String),
         None => mlua::Value::Nil,
     });
-    signals.register_lua_projector::<Option<crate::public_status::PublicReason>, _>(
-        |reason, lua| {
-            use crate::public_status::PublicReason;
-            let label = match reason {
-                Some(PublicReason::Permission) => "permission",
-                Some(PublicReason::Question) => "question",
-                _ => return mlua::Value::Nil,
-            };
-            lua.create_string(label)
-                .map_or(mlua::Value::Nil, mlua::Value::String)
-        },
-    );
+    signals.register_lua_projector::<Option<protocol::session::PublicReason>, _>(|reason, lua| {
+        use protocol::session::PublicReason;
+        let label = match reason {
+            Some(PublicReason::Permission) => "permission",
+            Some(PublicReason::Question) => "question",
+            _ => return mlua::Value::Nil,
+        };
+        lua.create_string(label)
+            .map_or(mlua::Value::Nil, mlua::Value::String)
+    });
     signals.register_lua_projector::<bool, _>(|b, _| mlua::Value::Boolean(*b));
     signals.register_lua_projector::<crate::config::SettingValue, _>(|value, lua| {
         use crate::config::SettingValue;
@@ -1129,7 +1156,7 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
     signals.declare("running_agents", 0u32);
     signals.declare(
         "pending_interaction",
-        None::<crate::public_status::PublicReason>,
+        None::<protocol::session::PublicReason>,
     );
     signals.declare("docked_dialog", false);
     // Terminals report focus changes only, not the state at launch.

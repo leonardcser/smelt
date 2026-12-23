@@ -683,7 +683,7 @@ fn completion_dispatches_queued_work_while_the_writer_is_busy() {
         if !queued {
             assert_eq!(
                 app.working_probe().last_outcome(),
-                Some(crate::app::working::TurnOutcome::Done)
+                Some(crate::app::working::TurnOutcome::Complete)
             );
         }
         assert_eq!(
@@ -1775,7 +1775,7 @@ fn sparse_fork_publishes_a_complete_destination() {
 
 /// Opens `/btw` with an answered question.
 fn answered_btw(app: &mut TestApp, question: &str, answer: &str) {
-    app.apply_lua_command(&format!("btw {question}"));
+    app.run_prompt_command(&format!("/btw {question}"));
     app.drive_lua_tasks();
     let id = app
         .drain_engine_sends()
@@ -1952,7 +1952,7 @@ fn btw_fork_is_named_after_its_first_answered_question() {
         .with_vim(false)
         .build_with_test_home_guard(&guard);
     app.set_terminal_size(90, 30);
-    app.apply_lua_command("btw never answered");
+    app.run_prompt_command("/btw never answered");
     app.drive_lua_tasks();
     let id = app.pending_ask_id().expect("/btw asks the engine");
     app.respond_ask_with_error(id, protocol::ModelErrorKind::InvalidResponse);

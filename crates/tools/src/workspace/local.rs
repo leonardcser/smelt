@@ -1241,19 +1241,22 @@ mod tests {
     async fn systemd_control_timeout_kills_and_reaps_the_command() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("systemd-command.pid");
-        let mut command = tokio::process::Command::new("sh");
-        command
-            .arg("-c")
-            .arg(format!("echo $$ > '{}'; sleep 30", pid_file.display()));
-
-        let error = run_status_with_timeout(command, Duration::from_millis(100))
-            .await
-            .unwrap_err();
-        let pid = std::fs::read_to_string(pid_file)
-            .expect("timed command wrote pid")
-            .trim()
-            .parse::<i32>()
-            .unwrap();
+        let mut timeout = Duration::from_millis(100);
+        // A busy machine can take longer than the timeout to start the shell.
+        let (error, pid) = loop {
+            let mut command = tokio::process::Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("echo $$ > '{}'; sleep 30", pid_file.display()));
+            let error = run_status_with_timeout(command, timeout).await.unwrap_err();
+            let pid = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|pid| pid.trim().parse::<i32>().ok());
+            if let Some(pid) = pid {
+                break (error, pid);
+            }
+            timeout *= 2;
+        };
 
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         tokio::time::timeout(Duration::from_secs(2), async {

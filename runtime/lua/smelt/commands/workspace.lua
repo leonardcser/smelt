@@ -1,17 +1,18 @@
 -- /workspace and /access: the checkouts and directories of this session. Both
 -- list what is attached, and find directories to add with a fuzzy picker.
 
-local picker = smelt.ui.declare("workspace.picker", { host = "picker" })
+local interactive = smelt.frontend.is_interactive()
+local picker = interactive and smelt.ui.declare("workspace.picker", { host = "picker" })
 local glyphs = require("smelt.chrome.glyphs")
-local directories = require("smelt.widgets.directory_picker")
-local search = require("smelt.widgets.search")
+local directories = interactive and require("smelt.widgets.directory_picker")
+local search = interactive and require("smelt.widgets.search")
 local spans = require("smelt.widgets.spans")
 
 local function basename(path) return smelt.path.basename(path) or path end
 
 local function update(action, path)
   local ok, err = action(path)
-  if not ok then return smelt.notify.error(err) end
+  if not ok then error(err, 0) end
   smelt.notify.success("workspace updated: " .. spans.path(path))
 end
 
@@ -56,11 +57,14 @@ local function register(name, spec)
     return { items = {} }
   end
 
-  smelt.cmd.register(name, function(_, args)
+  smelt.cmd.register(name, function(ctx)
+    local args = ctx.args
     local action, path = args[1], args[2]
     local adder = adders[action]
-    if #args > 2 or (action and not adder and action ~= "remove") then
-      return smelt.notify.error("usage: /" .. name .. " [" .. spec.usage .. " [PATH]]")
+    local can_pick = interactive and ctx.source ~= "control"
+    if #args > 2 or (action and not adder and action ~= "remove") or (not path and not can_pick) then
+      local usage = can_pick and ("[" .. spec.usage .. " [PATH]]") or (spec.usage .. " PATH")
+      error("usage: /" .. name .. " " .. usage, 0)
     end
     if path then return update(adder and adder.run or spec.remove, path) end
 
@@ -88,7 +92,10 @@ local function register(name, spec)
     end
     local item = choose(items)
     if item and item.select then item.select() end
-  end, { desc = spec.desc, spec = { args = "ACTION PATH" }, complete = { [2] = complete }, busy = "reject" })
+  end, {
+    desc = spec.desc, spec = { args = "ACTION PATH" }, complete = interactive and { [2] = complete } or nil,
+    busy = "reject", headless = true, control = true,
+  })
 end
 
 local function switch(path)

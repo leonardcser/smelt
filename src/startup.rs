@@ -117,24 +117,34 @@ where
 {
     let mut out = Vec::new();
     let mut iter = args.into_iter().map(Into::into);
-    while let Some(arg) = iter.next() {
+    while let Some(arg) = next_cli_arg(&mut iter) {
         if arg == "--" {
             out.push(arg);
             out.extend(iter);
             break;
         }
+        out.push(arg);
+    }
+    out
+}
+
+/// Skip launch options without looking ahead into a subcommand's operands.
+pub fn next_cli_arg(
+    iter: &mut impl Iterator<Item = std::ffi::OsString>,
+) -> Option<std::ffi::OsString> {
+    loop {
+        let arg = iter.next()?;
         match launch_flag(&arg) {
-            None => out.push(arg),
+            None => return Some(arg),
             Some(LaunchArg::Bare(_) | LaunchArg::Attached(..)) => {}
             // Without a value, let the parser report it missing.
             Some(LaunchArg::Separate(_)) => {
                 if iter.next().is_none() {
-                    out.push(arg);
+                    return Some(arg);
                 }
             }
         }
     }
-    out
 }
 
 /// A flag that [`prepare_launch`] applies before any config loads.
@@ -206,6 +216,13 @@ struct BootstrapArgs {
     lua: Vec<String>,
 }
 
+/// Early scans must leave everything after `--` to the operand parser.
+pub fn option_args(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> impl Iterator<Item = std::ffi::OsString> {
+    args.skip(1).take_while(|arg| arg != "--")
+}
+
 fn scan_bootstrap_args<I, S>(args: I) -> BootstrapArgs
 where
     I: IntoIterator<Item = S>,
@@ -219,21 +236,13 @@ where
     let mut config = None;
     let mut clean = false;
     let mut lua = Vec::new();
-    let mut after_separator = false;
-    let mut iter = args.into_iter().map(Into::into).skip(1).peekable();
+    let mut iter = option_args(args.into_iter().map(Into::into)).peekable();
     while let Some(arg) = iter.next() {
         let s = arg.to_string_lossy();
         if matches!(s.as_ref(), "--help" | "-h" | "--version" | "-v") {
             return BootstrapArgs::default();
         }
-        if s == "--" {
-            after_separator = true;
-            continue;
-        }
-        if after_separator {
-            continue;
-        }
-        if s == "--headless" || s == "--acp" {
+        if matches!(s.as_ref(), "--headless" | "--acp") {
             headless = true;
             continue;
         }
@@ -362,6 +371,12 @@ pub fn parse(args: &Args, env: &smelt_core::env::RuntimeEnv) -> StartupInputs {
         }
         settings.insert(key.to_string(), parsed);
     }
+    if args.control {
+        settings.insert(
+            "control".to_string(),
+            smelt_core::config::SettingValue::Bool(true),
+        );
+    }
     if args.fast {
         settings.insert(
             "fast_mode".to_string(),
@@ -483,9 +498,13 @@ mod tests {
             &["smelt", "hi", "--headless"],
             &["smelt", "-C", "/tmp", "--headless", "hi"],
             &["smelt", "--headless", "--", "--headless"],
+            &["smelt", "--headless", "--", "--help"],
+            &["smelt", "--headless", "--", "-v"],
             &["smelt", "--", "--headless"],
             &["smelt", "hi"],
             &["smelt", "--acp"],
+            &["smelt", "--control"],
+            &["smelt", "--headless", "--control"],
         ] {
             let (args, _) = cli(argv, &[]);
             assert_eq!(bootstrap(argv).headless, args.without_ui(), "{argv:?}");

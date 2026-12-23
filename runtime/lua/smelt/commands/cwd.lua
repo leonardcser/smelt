@@ -1,7 +1,8 @@
 -- /cwd [path] - show or switch smelt's working directory, like the
 -- `switch_cwd` tool. The user names the path, so no permission dialog is shown.
 
-local function command(_, args)
+local function command(ctx)
+  local args = ctx.args
   if #args == 0 then
     smelt.notify.info("cwd: " .. smelt.os.cwd())
     return

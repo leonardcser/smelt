@@ -51,6 +51,11 @@ path.init_lua = nil
 ---@type fun(p: string): boolean
 path.is_absolute = nil
 
+--- Return whether `path` is `root` or one of its descendants. Resolves both paths like `smelt.path.resolve` and compares whole components, without following symlinks.
+---@see smelt.path.resolve
+---@type fun(path: string, root: string): boolean
+path.is_within = nil
+
 --- Join the variadic `parts` into a single path using the platform separator.
 ---@type fun(...: string): string
 path.join = nil
@@ -63,7 +68,8 @@ path.normalize = nil
 ---@type fun(p: string): string?
 path.parent = nil
 
---- Return the path of `target` expressed relative to `base`.
+--- Return `target` relative to `base`, using `..` for paths outside `base`. Both paths are normalized, but `~` is not expanded and relative paths are not resolved against the runtime cwd. Use `smelt.path.resolve` on both inputs first if needed.
+---@see smelt.path.resolve
 ---@type fun(base: string, target: string): string
 path.relative = nil
 

@@ -197,6 +197,9 @@ fn apply(
         let json = checkpoint.as_ref().map(serde_json::to_string).transpose()?;
         write_value(tx, sid, "checkpoint", json.as_deref())?;
     }
+    if let Some(turns) = &commit.turns {
+        write_value(tx, sid, "turns", Some(&serde_json::to_string(turns)?))?;
+    }
     write_metadata(tx, sid, &commit.metadata, head, text_bytes)?;
     Ok(head)
 }
@@ -662,7 +665,7 @@ pub(crate) fn fork(
     let target = tx.last_insert_rowid();
     for sql in [
         "INSERT INTO session_values (sid, name, value)
-         SELECT ?2, name, value FROM session_values WHERE sid = ?1",
+         SELECT ?2, name, value FROM session_values WHERE sid = ?1 AND name <> 'turns'",
         "INSERT INTO history (sid, idx, users, user_turn, visible, note_kind, context, mode,
              base_mode, text_bytes, body, chain)
          SELECT ?2, idx, users, user_turn, visible, note_kind, context, mode, base_mode,

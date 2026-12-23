@@ -25,6 +25,7 @@ pub mod mode;
 pub mod model;
 pub mod note;
 pub mod request_log;
+pub mod session;
 pub mod style;
 pub mod usage;
 

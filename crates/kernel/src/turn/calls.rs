@@ -101,6 +101,7 @@ impl Runner<'_> {
                 planned.rejection.clone()
             };
             if let Some(reason) = rejection {
+                self.stats.tools_rejected += 1;
                 let outcome = ToolOutcome::error(reason);
                 events(rejected(
                     &planned.call,
@@ -170,6 +171,7 @@ impl Runner<'_> {
                             if planned.execution == Some(ToolExecutionMode::Sequential) {
                                 sequential.push(index);
                             } else {
+                                self.stats.tools_started += 1;
                                 events(started(&planned.call));
                                 running.push(
                                     tools
@@ -180,6 +182,7 @@ impl Runner<'_> {
                             }
                         }
                         Step::Checked(Verdict::Deny(outcome)) => {
+                            self.stats.tools_rejected += 1;
                             let elapsed_ms = elapsed_ms(planned.start);
                             events(rejected(&planned.call, outcome.clone(), elapsed_ms));
                             outcomes[index] = Some((outcome, elapsed_ms));
@@ -211,6 +214,7 @@ impl Runner<'_> {
             let outcome = if sequential_cancelled {
                 cancelled_outcome().into()
             } else {
+                self.stats.tools_started += 1;
                 events(started(&planned.call));
                 let outcome = self
                     .wait_for_tool(tools.call(&planned.call), &mut output)

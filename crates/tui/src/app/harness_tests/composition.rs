@@ -1645,7 +1645,8 @@ fn gallery_api_consumers() {
             assert!(text.contains("explore"), "{name}: {text}");
         }
         if name == "mono" {
-            app.run_lua_result("smelt.cmd.run('mono amber')").unwrap();
+            app.run_lua_result("smelt.cmd.run('mono', {'amber'})")
+                .unwrap();
             app.render_silent();
         }
         let errors: Vec<_> = app

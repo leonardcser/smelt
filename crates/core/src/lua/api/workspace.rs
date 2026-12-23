@@ -1,8 +1,9 @@
 //! Project membership and independent session directory grants.
+use crate::host::SessionChange;
+use crate::lua::control;
+use crate::lua::{doc::Tier, module::LuaMod};
 use lua_doc_derive::{LuaAlias, LuaOpts};
 use mlua::prelude::*;
-use smelt_core::lua::{doc::Tier, module::LuaMod};
-use smelt_core::projects::WorkspaceChange;
 
 /// A checkout in the session. Use `root` as identity, not the display label.
 #[derive(LuaOpts)]
@@ -31,7 +32,7 @@ impl IntoLua for Project {
 #[derive(LuaAlias)]
 #[lua(
     name = "smelt.permissions.DirectoryAccess",
-    mirror = "smelt_core::permissions::DirectoryAccess"
+    mirror = "crate::permissions::DirectoryAccess"
 )]
 enum DirectoryAccess {
     Read,
@@ -55,27 +56,27 @@ impl IntoLua for DirectoryGrant {
     }
 }
 
-fn update(change: WorkspaceChange, path: String) -> LuaResult<(bool, Option<String>)> {
-    let result = crate::lua::with_app(|app| app.update_workspace(change, path.as_ref()))?;
-    Ok((result.is_ok(), result.err()))
+fn update(change: SessionChange) -> (bool, Option<String>) {
+    let result = control::apply(change);
+    (result.is_ok(), result.err())
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
-    use WorkspaceChange::*;
+    use SessionChange::*;
     let workspace = LuaMod::public(
         lua,
         smelt,
         "workspace",
         "Projects attached to the current session.",
-        Tier::UiHost,
+        Tier::Host,
     )?;
     workspace.live_only_fn(
         "projects",
         "List attached projects, active first.",
         &[],
         |_, ()| {
-            crate::lua::with_app(|app| {
-                let projects = &app.core.projects;
+            crate::host::try_with_core(|host| {
+                let projects = &host.projects;
                 projects
                     .iter()
                     .enumerate()
@@ -88,35 +89,35 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     })
                     .collect::<Vec<_>>()
             })
+            .ok_or_else(|| LuaError::runtime("no session is running"))
         },
     )?;
     workspace.live_only_fn(
         "attach",
         "Include a project root in the session without loading its Lua.",
         &["path"],
-        |_, path| update(Attach, path),
+        move |_, path: String| Ok(update(AttachProject { path: path.into() })),
     )?;
     workspace.live_only_fn(
         "detach",
         "Remove an inactive project without revoking explicit directory access.",
         &["path"],
-        |_, path| update(Detach, path),
+        move |_, path: String| Ok(update(DetachProject { path: path.into() })),
     )?;
 
     let permissions = LuaMod::extend(
         lua,
         smelt.get("permissions")?,
         "smelt.permissions",
-        Tier::UiHost,
+        Tier::Host,
     );
     permissions.live_only_fn(
         "directories",
         "List explicit session directory grants.",
         &[],
         |_, ()| {
-            crate::lua::with_app(|app| {
-                app.core
-                    .permissions
+            crate::host::try_with_core(|host| {
+                host.permissions
                     .directories()
                     .iter()
                     .map(|(path, access)| DirectoryGrant {
@@ -125,19 +126,25 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
                     })
                     .collect::<Vec<_>>()
             })
+            .ok_or_else(|| LuaError::runtime("no session is running"))
         },
     )?;
     permissions.live_only_fn(
         "grant_directory",
         "Set read or write access to a directory without attaching a project.",
         &["path", "access"],
-        |_, (path, access): (String, DirectoryAccess)| update(Grant(access.into()), path),
+        move |_, (path, access): (String, DirectoryAccess)| {
+            Ok(update(GrantDirectory {
+                path: path.into(),
+                access: access.into(),
+            }))
+        },
     )?;
     permissions.live_only_fn(
         "revoke_directory",
         "Remove an explicit session directory grant.",
         &["path"],
-        |_, path| update(Revoke, path),
+        move |_, path: String| Ok(update(RevokeDirectory { path: path.into() })),
     )?;
     Ok(())
 }

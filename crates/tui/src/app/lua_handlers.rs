@@ -11,25 +11,6 @@ impl TuiApp {
         crate::lua::scope_app(self, move || lua.record_error(message));
     }
 
-    /// Run a Lua command line through the shared dispatcher. Bare names (`"btw foo"`)
-    /// are normalized to prompt-command syntax so Lua APIs keep their historical shape,
-    /// while explicit `:`, `/`, and `!` prefixes keep their typed meaning.
-    pub(crate) fn apply_lua_command(&mut self, line: &str) {
-        let trimmed = smelt_buffer::text::trim_start_whitespace(line);
-        let normalized: std::borrow::Cow<str> =
-            if trimmed.starts_with('/') || trimmed.starts_with(':') || trimmed.starts_with('!') {
-                std::borrow::Cow::Borrowed(line)
-            } else {
-                std::borrow::Cow::Owned(format!("/{trimmed}"))
-            };
-        let ctx = if trimmed.starts_with(':') {
-            crate::commands::CommandContext::cmdline()
-        } else {
-            crate::commands::CommandContext::lua()
-        };
-        self.run_command_line(&normalized, ctx);
-    }
-
     /// Re-read filesystem-backed inputs that feed the agent's system prompt.
     /// The caller publishes them with the rest of the project context after
     /// every part of the transaction has committed.
@@ -47,7 +28,7 @@ impl TuiApp {
         &mut self,
         restore_vim_insert: bool,
     ) -> bool {
-        if !self.prompt.queue_is_empty() {
+        if self.queue().has_waiting() {
             return false;
         }
         if let Some(input) = self.preparing_input_for_rewind() {
@@ -126,10 +107,12 @@ impl TuiApp {
         self.conversation.runtime.turns.invalidate_callbacks();
         // Existing queued work needs explicit submission against the rewound history.
         self.conversation.runtime.turns.pause =
-            (!self.prompt.queue_is_empty()).then_some(crate::app::agent::TurnPause {
-                kind: Some(protocol::ModelErrorKind::Cancelled),
-                retry_at_ms: None,
-            });
+            self.queue()
+                .has_waiting()
+                .then_some(crate::app::agent::TurnPause {
+                    kind: Some(protocol::ModelErrorKind::Cancelled),
+                    retry_at_ms: None,
+                });
         self.save_session();
         if restore_vim_insert {
             self.restore_vim_insert_after_rewind();
@@ -157,16 +140,27 @@ impl TuiApp {
     }
 
     /// Resolve a Confirm dialog. Cancels the active turn when the choice requires it.
-    pub(crate) fn handle_confirm_resolve(
+    pub(crate) fn resolve_pending_confirm(
         &mut self,
+        handle_id: u64,
         choice: ConfirmChoice,
         message: Option<String>,
-        entry: &smelt_core::confirms::ConfirmEntry,
-    ) {
-        let should_cancel = self.resolve_confirm((choice, message), entry);
+    ) -> bool {
+        let Some(entry) = self.core.confirms.take(handle_id) else {
+            return false;
+        };
+        self.core.signals.emit_dyn(
+            "confirm_resolved",
+            std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
+                handle_id,
+                decision: crate::lua::api::confirm::decision_label(choice).into(),
+            }),
+        );
+        let should_cancel = self.resolve_confirm((choice, message), &entry);
         if should_cancel {
             self.discard_turn(crate::app::TurnEnd::Cancelled);
         }
+        true
     }
 
     /// Answer the open confirm dialog `handle_id`. Returns false unless that
@@ -195,17 +189,6 @@ impl TuiApp {
         {
             return false;
         }
-        let Some(entry) = self.core.confirms.take(handle_id) else {
-            return false;
-        };
-        self.core.signals.emit_dyn(
-            "confirm_resolved",
-            std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
-                handle_id,
-                decision: crate::lua::api::confirm::decision_label(choice).into(),
-            }),
-        );
-        self.handle_confirm_resolve(choice, message, &entry);
-        true
+        self.resolve_pending_confirm(handle_id, choice, message)
     }
 }

@@ -170,6 +170,8 @@ pub struct SessionCommit {
     pub metadata: SessionMetadata,
     pub first_user_message: Option<Option<String>>,
     pub checkpoint: Option<Option<Value>>,
+    /// The latest turns, which a fork starts without.
+    pub turns: Option<Value>,
     pub history: Option<HistorySuffix>,
     pub turn_metas: Option<SideRows>,
     pub metadata_snapshots: Option<SideRows>,
@@ -196,6 +198,7 @@ pub struct SessionState {
     pub metadata: SessionMetadata,
     pub first_user_message: Option<String>,
     pub checkpoint: Option<Value>,
+    pub turns: Option<Value>,
     pub head: StoreHead,
     pub turn_metas: Vec<(u64, Value)>,
     pub metadata_snapshots: Vec<(u64, Value)>,

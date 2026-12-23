@@ -1,6 +1,7 @@
 -- `/thinking` folds or unfolds thinking blocks for the current session.
 
-smelt.cmd.register("thinking", function(arg)
+local function thinking(ctx)
+  local arg = ctx.args[1]
   local action = "toggle"
   if arg and arg ~= "" then
     action = arg:lower()
@@ -16,14 +17,30 @@ smelt.cmd.register("thinking", function(arg)
   local changed = smelt.transcript.fold({ kind = "thinking" }, action)
   local label = action == "toggle" and "toggled" or action
   smelt.notify.info("thinking blocks: " .. (changed and label or "unchanged"))
-end, { desc = "set thinking block view state", args = { "open", "close", "peek", "toggle" } })
+end
+
+if smelt.frontend.is_interactive() then
+  smelt.cmd.register("thinking", thinking, {
+    desc = "set thinking block view state", args = { "open", "close", "peek", "toggle" },
+  })
+end
+
+smelt.cmd.register("mode", function(ctx)
+  local arg = ctx.args[1]
+  if #ctx.args ~= 1 then error("usage: /mode NAME", 0) end
+  smelt.mode.set(arg)
+end, {
+  desc = "select agent mode", args = { "NAME" }, args_fn = smelt.mode.cycle_list,
+  headless = true, control = true, busy = "reject",
+})
 
 -- `/fast` - toggle accelerated inference for the current session.
-smelt.cmd.register("fast", function(arg)
+smelt.cmd.register("fast", function(ctx)
+  if #ctx.args > 1 then error("usage: /fast [on|off|toggle]", 0) end
+  local arg = ctx.args[1]
   local fast = smelt.model.fast()
   if not fast.supported then
-    smelt.notify.error("fast mode is not supported by the current model")
-    return
+    error("fast mode is not supported by the current model", 0)
   end
 
   local enabled
@@ -34,13 +51,12 @@ smelt.cmd.register("fast", function(arg)
   elseif arg:lower() == "off" then
     enabled = false
   else
-    smelt.notify.error("usage: /fast [on|off|toggle]")
-    return
+    error("usage: /fast [on|off|toggle]", 0)
   end
 
   smelt.model.set_fast(enabled)
   smelt.notify.info("fast mode: " .. (enabled and "on" or "off"))
-end, { desc = "toggle accelerated inference", args = { "on", "off", "toggle" } })
+end, { headless = true, control = true, desc = "toggle accelerated inference", args = { "on", "off", "toggle" } })
 
 -- `/reasoning` - select a native effort supported by the active model.
 local function reasoning_items()
@@ -63,7 +79,7 @@ local function set_reasoning(effort)
 end
 
 smelt.cmd.register_picker("reasoning", {
-  desc = "select reasoning effort",
+  desc = "select reasoning effort", headless = true, control = true, args = { "LEVEL" },
   args_fn = function() return smelt.reasoning.options().efforts end,
   items = reasoning_items,
   apply = set_reasoning,

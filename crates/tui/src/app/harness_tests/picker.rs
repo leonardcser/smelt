@@ -183,7 +183,7 @@ fn command_picker_ignores_leftover_prompt_text() {
                 on_enter = function() end,
             })
             smelt.prompt.set_text("zzzz")
-            smelt.spawn(function() smelt.cmd.run("/pick_test") end)
+            smelt.spawn(function() smelt.cmd.run("pick_test") end)
         "#,
     ));
     drive_lua_tasks(&mut app);

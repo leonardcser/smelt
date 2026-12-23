@@ -28,13 +28,11 @@ permissions.check = nil
 ---@type fun(): nil
 permissions.clear = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- List explicit session directory grants.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(): smelt.permissions.DirectoryGrant[]
 permissions.directories = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Set read or write access to a directory without attaching a project.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(path: string, access: smelt.permissions.DirectoryAccess): boolean, string?
@@ -44,7 +42,6 @@ permissions.grant_directory = nil
 ---@type fun(rules?: table<string, smelt.permissions.Rule|false>?, opts?: smelt.permissions.PathsOpts?): table<string, smelt.permissions.Rule>
 permissions.paths = nil
 
---- Tier: UiHost - Requires a terminal UI; calling these from headless mode raises.
 --- Remove an explicit session directory grant.
 --- Effect: Call it from a hook or a callback. It raises in a module body, while the config loads.
 ---@type fun(path: string): boolean, string?

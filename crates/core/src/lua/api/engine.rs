@@ -52,10 +52,9 @@ impl From<crate::host::EngineState> for LuaEngineState {
             paused: state.pause.is_some(),
             error_kind: state
                 .pause
-                .as_ref()
-                .and_then(|pause| pause.error_kind)
-                .map(str::to_owned),
-            retry_at_ms: state.pause.as_ref().and_then(|pause| pause.retry_at_ms),
+                .and_then(|pause| pause.kind)
+                .map(|kind| kind.as_str().to_owned()),
+            retry_at_ms: state.pause.and_then(|pause| pause.retry_at_ms),
             command: state.pause.and(state.command),
         }
     }
@@ -326,7 +325,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         &[],
         |_, ()| {
             Ok(LuaEngineState::from(
-                try_with_session(|session| session.engine_state()).unwrap_or_default(),
+                try_with_session(|session| session.operations().engine_state()).unwrap_or_default(),
             ))
         },
     )?;

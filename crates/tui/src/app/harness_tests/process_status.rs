@@ -89,7 +89,7 @@ pub(super) async fn request_session_completion(app: &TestApp, turn: u64) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_waits_for_notifying_background_jobs() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
     let mut app = TestApp::builder().build();
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     app.tui.core.jobs.set_completion_sender(tx);
@@ -141,7 +141,7 @@ async fn public_status_waits_for_notifying_background_jobs() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_completed_survives_focus_until_next_turn() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
     let mut app = TestApp::builder().build();
     app.start_turn(1);
     let session = app.session_id();
@@ -175,7 +175,7 @@ async fn public_status_completed_survives_focus_until_next_turn() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn public_status_completion_is_invalidated_by_history_changes() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
     for reset in [false, true] {
         let mut app = TestApp::builder().build();
         app.start_turn(1);

@@ -426,12 +426,12 @@ impl std::ops::Deref for LuaShared {
     }
 }
 
-pub(crate) const MAX_PENDING_LUA_COMMANDS: usize = 256;
+use smelt_core::lua::MAX_PENDING_LUA_COMMANDS;
 
 /// Work a Lua callback schedules for the app once it returns.
 pub(crate) enum DeferredCommand {
-    /// A command line, run as `smelt.cmd.run` describes.
-    Line(String),
+    Run(smelt_core::lua::Invocation),
+    Ex(String),
     /// Submit the prompt as Enter (`Turn`) or steer (`Request`) does, after
     /// replacing its text when given.
     SubmitPrompt {
@@ -470,8 +470,8 @@ impl LuaShared {
         self.appearance.lock().unwrap()
     }
 
-    pub(crate) fn queue_command(&self, line: String) -> Result<(), String> {
-        self.queue_deferred(DeferredCommand::Line(line))
+    pub(crate) fn queue_command(&self, command: smelt_core::lua::Invocation) -> Result<(), String> {
+        self.queue_deferred(DeferredCommand::Run(command))
     }
 
     pub(crate) fn queue_prompt_submit(
@@ -678,16 +678,16 @@ impl LuaExecution {
 
     /// Whether the user's request to quit goes through: see
     /// `smelt.quit_check`. A broken check never keeps the app open.
-    pub(crate) fn confirm_quit(&self) -> bool {
+    pub(crate) fn confirm_quit(&self, remote: bool) -> bool {
         let result = smelt_core::lua::module::internal_api_function(
             &self.core.lua,
             "smelt.prompt",
             "confirm_quit",
         )
-        .and_then(|confirm| confirm.call::<bool>(()));
+        .and_then(|confirm| confirm.call::<bool>(remote));
         result.unwrap_or_else(|error| {
             self.core.record_error(format!("quit: {error}"));
-            true
+            !remote
         })
     }
 
@@ -1669,7 +1669,6 @@ mod tests {
 
         for (call, api) in [
             ("return smelt.model.status()", "smelt.model.status"),
-            ("return smelt.mode.set('read')", "smelt.mode.set"),
             (
                 "return smelt.transcript.watch_view(function() end)",
                 "smelt.transcript.watch_view",

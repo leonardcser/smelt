@@ -2,8 +2,8 @@
 -- saved to scratch.md in your state directory as you type. `/scratch ideas` opens a note of its own.
 local editor = require("smelt.editor")
 
-local function open(name)
-  name = name and name ~= "" and name or "scratch"
+local function open(ctx)
+  local name = ctx.args[1] or "scratch"
   if not name:match("^[%w_-][%w_.-]*$") then return smelt.notify.error("invalid note name") end
   local dir = smelt.path.state_dir()
   if name ~= "scratch" then dir = smelt.path.join(dir, "scratch") end

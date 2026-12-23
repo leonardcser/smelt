@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub enum FrontendKind {
     /// Interactive terminal (`TuiApp`).
     Tui,
-    /// One-shot CLI (`smelt -p "..."` / `--headless`). No Ui, no human input.
+    /// Channel-driven session without a terminal UI.
     Headless,
 }
 
@@ -113,6 +113,64 @@ pub struct Core {
 }
 
 impl Core {
+    /// Explicit launch choices win. A headless session's access policy belongs
+    /// to its host, never to the conversation it opens.
+    pub fn session_selections(&self, session: &smelt_session::Session) -> crate::RuntimeSelections {
+        let startup = &self.startup_overrides;
+        crate::RuntimeSelections {
+            mode: session
+                .mode
+                .as_deref()
+                .filter(|_| self.frontend.is_interactive() && startup.mode.is_none())
+                .and_then(protocol::AgentMode::parse),
+            model: session
+                .model
+                .as_ref()
+                .filter(|_| startup.model.is_none())
+                .cloned(),
+            model_source: crate::ModelSelectionSource::Session,
+            reasoning_effort: session
+                .reasoning_effort
+                .as_ref()
+                .filter(|_| startup.reasoning_effort.is_none())
+                .cloned(),
+        }
+    }
+
+    pub fn resolve_model(&self, reference: &str) -> Result<crate::ActiveModel, String> {
+        let model = crate::config::resolve_model_ref(&self.config.available_models, reference)
+            .map_err(|error| error.to_string())?;
+        let mut active = crate::ActiveModel::from_resolved(model);
+        self.startup_overrides.apply_to_active_model(&mut active);
+        Ok(active)
+    }
+
+    pub fn select_model(
+        &mut self,
+        active: crate::ActiveModel,
+        source: crate::ModelSelectionSource,
+    ) {
+        self.config.set_model_selection(
+            crate::ModelSelectionState {
+                requested_key: Some(active.key.clone()),
+                requested_by: source,
+                active: Some(active),
+            },
+            &self.startup_overrides,
+        );
+    }
+
+    pub fn publish_selection_signals(&mut self) {
+        let model = self.config.active_model().map(|model| model.key.clone());
+        self.signals.publish_if_changed("model", model);
+        self.signals
+            .publish_if_changed("mode", self.config.mode.as_str().to_string());
+        self.signals.publish_if_changed(
+            "reasoning",
+            self.config.reasoning_effort.label().to_string(),
+        );
+    }
+
     pub fn new(
         config: RuntimeState,
         engine: EngineHandle,

@@ -2342,6 +2342,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-control"
+version = "0.0.0-dev"
+dependencies = [
+ "ring",
+ "serde",
+ "serde_json",
+ "smelt-jsonrpc",
+ "smelt-paths",
+ "smelt-protocol",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "smelt-core"
 version = "0.0.0-dev"
 dependencies = [
@@ -2361,6 +2375,7 @@ dependencies = [
  "sha2",
  "smelt-buffer",
  "smelt-cli",
+ "smelt-control",
  "smelt-engine",
  "smelt-kernel",
  "smelt-llm",
@@ -2456,8 +2471,10 @@ version = "0.0.0-dev"
 dependencies = [
  "chrono",
  "mlua",
+ "ring",
  "serde",
  "serde_json",
+ "smelt-control",
  "smelt-core",
  "smelt-engine",
  "smelt-jsonrpc",
@@ -2560,6 +2577,7 @@ name = "smelt-paths"
 version = "0.0.0-dev"
 dependencies = [
  "dirs",
+ "libc",
  "tempfile",
 ]
 
@@ -2737,6 +2755,7 @@ dependencies = [
  "sha2",
  "shlex",
  "smelt-buffer",
+ "smelt-control",
  "smelt-core",
  "smelt-edit",
  "smelt-engine",

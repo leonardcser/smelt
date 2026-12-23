@@ -38,6 +38,17 @@ pub fn advance<F: SessionFrontend, E>(
 ) -> Result<Progress, E> {
     use EngineEvent::Turn;
     let active = host.runtime().turns.active_id();
+    if let (Origin::Turn, Some(turn), Turn(ev)) = (origin, active, &*event) {
+        host.runtime().observations.observe(turn, ev);
+    }
+    // The sink may move items out of a delta. Keep only this turn's reply
+    // before committing it, and release it only after a successful finish.
+    let commit = |host: &mut F, change: HistoryChange<'_>, delta: &mut HistoryDelta| {
+        if origin == Origin::Turn {
+            host.turns().observe_reply(delta);
+        }
+        commit(host, change, delta)
+    };
     let updated = match event {
         Turn(TurnEvent::TurnError { message, .. }) if origin == Origin::NativeSession => {
             host.error(std::mem::take(message));

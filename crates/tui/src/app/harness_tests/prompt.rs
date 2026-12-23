@@ -56,13 +56,32 @@ fn slash_completion_prefers_a_name_to_a_description() {
 }
 
 #[test]
+fn command_argument_words_keep_their_boundaries_in_local_lua() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.cmd.register('inspect-words', function(ctx)
+            assert(ctx.source == 'lua' and ctx.name == 'inspect-words' and ctx.text == nil)
+            assert(ctx.args[1] == 'two words' and ctx.args[2] == '')
+            assert(ctx.flags.verbose and ctx.rest[1] == '--literal')
+            inspected = true
+        end, {spec={args='ARGS', rest='REST', flags={{name='verbose',kind='boolean'}}}})
+        smelt.cmd.run('inspect-words', {'two words', '', '--verbose', '--', '--literal'})
+    "#,
+    )
+    .unwrap();
+    app.settle_lua();
+    assert!(app.eval_lua::<bool>("return inspected").unwrap());
+}
+
+#[test]
 fn slash_completion_keeps_text_after_cursor() {
     for tail in ["fix this", " fix this"] {
         for accept in [KeyCode::Tab, KeyCode::Enter] {
             let case = format!("{accept:?} with tail {tail:?}");
             let mut app = TestApp::builder().build();
             app.run_lua_result(
-                r#"smelt.cmd.register("keep-tail", function(arg) keep_tail_arg = arg end)"#,
+                r#"smelt.cmd.register("keep-tail", function(ctx) assert(ctx.source == 'terminal'); keep_tail_arg = ctx.text end)"#,
             )
             .unwrap();
             app.type_text(tail);
@@ -291,6 +310,14 @@ fn slash_completion_accepts_current_command_from_a_terminal_burst() {
 }
 
 #[test]
+fn slash_completion_prefers_exact_mode_over_model() {
+    let mut app = TestApp::builder().build();
+    app.type_text("/mode");
+    app.press(KeyCode::Tab);
+    assert_eq!(app.state().prompt_text, "/mode ");
+}
+
+#[test]
 fn partial_model_command_tab_then_enter_opens_model_picker() {
     let mut app = TestApp::builder().build();
     app.set_available_models(vec![smelt_core::config::ResolvedModel {
@@ -306,7 +333,7 @@ fn partial_model_command_tab_then_enter_opens_model_picker() {
         agent: None,
     }]);
 
-    app.type_text("/mode");
+    app.type_text("/modl");
     app.press(KeyCode::Tab);
     assert_eq!(app.state().prompt_text, "/model ");
 

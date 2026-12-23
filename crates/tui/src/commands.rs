@@ -14,7 +14,6 @@ pub(crate) use parse::{parse_command_line, ParsedCommand};
 pub(crate) enum CommandSource {
     Prompt,
     Cmdline,
-    Lua,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,14 +35,6 @@ impl CommandContext {
     pub(crate) fn cmdline() -> Self {
         Self {
             source: CommandSource::Cmdline,
-            queue_target: QueueStage::Turn,
-            sent_at_ms: None,
-        }
-    }
-
-    pub(crate) fn lua() -> Self {
-        Self {
-            source: CommandSource::Lua,
             queue_target: QueueStage::Turn,
             sent_at_ms: None,
         }
@@ -97,7 +88,7 @@ enum ModeNotePolicy {
 }
 
 impl TuiApp {
-    /// Run a line typed into the prompt or the cmdline, or given by Lua.
+    /// Run a line typed into the prompt or the cmdline.
     pub(crate) fn run_command_line(&mut self, line: &str, ctx: CommandContext) {
         let _perf = smelt_perf::perf::begin("cmd:dispatch");
         match parse_for_context(line, ctx) {
@@ -150,34 +141,23 @@ impl TuiApp {
             .sent_at_ms
             .or_else(smelt_core::lua::current_command_sent_at_ms)
             .unwrap_or_else(|| protocol::clock::unix_time_ms(self.core.clock.as_ref()));
-        let name = name.to_string();
-        let arg = arg.map(str::to_string);
         let next_turn_id = self.conversation.runtime.turns.next_id();
-        self.core
-            .signals
-            .emit_dyn("cmd_pre", std::rc::Rc::new(name.clone()));
-        self.drain_signals_pending();
-        if self.has_command_name(&name) {
-            let lua = self.lua.execution();
-            let lua_name = name.clone();
-            crate::lua::scope_app(self, move || {
-                lua.run_command_with_queue_target(
-                    &lua_name,
-                    arg,
-                    ctx.queue_target,
-                    Some(sent_at_ms),
-                );
-            });
-        } else {
+        let lua = self.lua.execution();
+        let found = crate::lua::scope_app(self, || {
+            lua.run_command_with_queue_target(
+                name,
+                arg.map(str::to_owned),
+                ctx.queue_target,
+                Some(sent_at_ms),
+            )
+        });
+        if !found {
             let prefix = match ctx.source {
                 CommandSource::Cmdline => ':',
                 _ => '/',
             };
             self.notify_error(format!("unknown command: {prefix}{name}"));
         }
-        self.core
-            .signals
-            .emit_dyn("cmd_post", std::rc::Rc::new(name));
         self.drain_signals_pending();
         self.flush_lua_callbacks();
         if self.conversation.runtime.turns.next_id() == next_turn_id {
@@ -245,7 +225,7 @@ impl TuiApp {
         match busy {
             smelt_core::lua::CommandBusyBehavior::QueueCommand => {
                 let queued = QueuedInput::command(input.to_string(), sent_at_ms);
-                self.queue_explicit_submission(queued, queue_target);
+                smelt_harness::session_host::schedule::enqueue(self, queue_target, queued);
             }
             smelt_core::lua::CommandBusyBehavior::Reject => {
                 self.notify_error(format!("cannot run /{name} while agent is working"));
@@ -312,32 +292,12 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn apply_model_ref(&mut self, name: &str) -> Result<(), String> {
-        let key = smelt_core::config::resolve_model_ref(&self.core.config.available_models, name)
-            .map(|model| model.key.clone())
-            .map_err(|error| error.to_string())?;
-        self.apply_model(&key, true);
-        Ok(())
-    }
-
-    /// Switch to a model by key. No-op if the key is not found.
-    /// `record=false` skips the `recent.json` write so session
-    /// resume doesn't overwrite the user's last explicit pick.
-    pub(crate) fn apply_model(&mut self, key: &str, record: bool) {
-        let Some(resolved) = self
-            .core
-            .config
-            .available_models
-            .iter()
-            .find(|m| m.key == key)
-            .cloned()
-        else {
-            return;
-        };
-        let mut active = smelt_core::ActiveModel::from_resolved(&resolved);
-        self.core
-            .startup_overrides
-            .apply_to_active_model(&mut active);
+    /// Restoring a session must not overwrite the user's last explicit pick.
+    pub(crate) fn apply_resolved_model(
+        &mut self,
+        mut active: smelt_core::ActiveModel,
+        record: bool,
+    ) {
         self.dismiss_operation_notification(NotificationOperation::ModelCredentials);
         let api_key = self
             .resolve_api_key_for_env(&active.api_key_env, NotificationOperation::ModelCredentials);
@@ -348,7 +308,7 @@ impl TuiApp {
         }
         if self.core.config.active_model() == Some(&active)
             && self.core.config.model_selection.requested_key.as_deref()
-                == Some(resolved.key.as_str())
+                == Some(active.key.as_str())
         {
             return;
         }
@@ -357,23 +317,20 @@ impl TuiApp {
         }
         let old_reasoning = self.core.config.reasoning_effort.clone();
         self.core.config.revision = self.core.config.revision.wrapping_add(1);
-        self.core.config.set_model_selection(
-            smelt_core::ModelSelectionState {
-                requested_key: Some(resolved.key.clone()),
-                requested_by: if record {
-                    smelt_core::ModelSelectionSource::User
-                } else {
-                    smelt_core::ModelSelectionSource::Session
-                },
-                active: Some(active),
+        let key = active.key.clone();
+        self.core.select_model(
+            active,
+            if record {
+                smelt_core::ModelSelectionSource::User
+            } else {
+                smelt_core::ModelSelectionSource::Session
             },
-            &self.core.startup_overrides,
         );
         if record {
             self.update_session_persist_metadata();
         }
         if record && self.core.config.remember.model {
-            let result = self.core.recent.set_selected_model(resolved.key.clone());
+            let result = self.core.recent.set_selected_model(key);
             self.warn_if_recent_write_failed("model selection", result);
         }
         self.warn_if_api_base_normalized();
@@ -466,6 +423,9 @@ impl TuiApp {
         let vim = settings.vim;
         let auto_reload = settings.auto_reload;
 
+        if settings.control != old.control || settings.control_approver != old.control_approver {
+            self.sync_control();
+        }
         if system_clipboard_changed {
             self.core.set_system_clipboard_enabled(system_clipboard);
         }
@@ -543,10 +503,7 @@ impl TuiApp {
     }
 
     pub(crate) fn fast_mode_supported(&self) -> bool {
-        self.core.config.active_model().is_some_and(|model| {
-            smelt_llm::BackendKind::from_config(&model.provider_type).supports_fast_mode()
-                && model.config.supports_fast_mode == Some(true)
-        })
+        self.core.config.fast_mode_supported()
     }
 
     pub(crate) fn fast_mode_active(&self) -> bool {
@@ -638,18 +595,11 @@ impl TuiApp {
         effort: ReasoningEffort,
         record: bool,
     ) -> Result<(), String> {
-        let effort = match self.core.config.active_model() {
-            Some(model)
-                if record && !model.reasoning_catalog().supports_reasoning_effort(&effort) =>
-            {
-                return Err(format!(
-                    "reasoning effort '{}' is not supported by model '{}'",
-                    effort.label(),
-                    model.key
-                ));
-            }
-            Some(model) if !record => model.reasoning_catalog().reconcile_reasoning_effort(effort),
-            _ => effort,
+        let effort = if record {
+            self.core.config.check_reasoning(&effort)?;
+            effort
+        } else {
+            self.core.config.restored_reasoning(effort)
         };
         if self.core.config.reasoning_effort == effort {
             return Ok(());
@@ -864,9 +814,45 @@ mod tests {
     }
 
     #[test]
+    fn command_events_bracket_dispatch_once_for_prompt_and_lua() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.run_lua_result(
+            r#"
+            trace = {}
+            smelt.events.on('cmd_pre', function(name) table.insert(trace, 'pre:' .. name) end)
+            smelt.events.on('cmd_post', function(name) table.insert(trace, 'post:' .. name) end)
+            smelt.cmd.register('probe', function(ctx)
+                table.insert(trace, ctx.source)
+                smelt.sleep(0)
+                table.insert(trace, 'done')
+            end)
+        "#,
+        )
+        .unwrap();
+        app.run_prompt_command("/probe");
+        app.drive_lua_tasks();
+        app.run_lua_result("smelt.cmd.run('probe')").unwrap();
+        app.drive_lua_tasks();
+        let trace: Vec<String> = app.eval_lua("return trace").unwrap();
+        assert_eq!(
+            trace,
+            [
+                "pre:probe",
+                "terminal",
+                "post:probe",
+                "done",
+                "pre:probe",
+                "lua",
+                "post:probe",
+                "done"
+            ]
+        );
+    }
+
+    #[test]
     fn self_queued_lua_commands_resume_without_losing_tail() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        let total = crate::lua::MAX_PENDING_LUA_COMMANDS + 17;
+        let total = smelt_core::lua::MAX_PENDING_LUA_COMMANDS + 17;
         app.run_lua_result(&format!(
             r#"
             _G.command_runs = 0
@@ -1221,13 +1207,13 @@ mod tests {
                 protocol::UiCommand::SetReasoningEffort { effort: selected } if selected.label() == effort
             )));
         }
-        app.run_lua_result(r#"smelt.cmd.run("reasoning medium")"#)
+        app.run_lua_result(r#"smelt.cmd.run("reasoning", {"medium"})"#)
             .unwrap();
         assert_eq!(
             app.tui.core.config.reasoning_effort,
             protocol::ReasoningEffort::Medium
         );
-        app.run_lua_result(r#"smelt.cmd.run("reasoning off")"#)
+        app.run_lua_result(r#"smelt.cmd.run("reasoning", {"off"})"#)
             .unwrap();
         assert_eq!(
             app.tui.core.config.reasoning_effort,

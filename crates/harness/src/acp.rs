@@ -366,7 +366,7 @@ where
             let incoming = tokio::select! {
                 incoming = agent.client.next() => incoming,
                 Some(event) = agent.events.next() => {
-                    agent.between_turns(event);
+                    agent.between_prompts(event);
                     continue;
                 }
                 _ = shutdown.notified() => break,
@@ -394,16 +394,42 @@ struct Agent<R> {
 }
 
 impl<R: AsyncBufRead + Unpin> Agent<R> {
-    /// Shows what the session reports while no prompt runs.
-    fn between_turns(&mut self, event: SessionEvent) {
-        if let SessionEvent::Notice { kind, body } = event {
-            self.client.notice(kind, &body);
+    /// Shows `event` and keeps why a turn failed in `error`. Returns how the
+    /// client's own turn ended.
+    fn show(&mut self, event: SessionEvent, error: &mut Option<String>) -> Option<TurnEnd> {
+        match event {
+            SessionEvent::Output(event) => self.client.event(&event, error),
+            SessionEvent::Approval(request) => self.client.ask_approval(&request),
+            SessionEvent::Notice { kind, body } => self.client.notice(kind, &body),
+            SessionEvent::TurnEnded(end) => return Some(end),
+        }
+        None
+    }
+
+    /// Shows what the session does while no prompt runs, such as a turn a
+    /// plugin started.
+    fn between_prompts(&mut self, event: SessionEvent) {
+        let mut error = None;
+        self.show(event, &mut error);
+        if let Some(error) = error {
+            self.client.notice(MessageKind::Error, &error);
+        }
+    }
+
+    fn answer(&mut self, id: u64, result: Result<Value, RpcError>) {
+        if let Some((request_id, approval)) = self.client.approval(id, result) {
+            self.handle.answer(request_id, approval);
         }
     }
 
     async fn serve(&mut self, incoming: Incoming) {
-        let Incoming::Request { id, method, params } = incoming else {
-            return;
+        let (id, method, params) = match incoming {
+            Incoming::Request { id, method, params } => (id, method, params),
+            Incoming::Response { id, result } => return self.answer(id, result),
+            Incoming::Notification { method, .. } if method == "session/cancel" => {
+                return self.handle.cancel();
+            }
+            Incoming::Notification { .. } | Incoming::Invalid => return,
         };
         let served = match method.as_str() {
             "initialize" => Ok(self.initialize()),
@@ -516,7 +542,10 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
     async fn set_mode(&self, params: Value) -> Served {
         let mode = params["modeId"].as_str().unwrap_or_default();
         self.handle
-            .set_mode(mode)
+            .set_mode(
+                protocol::AgentMode::parse(mode)
+                    .ok_or_else(|| RpcError::invalid_params("invalid mode"))?,
+            )
             .await
             .map_err(RpcError::invalid_params)?;
         Ok(json!({}))
@@ -527,29 +556,25 @@ impl<R: AsyncBufRead + Unpin> Agent<R> {
         if request.session_id != self.client.session_id {
             self.open(Some(&request.session_id)).await?;
         }
-        self.handle
+        let receipt = self
+            .handle
             .send(Prompt::Content(prompt_content(request.prompt)));
         let mut error = None;
         let end = loop {
             tokio::select! {
                 event = self.events.next() => match event {
-                    Some(SessionEvent::Output(event)) => self.client.event(&event, &mut error),
-                    Some(SessionEvent::Approval(request)) => self.client.ask_approval(&request),
-                    Some(SessionEvent::Notice { kind, body }) => self.client.notice(kind, &body),
-                    Some(SessionEvent::TurnEnded(end)) => break end,
+                    Some(event) => if let Some(end) = self.show(event, &mut error) {
+                        break end;
+                    },
                     None => return Err(RpcError::internal("the session ended")),
                 },
                 incoming = self.client.next(), if !self.client.closed => match incoming {
                     // The client is gone: stop the prompt.
-                    None => self.handle.cancel(),
+                    None => { receipt.cancel(); }
                     Some(Incoming::Notification { method, .. }) if method == "session/cancel" => {
-                        self.handle.cancel();
+                        receipt.cancel();
                     }
-                    Some(Incoming::Response { id, result }) => {
-                        if let Some((request_id, approval)) = self.client.approval(id, result) {
-                            self.handle.answer(request_id, approval);
-                        }
-                    }
+                    Some(Incoming::Response { id, result }) => self.answer(id, result),
                     Some(Incoming::Request { id, method, .. }) if method == "session/prompt" => {
                         self.client.respond(
                             &id,

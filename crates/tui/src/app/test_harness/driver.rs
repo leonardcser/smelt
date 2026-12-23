@@ -545,7 +545,7 @@ impl TestApp {
             active_modal: self.tui.ui.active_modal(),
             picker_count: self.picker_count(),
             prompt_text,
-            queued_inputs: self.tui.prompt.queued_texts(),
+            queued_inputs: self.tui.queued_texts(),
             agent_running: self.tui.agent_is_running(),
             term_focused: self.tui.platform.terminal_is_focused(),
             quit_requested: self.quit,

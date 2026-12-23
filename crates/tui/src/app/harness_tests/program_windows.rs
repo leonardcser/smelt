@@ -279,7 +279,7 @@ async fn running_program_holds_back_quitting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ex_bang_runs_a_shell_command_on_a_page_that_esc_closes() {
     let mut app = TestApp::builder().build();
-    app.run_lua_result("smelt.cmd.run(':!printf \"%s-\" a b; test -t 0 && echo tty')")
+    app.run_lua_result("smelt.cmd.ex('!printf \"%s-\" a b; test -t 0 && echo tty')")
         .unwrap();
     wait_for_screen(&mut app, "a-b-tty");
     wait_for_screen(&mut app, "exit 0");

@@ -111,6 +111,7 @@ impl mlua::UserData for LuaRequest {
         methods.add_method(
             "resolve",
             |_, this, (decision, message): (String, Option<String>)| {
+                smelt_core::lua::require_local()?;
                 let choice = match decision.as_str() {
                     "yes" => ConfirmChoice::Yes,
                     "no" => ConfirmChoice::No,

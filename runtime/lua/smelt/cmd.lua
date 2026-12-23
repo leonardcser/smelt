@@ -83,12 +83,14 @@ end
 -- one. `opts` accepts `desc`, `args`, `args_fn`, `items` (an array or producer function),
 -- `selected` (1-based index or producer), `apply`, `prepare`, `on_select`,
 -- `on_enter`, `on_dismiss`, `stay_open`,
--- `busy`, and `startup_ok`. With `stay_open = true`, the item producer is
+-- `busy`, `startup_ok`, `headless`, and `control`. Headless and
+-- controlled calls require an argument and use `apply` only. With `stay_open = true`, the item producer is
 -- re-evaluated after each Enter action. Returns a `Reg` whose `:remove()`
 -- unregisters the command.
 ---@type fun(name: string, opts: table?): smelt.Reg
 function smelt.cmd.register_picker(name, opts)
-  smelt.ui.declare(name, { host = "picker" })
+  local interactive = smelt.frontend.is_interactive()
+  if interactive then smelt.ui.declare(name, { host = "picker" }) end
   opts = opts or {}
 
   local args = opts.args
@@ -97,7 +99,13 @@ function smelt.cmd.register_picker(name, opts)
     for i, it in ipairs(opts.items) do args[i] = it.label end
   end
 
-  return smelt.cmd.register(name, function(arg)
+  return smelt.cmd.register(name, function(ctx)
+    local arg = ctx.args[1]
+    if #ctx.args > 1 then error("/" .. name .. " expects one argument", 0) end
+    if ctx.source == "control" or not interactive then
+      if not opts.apply or not arg then error("/" .. name .. " requires an argument", 0) end
+      return opts.apply(arg)
+    end
     if arg and arg ~= "" then
       if opts.apply then opts.apply(arg) end
       return
@@ -105,6 +113,8 @@ function smelt.cmd.register_picker(name, opts)
     if opts.prepare then opts.prepare() end
     run_picker(name, opts)
   end, {
+    headless   = opts.headless,
+    control    = opts.control,
     desc       = opts.desc,
     args       = args,
     args_fn    = opts.args_fn,

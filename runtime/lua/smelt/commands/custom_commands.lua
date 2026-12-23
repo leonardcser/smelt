@@ -249,8 +249,8 @@ local function register_dir(dir)
 
   for _, f in ipairs(files) do
     local stem, path = f.stem, f.path
-    local ok, err = pcall(smelt.cmd.register, stem, function(arg)
-      run_custom(stem, path, arg)
+    local ok, err = pcall(smelt.cmd.register, stem, function(ctx)
+      run_custom(stem, path, ctx.args[1])
     end, {
       desc            = file_desc(path),
       args            = { "<arg>" },

@@ -20,7 +20,7 @@ fn removing_command_line_releases_the_input_and_bindings_for_a_plugin() {
             input:on('submit', function()
                 local text = input:text()
                 overlay:close()
-                smelt.cmd.run(':' .. text)
+                smelt.cmd.ex(text)
             end)
         end)
         smelt.cmd.register('replacetest', function() ran = true end)

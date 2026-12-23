@@ -2,6 +2,7 @@
 
 use super::queue::PreparingCommand;
 use super::{PromptWorkState, QueueStage, QueuedInput, TuiApp};
+use smelt_harness::session_host::schedule;
 
 #[derive(Debug, Clone, Default)]
 pub struct CommandOverrides {
@@ -68,7 +69,7 @@ impl TuiApp {
 
     fn queue_command_input(&mut self, queued: QueuedInput) -> bool {
         let target = smelt_core::lua::current_command_queue_target().unwrap_or(QueueStage::Turn);
-        self.queue_explicit_submission(queued, target)
+        schedule::enqueue(self, target, queued)
     }
 
     pub(crate) fn submit_custom_command_continuation(
@@ -79,7 +80,7 @@ impl TuiApp {
         if self.prompt_input_is_busy()
             || self.modal_blocks_agent()
             || self.conversation.runtime.turns.pause.is_some()
-            || !self.prompt.queue_is_empty()
+            || self.queue().has_waiting()
             || !self
                 .conversation
                 .runtime

@@ -46,19 +46,7 @@ impl WorkState {
     }
 }
 
-/// Outcome of a completed turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TurnOutcome {
-    Done,
-    Cancelled,
-    Errored,
-}
-
-impl TurnOutcome {
-    pub fn is_interrupted(self) -> bool {
-        !matches!(self, Self::Done)
-    }
-}
+pub use smelt_harness::session_host::turn::TurnOutcome;
 
 /// A turn that is currently running.
 struct LiveTurn {
@@ -325,7 +313,7 @@ impl WorkingState {
         if let Some(live) = self.live.as_ref() {
             let avg_tps = avg(&live.tps_samples);
             return Some(turn_meta_for(
-                TurnOutcome::Done,
+                TurnOutcome::Complete,
                 live.effective_elapsed(self.clock.instant_now()),
                 avg_tps,
                 avg_tps.or(self.last_reported_tps),
@@ -348,7 +336,7 @@ impl WorkingState {
             outcome: if meta.interrupted {
                 TurnOutcome::Cancelled
             } else {
-                TurnOutcome::Done
+                TurnOutcome::Complete
             },
             elapsed: Duration::from_millis(meta.elapsed_ms),
             avg_tps: meta.avg_tps,
@@ -433,7 +421,7 @@ mod tests {
         let (clock, mut s) = fixture();
         s.begin(TurnPhase::Working);
         clock.advance(Duration::from_millis(5));
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         assert!(s.turn_meta().is_some());
         clock.advance(Duration::from_millis(5));
         s.begin(TurnPhase::Working);
@@ -447,7 +435,7 @@ mod tests {
         let (clock, mut s) = fixture();
         s.begin(TurnPhase::Working);
         clock.advance(Duration::from_millis(750));
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         assert_eq!(s.elapsed(), Some(Duration::from_millis(750)));
 
         clock.advance(Duration::from_millis(1200));
@@ -465,7 +453,7 @@ mod tests {
         s.record_tokens_per_sec(10.0);
         s.record_tokens_per_sec(30.0);
         clock.advance(Duration::from_millis(5));
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         assert!(!s.is_animating());
         let meta = s.turn_meta().unwrap();
         assert!(!meta.interrupted);
@@ -484,7 +472,7 @@ mod tests {
     #[test]
     fn finish_without_live_archives_zero_elapsed() {
         let (_clock, mut s) = fixture();
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         let meta = s.turn_meta().unwrap();
         assert_eq!(meta.elapsed_ms, 0);
         assert!(meta.avg_tps.is_none());
@@ -495,7 +483,7 @@ mod tests {
         let (_clock, mut s) = fixture();
         s.begin(TurnPhase::Working);
         s.record_tokens_per_sec(10.0);
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         s.clear();
         assert!(!s.is_animating());
         assert!(s.turn_meta().is_none());
@@ -521,7 +509,7 @@ mod tests {
         s.begin(TurnPhase::Working);
         s.record_tokens_per_sec(10.0);
         s.record_tokens_per_sec(30.0);
-        s.finish(TurnOutcome::Done);
+        s.finish(TurnOutcome::Complete);
         assert_eq!(s.display_tps(), Some(20.0));
 
         s.begin(TurnPhase::Working);

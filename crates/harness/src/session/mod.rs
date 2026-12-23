@@ -9,6 +9,8 @@
 mod handle;
 #[cfg(test)]
 pub(crate) mod tests;
+mod work;
+mod worker;
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -18,16 +20,19 @@ use tokio::sync::mpsc;
 
 use handle::Command;
 pub use handle::{
-    Approval, ApprovalChoice, ApprovalRequest, Open, Prompt, SessionEvent, SessionEvents,
+    Approval, ApprovalChoice, ApprovalRequest, Open, Prompt, Receipt, SessionEvent, SessionEvents,
     SessionHandle, SessionInfo, TurnEnd,
 };
+use work::Work;
 
 use crate::session_host::events::Route;
-use crate::session_host::requests;
-use crate::session_host::turn;
-pub use crate::session_host::turn::TurnControl;
+use crate::session_host::operations::ExitIntent;
+use crate::session_host::turn::{self, TurnControl};
+use crate::session_host::{requests, schedule};
 use crate::session_host::{SessionFrontend, SessionRuntime};
-use smelt_core::host::{ContextWork, EngineState, LuaSession, SessionStatus};
+use smelt_core::host::{
+    apply_local, ContextWork, EngineState, LuaSession, SessionOps, SessionStatus,
+};
 use smelt_core::lua::ask::AskRequest;
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
@@ -41,38 +46,107 @@ const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 /// The channel-driven host for one session runtime.
 pub struct Session {
     core: Core,
-    runtime: SessionRuntime<NoRecords>,
+    runtime: SessionRuntime<NoRecords, Work>,
     lua: smelt_core::lua::LuaRuntime,
     lua_wakeup_rx: mpsc::UnboundedReceiver<smelt_core::lua::Wakeup>,
     pending_mode: Option<protocol::AgentMode>,
+    lua_commands: VecDeque<smelt_core::lua::Invocation>,
     commands: mpsc::UnboundedReceiver<Command>,
     /// To the attached client.
     events: mpsc::UnboundedSender<SessionEvent>,
-    /// Commands that wait for the running turn to end.
-    deferred: VecDeque<Command>,
+    /// Something queued runs now, such as a turn or a shell command.
+    serving: bool,
     /// MCP servers had their startup limit to list tools.
     mcp_ready: bool,
     engine_closed: bool,
+    /// A controller ended the session.
+    exit: Option<ExitIntent>,
+    /// Lists a supervised session for other processes.
+    publisher: Option<smelt_control::public_status::StatusPublisher>,
 }
 
 enum Activity {
-    Command(Command),
+    /// Something changed that the caller may act on.
+    Ready,
+    /// Every client is gone.
     Detached,
     End(TurnEnd),
 }
 
 impl SessionFrontend for Session {
     type Records = NoRecords;
+    type Input = Work;
 
-    fn core(&mut self) -> &mut Core {
-        &mut self.core
+    fn cancel_turn(&mut self) {
+        if self.runtime.turns.running_id().is_some() {
+            TurnControl::Cancel.apply(self);
+        } else {
+            self.runtime.turns.cancel_preparation();
+        }
     }
 
-    fn runtime(&self) -> &SessionRuntime<NoRecords> {
+    fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String> {
+        let work = Work::Prompt {
+            prompt: Prompt::Note(note),
+            reply: None,
+            from_client: false,
+        };
+        schedule::enqueue_request(self, work)
+            .then_some(())
+            .ok_or_else(|| "input queue full".into())
+    }
+
+    fn answer_permission(
+        &mut self,
+        handle: u64,
+        choice: smelt_core::ConfirmChoice,
+    ) -> Result<(), String> {
+        let request_id = self
+            .core
+            .confirms
+            .get(handle)
+            .ok_or("permission request is no longer pending")?
+            .req
+            .request_id;
+        self.answer_approval(
+            request_id,
+            Approval {
+                choice,
+                message: None,
+            },
+        );
+        Ok(())
+    }
+
+    fn exit(&mut self, intent: ExitIntent) -> Result<(), String> {
+        if self.serving || !self.lua_commands.is_empty() || !self.commands.is_empty() {
+            return Err("session has pending commands".into());
+        }
+        self.exit = Some(intent);
+        Ok(())
+    }
+
+    fn status_report(&self) -> smelt_control::public_status::StatusReport {
+        self.runtime.status_report(
+            &self.core,
+            self.core.env.cwd().display().to_string(),
+            None,
+            self.runtime
+                .public_state(&self.core, self.runtime.turns.last_outcome(), None),
+        )
+    }
+
+    fn session_status(&self) -> SessionStatus {
+        let mut status = SessionStatus::read(&self.core, self.runtime.open.session());
+        status.mode_pending = self.pending_mode.is_some();
+        status
+    }
+
+    fn runtime(&self) -> &SessionRuntime<NoRecords, Work> {
         &self.runtime
     }
 
-    fn runtime_mut(&mut self) -> &mut SessionRuntime<NoRecords> {
+    fn runtime_mut(&mut self) -> &mut SessionRuntime<NoRecords, Work> {
         &mut self.runtime
     }
 
@@ -86,6 +160,15 @@ impl SessionFrontend for Session {
 
     fn tool_visibility(&self) -> smelt_core::lua::ToolVisibility {
         smelt_core::lua::ToolVisibility::Headless
+    }
+
+    fn completion_can_apply(&self) -> bool {
+        self.core.confirms.is_clear()
+            && !self
+                .runtime
+                .queue
+                .pending()
+                .any(|(_, work)| matches!(work, Work::Prompt { .. }))
     }
 
     fn error(&mut self, message: String) {
@@ -126,17 +209,59 @@ impl ContextWork for UnshownWork {
 }
 
 impl LuaSession for Session {
+    fn submit(&mut self, text: String, reply: smelt_core::host::TurnReply) -> Result<(), String> {
+        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
+        schedule::submit(
+            self,
+            schedule::Literal {
+                text,
+                sent_at_ms,
+                reply: Some(reply),
+            },
+        )
+    }
+
+    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
+        if self.lua_commands.len() >= smelt_core::lua::MAX_PENDING_LUA_COMMANDS {
+            return Err("deferred Lua command queue is full".into());
+        }
+        self.lua_commands.push_back(command);
+        Ok(())
+    }
+
+    fn operations(&mut self) -> &mut dyn SessionOps {
+        self
+    }
+
     fn session_id(&self) -> String {
         self.runtime.open.session().id.clone()
     }
 
     fn status(&self) -> SessionStatus {
-        SessionStatus::read(&self.core, self.runtime.open.session())
+        self.session_status()
     }
 
     fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
         self.runtime.open.document().model_messages()
     }
+
+    fn turn_epoch(&self) -> String {
+        self.runtime.turns.epoch()
+    }
+
+    fn ask_private(&mut self, text: String, done: smelt_core::host::QuestionReply) {
+        crate::session_host::operations::ask(self, text, done);
+    }
+
+    fn ask(&mut self, system: Option<String>, request: AskRequest) -> Result<(), String> {
+        crate::session_host::ask::send(self, system, request)
+    }
+
+    fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
+        Box::new(UnshownWork(std::cell::Cell::new(true)))
+    }
+
+    fn set_compaction_preview(&mut self, _summary: Option<String>) {}
 
     fn install_checkpoint(
         &mut self,
@@ -163,26 +288,97 @@ impl LuaSession for Session {
             }
         }
     }
+}
+
+impl SessionOps for Session {
+    fn core(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn modes(&self) -> smelt_core::modes::Modes {
+        self.lua.modes()
+    }
+
+    fn set_model(&mut self, active: smelt_core::ActiveModel) -> Result<(), String> {
+        self.core
+            .select_model(active, smelt_core::ModelSelectionSource::User);
+        if self.runtime.turns.active_id().is_some() {
+            if let Ok(target) = smelt_core::credentials::model_target(&mut self.core.config) {
+                self.core.engine.send(UiCommand::SetTurnModel {
+                    target: Box::new(target),
+                    system_prompt: self.project_context().system_prompt,
+                });
+                self.core.engine.send(UiCommand::SetReasoningEffort {
+                    effort: self.core.config.reasoning_effort.clone(),
+                });
+                self.core.engine.send(UiCommand::SetFastMode {
+                    enabled: self.core.config.fast_mode_supported() && self.fast_mode(),
+                });
+            }
+        }
+        self.runtime
+            .open
+            .document_mut()
+            .clear_token_baseline_for_loaded_model(self.core.config.context_token_identity());
+        self.selection_changed();
+        self.save();
+        Ok(())
+    }
+
+    fn set_reasoning(&mut self, effort: protocol::ReasoningEffort) -> Result<(), String> {
+        self.core.config.check_reasoning(&effort)?;
+        if self.runtime.turns.active_id().is_some() {
+            self.core.engine.send(UiCommand::SetReasoningEffort {
+                effort: effort.clone(),
+            });
+        }
+        self.core.config.reasoning_effort = effort;
+        self.selection_changed();
+        self.save();
+        Ok(())
+    }
+
+    fn set_mode(&mut self, mode: protocol::AgentMode) {
+        if self.runtime.turns.active_id().is_some() {
+            self.pending_mode = Some(mode);
+        } else {
+            self.apply_mode(mode);
+            self.save();
+        }
+    }
+
+    fn fast_mode(&self) -> bool {
+        self.runtime
+            .open
+            .session()
+            .fast_mode
+            .unwrap_or(self.core.config.settings.fast_mode)
+    }
+
+    fn set_fast_mode(&mut self, enabled: bool) {
+        self.runtime
+            .open
+            .document_mut()
+            .apply_metadata(smelt_session::document::MetadataMutation::SetFastMode { enabled });
+        if self.runtime.turns.active_id().is_some() {
+            self.core.engine.send(UiCommand::SetFastMode { enabled });
+        }
+        self.save();
+    }
+
+    fn update_workspace(
+        &mut self,
+        update: smelt_core::projects::WorkspaceUpdate,
+    ) -> Result<(), String> {
+        self.lua.shared().authorize_workspace_change(&update)?;
+        self.core.update_workspace(update)
+    }
 
     fn engine_state(&self) -> EngineState {
         self.runtime
             .turns
             .engine_state(self.runtime.turns.active_id().is_some(), None)
     }
-
-    fn turn_epoch(&self) -> String {
-        self.runtime.turns.epoch()
-    }
-
-    fn ask(&mut self, system: Option<String>, request: AskRequest) -> Result<(), String> {
-        crate::session_host::ask::send(self, system, request)
-    }
-
-    fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
-        Box::new(UnshownWork(std::cell::Cell::new(true)))
-    }
-
-    fn set_compaction_preview(&mut self, _summary: Option<String>) {}
 }
 
 impl Session {
@@ -195,6 +391,8 @@ impl Session {
     ) -> (Self, SessionHandle, SessionEvents) {
         let (wakeup, lua_wakeup_rx) = mpsc::unbounded_channel();
         lua.set_wakeup_sender(wakeup);
+        lua.shared().set_clock(core.clock.clone());
+        lua.install_host_signals(&mut core.signals);
         let (commands_tx, commands) = mpsc::unbounded_channel();
         let (events, events_rx) = mpsc::unbounded_channel();
         let stored = core.open_session(NoRecords::default(), persistence);
@@ -204,11 +402,14 @@ impl Session {
             lua,
             lua_wakeup_rx,
             pending_mode: None,
+            lua_commands: VecDeque::new(),
             commands,
             events,
-            deferred: VecDeque::new(),
+            serving: false,
             mcp_ready: false,
             engine_closed: false,
+            exit: None,
+            publisher: None,
         };
         let shared = std::sync::Arc::clone(session.lua.shared());
         for notice in shared.take_staged_notices() {
@@ -223,62 +424,70 @@ impl Session {
 
     /// Serves commands until a client closes the session or every handle is
     /// gone, then saves what is left and stops the engine.
-    pub async fn run(mut self) {
+    pub async fn run(self) {
+        let _ = self.serve_until_closed().await;
+    }
+
+    async fn serve_until_closed(
+        mut self,
+    ) -> Result<Option<(String, smelt_core::RuntimeState)>, String> {
         let mut close = None;
-        while let Some(command) = self.next_command().await {
-            // A closed receiver can still yield buffered commands, as can the
-            // deferred queue. Neither is work to start without a client.
-            if self.commands.is_closed() {
+        while let Some(work) = self.next_work().await {
+            if let Work::Close(reply) = work {
+                close = Some(reply);
                 break;
             }
-            match command {
-                Command::Close(reply) => {
-                    close = Some(reply);
-                    break;
-                }
-                command => self.serve(command).await,
-            }
+            self.serving = true;
+            self.serve(work).await;
+            self.serving = false;
         }
         self.stop_work();
         self.lua.retire();
         let closed = self.close().await;
         self.core.engine.shutdown().await;
         if let Some(reply) = close {
-            let _ = reply.send(closed);
+            let _ = reply.send(closed.clone());
         }
+        closed?;
+        Ok((self.exit == Some(ExitIntent::Restart))
+            .then(|| (self.runtime.open.session().id.clone(), self.core.config)))
     }
 
-    /// The next command to serve, running Lua work while none arrives.
-    async fn next_command(&mut self) -> Option<Command> {
-        if let Some(command) = self.deferred.pop_front() {
-            return Some(command);
-        }
-        self.wait_for_command().await
-    }
-
-    async fn wait_for_command(&mut self) -> Option<Command> {
+    /// The next queued work, running Lua work while none waits.
+    async fn next_work(&mut self) -> Option<Work> {
         loop {
-            match self.next_activity(false).await {
-                Activity::Command(command) => return Some(command),
-                Activity::Detached => return None,
-                Activity::End(_) => continue,
+            // What is still queued is no work to start without a client.
+            if self.commands.is_closed() || self.exit.is_some() {
+                return None;
+            }
+            if let Some((_, work)) = schedule::next(self) {
+                return Some(work);
+            }
+            if matches!(self.next_activity(true).await, Activity::Detached) {
+                return None;
             }
         }
     }
 
-    async fn serve(&mut self, command: Command) {
-        match command {
-            Command::Send(prompt) => {
-                let end = self.send(prompt).await;
-                self.emit(SessionEvent::TurnEnded(end));
+    async fn serve(&mut self, work: Work) {
+        match work {
+            Work::Prompt {
+                prompt,
+                reply,
+                from_client,
+            } => {
+                let end = self.send(prompt, reply).await;
+                if from_client {
+                    self.emit(SessionEvent::TurnEnded(end));
+                }
             }
-            Command::Open(open, reply) => {
+            Work::Open(open, reply) => {
                 let _ = reply.send(self.open(open).await);
             }
-            Command::Rewind(index, reply) => {
+            Work::Rewind(index, reply) => {
                 let _ = reply.send(self.rewind(index));
             }
-            Command::Shell {
+            Work::Shell {
                 command,
                 stdout,
                 stderr,
@@ -302,31 +511,64 @@ impl Session {
                             let _ = reply.send(result.map(|(code, (), ())| code).map_err(|e| e.to_string()));
                             break;
                         }
-                        command = self.wait_for_command() => match command {
-                            Some(command) => self.serve_now(command),
-                            None => break,
+                        activity = self.next_activity(true) => {
+                            if matches!(activity, Activity::Detached) {
+                                break;
+                            }
                         }
                     }
                 }
             }
-            Command::Close(_) => unreachable!("run ends the session on close"),
-            command => self.serve_now(command),
+            Work::Close(_) => unreachable!("run ends the session on close"),
         }
     }
 
-    /// Serves a command that does not wait for a running turn.
-    fn serve_now(&mut self, command: Command) {
+    /// Serves a client command, or queues the work it asks for.
+    fn accept(&mut self, command: Command) {
         match command {
-            Command::Control(_) => {}
+            Command::Queue(work) => {
+                let steers = matches!(work, Work::Prompt { reply: None, .. });
+                if !steers {
+                    self.runtime.queue.push_turn(work);
+                } else if !schedule::enqueue_request(self, work) {
+                    SessionFrontend::warn(self, "input queue full".into());
+                }
+            }
+            Command::Cancel(None) => self.cancel_turn(),
+            Command::Cancel(Some(receipt)) => {
+                // A receipt that already settled has nothing left to cancel.
+                let _ = schedule::withdraw(self, &receipt);
+            }
             Command::Answer {
                 request_id,
                 approval,
             } => self.answer_approval(request_id, approval),
-            Command::SetMode(name, reply) => {
-                let _ = reply.send(self.set_mode(&name));
+            Command::Change(change, reply) => {
+                let _ = reply.send(apply_local(self, change));
             }
             Command::Info(reply) => {
                 let _ = reply.send(self.info());
+            }
+            Command::Snapshot(reply) => {
+                let _ = reply.send(crate::session_host::inspect::snapshot(self));
+            }
+            Command::Turn(turn, reply) => {
+                let _ = reply.send(self.runtime.turn(turn));
+            }
+            Command::Turns(after, limit, reply) => {
+                let _ = reply.send(self.runtime.turn_page(after, limit));
+            }
+            Command::Observe(reply) => {
+                let _ = reply.send(self.runtime.observe());
+            }
+            Command::Ask(question, reply) => {
+                crate::session_host::operations::ask(
+                    self,
+                    question,
+                    Box::new(move |result| {
+                        let _ = reply.send(result);
+                    }),
+                );
             }
             Command::List(query, reply) => {
                 let _ = reply.send(
@@ -347,11 +589,6 @@ impl Session {
                     }
                 }
             }
-            command @ (Command::Send(_)
-            | Command::Open(..)
-            | Command::Rewind(..)
-            | Command::Shell { .. }
-            | Command::Close(_)) => self.deferred.push_back(command),
         }
     }
 
@@ -394,28 +631,10 @@ impl Session {
         }
     }
 
-    /// Switches to registered mode `name` from the next turn.
-    fn set_mode(&mut self, name: &str) -> Result<(), String> {
-        let mode = self
-            .lua
-            .mode_names()
-            .into_iter()
-            .find(|mode| mode.as_str() == name)
-            .ok_or_else(|| format!("unknown mode `{name}`"))?;
-        if self.runtime.turns.active_id().is_some() {
-            self.pending_mode = Some(mode);
-        } else {
-            self.apply_mode(mode);
-        }
-        Ok(())
-    }
-
     fn apply_mode(&mut self, mode: protocol::AgentMode) {
-        self.core.config.revision = self.core.config.revision.wrapping_add(1);
-        self.core
-            .signals
-            .set_dyn("mode", std::rc::Rc::new(mode.as_str().to_string()));
+        self.pending_mode = None;
         self.core.config.mode = mode;
+        self.selection_changed();
     }
 
     /// The model-visible history.
@@ -460,6 +679,7 @@ impl Session {
 
     fn cancel_native_work(&mut self) {
         requests::cancel(self);
+        self.lua_commands.clear();
         self.lua.cancel_session_tasks();
         if self.core.native_session.take().is_some() {
             self.core.engine.send(UiCommand::EndNativeSession);
@@ -479,6 +699,7 @@ impl Session {
             SessionPersistence::Persistent
         };
         let mut candidate = self.core.prepare_session(NoRecords::default(), persistence);
+        let resume = matches!(open, Open::Resume(_));
         match open {
             Open::New => {}
             Open::Resume(id) => {
@@ -518,6 +739,19 @@ impl Session {
             .jobs
             .set_position(candidate.document().history_len());
         self.runtime.replace(candidate);
+        if resume {
+            let selections = self.core.session_selections(self.runtime.open.session());
+            if let Some(key) = selections.model {
+                match self.core.resolve_model(&key) {
+                    Ok(model) => self.core.select_model(model, selections.model_source),
+                    Err(error) => self.warn(format!("cannot restore session model: {error}")),
+                }
+            }
+            if let Some(effort) = selections.reasoning_effort {
+                self.core.config.reasoning_effort = self.core.config.restored_reasoning(effort);
+            }
+            self.core.publish_selection_signals();
+        }
         Ok(self.info())
     }
 
@@ -619,38 +853,38 @@ impl Session {
         crate::session_host::prompt::project_context(&self.core, &self.lua, self.tool_visibility())
     }
 
-    fn fast_mode(&self) -> bool {
-        self.runtime
-            .open
-            .session()
-            .fast_mode
-            .unwrap_or(self.core.config.settings.fast_mode)
+    fn selection_changed(&mut self) {
+        self.core.config.revision = self.core.config.revision.wrapping_add(1);
+        self.core.publish_selection_signals();
+        let update = self.metadata().into_mutation();
+        self.runtime.open.document_mut().apply_metadata(update);
     }
 
-    /// Runs the Lua work that is due: task resumes and signal handlers.
-    /// Returns whether signal handlers are left for another pass.
+    /// Run due timers, commands, tasks and signals. Return whether another pass is due.
     fn drive_lua(&mut self) -> bool {
         let lua = self.lua.execution();
         let now = self.core.clock.instant_now();
+        let due = self.core.timers.drain_due(&lua.lua);
+        let command = self.lua_commands.pop_front();
+        let busy = self.runtime.turns.active_id().is_some();
         let outputs = self.lend(|| {
+            for timer in due {
+                if let Err(error) = timer.call::<()>(()) {
+                    lua.record_error(format!("timer: {error}"));
+                }
+            }
+            if let Some(command) = command {
+                lua.run_deferred_command(command, busy);
+            }
             lua.pump_task_events();
             lua.drive_tasks(now)
         });
         crate::session_host::tools::apply_task_outputs(self, outputs);
-        crate::session_host::signals::drain(self)
+        self.scope(|| lua.drain_signals()) || !self.lua_commands.is_empty()
     }
 
-    /// Runs the callbacks of an auxiliary request event; returns whether it
-    /// was one.
-    fn dispatch_ask_event(&mut self, event: &EngineEvent) -> bool {
-        if !matches!(
-            event,
-            EngineEvent::EngineAskResponse { .. }
-                | EngineEvent::EngineAskDelta { .. }
-                | EngineEvent::EngineAskDraftRejected { .. }
-        ) {
-            return false;
-        }
+    /// Only plugin requests with live callbacks belong on primary output.
+    fn dispatch_plugin_ask(&mut self, event: &EngineEvent) -> bool {
         let lua = self.lua.execution();
         match self.lend(|| smelt_core::lua::ask::dispatch_callbacks(lua.shared(), &lua.lua, event))
         {
@@ -663,7 +897,11 @@ impl Session {
     }
 
     fn next_lua_wakeup(&self) -> Option<std::time::Instant> {
-        self.lua.next_task_wakeup(self.core.clock.instant_now())
+        self.lua
+            .next_task_wakeup(self.core.clock.instant_now())
+            .into_iter()
+            .chain(self.core.timers.next_deadline())
+            .min()
     }
 
     /// Settles a call waiting for approval: by the policy when it now
@@ -761,21 +999,16 @@ impl Session {
         }
     }
 
-    /// Controls received before submission belong to this turn. Only a
-    /// cancellation can act before the engine accepts it.
-    async fn preparing<T>(
-        &mut self,
-        work: impl Future<Output = T>,
-        controls: &mut Vec<TurnControl>,
-    ) -> Result<T, TurnEnd> {
+    /// Waits for `work` before the engine has the turn. Input steering the turn
+    /// stays queued until then; only a cancellation acts earlier.
+    async fn preparing<T>(&mut self, work: impl Future<Output = T>) -> Result<T, TurnEnd> {
         tokio::pin!(work);
         loop {
             tokio::select! {
                 biased;
-                activity = self.next_activity(false) => match activity {
-                    Activity::Command(Command::Control(TurnControl::Cancel)) | Activity::Detached => return Err(TurnEnd::Cancelled),
-                    Activity::Command(Command::Control(control)) => controls.push(control),
-                    Activity::Command(command) => self.serve_now(command),
+                activity = self.next_activity(true) => match activity {
+                    Activity::Ready if !self.runtime.turns.is_cancelled() => {}
+                    Activity::Ready | Activity::Detached => return Err(TurnEnd::Cancelled),
                     Activity::End(end) => return Err(end),
                 },
                 result = &mut work => return Ok(result),
@@ -784,12 +1017,19 @@ impl Session {
     }
 
     /// Runs the turn `prompt` starts.
-    async fn send(&mut self, prompt: Prompt) -> TurnEnd {
-        let mut controls = Vec::new();
+    async fn send(
+        &mut self,
+        prompt: Prompt,
+        reply: Option<smelt_core::host::TurnReply>,
+    ) -> TurnEnd {
+        if let Some(reply) = &reply {
+            reply.preparing();
+        }
+        self.runtime.turns.prepare();
         if !self.mcp_ready {
             if let Some(manager) = self.core.mcp.clone() {
                 let ready = manager.wait_until_ready(smelt_mcp::STARTUP_DISCOVERY_WAIT);
-                let readiness = match self.preparing(ready, &mut controls).await {
+                let readiness = match self.preparing(ready).await {
                     Ok(readiness) => readiness,
                     Err(end) => return end,
                 };
@@ -802,7 +1042,6 @@ impl Session {
         if self.commands.is_closed() {
             return TurnEnd::Cancelled;
         }
-        self.runtime.turns.prepare();
         let turn_id = self.runtime.turns.next_id();
         self.runtime.turns.set_active(Some(turn_id));
         if let Err(error) = self.core.session_control.initialize() {
@@ -813,11 +1052,9 @@ impl Session {
         self.drive_lua();
 
         let started = std::time::Instant::now();
-        let end = match self.start_turn(turn_id, prompt, &mut controls).await {
+        let end = match self.start_turn(turn_id, prompt, reply).await {
             Ok(claude_code) => {
-                for control in controls {
-                    control.apply(self);
-                }
+                schedule::steer(self);
                 let end = self.drive_turn(claude_code).await;
                 turn::record_end(
                     self,
@@ -832,7 +1069,7 @@ impl Session {
             }
             Err(end) => end,
         };
-        turn::announce_end(self, end, false);
+        turn::announce_end(self, end);
         self.drive_lua();
 
         requests::cancel(self);
@@ -853,18 +1090,20 @@ impl Session {
         end
     }
 
-    fn not_started(&self, error: String) -> TurnEnd {
-        self.fail(error);
-        TurnEnd::NotStarted
-    }
-
     /// Sends the turn to the engine; returns whether Claude Code runs it.
     async fn start_turn(
         &mut self,
         turn_id: u64,
         prompt: Prompt,
-        controls: &mut Vec<TurnControl>,
+        mut reply: Option<smelt_core::host::TurnReply>,
     ) -> Result<bool, TurnEnd> {
+        let mut reject = |session: &Self, error: String| {
+            if let Some(reply) = reply.take() {
+                reply.finish(Err(error.clone().into()));
+            }
+            session.fail(error);
+            TurnEnd::NotStarted
+        };
         let cwd = self.core.env.cwd();
         if !cwd.is_dir() {
             let directory = self.core.projects.unavailable_directory(cwd);
@@ -873,14 +1112,11 @@ impl Session {
                 .as_ref()
                 .map(|path| format!("; run smelt in {}", path.display()))
                 .unwrap_or_default();
-            return Err(self.not_started(format!("{directory}{hint}")));
+            return Err(reject(self, format!("{directory}{hint}")));
         }
         let cwd_note = protocol::HistoryAppend::set_context(
             protocol::HistoryItem::note(protocol::HistoryNote::context(
-                crate::context_notes::cwd_note(
-                    &cwd,
-                    std::path::Path::new(&self.core.config.settings.worktree_root),
-                ),
+                crate::context_notes::workspace_note(&cwd, &self.core),
             )),
             protocol::DEFAULT_CONTEXT_NOTE_NAME,
         );
@@ -890,20 +1126,21 @@ impl Session {
             ..
         } = self.project_context();
         let model_target = smelt_core::credentials::model_target(&mut self.core.config)
-            .map_err(|error| self.not_started(error))?;
+            .map_err(|error| reject(self, error))?;
         let claude_code = smelt_llm::BackendKind::is_claude_code(&model_target.provider_type);
         let identity = self.core.config.context_token_identity();
         self.runtime
             .open
             .document_mut()
             .apply_history_append(&cwd_note, identity)
-            .map_err(|error| self.not_started(error))?;
-        let (content, expand) = match prompt {
+            .map_err(|error| reject(self, error))?;
+        let (content, expand, note) = match prompt {
             Prompt::Typed(text) => {
                 let expand = !smelt_core::file_ref::parse_at_file_refs(&text).is_empty();
-                (Content::text(text), expand)
+                (Content::text(text), expand, None)
             }
-            Prompt::Content(content) => (content, false),
+            Prompt::Content(content) => (content, false, None),
+            Prompt::Note(note) => (Content::text(""), false, Some(note)),
         };
         let mut input = crate::session_host::input::RequestInput::new(
             content,
@@ -923,15 +1160,18 @@ impl Session {
                 let result = input.prepare(|| tx.is_closed());
                 let _ = tx.send(result);
             });
-            let result = self.preparing(rx, controls).await?;
+            let result = self.preparing(rx).await?;
             if revision != self.runtime.open.document().revision() {
-                return Err(self.not_started("session changed during request preparation".into()));
+                return Err(reject(
+                    self,
+                    "session changed during request preparation".into(),
+                ));
             }
-            result.map_err(|error| self.not_started(error.to_string()))?
+            result.map_err(|error| reject(self, error.to_string()))?
         } else {
             input.prepare(|| false)
         }
-        .map_err(|error| self.not_started(error))?;
+        .map_err(|error| reject(self, error))?;
         if self.commands.is_closed() {
             return Err(TurnEnd::Cancelled);
         }
@@ -942,18 +1182,24 @@ impl Session {
         } = prepared;
         let request = crate::session_host::turn::TurnRequest {
             turn_id,
-            input: protocol::StartTurnInput::user(content),
+            reply,
+            input: match note {
+                Some(note) => protocol::StartTurnInput::Note { note },
+                None => protocol::StartTurnInput::user(content),
+            },
             mode: self.core.config.mode.clone(),
             model_target,
             request_config: self.core.config.request_runtime_config(),
             reasoning_effort: self.core.config.reasoning_effort.clone(),
-            fast_mode: self.fast_mode(),
+            fast_mode: self.core.config.fast_mode_supported() && self.fast_mode(),
             system_prompt,
             tools,
             history,
         };
-        crate::session_host::turn::start(self, request)
-            .map_err(|_| self.not_started("engine stopped before accepting the request".into()))?;
+        crate::session_host::turn::start(self, request).map_err(|error| {
+            self.fail(error.into());
+            TurnEnd::NotStarted
+        })?;
         for (path, state) in observations {
             self.core.files.set(&path, state);
         }
@@ -986,7 +1232,7 @@ impl Session {
         let mut discovering_context = !claude_code
             && self.core.config.context_window.is_none()
             && !self.lua.shared().hooks.prepare_request.is_empty();
-        let mut clients_gone = false;
+        let mut attached = true;
         loop {
             tokio::select! {
                 window = &mut context_discovery, if discovering_context => {
@@ -995,11 +1241,10 @@ impl Session {
                         self.core.config.context_window = Some(window);
                     }
                 }
-                activity = self.next_activity(clients_gone) => match activity {
-                    Activity::Command(Command::Control(control)) => control.apply(self),
-                    Activity::Command(command) => self.serve_now(command),
+                activity = self.next_activity(attached) => match activity {
+                    Activity::Ready => {}
                     Activity::Detached => {
-                        clients_gone = true;
+                        attached = false;
                         TurnControl::Cancel.apply(self);
                     }
                     Activity::End(end) => return end,
@@ -1010,22 +1255,42 @@ impl Session {
 
     /// Native agents and Lua can keep working between prompts. Pump their
     /// output in the same order whether or not a turn is running.
-    async fn next_activity(&mut self, clients_gone: bool) -> Activity {
+    async fn next_activity(&mut self, attached: bool) -> Activity {
         let persistence = self.runtime.open.persistence_wake();
+        let mut status_changed = true;
         loop {
             let wakeup = if self.drive_lua() {
                 Some(self.core.clock.instant_now())
             } else {
                 self.next_lua_wakeup()
             };
+            // Lua can submit a prompt while the idle loop is driving tasks.
+            if !self.serving && self.runtime.queue.has_waiting() {
+                return Activity::Ready;
+            }
+            if status_changed {
+                if let Err(error) = self.publish_status() {
+                    eprintln!("{error}");
+                }
+            }
+            status_changed = true;
             let output = tokio::select! {
-                command = self.commands.recv(), if !clients_gone => {
-                    return command.map_or(Activity::Detached, Activity::Command);
+                call = crate::control::Endpoint::receive(&mut self.runtime.control), if attached => {
+                    call.serve(self).await;
+                    return Activity::Ready;
+                }
+                command = self.commands.recv(), if attached => {
+                    let Some(command) = command else {
+                        return Activity::Detached;
+                    };
+                    self.accept(command);
+                    return Activity::Ready;
                 }
                 output = self.core.engine.recv_output(), if !self.engine_closed => match output {
                     Some(output) => output,
                     None => {
                         self.engine_closed = true;
+                        self.runtime.questions_disconnected();
                         if self.runtime.turns.active_id().is_none() { continue; }
                         self.fail("engine disconnected before the turn completed".into());
                         return Activity::End(TurnEnd::Errored { kind: None, retry_at_ms: None });
@@ -1044,8 +1309,15 @@ impl Session {
                     continue;
                 }
             };
-            if self.dispatch_ask_event(&ev) {
-                self.report(ev);
+            if matches!(
+                ev,
+                EngineEvent::EngineAskResponse { .. }
+                    | EngineEvent::EngineAskDelta { .. }
+                    | EngineEvent::EngineAskDraftRejected { .. }
+            ) {
+                if !self.runtime.answer_question(&ev) && self.dispatch_plugin_ask(&ev) {
+                    self.report(ev);
+                }
                 continue;
             }
 
@@ -1078,12 +1350,18 @@ impl Session {
                 Route::Turn => {}
             }
 
-            let end = match advance(self, origin, &mut ev, |host, _, delta| {
-                host.apply_history(delta)
+            let end = match advance(self, origin, &mut ev, |host, change, delta| {
+                host.apply_history(delta)?;
+                if let crate::session_host::dispatch::HistoryChange::Steered(ids) = change {
+                    host.runtime.queue.steered(ids);
+                }
+                Ok::<_, String>(())
             }) {
                 Ok(Progress::Consumed) => continue,
                 Ok(Progress::End(end)) => Some(end),
                 Ok(Progress::Present) => {
+                    // Presentation-only events include every streamed token.
+                    status_changed = false;
                     if let EngineEvent::NativeModeChanged { mode, .. } = &ev {
                         self.apply_mode(mode.clone());
                     }

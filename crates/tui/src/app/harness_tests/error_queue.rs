@@ -40,18 +40,55 @@ fn turn_error_ends_the_turn_and_preserves_both_queue_stages() {
     assert!(!has_started_turn(&app.drain_engine_sends()));
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(crate::app::working::TurnOutcome::Errored)
+        Some(crate::app::working::TurnOutcome::Failed)
     );
     assert_eq!(
         app.public_status_state_reason(),
         (
-            smelt_core::public_status::PublicState::NeedsAttention,
-            Some(smelt_core::public_status::PublicReason::Error)
+            smelt_control::public_status::PublicState::NeedsAttention,
+            Some(smelt_control::public_status::PublicReason::Error)
         )
     );
     assert!(recorded_turn_end(&mut app)
         .get::<bool>("cancelled")
         .unwrap());
+}
+
+#[test]
+fn queued_program_input_runs_after_a_turn_that_ends_early() {
+    let failed = protocol::EngineEvent::Turn(TurnEvent::TurnError {
+        message: "connection failed".into(),
+        kind: None,
+        retry_at_ms: None,
+    });
+    for failure in [None, Some(failed)] {
+        let mut app = TestApp::builder().build();
+        app.start_turn(1);
+        app.eval_lua::<()>("smelt.spawn(function() smelt.session.submit('from a program') end)")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.state().queued_inputs.is_empty() {
+            app.advance_lua(deadline, "queued submission");
+        }
+        assert_eq!(app.state().queued_inputs, ["from a program"]);
+
+        match failure {
+            Some(error) => app.feed_one(SourceEvent::engine(error)),
+            None => app.cancel(),
+        }
+
+        app.tui.start_next_queued_input_if_idle();
+        app.wait_for_turn_dispatch();
+        assert!(app.state().queued_inputs.is_empty());
+        let started = app
+            .drain_engine_sends()
+            .into_iter()
+            .find_map(|command| match command {
+                protocol::UiCommand::StartTurn(turn) => Some(turn.input.provider_content()),
+                _ => None,
+            });
+        assert_eq!(started.unwrap().text_content(), "from a program");
+    }
 }
 
 #[test]
@@ -82,10 +119,10 @@ fn public_status_cancelled_turn_is_idle_interrupted() {
 
     app.discard_turn(crate::app::TurnEnd::Cancelled);
     let (state, reason) = app.public_status_state_reason();
-    assert_eq!(state, smelt_core::public_status::PublicState::Idle);
+    assert_eq!(state, smelt_control::public_status::PublicState::Idle);
     assert_eq!(
         reason,
-        Some(smelt_core::public_status::PublicReason::Interrupted)
+        Some(smelt_control::public_status::PublicReason::Interrupted)
     );
 }
 
@@ -261,7 +298,7 @@ fn quota_pause_queues_messages_and_resumes_on_empty_enter() {
 
     app.type_text("queued request");
     app.press_mod(KeyCode::Enter, KeyModifiers::CONTROL);
-    assert!(app.tui.prompt.has_queued_request());
+    assert!(app.tui.queue().has_request());
     assert_eq!(
         app.tui.prompt_work_state(),
         crate::app::PromptWorkState::Paused
@@ -270,6 +307,31 @@ fn quota_pause_queues_messages_and_resumes_on_empty_enter() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     assert!(app.agent_running());
+}
+
+#[test]
+fn lua_submission_reports_its_turn_and_provider_retry_time() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        smelt.spawn(function()
+            local result, message, details = smelt.session.submit("review")
+            assert(result == nil and type(message) == "string")
+            _G.failure = details
+        end)
+    "#,
+    )
+    .unwrap();
+    app.settle_lua();
+    app.start_next_queued_input_if_idle();
+    app.wait_for_turn_dispatch();
+    let turn = app.current_turn_id().unwrap();
+    quota_error(&mut app, Some(123_000));
+    app.drive_lua_tasks();
+    let failure: mlua::Table = app.eval_lua("return failure").unwrap();
+    assert_eq!(failure.get::<u64>("turn").unwrap(), turn);
+    assert_eq!(failure.get::<String>("kind").unwrap(), "quota");
+    assert_eq!(failure.get::<u64>("retry_at_ms").unwrap(), 123_000);
 }
 
 #[test]
@@ -434,7 +496,7 @@ fn clearing_a_goal_stops_only_its_own_paused_turns() {
 
 #[test]
 fn auto_continuation_keeps_work_signals_and_status_busy() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
 
     for goal in [false, true] {
         let mut app = isolated_app();
@@ -496,7 +558,7 @@ fn auto_continuation_keeps_work_signals_and_status_busy() {
 
 #[test]
 fn stopped_continuation_reports_completion() {
-    use smelt_core::public_status::{PublicReason, PublicState};
+    use smelt_control::public_status::{PublicReason, PublicState};
 
     for (stop, state, reason) in [
         (
@@ -536,7 +598,7 @@ fn stopped_continuation_reports_completion() {
 
 #[test]
 fn scheduled_continuation_follows_session_lifecycle() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
 
     let config = tempfile::tempdir().unwrap();
     let init = config.path().join("init.lua");
@@ -633,7 +695,7 @@ fn complete_background_job(app: &mut TestApp) {
 
 #[test]
 fn scheduled_limit_recovery_reports_waiting_until_resume_or_cancellation() {
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
 
     for kind in [
         protocol::ModelErrorKind::Quota,
@@ -684,7 +746,7 @@ fn quota_pause_without_scheduled_recovery_does_not_report_waiting() {
 
         assert_ne!(
             app.public_status_state_reason().0,
-            smelt_core::public_status::PublicState::Waiting
+            smelt_control::public_status::PublicState::Waiting
         );
         assert!(!has_started_turn(&run_due_timers(&mut app, 6000)));
     }
@@ -1042,7 +1104,7 @@ fn cancelling_from_quota_turn_end_does_not_finalize_the_turn_twice() {
     ));
     assert_eq!(
         app.working_probe().last_outcome(),
-        Some(crate::app::working::TurnOutcome::Errored)
+        Some(crate::app::working::TurnOutcome::Failed)
     );
     assert!(!has_started_turn(&run_due_timers(&mut app, 300_000)));
     assert_eq!(app.state().queued_inputs, vec!["keep queued"]);

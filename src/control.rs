@@ -1,0 +1,551 @@
+//! Local control clients run before any user or project Lua is evaluated.
+use smelt_cli::{Command, Flag, Matches, Operand};
+use smelt_control::SessionError;
+use smelt_control::{self as control, Client, Decision, Role};
+use std::io::{IsTerminal, Write};
+
+const LIVE: &[(&str, &str)] = &[
+    ("list", "List live sessions accepting control"),
+    ("watch", "Stream inventory or live events as JSON lines"),
+    ("get", "Inspect a live session or one of its resources"),
+    ("last", "Read the latest assistant text"),
+    ("restart", "Restart an idle saved session"),
+    ("stop", "Gracefully stop an idle saved session"),
+    ("run", "Run an exposed command with argument words"),
+    ("send", "Queue a literal user prompt"),
+    ("wait", "Wait for a submission's result"),
+    (
+        "withdraw",
+        "Withdraw a queued submission or cancel its own turn",
+    ),
+    (
+        "ask",
+        "Ask a private side question without advancing the session",
+    ),
+    ("steer", "Steer the active turn"),
+    ("cancel", "Cancel the active turn"),
+    (
+        "approve",
+        "Allow one request; read the signing seed from stdin",
+    ),
+    ("deny", "Deny one request; read the signing seed from stdin"),
+];
+
+pub fn session_commands(mut parent: Command) -> Command {
+    for &(name, about) in LIVE {
+        let mut cmd = Command::new(name)
+            .about(about)
+            .flag(Flag::new("json").help("Print JSON"));
+        if !matches!(name, "list" | "watch") {
+            cmd = cmd.operand(
+                Operand::new("session", "SESSION")
+                    .required()
+                    .help("Session ID, or 8 or more characters of it"),
+            );
+        }
+        if matches!(name, "send" | "ask" | "steer") {
+            cmd = cmd.operand(
+                Operand::new("text", "TEXT")
+                    .required()
+                    .help("Literal text, or - for stdin"),
+            );
+        }
+        cmd = match name {
+            "run" => cmd.operand(
+                Operand::new("command", "COMMAND")
+                    .required()
+                    .trailing()
+                    .help("Command name followed by arguments, e.g. reasoning high"),
+            ),
+            "watch" => cmd
+                .operand(Operand::new("session", "SESSION").help("Watch one session"))
+                .flag(Flag::new("events").help("Stream live turn events for SESSION")),
+            "send" => cmd
+                .flag(Flag::new("wait").help("Wait for this turn's answer"))
+                .flag(
+                    Flag::new("key")
+                        .value("KEY")
+                        .help("Retry key: the same key and text are sent once"),
+                )
+                .conflict("wait", "key"),
+            "steer" | "cancel" => cmd.flag(
+                Flag::new("turn")
+                    .value("ID")
+                    .parsed::<u64>()
+                    .help("Only act on this turn"),
+            ),
+            "wait" | "withdraw" => cmd.operand(Operand::new("submission", "SUBMISSION").required()),
+            "get" => cmd
+                .operand(Operand::new("resource", "RESOURCE").help(control::RESOURCES.join(", ")))
+                .operand(Operand::new("id", "ID").help("One submission or turn ID"))
+                .flag(
+                    Flag::new("after")
+                        .value("TURN")
+                        .parsed::<u64>()
+                        .help("List turns finished after this turn ID"),
+                )
+                .flag(
+                    Flag::new("limit")
+                        .value("N")
+                        .parsed::<usize>()
+                        .help("Limit the number of finished turns"),
+                )
+                .flag(
+                    Flag::new("refresh")
+                        .value("PROVIDER")
+                        .help("Refresh managed usage from this provider"),
+                )
+                .flag(
+                    Flag::new("before")
+                        .value("CURSOR")
+                        .help("Page back from a messages cursor"),
+                )
+                .flag(Flag::new("last").value("N").parsed::<usize>().help(format!(
+                    "Return up to N recent messages (1-200, default {})",
+                    control::default_message_limit()
+                ))),
+            "approve" | "deny" => cmd.operand(
+                Operand::new("request", "REQUEST")
+                    .required()
+                    .help("Pending request ID"),
+            ),
+            _ => cmd,
+        };
+        parent = parent.command(cmd);
+    }
+    parent
+}
+
+pub fn command() -> Command {
+    Command::new("control")
+        .about("Control live sessions over JSON-RPC")
+        .flag(Flag::new("stdio").help("Serve newline-delimited JSON-RPC on stdin and stdout"))
+        .flag(
+            Flag::new("public-key")
+                .help("Derive the public approval key from a hex Ed25519 seed on stdin"),
+        )
+        .conflict("stdio", "public-key")
+}
+
+pub fn try_run(runtime: &tokio::runtime::Runtime) -> bool {
+    // Only the command parser knows where forwarded arguments begin.
+    let mut argv = std::env::args_os().skip(1);
+    let Some(name) = crate::startup::next_cli_arg(&mut argv) else {
+        return false;
+    };
+    if name != "control" && name != "session" {
+        return false;
+    }
+    let Ok(matches) = crate::cli::command().parse(std::iter::once(name).chain(argv)) else {
+        // The full parser also knows user-defined commands and flags.
+        return false;
+    };
+    let (name, args) = match matches.command() {
+        Some(("session", args)) => match args.command() {
+            Some((name, args)) if LIVE.iter().any(|(verb, _)| name == *verb) => (name, args),
+            _ => return false,
+        },
+        Some(command @ ("control", _)) => command,
+        _ => return false,
+    };
+    if let Err(error) = runtime.block_on(run(name, args)) {
+        if args.flag("json") {
+            eprintln!(
+                "{}",
+                serde_json::json!({"message":error.to_string(), "data":error.details()})
+            );
+        } else {
+            eprintln!("error: {error}");
+        }
+        std::process::exit(1);
+    }
+    true
+}
+
+fn prompt(text: String) -> Result<String, String> {
+    if text == "-" {
+        stdin()
+    } else {
+        Ok(text)
+    }
+}
+
+fn seed() -> Result<String, String> {
+    if std::io::stdin().is_terminal() {
+        return Err("pipe the signing seed on stdin, not via a terminal".into());
+    }
+    stdin()
+}
+
+fn stdin() -> Result<String, String> {
+    use std::io::Read;
+    let mut contents = String::new();
+    std::io::stdin()
+        .take(65537)
+        .read_to_string(&mut contents)
+        .map_err(|e| e.to_string())?;
+    Ok(contents)
+}
+
+fn output(text: &str) -> Result<(), SessionError> {
+    match std::io::stdout().lock().write_all(text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(error) => Err(error.to_string().into()),
+    }
+}
+
+fn line(text: &str) -> Result<(), SessionError> {
+    if std::io::stdout().is_terminal() {
+        output(&text.replace(|c: char| c.is_control() && !matches!(c, '\n' | '\t'), "�"))?;
+    } else {
+        output(text)?;
+    }
+    if !text.ends_with('\n') {
+        output("\n")?;
+    }
+    Ok(())
+}
+
+fn json_line(value: &impl serde::Serialize) -> Result<(), SessionError> {
+    line(&serde_json::to_string(value).map_err(|e| e.to_string())?)
+}
+
+async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
+    let json = args.flag("json");
+    match name {
+        "control" if args.flag("stdio") => return Ok(control::stdio().await?),
+        "control" if args.flag("public-key") => {
+            return line(&control::public_key(&seed()?)?);
+        }
+        "control" => return Err("specify --stdio or --public-key".into()),
+        "list" => {
+            let sessions = control::list()?;
+            if json {
+                return json_line(&sessions);
+            }
+            if sessions.is_empty() {
+                if std::io::stdout().is_terminal() {
+                    line("no controlled sessions found")?;
+                }
+            } else {
+                output(&crate::status::format_table(
+                    &serde_json::json!(sessions),
+                    [
+                        ("SESSION", "/session/id"),
+                        ("STATE", "/state"),
+                        ("CWD", "/workspace/cwd"),
+                        ("TITLE", "/session/title"),
+                    ],
+                ))?;
+            }
+            return Ok(());
+        }
+        "watch" => {
+            let client = args.value("session").map(Client::connect).transpose()?;
+            if args.flag("events") {
+                let mut events = client
+                    .ok_or("--events requires a session")?
+                    .events()
+                    .await?;
+                while let Some(event) = events.next().await? {
+                    json_line(&event)?;
+                }
+                return Ok(());
+            }
+            let mut inventory = client.as_ref().map_or_else(control::watch, Client::watch);
+            loop {
+                let statuses = inventory.changed().await?;
+                json_line(&statuses)?;
+                if client.is_some() && statuses.is_empty() {
+                    return Ok(());
+                }
+            }
+        }
+        _ => {}
+    }
+
+    let required = |key| args.value(key).expect("required operand");
+    if name == "get" {
+        return get(required("session"), args).await;
+    }
+    let client = Client::connect(required("session"))?;
+    let turn = || async {
+        if let Some(turn) = args.get::<u64>("turn") {
+            return Ok::<_, SessionError>(turn);
+        }
+        client
+            .status()
+            .await?
+            .report
+            .activity
+            .turn
+            .ok_or_else(|| smelt_control::SessionError::from("no active turn"))
+    };
+    let text = || prompt(required("text").to_owned());
+    match name {
+        "last" => {
+            let answer = client.last().await?;
+            if json {
+                json_line(&answer)?;
+            } else if let Some(text) = answer {
+                line(&text)?;
+            }
+        }
+        "ask" => {
+            let answer = client.ask(text()?).await?;
+            if json {
+                json_line(&answer)?;
+            } else {
+                line(&answer)?;
+            }
+        }
+        "send" if !args.flag("wait") => {
+            let key = args.value("key");
+            let receipt = match key {
+                Some(key) => client.submit_keyed(text()?, key).await?,
+                None => client.submit(text()?).await?,
+            };
+            let ack = receipt.acknowledgement();
+            if json {
+                json_line(ack)?;
+            } else {
+                line(ack.submission.as_str())?;
+            }
+        }
+        "send" | "wait" => {
+            let answer = if name == "send" {
+                client.send(text()?).await?
+            } else {
+                client.wait(required("submission")).await?
+            };
+            if json {
+                json_line(&answer)?;
+            } else if answer.text_omitted {
+                line(&format!(
+                    "Turn {} completed; a rewind removed its answer",
+                    answer.turn
+                ))?;
+            } else if let Some(text) = answer.text {
+                line(&text)?;
+            }
+        }
+        _ => {
+            let decision = match name {
+                "run" => {
+                    let mut words = args.values("command").into_iter();
+                    client
+                        .run(words.next().expect("required command"), words.collect())
+                        .await?
+                }
+                "stop" => client.stop().await?,
+                "restart" => client.restart().await?,
+                "withdraw" => client.withdraw(required("submission")).await?,
+                "steer" => client.steer(turn().await?, text()?).await?,
+                "cancel" => client.cancel(turn().await?).await?,
+                "approve" | "deny" => {
+                    let seed = seed()?;
+                    let requests = client.requests().await?;
+                    let request = requests
+                        .iter()
+                        .find(|request| request.id() == required("request"))
+                        .ok_or("request is no longer pending")?;
+                    client.answer(request, name == "approve", &seed).await?
+                }
+                _ => unreachable!("registered local command"),
+            };
+            if !json && matches!(decision, Decision::Accepted { accepted: true }) {
+                line("accepted")?;
+            } else {
+                json_line(&decision)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
+    let json = args.flag("json");
+    let resource = args.value("resource").unwrap_or("");
+    if !resource.is_empty() && !control::RESOURCES.contains(&resource) {
+        return Err(format!("unknown resource '{resource}'; see smelt session get --help").into());
+    }
+    if resource != "messages" && (args.flag("last") || args.flag("before")) {
+        return Err("--last and --before require messages".into());
+    }
+    if resource != "usage" && args.flag("refresh") {
+        return Err("--refresh requires usage".into());
+    }
+    let id = args.value("id");
+    if !matches!(resource, "submissions" | "turns") && id.is_some() {
+        return Err("only submissions and turns take an ID".into());
+    }
+    if (args.flag("after") || args.flag("limit")) && (resource != "turns" || id.is_some()) {
+        return Err("--after and --limit require turns without an ID".into());
+    }
+    let client = Client::connect(selector)?;
+    let record = |value: serde_json::Value| {
+        if json {
+            json_line(&value)
+        } else {
+            line(&crate::status::fields(&value))
+        }
+    };
+    use serde_json::json;
+    match resource {
+        "" => return record(json!(client.status().await?)),
+        "permissions" => return record(json!(client.permissions().await?)),
+        "usage" => {
+            return record(json!(
+                client
+                    .usage(args.value("refresh").map(str::to_owned))
+                    .await?
+            ))
+        }
+        "models" => {
+            return table(
+                json,
+                &client.models().await?,
+                [
+                    ("MODEL", "/key"),
+                    ("CONTEXT", "/capabilities/context_window"),
+                    ("INPUT $/M", "/pricing/input"),
+                    ("OUTPUT $/M", "/pricing/output"),
+                ],
+            )
+        }
+        "providers" => {
+            return table(
+                json,
+                &client.providers().await?,
+                [
+                    ("PROVIDER", "/name"),
+                    ("TYPE", "/provider_type"),
+                    ("AUTH", "/authenticated"),
+                    ("PLAN", "/plan"),
+                ],
+            )
+        }
+        "modes" => {
+            return table(
+                json,
+                &client.modes().await?,
+                [
+                    ("MODE", "/name"),
+                    ("ACCESS", "/access"),
+                    ("ABOVE", "/above"),
+                ],
+            )
+        }
+        "requests" => return json_line(&client.requests().await?),
+        "turns" => {
+            if let Some(id) = id {
+                let turn = id
+                    .parse::<u64>()
+                    .map_err(|_| "expected a numeric turn ID")?;
+                return record(json!(client.turn(turn).await?));
+            }
+            let after = args.get::<u64>("after").unwrap_or_default();
+            let limit = args
+                .get::<usize>("limit")
+                .unwrap_or_else(control::default_turn_limit);
+            let page = client.turns(after, limit).await?;
+            if json {
+                return json_line(&page);
+            }
+            if let Some(expired) = page.expired_through.filter(|id| *id > after) {
+                line(&format!("Earlier turns expired through {expired}"))?;
+            }
+            table(
+                false,
+                &page.turns,
+                [
+                    ("TURN", "/turn"),
+                    ("OUTCOME", "/outcome"),
+                    ("FINISHED (MS)", "/finished_at_ms"),
+                ],
+            )?;
+            if page.more {
+                if let Some(last) = page.turns.last() {
+                    line(&format!("More turns: --after {}", last.turn))?;
+                }
+            }
+            return Ok(());
+        }
+        "submissions" => {
+            if let Some(id) = id {
+                return record(json!(client.submission(id).await?));
+            } else {
+                return table(
+                    json,
+                    &client.submissions().await?,
+                    [
+                        ("SUBMISSION", "/submission"),
+                        ("KEY", "/key"),
+                        ("STATE", "/state"),
+                        ("TURN", "/turn"),
+                    ],
+                );
+            }
+        }
+        "commands" => {
+            let rows = client.commands().await?;
+            if json {
+                return json_line(&rows);
+            }
+            for row in rows {
+                let mut usage = row.name;
+                for hint in row.args {
+                    usage.push(' ');
+                    usage.push_str(&hint);
+                }
+                if let Some(desc) = row.desc {
+                    usage.push_str("  ");
+                    usage.push_str(&desc);
+                }
+                line(&usage)?;
+            }
+        }
+        "messages" => {
+            let page = client
+                .messages(
+                    args.get("last")
+                        .unwrap_or_else(control::default_message_limit),
+                    args.value("before").map(str::to_owned),
+                )
+                .await?;
+            if json {
+                return json_line(&page);
+            }
+            for row in page.rows {
+                output(match row.role {
+                    Role::User => "user: ",
+                    Role::Assistant => "assistant: ",
+                })?;
+                line(&row.text)?;
+            }
+            if page.skipped {
+                eprintln!("skipped oversized history item");
+            }
+        }
+        _ => unreachable!("missing renderer for {resource}"),
+    }
+    Ok(())
+}
+
+fn table<const N: usize>(
+    json: bool,
+    rows: &[impl serde::Serialize],
+    columns: [(&str, &str); N],
+) -> Result<(), SessionError> {
+    if json {
+        return json_line(&rows);
+    }
+    if rows.is_empty() {
+        return Ok(());
+    }
+    output(&crate::status::format_table(
+        &serde_json::json!(rows),
+        columns,
+    ))
+}

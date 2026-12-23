@@ -244,16 +244,15 @@ async fn child_output_is_reported_without_its_host_requests() {
 #[tokio::test(flavor = "current_thread")]
 async fn continuation_tokens_are_single_use_and_scoped_to_the_conversation() {
     let mut session = ephemeral(false).session;
-    turn::announce_end(&mut session, TurnEnd::Complete, true);
-    let token = session.engine_state().continuation_token.unwrap();
+    let token = session.turns().offer_continuation();
+    assert_eq!(session.engine_state().continuation_token, Some(token));
     assert!(!session.turns().consume_continuation(token + 1));
     assert!(session.turns().consume_continuation(token));
     assert!(!session.turns().consume_continuation(token));
-    turn::announce_end(&mut session, TurnEnd::Complete, true);
-    let old = session.engine_state().continuation_token.unwrap();
+    let old = session.turns().offer_continuation();
     session.open(Open::New).await.unwrap();
     assert_eq!(session.turns().cancel_generation(), 1);
-    turn::announce_end(&mut session, TurnEnd::Complete, true);
+    session.turns().offer_continuation();
     assert!(!session.turns().consume_continuation(old));
     session.turns().invalidate_callbacks();
     assert_eq!(session.turns().cancel_generation(), 2);
@@ -330,7 +329,7 @@ async fn an_approval_for_the_session_lets_later_calls_run_without_asking() {
     let Some(SessionEvent::Approval(request)) = events.next().await else {
         panic!("expected an approval request");
     };
-    session.serve_now(Command::Answer {
+    session.accept(Command::Answer {
         request_id: request.request_id,
         approval: Approval {
             choice: ApprovalChoice::Session,
@@ -368,7 +367,7 @@ async fn a_client_that_attaches_is_asked_what_the_previous_one_left_unanswered()
 
     drop(events);
     let (attached, mut events) = tokio::sync::mpsc::unbounded_channel();
-    session.serve_now(Command::Attach(attached));
+    session.accept(Command::Attach(attached));
 
     let Some(SessionEvent::Approval(request)) = events.recv().await else {
         panic!("expected the waiting approval request");
@@ -498,9 +497,48 @@ async fn headless_notebook_preparation_retains_preview_and_rejects_newer_read() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn a_turn_starts_with_the_complete_target_and_request_config() {
+async fn native_changes_do_not_need_registered_commands() {
+    let Fixture {
+        session,
+        handle,
+        events: _events,
+        engine: _engine,
+        engine_out: _out,
+    } = ephemeral(false);
+    let dir = tempfile::tempdir().unwrap();
+    let client = async move {
+        handle.set_model("test/test-model").await.unwrap();
+        assert!(handle.set_model("missing").await.is_err());
+        handle
+            .set_reasoning(protocol::ReasoningEffort::Off)
+            .await
+            .unwrap();
+        handle.set_fast_mode(false).await.unwrap();
+        assert!(handle
+            .set_mode(protocol::AgentMode::parse("missing").unwrap())
+            .await
+            .is_err());
+        handle
+            .grant_directory(dir.path(), smelt_core::permissions::DirectoryAccess::Read)
+            .await
+            .unwrap();
+        handle.revoke_directory(dir.path()).await.unwrap();
+        assert!(handle.revoke_directory(dir.path()).await.is_err());
+        handle.attach_project(dir.path()).await.unwrap();
+        handle.detach_project(dir.path()).await.unwrap();
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_receives_initial_and_updated_inference_settings() {
     let mut config = runtime_state(false);
     config.active_model_mut().unwrap().config.max_tokens = Some(3210);
+    let mut second = config.available_models[0].clone();
+    second.key = "test/second".into();
+    second.model_name = "second".into();
+    config.available_models.push(second);
     config.settings.cache_ttl_long = true;
     let Fixture {
         session,
@@ -526,6 +564,28 @@ async fn a_turn_starts_with_the_complete_target_and_request_config() {
         assert_eq!(payload.model_target.config.max_tokens, Some(3210));
         assert_eq!(payload.model_target.config.tool_calling, Some(false));
         assert!(payload.request_config.cache_ttl_long);
+
+        handle.set_model("second").await.unwrap();
+        assert!(
+            matches!(engine.try_recv(), Ok(UiCommand::SetTurnModel { target, .. }) if target.model == "second")
+        );
+        // Ignore the settings reconciled with the new model.
+        while engine.try_recv().is_ok() {}
+        handle
+            .set_reasoning(protocol::ReasoningEffort::Off)
+            .await
+            .unwrap();
+        assert!(matches!(
+            engine.try_recv(),
+            Ok(UiCommand::SetReasoningEffort {
+                effort: protocol::ReasoningEffort::Off
+            })
+        ));
+        handle.set_fast_mode(false).await.unwrap();
+        assert!(matches!(
+            engine.try_recv(),
+            Ok(UiCommand::SetFastMode { enabled: false })
+        ));
         engine_out
             .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                 turn_id: payload.turn_id,
@@ -562,15 +622,11 @@ async fn steering_commits_only_the_active_turn_and_ignores_old_failures() {
         let turn_id = payload.turn_id;
         assert!(turn_id > 1, "the previous session used id 1");
         let first = payload.history.items().unwrap().items.len();
-        let id = protocol::SteerId::new(1);
         let input = Content::text("steer");
-        handle.control(TurnControl::Steer {
-            id,
-            input: protocol::StartTurnInput::user(input.clone()),
-        });
-        assert!(
-            matches!(engine.recv().await, Some(UiCommand::Steer { id: actual, .. }) if actual == id)
-        );
+        handle.steer(input.clone());
+        let Some(UiCommand::Steer { id, .. }) = engine.recv().await else {
+            panic!("expected the steer")
+        };
         engine_out
             .send(EngineEvent::TurnPreparationError {
                 session_id: "previous".into(),
@@ -670,9 +726,13 @@ async fn cancellation_during_file_preparation_never_submits_to_the_engine() {
         engine_out,
     } = ephemeral(false);
     let client = async move {
-        handle.send(Prompt::Typed("inspect @missing.txt".into()));
-        handle.cancel();
+        let receipt = handle.send(Prompt::Typed("inspect @missing.txt".into()));
+        assert!(receipt.cancel());
         assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Cancelled);
+        assert!(matches!(
+            receipt.state(),
+            smelt_core::host::SubmissionState::Withdrawn
+        ));
         assert!(engine.try_recv().is_err());
         handle.send(Content::text("next"));
         answer_turn(&mut engine, &engine_out, "next", "ok").await;
@@ -684,6 +744,38 @@ async fn cancellation_during_file_preparation_never_submits_to_the_engine() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rejected_dispatch_reports_the_failure_without_a_turn_id() {
+    let Fixture {
+        session,
+        handle,
+        engine,
+        mut events,
+        ..
+    } = ephemeral(false);
+    drop(engine);
+    let client = async move {
+        assert!(handle
+            .ask("private")
+            .await
+            .unwrap_err()
+            .contains("engine disconnected"));
+        let receipt = handle.send(Content::text("hello"));
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::NotStarted);
+        assert!(matches!(
+            receipt.state(),
+            smelt_core::host::SubmissionState::Failed { .. }
+        ));
+        let error = receipt.wait().await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "engine stopped before accepting the request"
+        );
+        assert!(error.details().is_none());
+    };
+    tokio::join!(session.run(), client);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -945,6 +1037,94 @@ async fn a_lua_tool_calls_mcp_tools() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn lua_submissions_run_without_ending_a_client_turn() {
+    let Fixture {
+        mut session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = ephemeral(false);
+    let lua = session.lua.execution();
+    session
+        .lend(|| {
+            lua.lua
+                .load(
+                    r#"
+                    smelt.spawn(function()
+                        answer = assert(smelt.session.submit("from a plugin")).text
+                    end)
+                    "#,
+                )
+                .exec()
+        })
+        .unwrap();
+    let client = async move {
+        answer_turn(&mut engine, &engine_out, "from a plugin", "done").await;
+        handle.info().await.unwrap();
+        handle.close().await.unwrap();
+        while let Some(event) = events.next().await {
+            assert!(!matches!(event, SessionEvent::TurnEnded(_)));
+        }
+    };
+    tokio::join!(session.run(), client);
+    let answer: String = lua.lua.globals().get("answer").unwrap();
+    assert_eq!(answer, "done");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_turn_that_ends_early_leaves_queued_prompts_to_run() {
+    let Fixture {
+        session,
+        handle,
+        mut engine,
+        engine_out,
+        events: _events,
+    } = ephemeral(false);
+    let client = async move {
+        let cancelled = handle.send(Content::text("cancelled"));
+        let failed = handle.send(Content::text("failed"));
+        let withdrawn = handle.send(Content::text("withdrawn"));
+        let last = handle.send(Content::text("last"));
+        let Some(UiCommand::StartTurn(payload)) = engine.recv().await else {
+            panic!("expected the first turn")
+        };
+        assert!(withdrawn.cancel());
+        assert!(cancelled.cancel());
+        assert!(matches!(engine.recv().await, Some(UiCommand::Cancel)));
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id: payload.turn_id,
+                history: None,
+                meta: Some(protocol::TurnMeta {
+                    elapsed_ms: 0,
+                    avg_tps: None,
+                    display_tps: None,
+                    interrupted: true,
+                }),
+            }))
+            .unwrap();
+        assert!(cancelled.wait().await.is_err());
+        let Some(UiCommand::StartTurn(_)) = engine.recv().await else {
+            panic!("expected the turn after the cancelled one")
+        };
+        engine_out
+            .send(EngineEvent::Turn(TurnEvent::TurnError {
+                message: "refused".into(),
+                kind: None,
+                retry_at_ms: None,
+            }))
+            .unwrap();
+        assert!(failed.wait().await.is_err());
+        answer_turn(&mut engine, &engine_out, "last", "done").await;
+        assert_eq!(last.wait().await.unwrap().text.as_deref(), Some("done"));
+        assert!(withdrawn.wait().await.is_err());
+        handle.close().await.unwrap();
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn lua_turn_events_fire_in_order() {
     let root = tempfile::tempdir().unwrap();
     let Fixture {
@@ -1003,12 +1183,9 @@ async fn an_interrupted_turn_keeps_the_history_it_reports_on_completion() {
         let first_index = payload.history.items().expect("history items").items.len();
         handle.cancel();
         handle.cancel();
-        handle.control(TurnControl::Withdraw {
-            ids: vec![protocol::SteerId::new(1)],
-        });
         handle.info().await.unwrap();
         assert!(matches!(engine.try_recv(), Ok(UiCommand::Cancel)));
-        assert!(engine.try_recv().is_err(), "cancellation ends turn control");
+        assert!(engine.try_recv().is_err(), "a turn is cancelled once");
         engine_out
             .send(EngineEvent::Turn(TurnEvent::TurnComplete {
                 turn_id: payload.turn_id,
@@ -1030,6 +1207,120 @@ async fn an_interrupted_turn_keeps_the_history_it_reports_on_completion() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn observers_share_turns_but_not_private_questions_or_primary_events() {
+    use smelt_control::Event;
+    let root = tempfile::tempdir().unwrap();
+    let Fixture {
+        session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = saving(root.path());
+    let client = async {
+        let mut first = handle.observe().await.unwrap();
+        let mut second = handle.observe().await.unwrap();
+        let snapshot = handle.snapshot().await.unwrap();
+        assert!(snapshot.report.control.is_none());
+        assert_eq!(snapshot.report.session.id, handle.info().await.unwrap().id);
+        let receipt = handle.send(Content::text("prompt"));
+        let later = handle.send(Content::text("later"));
+        let Some(Event::Started { turn }) = first.next().await else {
+            panic!("expected the accepted turn")
+        };
+        let live = handle.snapshot().await.unwrap();
+        assert_eq!(live.report.activity.queued, 1);
+        assert!(later.cancel());
+        assert!(later.wait().await.is_err());
+        assert!(matches!(
+            later.state(),
+            smelt_control::SubmissionState::Withdrawn
+        ));
+        answer_turn(&mut engine, &engine_out, "prompt", "public").await;
+        let answer = receipt.wait().await.unwrap();
+        assert_eq!(until_turn_end(&mut events).await.1, TurnEnd::Complete);
+        assert_eq!(turn, answer.turn);
+        assert_eq!(live.report.activity.turn, Some(answer.turn));
+        let history = handle.history().await.unwrap();
+        let report = handle.snapshot().await.unwrap().report;
+        assert_eq!(
+            report.reason,
+            Some(smelt_control::public_status::PublicReason::TurnComplete)
+        );
+        let settled = report.activity;
+        assert_eq!(settled.turn, None);
+        assert_eq!(settled.queued, 0);
+        assert_eq!(settled.history_count, history.len());
+        let record = handle.turn(answer.turn).await.unwrap();
+        assert_eq!(record.text, answer.text);
+        assert_eq!(settled.last_finished_turn, Some(answer.turn));
+        assert_eq!(
+            settled.last_finished_at_ms,
+            Some(record.summary.finished_at_ms)
+        );
+        assert_eq!(handle.turns(0, 1).await.unwrap().turns, [record.summary]);
+        let respond = async {
+            let Some(UiCommand::EngineAsk(task)) = engine.recv().await else {
+                panic!("expected private question")
+            };
+            let protocol::AskTask {
+                id,
+                inherited: Some(prefix),
+                messages,
+                reply: protocol::AskReply::Text,
+                stream: false,
+                ..
+            } = *task
+            else {
+                panic!("expected a plain question about the session")
+            };
+            assert_eq!(prefix.items, history);
+            assert_eq!(
+                messages,
+                [protocol::Message::user(Content::text("private"))]
+            );
+            engine_out
+                .send(EngineEvent::EngineAskResponse {
+                    id,
+                    message: Some(protocol::Message::assistant(
+                        Some(Content::text("secret")),
+                        None,
+                        None,
+                    )),
+                    error: None,
+                })
+                .unwrap();
+        };
+        let (reply, ()) = tokio::join!(handle.ask("private"), respond);
+        assert_eq!(reply.unwrap(), "secret");
+        assert_eq!(handle.history().await.unwrap(), history);
+        let switch = async {
+            assert!(matches!(engine.recv().await, Some(UiCommand::EngineAsk(_))));
+            handle.open(Open::New).await.unwrap();
+        };
+        let (reply, ()) = tokio::join!(handle.ask("still pending"), switch);
+        assert!(reply.unwrap_err().contains("session changed"));
+        assert!(handle.turns(0, 1).await.unwrap().turns.is_empty());
+        assert!(handle.turn(answer.turn).await.is_err());
+        assert!(matches!(second.next().await, Some(Event::Started {turn}) if turn == answer.turn));
+        for observer in [&mut first, &mut second] {
+            assert!(
+                matches!(observer.next().await, Some(Event::Ended(summary)) if summary == record.summary)
+            );
+            assert!(observer.next().await.is_none());
+        }
+        handle.close().await.unwrap();
+        while let Some(event) = events.next().await {
+            assert!(!matches!(
+                event,
+                SessionEvent::Output(EngineEvent::EngineAskResponse { .. })
+            ));
+        }
+    };
+    tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn a_session_outlives_a_client_another_takes_over_between_turns() {
     let root = tempfile::tempdir().unwrap();
     let Fixture {
@@ -1041,7 +1332,14 @@ async fn a_session_outlives_a_client_another_takes_over_between_turns() {
     } = saving(root.path());
 
     let clients = async move {
-        handle.send(Content::text("one"));
+        let receipt = handle.send(Content::text("one"));
+        let queued = handle.send(Content::text("withdrawn"));
+        assert!(queued.cancel());
+        handle.info().await.unwrap();
+        assert!(matches!(
+            queued.state(),
+            smelt_control::SubmissionState::Withdrawn
+        ));
         answer_turn(&mut engine, &engine_out, "one", "1").await;
         assert_eq!(until_turn_end(&mut first).await.1, TurnEnd::Complete);
 
@@ -1050,8 +1348,11 @@ async fn a_session_outlives_a_client_another_takes_over_between_turns() {
         assert!(first.next().await.is_none());
 
         handle.send(Content::text("two"));
+        assert!(!receipt.cancel());
+        assert!(!queued.cancel());
         let history = answer_turn(&mut engine, &engine_out, "two", "2").await;
         assert_eq!(until_turn_end(&mut second).await.1, TurnEnd::Complete);
+        assert_eq!(receipt.wait().await.unwrap().text.as_deref(), Some("1"));
         assert_eq!(history.len(), 3, "cwd note and the first turn");
         assert_eq!(handle.history().await.unwrap().len(), 5);
         handle.close().await.unwrap();
@@ -1264,6 +1565,75 @@ async fn rewinding_a_fork_keeps_the_source_and_persists_the_new_branch() {
         handle.close().await.unwrap();
     };
     tokio::join!(session.run(), client);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resume_restores_inference_choices_but_respects_launch_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let make = || {
+        let mut config = runtime_state(false);
+        let mut second = config.available_models[0].clone();
+        second.key = "test/second".into();
+        second.model_name = "second".into();
+        config.available_models.push(second);
+        fixture(
+            config,
+            bare_lua(),
+            SessionPersistence::Persistent,
+            Some(root.path()),
+        )
+    };
+    let Fixture {
+        mut session,
+        handle,
+        mut events,
+        mut engine,
+        engine_out,
+    } = make();
+    session.core.config.mode = protocol::AgentMode::parse("write").unwrap();
+    let first = async move {
+        handle.set_model("second").await.unwrap();
+        handle
+            .set_reasoning(protocol::ReasoningEffort::High)
+            .await
+            .unwrap();
+        handle.send(Content::text("first"));
+        answer_turn(&mut engine, &engine_out, "first", "one").await;
+        until_turn_end(&mut events).await;
+        let id = handle.info().await.unwrap().id;
+        handle.close().await.unwrap();
+        id
+    };
+    let ((), id) = tokio::join!(session.run(), first);
+    for explicit in [false, true] {
+        let mut next = make();
+        let core = &mut next.session.core;
+        core.config.mode = protocol::AgentMode::read();
+        if explicit {
+            core.startup_overrides.model = Some("test/test-model".into());
+            core.startup_overrides.reasoning_effort = Some(protocol::ReasoningEffort::Off);
+        }
+        let info = next.session.open(Open::Resume(id.clone())).await.unwrap();
+        assert_eq!(info.mode, "read");
+        let config = &next.session.core.config;
+        assert_eq!(
+            config.active_model().unwrap().key,
+            if explicit {
+                "test/test-model"
+            } else {
+                "test/second"
+            }
+        );
+        assert_eq!(
+            config.reasoning_effort,
+            if explicit {
+                protocol::ReasoningEffort::Off
+            } else {
+                protocol::ReasoningEffort::High
+            }
+        );
+        next.session.close().await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "current_thread")]

@@ -1,5 +1,5 @@
 //! `smelt.reasoning` - reasoning-effort selector. Mirrors `smelt.mode`.
-//! `smelt.signal.get("reasoning")` reads, `smelt.reasoning.set(v)` sets in a TUI
+//! `smelt.signal.get("reasoning")` reads, `smelt.reasoning.set(v)` sets in a live
 //! session, and `smelt.reasoning.cycle_list()` returns the configured cycle.
 
 use crate::lua::doc::Tier;
@@ -11,8 +11,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         lua,
         smelt,
         "reasoning",
-        "Reasoning-effort selector. `smelt.signal.get(\"reasoning\")` reads the active effort, `smelt.reasoning.set(v)` sets it in a TUI session, and `smelt.reasoning.cycle_list()` lists the configured cycle.",
+        "Reasoning-effort selector. `smelt.signal.get(\"reasoning\")` reads the active effort, `smelt.reasoning.set(v)` sets it in a live session, and `smelt.reasoning.cycle_list()` lists the configured cycle.",
         Tier::Host,
+    )?;
+    m.live_only_fn(
+        "set",
+        "Select a reasoning effort supported by the active model.",
+        &["effort"],
+        move |_, effort: String| {
+            let effort = protocol::ReasoningEffort::parse(&effort).ok_or_else(|| {
+                LuaError::RuntimeError("reasoning effort must not be empty".into())
+            })?;
+            crate::lua::control::set(crate::host::SessionChange::SetReasoning { effort })
+        },
     )?;
     m.fn_(
         "cycle_list",

@@ -28,7 +28,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
         "Wrap `undo` as a `Reg`. The first call to `:remove()` invokes `undo()` and returns `true`; subsequent calls are no-ops returning `false`. Errors raised inside `undo` are swallowed.",
         &["undo"],
         |lua, undo: LuaCallback<(), ()>| -> LuaResult<LuaReg> {
-            let key = lua.create_registry_value(undo.into_inner())?;
+            let key = lua.create_registry_value(crate::lua::control::capture(lua, undo.into_inner())?)?;
             let lua = lua.weak();
             Ok(LuaReg::new(move || {
                 let Some(lua) = lua.try_upgrade() else {

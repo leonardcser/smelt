@@ -68,7 +68,7 @@ pub(super) fn register(
 
     m.fn_(
         "relative",
-        "Return the path of `target` expressed relative to `base`.",
+        "Return `target` relative to `base`, using `..` for paths outside `base`. Both paths are normalized, but `~` is not expanded and relative paths are not resolved against the runtime cwd. Use `smelt.path.resolve` on both inputs first if needed.",
         &["base", "target"],
         |_, (base, target): (String, String)| {
             Ok(to_string(smelt_paths::path::relative(&base, &target)))
@@ -98,6 +98,19 @@ pub(super) fn register(
                 resolve_context.evaluation_cwd(),
                 resolve_context.runtime_home(),
             )))
+        },
+    )?;
+
+    let context = Arc::clone(shared);
+    m.fn_(
+        "is_within",
+        "Return whether `path` is `root` or one of its descendants. Resolves both paths like `smelt.path.resolve` and compares whole components, without following symlinks.",
+        &["path", "root"],
+        move |_, (path, root): (String, String)| {
+            let cwd = context.evaluation_cwd();
+            let home = context.runtime_home();
+            let resolve = |p: String| smelt_paths::path::resolve_from(p, &cwd, &home);
+            Ok(resolve(path).starts_with(resolve(root)))
         },
     )?;
 
@@ -228,4 +241,22 @@ pub(super) fn register(
 
 fn to_string(p: PathBuf) -> String {
     p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn is_within_compares_resolved_path_components() {
+    let runtime = crate::lua::LuaRuntime::new();
+    runtime
+        .lua
+        .load(
+            r#"
+        local path = smelt.path
+        assert(path.is_within('.', smelt.os.cwd()))
+        assert(path.is_within('~/work/child', path.resolve('~/work')))
+        assert(not path.is_within('~/work-other', '~/work'))
+        assert(not path.is_within('~/work/../other', '~/work'))
+    "#,
+        )
+        .exec()
+        .unwrap();
 }

@@ -166,65 +166,6 @@ fn usage_to_lua(lua: &Lua, usage: &protocol::TokenUsage) -> LuaResult<mlua::Tabl
     Ok(t)
 }
 
-#[derive(serde::Serialize)]
-struct ConversationRow {
-    role: &'static str,
-    content: String,
-}
-
-fn conversation_row(item: &protocol::HistoryItem) -> Option<ConversationRow> {
-    let (role, content) = match item {
-        protocol::HistoryItem::User { content, .. } => ("user", content),
-        protocol::HistoryItem::Assistant(step) => ("assistant", step.content.as_ref()?),
-        protocol::HistoryItem::System { .. }
-        | protocol::HistoryItem::Summary { .. }
-        | protocol::HistoryItem::Note(_) => return None,
-    };
-    Some(ConversationRow {
-        role,
-        content: content.text_content().into_owned(),
-    })
-}
-
-/// Conversation rows of `history`, the last `limit` of them when set.
-fn conversation_rows(
-    history: &[protocol::HistoryItem],
-    limit: Option<usize>,
-) -> Vec<ConversationRow> {
-    let _perf = smelt_perf::perf::begin("lua:session:conversation");
-    let start = match limit.filter(|limit| *limit > 0) {
-        Some(limit) => history
-            .iter()
-            .enumerate()
-            .rev()
-            .filter(|(_, item)| conversation_row_kept(item))
-            .nth(limit - 1)
-            .map_or(0, |(index, _)| index),
-        None => 0,
-    };
-    let rows: Vec<_> = history[start..]
-        .iter()
-        .filter_map(conversation_row)
-        .collect();
-    smelt_perf::perf::record_value(
-        "lua:session:conversation_rows_scanned",
-        (history.len() - start) as u64,
-    );
-    smelt_perf::perf::record_value("lua:session:conversation_rows_returned", rows.len() as u64);
-    rows
-}
-
-fn conversation_row_kept(item: &protocol::HistoryItem) -> bool {
-    matches!(
-        item,
-        protocol::HistoryItem::User { .. }
-            | protocol::HistoryItem::Assistant(protocol::AssistantStep {
-                content: Some(_),
-                ..
-            })
-    )
-}
-
 fn role_name(role: &protocol::Role) -> &'static str {
     match role {
         protocol::Role::System => "system",
@@ -309,7 +250,13 @@ impl HistoryRequest {
         let history = self.history.read()?;
         let rows = match self.rows {
             HistoryRows::Conversation => {
-                serde_json::to_value(conversation_rows(&history, self.limit))
+                let rows = smelt_session::conversation::View::Content
+                    .rows(&history, self.limit.unwrap_or(usize::MAX));
+                Ok(serde_json::Value::Array(
+                    rows.into_iter()
+                        .map(|row| serde_json::json!({"role": row.role, "content": row.text}))
+                        .collect(),
+                ))
             }
             HistoryRows::Messages => {
                 let transcript: Vec<_> = history
@@ -378,6 +325,24 @@ pub(super) fn register(
 ) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
     m.live_only_fn(
+        "control",
+        "Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.",
+        &["enabled"],
+        |_, enabled: Option<bool>| -> LuaResult<bool> {
+            if enabled.is_some() { smelt_core::lua::require_local()?; }
+            crate::lua::with_app(|app| app.session_control(enabled))
+        },
+    )?;
+    m.live_only_fn(
+        "accept_messages",
+        "Accept messages that other local agents send with `smelt.sessions.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.",
+        &["accept"],
+        |_, accept: bool| -> LuaResult<()> {
+            smelt_core::lua::require_local()?;
+            crate::lua::with_app(|app| app.accept_messages(accept))
+        },
+    )?;
+    m.live_only_fn(
         "set_title",
         "Set the session title, update the task label and save the session. Read the title and slug with `info()`. `opts.slug` defaults to one derived from the title. `opts.history_count` ties the title to that history length, the `info().history_count` read when the turn it names was submitted, so a rewind past it restores the earlier title.",
         &["title", "opts"],
@@ -433,6 +398,7 @@ pub(super) fn register(
         "Request a coherent project-context transition. Relative paths resolve from the current cwd, and a leading `~` resolves from the runtime home. Lua project config, process and engine cwd, session metadata, prompt inputs, permissions, and watcher roots commit together. The transition is pending when this returns. Sequential model tool callbacks commit at tool completion before their result is released; concurrent model tool callbacks are rejected, and other callers commit when the event loop reaches an idle safe point. Returns `{ cwd }`, the resolved target, or `nil, err` when the path is not a usable directory.",
         &["path"],
         |lua, path: String| -> LuaResult<(Option<mlua::Table>, Option<String>)> {
+            smelt_core::lua::require_local()?;
             let path = std::path::PathBuf::from(smelt_buffer::text::trim_whitespace(&path));
             match crate::lua::with_app(|app| app.change_cwd(path))? {
                 Ok(cwd) => {

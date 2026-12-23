@@ -1504,7 +1504,7 @@ async fn side_request(
         session_id: "test-session".into(),
         stream: false,
         visible_retries: false,
-        inherited: Some(Box::new(inherited)),
+        inherited: Some(std::sync::Arc::new(inherited)),
         reply: protocol::AskReply::Any,
     })));
     loop {

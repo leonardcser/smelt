@@ -56,7 +56,8 @@ struct SummaryPart {
 /// Owns canonical conversation state and the runtime machinery that keeps its
 /// session, transcript, turn, and durable store projections aligned.
 pub(crate) struct ConversationRuntime {
-    pub(crate) runtime: smelt_harness::session_host::SessionRuntime<TranscriptDocument>,
+    pub(crate) runtime:
+        smelt_harness::session_host::SessionRuntime<TranscriptDocument, super::QueuedInput>,
     committed_transcript_view: Option<CommittedTranscriptView>,
     parser: smelt_transcript::content::stream_parser::StreamParser,
     /// Paces the newest glyphs of streamed transcript blocks on screen.

@@ -9,13 +9,14 @@ local function register(list, name, check)
   return list:add({ name = name, check = check })
 end
 
--- Append the reasons of `list` to `reasons`. A broken check says so and
--- never holds smelt back.
-local function collect(list, reasons)
+-- Append the reasons of `list` to `reasons`. A broken check says so. Only
+-- `strict` lets it hold smelt back.
+local function collect(list, reasons, strict)
   for _, entry in ipairs(list) do
     local ok, reason = pcall(entry.check)
     if not ok then
       smelt.notify.error("check " .. entry.name .. ": " .. tostring(reason))
+      if strict then reasons[#reasons + 1] = "a broken check" end
     elseif reason then
       reasons[#reasons + 1] = tostring(reason)
     end
@@ -54,10 +55,12 @@ end
 -- A second request within this window quits.
 local CONFIRM_MS = 3000
 local armed_until = 0
-function __smelt_internal.prompt.confirm_quit()
-  if smelt.time.monotonic_ms() < armed_until then return true end
-  local reasons = collect(unsaved_checks, collect(quit_checks, {}))
+-- A controller cannot see the notice or confirm it, so any reason refuses it.
+function __smelt_internal.prompt.confirm_quit(remote)
+  if not remote and smelt.time.monotonic_ms() < armed_until then return true end
+  local reasons = collect(unsaved_checks, collect(quit_checks, {}, remote), remote)
   if #reasons == 0 then return true end
+  if remote then return false end
   armed_until = smelt.time.monotonic_ms() + CONFIRM_MS
   reasons[#reasons + 1] = "ctrl+c again to quit"
   local glyphs = require("smelt.chrome.glyphs")

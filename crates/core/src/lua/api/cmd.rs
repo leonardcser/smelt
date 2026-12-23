@@ -1,4 +1,4 @@
-//! `smelt.cmd` - register/list slash commands. `run` is added by the TUI after host-API init.
+//! `smelt.cmd` - register, list and schedule slash commands.
 
 use crate::lua::doc::Tier;
 use crate::lua::lua_type::LuaCallback;
@@ -20,9 +20,8 @@ pub struct LuaCmdRegisterOpts {
     #[lua(default)]
     pub args: Vec<String>,
     /// How the command reads its arguments, the table `smelt.cli.register_command`
-    /// takes; its `name` is ignored, so one spec serves every alias. The handler then also gets the
-    /// parsed `args`, `flags` and `rest`, and a parse error is shown instead of
-    /// running it.
+    /// takes. Its `name` is ignored, so one spec serves every alias. The parser
+    /// populates `ctx.args`, `ctx.flags` and `ctx.rest` before the handler runs.
     pub spec: Option<super::cli::LuaCommandSpec>,
     /// Path completion by 1-based position, or `rest` after `--`. Each entry is
     /// `file`, `dir`, `path` (both), or a function `(query, limit, args)` returning
@@ -31,11 +30,15 @@ pub struct LuaCmdRegisterOpts {
     /// Return live argument labels for this command's hint. Overrides `args`;
     /// errors or invalid results fall back to `args`.
     pub args_fn: Option<LuaCallback<(), Vec<String>>>,
-    /// Busy behavior while an agent turn is running: `run` (default), `reject`, `queue_request`, or `queue_command`.
+    /// Busy behavior during a turn: `run` (default), `reject`, `queue_request`, or `queue_command`. Only terminal input queues. Lua and control calls require `run`.
     pub busy: Option<String>,
-    /// Synchronously choose busy behavior from the trailing command arguments.
+    /// Synchronously choose busy behavior from the trailing terminal text or first programmatic word.
     /// Returning nil uses `busy`; errors or invalid results reject the command.
     pub busy_fn: Option<LuaCallback<Option<String>, Option<String>>>,
+    /// Allow execution without a terminal UI. Defaults to false.
+    pub headless: Option<bool>,
+    /// Allow a local controller to invoke this handler. Defaults to false. Only expose trusted actions.
+    pub control: Option<bool>,
     /// If true, the command may run before the runtime has finished bootstrapping. Defaults to `false`.
     pub startup_ok: Option<bool>,
     /// If true, the command is hidden from `/help` and the picker (still callable). Defaults to `false`.
@@ -80,16 +83,23 @@ fn completion_providers(
     LuaHandle::new(lua, entries)
 }
 
-/// What a slash command handler gets: the text after the command name,
-/// then, with `opts.spec`, its parsed free arguments, flag values and
-/// arguments after `--`.
-struct CommandHandlerArgs;
-
-impl crate::lua::lua_type::LuaTypeTuple for CommandHandlerArgs {
-    const ARITY: usize = 4;
-    fn lua_param_list(_: &[&'static str]) -> String {
-        "text: string?, args: string[]?, flags: table<string, any>?, rest: string[]?".into()
-    }
+/// Arguments of a registered command.
+#[derive(LuaOpts)]
+#[lua(name = "smelt.cmd.Context")]
+#[allow(dead_code)]
+struct Context {
+    /// Registered name without a slash.
+    name: String,
+    /// Original trailing text for terminal input only.
+    text: Option<String>,
+    /// Parsed operands. Without a spec, terminal text is one argument and machine words are unchanged.
+    args: Vec<String>,
+    /// Values of declared flags, keyed by name.
+    flags: std::collections::BTreeMap<String, mlua::Value>,
+    /// Arguments following `--` when the spec declares `rest`.
+    rest: Vec<String>,
+    /// Host-assigned origin: `terminal`, `lua` or `control`.
+    source: String,
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -97,19 +107,44 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         lua,
         smelt,
         "cmd",
-        "Register and list slash commands. `cmd.run` is injected by the TUI layer so it can access the live app state.",
+        "Register, list and run slash commands.",
         Tier::Host,
+    )?;
+    let commands = shared.clone();
+    m.live_only_fn(
+        "run",
+        "Schedule a registered command by name and optional array of argument words. Runs after this callback, retaining control restrictions. Detached work cannot request approval. Execution errors appear as notices.",
+        &["name", "args?"],
+        move |_, (name, args): (String, Option<Vec<String>>)| {
+            if crate::lua::current_tool_invocation().is_some() {
+                return Err(LuaError::runtime("tools cannot dispatch user commands"));
+            }
+            let controlled = crate::lua::controlled();
+            let available = commands.commands.lock()
+                .map_err(|_| LuaError::runtime("command registry unavailable"))?
+                .get(&name)
+                .is_some_and(|cmd| cmd.available(commands.frontend()) && (!controlled || cmd.control));
+            if !available {
+                return Err(LuaError::runtime(format!("/{name} is not available")));
+            }
+            let command = crate::lua::Invocation {
+                name,
+                args: args.unwrap_or_default(),
+                controlled,
+            };
+            crate::host::with_session(|s| s.queue_command(command))?.map_err(LuaError::RuntimeError)
+        },
     )?;
     {
         let s = shared.clone();
         m.fn_(
             "register",
-            "Register a slash command `name` whose `handler` is invoked when the user runs it, with the text after the name. With `opts.spec`, a `smelt.cli.CommandSpec`, the handler is called as `handler(text, args, flags, rest)` with the arguments parsed as `smelt <name>` parses them; a parse error is shown as `/name: error` instead. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.",
+            "Register `handler(ctx)` for a slash command. Names must be nonempty and contain no slash, whitespace or NUL. `opts.spec` uses the same parser as `smelt <name>`; invalid arguments fail before invocation. Raise an error to report failure. Commands are interactive and user-only by default. Set `headless` to support headless sessions and `control` to expose trusted handlers to controllers. Permission changes may suspend a controlled handler for signed approval. `opts` accepts `spec`, `complete` (path providers by argument position or `rest`), `desc`, `args` (defaults to the usage of `spec`), `args_fn` (live argument labels), `busy` (`run`, `reject`, `queue_request`, or `queue_command`; default `run`), `busy_fn` (synchronous argument-aware busy policy; nil uses `busy`, errors reject), `startup_ok` (default `false`), `hidden` (default `false`), and `override` (default `false`). Returns a `Reg` whose `:remove()` unregisters the command.",
             &["name", "handler", "opts"],
             move |lua,
                   (name, handler, opts): (
                 String,
-                LuaCallback<CommandHandlerArgs, ()>,
+                LuaCallback<Context, ()>,
                 Option<LuaCmdRegisterOpts>,
             )|
                   -> LuaResult<LuaReg> {
@@ -141,6 +176,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                             busy_fn: opts.busy_fn
                                 .map(|callback| LuaHandle::from_func(lua, callback.into_inner()))
                                 .transpose()?,
+                            headless: opts.headless.unwrap_or(false),
+                            control: opts.control.unwrap_or(false),
                             startup_ok: opts.startup_ok.unwrap_or(false),
                             hidden: opts.hidden.unwrap_or(false),
                             spec,
@@ -194,16 +231,19 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
         let s = shared.clone();
         m.fn_(
             "list",
-            "Return every registered slash command as a Lua array of `{ name, desc, args, args_fn, busy, busy_fn, startup_ok, hidden }` rows. Sorted by name. Argument and busy-policy callbacks are returned without being invoked.",
+            "List registered commands by name. Each row has `{ name, desc, args, spec, args_fn, busy, busy_fn, headless, control, startup_ok, hidden }`. `spec` describes declared arguments and flags without flag defaults, or is nil. Listing never calls the callbacks.",
             &[],
             move |lua, ()| -> LuaResult<mlua::Table> {
                 struct Row {
                     name: String,
                     desc: Option<String>,
                     args: Vec<String>,
+                    spec: Option<crate::lua::CommandSpec>,
                     args_fn: Option<mlua::Function>,
                     busy: &'static str,
                     busy_fn: Option<mlua::Function>,
+                    headless: bool,
+                    control: bool,
                     startup_ok: bool,
                     hidden: bool,
                 }
@@ -218,6 +258,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                                     name: name.clone(),
                                     desc: cmd.description.clone(),
                                     args: cmd.args.clone(),
+                                    spec: cmd.spec.clone(),
                                     args_fn: cmd.args_fn.as_ref()
                                         .map(|handle| lua.registry_value(&handle.key))
                                         .transpose()?,
@@ -225,6 +266,8 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                                     busy_fn: cmd.busy_fn.as_ref()
                                         .map(|handle| lua.registry_value(&handle.key))
                                         .transpose()?,
+                                    headless: cmd.headless,
+                                    control: cmd.control,
                                     startup_ok: cmd.startup_ok,
                                     hidden: cmd.hidden,
                                 })
@@ -235,35 +278,21 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     })
                     .unwrap_or_else(|_| Ok(Vec::new()))?;
                 let table = lua.create_table()?;
-                for (
-                    i,
-                    Row {
-                        name,
-                        desc,
-                        args,
-                        args_fn,
-                        busy,
-                        busy_fn,
-                        startup_ok,
-                        hidden,
-                    },
-                ) in rows.into_iter().enumerate()
-                {
+                for (i, cmd) in rows.into_iter().enumerate() {
                     let row = lua.create_table()?;
-                    row.set("name", name)?;
-                    if let Some(d) = desc {
-                        row.set("desc", d)?;
+                    row.set("name", cmd.name)?;
+                    row.set("desc", cmd.desc)?;
+                    row.set("args", cmd.args)?;
+                    if let Some(spec) = cmd.spec {
+                        row.set("spec", crate::lua::value::from_json(lua, &spec.discovery())?)?;
                     }
-                    row.set("args_fn", args_fn)?;
-                    let args_tbl = lua.create_table()?;
-                    for (j, a) in args.iter().enumerate() {
-                        args_tbl.set(j + 1, a.as_str())?;
-                    }
-                    row.set("args", args_tbl)?;
-                    row.set("busy", busy)?;
-                    row.set("busy_fn", busy_fn)?;
-                    row.set("startup_ok", startup_ok)?;
-                    row.set("hidden", hidden)?;
+                    row.set("args_fn", cmd.args_fn)?;
+                    row.set("busy", cmd.busy)?;
+                    row.set("busy_fn", cmd.busy_fn)?;
+                    row.set("headless", cmd.headless)?;
+                    row.set("control", cmd.control)?;
+                    row.set("startup_ok", cmd.startup_ok)?;
+                    row.set("hidden", cmd.hidden)?;
                     table.set(i + 1, row)?;
                 }
                 Ok(table)

@@ -27,7 +27,6 @@ pub(crate) mod transcript;
 pub(crate) mod vim;
 pub(crate) mod win;
 mod work;
-mod workspace;
 mod worktree;
 
 use super::{LuaRuntime, LuaShared};
@@ -229,7 +228,6 @@ impl LuaRuntime {
         history::register(lua, &smelt, shared)?;
         input::register(lua, &smelt, shared)?;
         session::register(lua, &smelt, shared)?;
-        workspace::register(lua, &smelt)?;
         worktree::register(lua, &smelt, shared)?;
         program::register(lua, &smelt, shared)?;
         terminal::register(lua, &smelt, shared)?;
@@ -238,46 +236,19 @@ impl LuaRuntime {
         vim::register(lua, &smelt)?;
 
         // Cross-cutting UiHost-tier additions to host modules.
-        let cmd_tbl: mlua::Table = smelt.get("cmd")?;
+        let cmd = LuaMod::extend(lua, smelt.get("cmd")?, "smelt.cmd", Tier::UiHost);
         let command_shared = Arc::clone(shared);
-        let cmd = LuaMod::extend(lua, cmd_tbl, "smelt.cmd", Tier::UiHost);
         cmd.live_only_fn(
-            "run",
-            "Schedule a slash command (with or without `/`), Ex command (`:`), or shell command: the output of `!command` goes to the transcript, and `:!command` runs on a page of its own, as `/shell command` does. The app executes the command after the current Lua callback returns.",
-            &["line"],
-            move |_, line: String| -> LuaResult<()> {
+            "ex",
+            "Schedule a terminal Ex command after this callback. Pass the text after `:`, for example `close` or `!git log`. Only local UI code can submit Ex commands.",
+            &["text"],
+            move |_, text: String| -> LuaResult<()> {
+                smelt_core::lua::require_local()?;
+                if smelt_core::lua::current_tool_invocation().is_some() {
+                    return Err(LuaError::runtime("tools cannot dispatch user commands"));
+                }
                 command_shared
-                    .queue_command(line)
-                    .map_err(LuaError::RuntimeError)
-            },
-        )?;
-        LuaMod::extend(lua, smelt.get("mode")?, "smelt.mode", Tier::UiHost)
-            .live_only_fn(
-            "set",
-            "Set the active agent mode. The change is applied immediately to the UI and persisted according to the active remember policy.",
-            &["mode"],
-            |_, mode: String| -> LuaResult<()> {
-                let mode = protocol::AgentMode::parse(&mode)
-                    .ok_or_else(|| LuaError::RuntimeError(format!("invalid mode `{mode}`")))?;
-                crate::lua::with_app(|app| app.set_mode(mode, true))?;
-                Ok(())
-            },
-        )?;
-        LuaMod::extend(
-            lua,
-            smelt.get("reasoning")?,
-            "smelt.reasoning",
-            Tier::UiHost,
-        )
-        .live_only_fn(
-            "set",
-            "Set the active reasoning effort. The change is applied immediately to the UI and persisted according to the active remember policy.",
-            &["effort"],
-            |_, effort: String| -> LuaResult<()> {
-                let effort = protocol::ReasoningEffort::parse(&effort).ok_or_else(|| {
-                    LuaError::RuntimeError("reasoning effort must not be empty".into())
-                })?;
-                crate::lua::with_app(|app| app.set_reasoning_effort(effort, true))?
+                    .queue_deferred(super::DeferredCommand::Ex(text))
                     .map_err(LuaError::RuntimeError)
             },
         )?;

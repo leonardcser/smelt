@@ -2,23 +2,18 @@ use crate::input::History;
 use crossterm::event::Event;
 
 use super::handoff::Draft;
-use super::queue::{QueueStage, QueuedInput, QueuedRow};
 use super::PlaceholderState;
 use crate::input::{Action, PromptCut, PromptState};
 use crate::smelt_edit::{AttachedText, BufId, Buffer, Clipboard};
 use crate::text_edit::{EditCtx, EditCtxRef};
-use smelt_harness::queue::{InputQueue, InterruptedQueue};
-use tokio_util::sync::CancellationToken;
 
-/// Owns prompt editing sidecars, history, queues, placeholders, and height state.
+/// Owns prompt editing sidecars, history, placeholders, and height state.
 ///
 /// The canonical prompt buffer and window remain in `Ui`; every operation that can
 /// mutate them receives the relevant prompt context explicitly.
 pub(crate) struct PromptRuntime {
     pub(crate) history: History,
     pub(crate) input: PromptState,
-    queues: InputQueue<QueuedInput>,
-    queue_revision: u64,
     /// The steer the agent reads next, since everything the turn waited for
     /// moved to the background.
     pub(super) cleared_steer: Option<protocol::SteerId>,
@@ -79,8 +74,6 @@ impl PromptRuntime {
         Self {
             history,
             input,
-            queues: InputQueue::default(),
-            queue_revision: 0,
             cleared_steer: None,
             last_published_text: std::sync::Arc::default(),
             last_published_source: None,
@@ -205,212 +198,6 @@ impl PromptRuntime {
             let (cursor, from_paste) = (draft.cursor, draft.from_paste);
             self.input.set_stash(draft.into_text(), cursor, from_paste);
         }
-    }
-
-    pub(crate) fn try_queue_turn(&mut self, queued: QueuedInput) -> bool {
-        self.try_queue(QueueStage::Turn, queued)
-    }
-
-    pub(crate) fn try_queue_request(&mut self, queued: QueuedInput) -> bool {
-        self.try_queue(QueueStage::Request, queued)
-    }
-
-    fn try_queue(&mut self, stage: QueueStage, queued: QueuedInput) -> bool {
-        let queued = self.queues.try_push(stage, queued);
-        if queued {
-            self.bump_queue_revision();
-        }
-        queued
-    }
-
-    pub(crate) fn finish_command_preparation(
-        &mut self,
-        preparation: &CancellationToken,
-        mut command: Option<super::custom_commands::CustomCommand>,
-    ) -> bool {
-        let mut found = false;
-        self.queues.update_preparing(|queued| {
-            let QueuedInput::PreparingCommand(preparing) = queued else {
-                return true;
-            };
-            if preparing.preparation != *preparation {
-                return true;
-            }
-            found = true;
-            let Some(command) = command.take() else {
-                return false;
-            };
-            *queued = QueuedInput::custom_command_request(command, preparing.sent_at_ms);
-            true
-        });
-        if found {
-            self.bump_queue_revision();
-        }
-        found
-    }
-
-    pub(crate) fn cancel_command_preparations(&mut self) {
-        let before = self.queues.len();
-        self.queues.update_preparing(|_| false);
-        if self.queues.len() != before {
-            self.bump_queue_revision();
-        }
-    }
-
-    pub(crate) fn queue_front(&mut self, stage: QueueStage, queued: QueuedInput) {
-        self.queues.push_front(stage, queued);
-        self.bump_queue_revision();
-    }
-
-    pub(crate) fn pop_next_for_turn(&mut self) -> Option<(QueueStage, QueuedInput)> {
-        let queued = self.queues.pop_next_for_turn();
-        if queued.is_some() {
-            self.bump_queue_revision();
-        }
-        queued
-    }
-
-    /// Moves the next turn into the active turn's next request.
-    pub(crate) fn promote_turn_to_request(&mut self) -> bool {
-        let promoted = self.queues.promote_turn_to_request();
-        if promoted {
-            self.bump_queue_revision();
-        }
-        promoted
-    }
-
-    /// The steers to send the active turn: every request it does not have.
-    pub(crate) fn steer_requests(&mut self) -> Vec<(protocol::SteerId, protocol::StartTurnInput)> {
-        self.queues.steer_requests()
-    }
-
-    pub(super) fn suspend_for_interrupt(&mut self) -> InterruptedQueue<QueuedInput> {
-        if !self.queues.is_empty() {
-            self.bump_queue_revision();
-        }
-        self.queues.take_for_interrupt()
-    }
-
-    pub(super) fn restore_after_interrupt(
-        &mut self,
-        interrupted: InterruptedQueue<QueuedInput>,
-    ) -> bool {
-        let restored = self.queues.restore_interrupted(interrupted);
-        if restored {
-            self.bump_queue_revision();
-        }
-        restored
-    }
-
-    /// Sends every queued input back toward the prompt. Returns the steers to
-    /// withdraw from the engine.
-    pub(crate) fn return_to_prompt(&mut self) -> Vec<protocol::SteerId> {
-        for (_, queued) in self.queues.pending() {
-            if let QueuedInput::PreparingCommand(command) = queued {
-                command.preparation.cancel();
-            }
-        }
-        let withdraw = self.queues.withdraw_all();
-        self.bump_queue_revision();
-        withdraw
-    }
-
-    /// The input that returned to the prompt, once the engine answered for it.
-    pub(crate) fn take_returned(&mut self) -> Vec<QueuedInput> {
-        let returned = self.queues.take_returned();
-        if !returned.is_empty() {
-            self.bump_queue_revision();
-        }
-        returned
-    }
-
-    pub(crate) fn steered(&mut self, ids: &[protocol::SteerId]) -> Vec<QueuedInput> {
-        let committed = self.queues.steered(ids);
-        if !committed.is_empty() {
-            self.bump_queue_revision();
-        }
-        committed
-    }
-
-    pub(crate) fn withdrawn(&mut self, ids: &[protocol::SteerId]) {
-        self.queues.withdrawn(ids);
-    }
-
-    /// The active turn ended, so its steers wait for the next turn again.
-    pub(crate) fn settle_turn(&mut self) {
-        self.cleared_steer = None;
-        self.queues.settle_turn();
-    }
-
-    pub(crate) fn clear_queue(&mut self) {
-        if self.queues.clear() {
-            self.bump_queue_revision();
-        }
-    }
-
-    pub(crate) fn queue_revision(&self) -> u64 {
-        self.queue_revision
-    }
-
-    fn bump_queue_revision(&mut self) {
-        self.queue_revision = self.queue_revision.wrapping_add(1);
-    }
-
-    pub(crate) fn queue_is_empty(&self) -> bool {
-        self.queues.is_empty()
-    }
-
-    pub(crate) fn has_queued_request(&self) -> bool {
-        self.queues.has_request()
-    }
-
-    pub(super) fn front_request_id(&self) -> Option<protocol::SteerId> {
-        self.queues.request_ids().next()
-    }
-
-    pub(crate) fn front_turn_can_be_request(&self) -> bool {
-        self.queues.front_turn_is_request()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn queued_len(&self) -> usize {
-        self.queues.len()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn queued_request_len(&self) -> usize {
-        self.queues.request_ids().len()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn queued_steer_ids(&self) -> Vec<protocol::SteerId> {
-        self.queues.request_ids().collect()
-    }
-
-    pub(crate) fn queued_rows(&self) -> Vec<QueuedRow> {
-        self.queues
-            .pending()
-            .map(|(stage, input)| QueuedRow {
-                stage,
-                text: input.display(),
-            })
-            .collect()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn queued_texts(&self) -> Vec<String> {
-        self.queues
-            .pending()
-            .map(|(_, input)| input.display())
-            .collect()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn queued_kinds(&self) -> Vec<String> {
-        self.queues
-            .pending()
-            .map(|(stage, _)| stage.as_str().to_owned())
-            .collect()
     }
 
     pub(crate) fn publish_text_if_changed(

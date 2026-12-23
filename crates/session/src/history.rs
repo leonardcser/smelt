@@ -443,17 +443,28 @@ impl SessionHistory {
         max_items: usize,
         max_bytes: Option<usize>,
     ) -> Result<HistoryRead, String> {
+        self.tail_before(self.len(), max_items, max_bytes)
+    }
+
+    pub(crate) fn tail_before(
+        &self,
+        end: usize,
+        max_items: usize,
+        max_bytes: Option<usize>,
+    ) -> Result<HistoryRead, String> {
         let mut read = HistoryRead::loaded(Vec::new());
         if max_items == 0 {
             return Ok(read);
         }
-        let loaded = select_history_tail(&self.items, max_items, max_bytes)?;
-        read.loaded = self.items[loaded.start..].to_vec();
+        let end = end.min(self.len());
+        let items = &self.items[..end.saturating_sub(self.start)];
+        let loaded = select_history_tail(items, max_items, max_bytes)?;
+        read.loaded = items[loaded.start..].to_vec();
         if !loaded.budget.limit_reached() && read.loaded.len() < max_items && self.start > 0 {
             read.stored = Some((
                 self.stored_prefix().clone(),
                 StoredHistory::Tail {
-                    end: self.start,
+                    end: end.min(self.start),
                     max_items: max_items - read.loaded.len(),
                     max_bytes: loaded.budget.remaining_bytes(),
                 },
@@ -987,6 +998,71 @@ mod tests {
             }
         }
         plan.result()
+    }
+
+    #[test]
+    fn conversation_pages_cross_the_store_boundary_and_skip_oversized_items() {
+        use crate::conversation::{Query, View};
+        let dir = tempfile::tempdir().unwrap();
+        let history = ["first".to_owned(), "界".repeat(1024), "third".to_owned()]
+            .into_iter()
+            .map(|text| HistoryItem::user(protocol::Content::text(text)))
+            .collect();
+        let address = seed_store(dir.path(), SESSION_ID, None, history);
+        let reader = address.reader().unwrap();
+        let query = |before| Query {
+            view: View::Display,
+            limit: 1,
+            max_bytes: 512,
+            before,
+        };
+        let newest = query(None).saved(&reader).unwrap();
+        assert_eq!(newest.rows[0].text, "third");
+        let skipped = query(newest.before).saved(&reader).unwrap();
+        assert!(skipped.skipped && skipped.rows.is_empty());
+        let oldest = query(skipped.before).saved(&reader).unwrap();
+        assert_eq!(oldest.rows[0].text, "first");
+        assert!(oldest.before.is_none());
+        let mut history = SessionHistory::stored(address, 3, 3);
+        history.push(HistoryItem::user_command(
+            protocol::Content::text("expanded"),
+            "fourth",
+        ));
+        let mut doc = crate::SessionDocument::new(
+            crate::Session::new(1, dir.path().to_owned()),
+            crate::NoRecords::default(),
+            None,
+        );
+        doc.set_history_for_test(history);
+        let page = query(None).live(&doc, "owner").unwrap().finish().unwrap();
+        assert_eq!(page.rows[0].text, "fourth");
+        let content = |before| Query {
+            view: View::Content,
+            ..query(before)
+        };
+        assert_eq!(
+            content(None)
+                .live(&doc, "owner")
+                .unwrap()
+                .finish()
+                .unwrap()
+                .rows[0]
+                .text,
+            "expanded"
+        );
+        assert!(content(page.before.clone()).live(&doc, "owner").is_err());
+        assert!(query(page.before.clone()).live(&doc, "other").is_err());
+        let previous = query(page.before)
+            .live(&doc, "owner")
+            .unwrap()
+            .finish()
+            .unwrap();
+        assert_eq!(previous.rows[0].text, "third");
+        assert!(query(previous.before.clone()).saved(&reader).is_err());
+        let pending = query(previous.before.clone()).live(&doc, "owner").unwrap();
+        doc.record_change();
+        assert!(pending.finish().is_err());
+        assert!(query(previous.before).live(&doc, "owner").is_err());
     }
 
     #[test]

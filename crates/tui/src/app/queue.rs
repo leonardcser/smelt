@@ -1,9 +1,12 @@
 use super::prompt_runtime::PendingPromptRecovery;
 use crate::input::{PromptReplay, PromptState, PromptSubmission};
 use protocol::Content;
-pub(crate) use smelt_core::lua::QueueStage;
+use smelt_core::host::TurnReply;
+use smelt_harness::session_host::schedule::{Literal, SessionInput};
+use smelt_kernel::queue::InputQueue;
+pub(crate) use smelt_kernel::queue::QueueStage;
 #[cfg(any(test, feature = "harness"))]
-pub(crate) use smelt_harness::queue::MAX_QUEUED_MESSAGES;
+pub(crate) use smelt_kernel::queue::MAX_QUEUED_MESSAGES;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) struct QueuedRow {
@@ -11,14 +14,17 @@ pub(crate) struct QueuedRow {
     pub(crate) text: String,
 }
 
-#[derive(Clone)]
+pub(crate) enum InputSource {
+    Prompt(Option<protocol::history::ImagePlacement>),
+    Literal(Option<TurnReply>),
+}
+
 pub(crate) enum QueuedTurnOptions {
     Default,
     CustomCommand { scope: Box<super::CommandScope> },
 }
 
-#[derive(Clone)]
-pub(crate) struct QueuedRequest {
+pub struct QueuedRequest {
     pub(crate) display: String,
     pub(crate) content: Content,
     pub(crate) sent_at_ms: u64,
@@ -49,7 +55,7 @@ impl QueuedRequest {
 
 /// A custom command whose prompt is still being read and expanded.
 #[derive(Clone)]
-pub(crate) struct PreparingCommand {
+pub struct PreparingCommand {
     pub(crate) display: String,
     pub(crate) sent_at_ms: u64,
     /// Identifies the preparation, and cancels it.
@@ -62,8 +68,8 @@ impl PreparingCommand {
     }
 }
 
-#[derive(Clone)]
-pub(crate) enum QueuedInput {
+pub enum QueuedInput {
+    Literal(Literal),
     Request(Box<QueuedRequest>),
     PreparingCommand(PreparingCommand),
     Command {
@@ -152,6 +158,7 @@ impl QueuedInput {
     pub(crate) fn display(&self) -> String {
         match self {
             QueuedInput::Request(req) => req.display.clone(),
+            Self::Literal(literal) => literal.text.clone(),
             Self::Command { display, .. }
             | Self::PreparingCommand(PreparingCommand { display, .. }) => display.clone(),
             QueuedInput::Delivery(note) => note.text().to_string(),
@@ -161,6 +168,7 @@ impl QueuedInput {
     pub(crate) fn sent_at_ms(&self) -> Option<u64> {
         match self {
             Self::Request(req) => Some(req.sent_at_ms),
+            Self::Literal(literal) => Some(literal.sent_at_ms),
             Self::Command { sent_at_ms, .. }
             | Self::PreparingCommand(PreparingCommand { sent_at_ms, .. }) => Some(*sent_at_ms),
             Self::Delivery(_) => None,
@@ -168,13 +176,17 @@ impl QueuedInput {
     }
 }
 
-impl smelt_harness::queue::QueueInput for QueuedInput {
+impl smelt_kernel::queue::QueueInput for QueuedInput {
     fn is_ready(&self) -> bool {
         !matches!(self, Self::PreparingCommand(_))
     }
 
     fn can_queue_for_request(&self) -> bool {
-        !matches!(self, Self::Delivery(_))
+        match self {
+            Self::Literal(literal) => literal.reply.is_none(),
+            Self::Request(_) | Self::Command { .. } | Self::PreparingCommand { .. } => true,
+            Self::Delivery(_) => false,
+        }
     }
 
     fn steer_input(&self) -> Option<protocol::StartTurnInput> {
@@ -190,6 +202,9 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
                 .with_image_placement(req.image_placement())
             }
             QueuedInput::Request(req) => protocol::StartTurnInput::user(req.content.clone()),
+            Self::Literal(literal) => {
+                protocol::StartTurnInput::user(Content::text(literal.text.clone()))
+            }
             QueuedInput::Command { display, line, .. } => {
                 protocol::StartTurnInput::user_command(Content::text(line.clone()), display.clone())
             }
@@ -199,6 +214,25 @@ impl smelt_harness::queue::QueueInput for QueuedInput {
             return None;
         }
         Some(input.with_sent_at_ms(self.sent_at_ms()?))
+    }
+
+    fn returns_to_user(&self) -> bool {
+        !matches!(self, Self::Literal(_) | Self::Delivery(_))
+    }
+}
+
+impl From<Literal> for QueuedInput {
+    fn from(literal: Literal) -> Self {
+        Self::Literal(literal)
+    }
+}
+
+impl SessionInput for QueuedInput {
+    fn reply(&self) -> Option<&TurnReply> {
+        match self {
+            Self::Literal(literal) => literal.reply.as_ref(),
+            _ => None,
+        }
     }
 }
 
@@ -225,5 +259,55 @@ fn display_replay(display: &str) -> PromptReplay {
         source: PromptState::strip_attachment_markers(display),
         attachments: Vec::new(),
         image_indices: Vec::new(),
+    }
+}
+
+impl super::TuiApp {
+    pub(crate) fn queue(&self) -> &InputQueue<QueuedInput> {
+        &self.conversation.runtime.queue
+    }
+
+    pub(crate) fn queue_mut(&mut self) -> &mut InputQueue<QueuedInput> {
+        &mut self.conversation.runtime.queue
+    }
+
+    pub(crate) fn queued_rows(&self) -> Vec<QueuedRow> {
+        self.queue()
+            .pending()
+            .map(|(stage, input)| QueuedRow {
+                stage,
+                text: input.display(),
+            })
+            .collect()
+    }
+
+    /// Replaces the preparing command `preparation` with its expansion, or
+    /// drops it. Returns whether it was queued.
+    pub(super) fn finish_queued_command(
+        &mut self,
+        preparation: &CancellationToken,
+        mut command: Option<super::custom_commands::CustomCommand>,
+    ) -> bool {
+        let mut found = false;
+        self.queue_mut().update_preparing(|queued| {
+            let QueuedInput::PreparingCommand(preparing) = queued else {
+                return true;
+            };
+            if preparing.preparation != *preparation {
+                return true;
+            }
+            found = true;
+            let Some(command) = command.take() else {
+                return false;
+            };
+            *queued = QueuedInput::custom_command_request(command, preparing.sent_at_ms);
+            true
+        });
+        found
+    }
+
+    #[cfg(any(test, feature = "harness"))]
+    pub(crate) fn queued_texts(&self) -> Vec<String> {
+        self.queued_rows().into_iter().map(|row| row.text).collect()
     }
 }

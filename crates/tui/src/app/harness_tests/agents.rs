@@ -368,16 +368,13 @@ fn a_prompt_queues_until_the_native_session_finishes_its_own_work() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert_eq!(
-        app.tui.prompt.queued_texts(),
-        vec!["next question".to_owned()]
-    );
+    assert_eq!(app.tui.queued_texts(), vec!["next question".to_owned()]);
     assert!(!started_turn(&app));
 
     native_session(&mut app, true, false);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert!(app.tui.prompt.queued_texts().is_empty());
+    assert!(app.tui.queued_texts().is_empty());
     assert!(started_turn(&app));
 }
 
@@ -394,7 +391,7 @@ fn enter_on_an_empty_prompt_sends_a_queued_prompt_while_the_native_session_works
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert!(app.tui.prompt.queued_texts().is_empty());
+    assert!(app.tui.queued_texts().is_empty());
     assert!(started_turn(&app));
 }
 
@@ -408,10 +405,7 @@ fn enter_on_an_empty_prompt_keeps_a_queued_prompt_while_a_plugin_is_busy() {
     app.press(KeyCode::Enter);
     app.wait_for_turn_dispatch();
     app.feed_one(SourceEvent::Tick(0));
-    assert_eq!(
-        app.tui.prompt.queued_texts(),
-        vec!["next question".to_owned()]
-    );
+    assert_eq!(app.tui.queued_texts(), vec!["next question".to_owned()]);
     assert!(!started_turn(&app));
 }
 
@@ -560,7 +554,7 @@ fn sent(app: &mut TestApp, expected: impl Fn(&protocol::UiCommand) -> bool) -> b
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_background_shells_wait_without_blocking_completion() {
     use protocol::event::CONTROL_SOCKET_ENV;
-    use smelt_core::public_status::PublicState;
+    use smelt_control::public_status::PublicState;
     use smelt_core::session_control::request_completion;
 
     let mut app = TestApp::builder().build();

@@ -10,6 +10,10 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 
 ## Built-in commands
 
+From another terminal, `smelt session get <id> commands` lists the commands you
+can run with [local control](../guide/control.md). For example, use
+`smelt session run <id> reasoning high`. `session send` sends text only.
+
 | Command                                                                | Description                                                                                                  |
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `/goal [objective|subcommand]`                                         | Create, inspect, pause, resume, block, complete, or clear a persistent session goal                          |
@@ -27,6 +31,9 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/export`                                                              | Export conversation; prompts for clipboard or file                                                           |
 | `/copy [--role ROLE] [--headers] [N]`                                  | Copy the newest matching conversation messages to the system clipboard                                       |
 | `/yank ...`                                                            | Alias for `/copy`                                                                                            |
+| `/mode NAME`                                                           | Select a registered agent mode                                                                               |
+| `/projects [add\|remove PATH]`                                         | Pick, add or remove a project                                                                                |
+| `/access [add\|read\|remove PATH]`                                     | Grant or revoke directory access without changing projects                                                   |
 | `/model [provider/model]`                                              | Switch model (opens picker if no name given)                                                                 |
 | `/fast [on|off|toggle]`                                                | Toggle accelerated inference when the active model supports it                                               |
 | `/theme [name]`                                                        | Preview a bundled UI and syntax theme for this session                                                       |
@@ -53,6 +60,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/help`                                                                | Show keybindings (also `F1`)                                                                                 |
 | `/docs`                                                                | Open the smelt documentation in your browser                                                                 |
 | `/tip`                                                                 | Show a discovery tip, even when automatic tips are off                                                       |
+| `/control [on\|off]`                                                   | Show or change [local session control](../guide/control.md) until smelt exits                                |
 | `/btw <question>`                                                      | Ask a side question in a dialog; `Tab` follows up, `f` saves it as a new session                             |
 | `/brief [scope] [focus]`                                               | Summarize planned or completed changes compactly                                                             |
 | `/handoff [focus]`                                                     | Write a continuation handoff for another agent                                                               |

@@ -2,16 +2,24 @@
 //! keeps its own payload (for example, editor state for a withdrawn input).
 
 use protocol::{StartTurnInput, SteerId};
-use smelt_core::lua::QueueStage;
 use std::collections::VecDeque;
 
 pub const MAX_QUEUED_MESSAGES: usize = 64;
 
-/// What to do with input intended for the next model request.
-pub enum RequestRoute {
-    Steer,
-    WaitForRetry,
-    NextTurn,
+/// What queued input waits for: the next model request or the next turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueueStage {
+    Request,
+    Turn,
+}
+
+impl QueueStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Turn => "turn",
+        }
+    }
 }
 
 /// A client may queue an input that can start a turn but cannot join one.
@@ -21,6 +29,9 @@ pub trait QueueInput {
     fn is_ready(&self) -> bool;
     fn can_queue_for_request(&self) -> bool;
     fn steer_input(&self) -> Option<StartTurnInput>;
+    /// Whether cancelling hands this input back to the person who typed it.
+    /// Input from anyone else stays queued.
+    fn returns_to_user(&self) -> bool;
 }
 
 struct Request<T> {
@@ -42,6 +53,7 @@ pub struct InputQueue<T> {
     turns: VecDeque<T>,
     returning: VecDeque<Returning<T>>,
     next_steer: u64,
+    revision: u64,
 }
 
 impl<T> Default for InputQueue<T> {
@@ -51,6 +63,7 @@ impl<T> Default for InputQueue<T> {
             turns: VecDeque::new(),
             returning: VecDeque::new(),
             next_steer: 0,
+            revision: 0,
         }
     }
 }
@@ -76,14 +89,39 @@ fn take_matching<T>(
 }
 
 impl<T: QueueInput> InputQueue<T> {
+    /// Changes whenever what is queued does.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    fn waiting(&self) -> impl Iterator<Item = &T> {
+        self.requests
+            .iter()
+            .map(|entry| &entry.input)
+            .chain(&self.turns)
+    }
+
+    /// Whether every waiting input would return to the user on cancellation.
+    pub fn returns_to_user(&self) -> bool {
+        self.waiting().all(T::returns_to_user)
+    }
+
     /// Includes withdrawals that have not yet returned to the client.
     pub fn len(&self) -> usize {
         self.requests.len() + self.turns.len() + self.returning.len()
     }
 
-    /// Whether no input waits for the agent. Withdrawals wait for the client.
     pub fn is_empty(&self) -> bool {
-        self.requests.is_empty() && self.turns.is_empty()
+        self.len() == 0
+    }
+
+    /// Whether input waits for the agent. Withdrawals wait for the client.
+    pub fn has_waiting(&self) -> bool {
+        !self.requests.is_empty() || !self.turns.is_empty()
     }
 
     pub fn pending(&self) -> impl Iterator<Item = (QueueStage, &T)> {
@@ -101,6 +139,10 @@ impl<T: QueueInput> InputQueue<T> {
     /// Finish or discard preparations in place. Never touch an input already
     /// handed to the engine or withdrawn by the user.
     pub fn update_preparing(&mut self, mut keep: impl FnMut(&mut T) -> bool) {
+        if self.pending().all(|(_, input)| input.is_ready()) {
+            return;
+        }
+        self.changed();
         self.requests
             .retain_mut(|entry| entry.input.is_ready() || keep(&mut entry.input));
         self.turns
@@ -121,12 +163,14 @@ impl<T: QueueInput> InputQueue<T> {
             .is_some_and(QueueInput::can_queue_for_request)
     }
 
-    pub fn clear(&mut self) -> bool {
-        let changed = !self.is_empty() || !self.returning.is_empty();
+    pub fn clear(&mut self) {
+        if self.is_empty() {
+            return;
+        }
         self.requests.clear();
         self.turns.clear();
         self.returning.clear();
-        changed
+        self.changed();
     }
 
     fn request(&mut self, input: T) -> Request<T> {
@@ -143,13 +187,30 @@ impl<T: QueueInput> InputQueue<T> {
             return false;
         }
         match stage {
-            QueueStage::Turn => self.turns.push_back(input),
+            QueueStage::Turn => self.push_turn(input),
             QueueStage::Request if input.can_queue_for_request() => {
                 let entry = self.request(input);
                 self.requests.push_back(entry);
+                self.changed();
             }
             QueueStage::Request => return false,
         }
+        true
+    }
+
+    /// Queue work of the owner itself, which no limit may refuse.
+    pub fn push_turn(&mut self, input: T) {
+        self.turns.push_back(input);
+        self.changed();
+    }
+
+    /// Withdraw one unstarted turn without disturbing steering or queue order.
+    pub fn withdraw_turn(&mut self, matches: impl Fn(&T) -> bool) -> bool {
+        let Some(index) = self.turns.iter().position(matches) else {
+            return false;
+        };
+        self.turns.remove(index);
+        self.changed();
         true
     }
 
@@ -162,6 +223,7 @@ impl<T: QueueInput> InputQueue<T> {
         };
         let entry = self.request(input);
         self.requests.push_back(entry);
+        self.changed();
         true
     }
 
@@ -180,6 +242,10 @@ impl<T: QueueInput> InputQueue<T> {
     }
 
     pub fn pop_next_for_turn(&mut self) -> Option<(QueueStage, T)> {
+        if !self.has_waiting() {
+            return None;
+        }
+        self.changed();
         self.requests
             .pop_front()
             .map(|entry| (QueueStage::Request, entry.input))
@@ -192,6 +258,7 @@ impl<T: QueueInput> InputQueue<T> {
 
     /// Restore an input whose submission failed, before anything queued since.
     pub fn push_front(&mut self, stage: QueueStage, input: T) {
+        self.changed();
         match stage {
             QueueStage::Request => {
                 let request = self.request(input);
@@ -215,6 +282,9 @@ impl<T: QueueInput> InputQueue<T> {
             |entry| ids.contains(&entry.id),
             |entry| committed.push(entry.input),
         );
+        if !committed.is_empty() {
+            self.changed();
+        }
         committed
     }
 
@@ -235,25 +305,36 @@ impl<T: QueueInput> InputQueue<T> {
         }
     }
 
-    /// Withdraw all queued input. The client sends the returned IDs to the engine.
-    pub fn withdraw_all(&mut self) -> Vec<SteerId> {
-        let mut ids = Vec::new();
-        for entry in self.requests.drain(..) {
-            let awaiting = entry.steered.then_some(entry.id);
-            ids.extend(awaiting);
-            self.returning.push_back(Returning {
-                stage: QueueStage::Request,
-                input: entry.input,
-                awaiting,
-            });
+    /// Withdraw what returns to the user and leave the rest queued. The client
+    /// sends the returned IDs to the engine. `None` means nothing returns.
+    pub fn withdraw_for_user(&mut self) -> Option<Vec<SteerId>> {
+        if !self.waiting().any(T::returns_to_user) {
+            return None;
         }
-        self.returning
-            .extend(self.turns.drain(..).map(|input| Returning {
+        self.changed();
+        let returning = &mut self.returning;
+        let mut ids = Vec::new();
+        take_matching(
+            &mut self.requests,
+            |entry| entry.input.returns_to_user(),
+            |entry| {
+                let awaiting = entry.steered.then_some(entry.id);
+                ids.extend(awaiting);
+                returning.push_back(Returning {
+                    stage: QueueStage::Request,
+                    input: entry.input,
+                    awaiting,
+                });
+            },
+        );
+        take_matching(&mut self.turns, T::returns_to_user, |input| {
+            returning.push_back(Returning {
                 stage: QueueStage::Turn,
                 input,
                 awaiting: None,
-            }));
-        ids
+            });
+        });
+        Some(ids)
     }
 
     /// Restore in submission order only once all withdrawals are settled.
@@ -261,10 +342,16 @@ impl<T: QueueInput> InputQueue<T> {
         if self.returning.iter().any(|entry| entry.awaiting.is_some()) {
             return Vec::new();
         }
+        if !self.returning.is_empty() {
+            self.changed();
+        }
         self.returning.drain(..).map(|entry| entry.input).collect()
     }
 
     pub fn take_for_interrupt(&mut self) -> InterruptedQueue<T> {
+        if self.has_waiting() {
+            self.changed();
+        }
         let mut turns: VecDeque<_> = self.requests.drain(..).map(|entry| entry.input).collect();
         turns.append(&mut self.turns);
         InterruptedQueue(turns)
@@ -277,6 +364,7 @@ impl<T: QueueInput> InputQueue<T> {
         }
         turns.append(&mut self.turns);
         self.turns = turns;
+        self.changed();
         true
     }
 }

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-pub(crate) fn runtime_root() -> PathBuf {
+pub fn runtime_root() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -8,14 +8,14 @@ pub(crate) fn runtime_root() -> PathBuf {
 }
 
 #[cfg(unix)]
-pub(crate) fn uid() -> u32 {
+pub fn uid() -> u32 {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() }
 }
 
 /// Refuse links and directories owned by another user.
 #[cfg(unix)]
-pub(crate) fn create_private_dir(directory: &std::path::Path) -> std::io::Result<()> {
+pub fn create_private_dir(directory: &std::path::Path) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
     std::fs::DirBuilder::new()
         .recursive(true)

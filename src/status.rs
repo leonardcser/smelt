@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 use smelt_cli::{Command, Flag, Matches};
-use smelt_core::public_status;
+use smelt_control::public_status;
 
 pub(crate) struct StatusArgs {
     pid: Option<u32>,
@@ -108,7 +108,7 @@ fn print(value: &impl serde::Serialize, json: bool, format: fn(&Value) -> String
 }
 
 /// One `key: value` line per field of a record, nested keys joined by dots.
-fn fields(record: &Value) -> String {
+pub(crate) fn fields(record: &Value) -> String {
     fn push(out: &mut String, key: &str, value: &Value) {
         match value {
             Value::Object(map) => {
@@ -131,19 +131,21 @@ fn fields(record: &Value) -> String {
 
 /// A table of the records' main fields, one row per record.
 fn table(records: &Value) -> String {
+    format_table(records, COLUMNS)
+}
+
+pub(crate) fn format_table<const N: usize>(records: &Value, columns: [(&str, &str); N]) -> String {
     let records = records.as_array().map(Vec::as_slice).unwrap_or_default();
     if records.is_empty() {
         return "no running smelt processes found\n".into();
     }
-    let header = COLUMNS.map(|(name, _)| name.to_string());
-    let rows: Vec<[String; COLUMNS.len()]> = std::iter::once(header)
-        .chain(
-            records
-                .iter()
-                .map(|record| COLUMNS.map(|(_, pointer)| text(record.pointer(pointer)))),
-        )
+    let header = columns.map(|(name, _)| name.to_string());
+    let rows: Vec<[String; N]> = std::iter::once(header)
+        .chain(records.iter().map(|record| {
+            columns.map(|(_, pointer)| text(record.pointer(pointer)).replace(char::is_control, " "))
+        }))
         .collect();
-    let widths: Vec<usize> = (0..COLUMNS.len())
+    let widths: Vec<usize> = (0..N)
         .map(|column| {
             rows.iter()
                 .map(|row| row[column].chars().count())

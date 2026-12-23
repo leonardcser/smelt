@@ -36,12 +36,31 @@ impl LuaHost for Core {
     }
 }
 
+mod change;
+pub use change::{apply_controlled, apply_local, Review, SessionOps};
+pub use protocol::session::{
+    ControlError, SessionChange, SessionError, SubmissionState, TurnAnswer, TurnPause,
+};
+
+mod submission;
+pub use submission::{TurnReceipt, TurnReply};
+
+pub type QuestionReply = Box<dyn FnOnce(Result<String, String>)>;
+
 /// What Lua may read and do in the session a frontend runs, the same under
 /// every frontend.
 pub trait LuaSession {
     fn session_id(&self) -> String;
 
     fn status(&self) -> SessionStatus;
+
+    fn submit(&mut self, text: String, reply: TurnReply) -> Result<(), String>;
+
+    /// Ask literal text on the active model without tools or history changes.
+    fn ask_private(&mut self, text: String, done: QuestionReply);
+
+    fn queue_command(&mut self, command: crate::lua::Invocation) -> Result<(), String>;
+    fn operations(&mut self) -> &mut dyn SessionOps;
 
     /// The messages the next request sends.
     fn model_messages(&self) -> Result<Vec<protocol::Message>, String>;
@@ -55,8 +74,6 @@ pub trait LuaSession {
         first_live_message_index: usize,
         tokens_before: Option<u32>,
     ) -> bool;
-
-    fn engine_state(&self) -> EngineState;
 
     /// Changes when the active turn ends or is replaced, or work is cancelled.
     fn turn_epoch(&self) -> String;
@@ -126,14 +143,9 @@ pub struct EngineState {
     pub turn_active: bool,
     pub continuation_token: Option<u64>,
     /// Automatic turn dispatch is stopped after an error or cancellation.
-    pub pause: Option<EnginePause>,
+    pub pause: Option<TurnPause>,
     /// The custom command the paused turn runs for.
     pub command: Option<String>,
-}
-
-pub struct EnginePause {
-    pub error_kind: Option<&'static str>,
-    pub retry_at_ms: Option<u64>,
 }
 
 scoped_thread_local!(static mut HOST: for<'a> &'a mut dyn LuaHost);

@@ -9,7 +9,7 @@ description: "Agent modes. Lua API reference for smelt.mode in smelt, the Lua-sc
 
 **Availability:** Some functions need the terminal UI; each function below says which.
 
-Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get("mode")` reads the active mode, `smelt.mode.set(v)` sets it in a TUI session, and `smelt.mode.cycle_list()` lists the cycle.
+Agent modes. A mode sets the most a tool call may do without asking (see `smelt.permissions`). `smelt.signal.get("mode")` reads the active mode, `smelt.mode.set(v)` sets it in a live session, and `smelt.mode.cycle_list()` lists the cycle.
 
 ## `smelt.mode.cycle`
 
@@ -74,9 +74,9 @@ Register an agent mode. A new name goes at the end of the cycle, or after `spec.
 fun(mode: string): nil
 ```
 
-**Availability:** Terminal UI only; raises in headless mode.
+**Availability:** Everywhere, including headless mode.
 
 **Effect:** Call it from a hook or a callback. It raises in a module body, while the config loads.
 
-Set the active agent mode. The change is applied immediately to the UI and persisted according to the active remember policy.
+Select a registered agent mode for this session.
 

@@ -90,6 +90,14 @@ pub struct Inference {
     observers: Observers,
 }
 
+pub(crate) fn answer_text(reply: Message) -> Result<String, ModelError> {
+    reply
+        .content
+        .map(|content| content.text_content().into_owned())
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| ModelError::empty_answer(None))
+}
+
 impl Inference {
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.request.settings.system_prompt = prompt.into();
@@ -154,12 +162,7 @@ impl Inference {
         }
     }
     pub async fn text(self) -> Result<String, ModelError> {
-        let reply = self.run().await?;
-        reply
-            .content
-            .map(|content| content.text_content().into_owned())
-            .filter(|text| !text.trim().is_empty())
-            .ok_or_else(|| ModelError::empty_answer(None))
+        answer_text(self.run().await?)
     }
     /// Request schema enforcement on providers that support it. Unsupported
     /// models may return unconstrained text; `json` always checks it locally.

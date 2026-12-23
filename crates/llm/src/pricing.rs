@@ -31,6 +31,7 @@ impl ModelPricing {
     }
 }
 
+#[cfg(test)]
 const ZERO: ModelPricing = ModelPricing {
     input: 0.0,
     output: 0.0,
@@ -38,22 +39,7 @@ const ZERO: ModelPricing = ModelPricing {
     cache_write: 0.0,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PricingSource {
-    Config,
-    Catalog,
-    None,
-}
-
-impl PricingSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Config => "config override",
-            Self::Catalog => "models.dev",
-            Self::None => "none",
-        }
-    }
-}
+pub use protocol::managed_usage::{PricingSource, Rates};
 
 #[derive(Debug, Clone, Copy)]
 pub struct ResolvedPricing {
@@ -67,36 +53,37 @@ pub fn resolve(
     api_base: &str,
     config: &ModelConfig,
 ) -> ResolvedPricing {
-    let has_config_override = config.input_cost.is_some()
+    let catalog = crate::catalog::lookup(provider_type, api_base, model).and_then(|e| e.pricing);
+    let rates = resolve_rates(config, catalog);
+    ResolvedPricing {
+        source: rates.source,
+        pricing: ModelPricing {
+            input: rates.input.unwrap_or_default(),
+            output: rates.output.unwrap_or_default(),
+            cache_read: rates.cache_read.unwrap_or_default(),
+            cache_write: rates.cache_write.unwrap_or_default(),
+        },
+    }
+}
+
+pub fn resolve_rates(config: &ModelConfig, catalog: Option<ModelPricing>) -> Rates {
+    let source = if config.input_cost.is_some()
         || config.output_cost.is_some()
         || config.cache_read_cost.is_some()
-        || config.cache_write_cost.is_some();
-    let catalog_hit =
-        crate::catalog::lookup(provider_type, api_base, model).and_then(|e| e.pricing);
-
-    if has_config_override {
-        let base = catalog_hit.unwrap_or(ZERO);
-        return ResolvedPricing {
-            pricing: ModelPricing {
-                input: config.input_cost.unwrap_or(base.input),
-                output: config.output_cost.unwrap_or(base.output),
-                cache_read: config.cache_read_cost.unwrap_or(base.cache_read),
-                cache_write: config.cache_write_cost.unwrap_or(base.cache_write),
-            },
-            source: PricingSource::Config,
-        };
-    }
-
-    if let Some(catalog) = catalog_hit {
-        return ResolvedPricing {
-            pricing: catalog,
-            source: PricingSource::Catalog,
-        };
-    }
-
-    ResolvedPricing {
-        pricing: ZERO,
-        source: PricingSource::None,
+        || config.cache_write_cost.is_some()
+    {
+        PricingSource::Config
+    } else if catalog.is_some() {
+        PricingSource::Catalog
+    } else {
+        PricingSource::None
+    };
+    Rates {
+        source,
+        input: config.input_cost.or(catalog.map(|p| p.input)),
+        output: config.output_cost.or(catalog.map(|p| p.output)),
+        cache_read: config.cache_read_cost.or(catalog.map(|p| p.cache_read)),
+        cache_write: config.cache_write_cost.or(catalog.map(|p| p.cache_write)),
     }
 }
 
@@ -104,6 +91,18 @@ pub fn resolve(
 mod tests {
     use super::*;
     use protocol::TokenUsage;
+
+    #[test]
+    fn inspection_distinguishes_a_free_rate_from_a_missing_one() {
+        let config = ModelConfig {
+            input_cost: Some(0.0),
+            ..ModelConfig::default()
+        };
+        let rates = resolve_rates(&config, None);
+        assert_eq!(rates.input, Some(0.0));
+        assert_eq!(rates.output, None);
+        assert_eq!(resolve_rates(&config, Some(ZERO)).output, Some(0.0));
+    }
 
     fn usage(
         prompt: u32,

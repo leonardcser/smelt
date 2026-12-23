@@ -22,12 +22,14 @@ smelt upgrade check [--channel stable|unstable] [--json]
 smelt upgrade status [--json]
 ```
 
-When a message is provided, it auto-submits on startup. Running with no
-arguments and no config file launches the interactive setup wizard.
+smelt sends `MESSAGE` on startup. If you have no config file, running `smelt`
+without arguments opens the setup wizard.
 
-CLI flags always take precedence over config values. Runtime choices made inside
-the TUI, such as `/model`, are remembered for the next launch unless disabled
-with `smelt.settings.remember`.
+CLI flags override config. smelt remembers choices like `/model` for the next
+launch unless you disable `smelt.settings.remember`.
+
+Use `--headless` for one prompt or `--headless --control` to keep a session
+running. See [Live sessions](#live-sessions).
 
 ## Initial message
 
@@ -96,6 +98,47 @@ a checkout. Either side of a range may be left out, and `...` works the same.
 | `<SESSION>`           | Session id or unique prefix to export |
 | `-o, --output <PATH>` | Output file path. Defaults to stdout  |
 
+### Live sessions
+
+Enable control with `smelt --control` or `/control on` in a running terminal.
+Use `smelt session list` to find `<SESSION>`.
+
+```text
+smelt --control [MESSAGE]
+smelt --headless --control [MESSAGE]
+
+smelt session list [--json]
+smelt session watch [SESSION [--events]]
+smelt session get <SESSION> [RESOURCE] [--json]
+smelt session get <SESSION> messages [--last N] [--before CURSOR] [--json]
+smelt session get <SESSION> usage [--refresh PROVIDER] [--json]
+smelt session get <SESSION> submissions [ID] [--json]
+smelt session get <SESSION> turns [--after TURN] [--limit N] [--json]
+smelt session get <SESSION> turns <TURN> [--json]
+smelt session last <SESSION> [--json]
+
+smelt session send <SESSION> <TEXT> [--wait | --key KEY] [--json]
+smelt session wait <SESSION> <SUBMISSION> [--json]
+smelt session withdraw <SESSION> <SUBMISSION> [--json]
+smelt session ask <SESSION> <TEXT> [--json]
+smelt session steer <SESSION> <TEXT> [--turn ID] [--json]
+smelt session cancel <SESSION> [--turn ID] [--json]
+smelt session restart <SESSION> [--json]
+smelt session stop <SESSION> [--json]
+
+smelt session run [--json] <SESSION> <COMMAND> [ARG...]
+smelt session approve <SESSION> <REQUEST> [--json]
+smelt session deny <SESSION> <REQUEST> [--json]
+smelt control (--stdio | --public-key)
+```
+
+Resources: `models`, `providers`, `modes`, `usage`, `permissions`, `commands`,
+`requests`, `submissions`, `turns` and `messages`. Without a resource `get` returns the
+live snapshot. `watch` always emits JSON Lines.
+
+See [Local session control](../guide/control.md) for examples, permissions
+and JSON-RPC.
+
 ### Session maintenance
 
 All saved sessions share one SQLite database. smelt returns freed pages to the
@@ -161,6 +204,7 @@ JSON records contain:
 | `running_procs`, `running_agents` | Background processes and subagents the session runs                                            |
 | `workspace`                       | Where the process works (see below)                                                            |
 | `session`                         | The session the process shows (see below)                                                      |
+| `control`                         | Optional [live control target and activity](../guide/control.md#persistent-json-rpc)           |
 | `updated_at_ms`                   | Unix timestamp of the latest status change                                                     |
 
 The `workspace` object contains:
@@ -336,23 +380,25 @@ See [Headless sessions](../guide/headless.md#sessions).
 
 ## Runtime
 
-| Flag                  | Description                                                                          |
-| --------------------- | ------------------------------------------------------------------------------------ |
-| `--version` / `-v`    | Print the smelt build identity (same as `/version`)                                  |
-| `--headless`          | No TUI; requires a message or `--prompt-file`. See [Headless](../guide/headless.md). |
-| `--acp`               | Run smelt as an [Agent Client Protocol (ACP) agent](../guide/editors.md) over stdio. |
-| `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)                    |
-| `--verbose`           | Show tool output in headless mode                                                    |
-| `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                                    |
-| `--log-level <LEVEL>` | `debug`, `info`, `warn`, `error` (default: `info`)                                   |
-| `--bench`             | Print timing summary on exit                                                         |
+| Flag                  | Description                                                                                                                             |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `--version` / `-v`    | Print the smelt build identity (same as `/version`)                                                                                     |
+| `--headless`          | No TUI; requires a message, `--prompt-file` or `--control`. See [Headless](../guide/headless.md).                                       |
+| `--control`           | Accept [local control](../guide/control.md). With `--headless`, stay running between prompts. Incompatible with `--acp` and `--format`. |
+| `--acp`               | Run smelt as an [Agent Client Protocol (ACP) agent](../guide/editors.md) over stdio.                                                    |
+| `--format <FORMAT>`   | Headless output format: `text` (default) or `json` (JSONL events)                                                                       |
+| `--verbose`           | Show tool output in headless mode                                                                                                       |
+| `--color <WHEN>`      | Color output: `auto` (default), `always`, `never`                                                                                       |
+| `--log-level <LEVEL>` | `debug`, `info`, `warn`, `error` (default: `info`)                                                                                      |
+| `--bench`             | Print timing summary on exit                                                                                                            |
 
 ## Exit status
 
-A successful command exits with status `0`. Runtime, storage, authentication,
-configuration, and failed health-check errors use status `1`. Invalid arguments
-and unsupported flag combinations are rejected by the CLI parser with status
-`2`. A headless model turn that fails after dispatch returns `3`, and an
-interrupted headless turn returns `130`. Headless shell escapes propagate the
-child command's status. See the
-[Headless guide](../guide/headless.md#exit-codes).
+- `0`: Success.
+- `1`: Runtime, storage, authentication, config or health-check failure.
+- `2`: Invalid arguments or incompatible flags.
+- `3`: Headless turn failed after it started.
+- `130`: Headless turn interrupted.
+
+Headless shell escapes return the child command's status. See
+[Headless exit codes](../guide/headless.md#exit-codes).

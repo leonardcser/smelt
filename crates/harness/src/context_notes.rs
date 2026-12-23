@@ -5,6 +5,24 @@ pub fn cwd_note(cwd: &Path, worktree_root: &Path) -> String {
     cwd_note_for_project(cwd, &project)
 }
 
+pub fn workspace_note(cwd: &Path, core: &smelt_core::Core) -> String {
+    let mut text = cwd_note_for_project(cwd, core.projects.active());
+    for project in core.projects.iter().skip(1) {
+        text.push_str(&format!(
+            "\nAttached project: {}",
+            project.active_root.display()
+        ));
+    }
+    for (path, access) in core.permissions.directories() {
+        text.push_str(&format!(
+            "\nAdditional access ({}): {}",
+            access.as_str(),
+            path.display()
+        ));
+    }
+    text
+}
+
 /// Format the workspace note from already discovered Git data.
 pub fn cwd_note_for_project(cwd: &Path, project: &smelt_worktree::ProjectContext) -> String {
     if project.managed_worktree {

@@ -22,17 +22,7 @@ pub enum PublicState {
     NeedsAttention,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PublicReason {
-    Permission,
-    Question,
-    TurnComplete,
-    Error,
-    Auth,
-    Setup,
-    Interrupted,
-}
+pub use protocol::session::PublicReason;
 
 /// A status record: which process wrote it and when, around what the process
 /// reports.
@@ -52,6 +42,13 @@ pub struct PublicStatus {
 /// What a process reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<LiveControl>,
+    /// Other agents can send this session messages, even without control.
+    #[serde(default)]
+    pub messages: bool,
+    #[serde(default)]
+    pub activity: LiveActivity,
     pub state: PublicState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<PublicReason>,
@@ -63,6 +60,32 @@ pub struct StatusReport {
     pub running_agents: u32,
     pub workspace: PublicWorkspace,
     pub session: PublicSession,
+}
+
+/// Session progress, independent of whether commands are accepted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveActivity {
+    pub turn: Option<u64>,
+    pub last_finished_turn: Option<u64>,
+    pub last_finished_at_ms: Option<u64>,
+    pub queued: usize,
+    pub history_count: usize,
+}
+
+/// How a session that accepts local commands decides approvals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveControl {
+    pub headless: bool,
+    pub approvals: bool,
+    /// Only the IDs are public. What they ask stays on the control endpoint.
+    pub requests: Vec<String>,
+}
+
+#[cfg(unix)]
+pub fn control_path(pid: u32) -> io::Result<PathBuf> {
+    let directory = runtime_root().join(format!("smelt-live-{}", smelt_paths::runtime_dir::uid()));
+    smelt_paths::runtime_dir::create_private_dir(&directory)?;
+    Ok(directory.join(format!("{pid}.sock")))
 }
 
 /// Where a process works.
@@ -94,20 +117,6 @@ pub struct PublicSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub created_at_ms: u64,
-}
-
-impl From<&smelt_session::Session> for PublicSession {
-    fn from(session: &smelt_session::Session) -> Self {
-        Self {
-            id: session.id.clone(),
-            title: session.title.clone(),
-            slug: session.slug.clone(),
-            parent_id: session.parent_id.clone(),
-            mode: session.mode.clone(),
-            model: session.model.clone(),
-            created_at_ms: session.created_at_ms,
-        }
-    }
 }
 
 pub struct StatusPublisher {
@@ -324,7 +333,7 @@ fn status_dir_in(runtime_root: &Path) -> PathBuf {
     runtime_root.join("smelt").join("status")
 }
 
-use crate::runtime_dir::runtime_root;
+use smelt_paths::runtime_dir::runtime_root;
 
 /// Replaces the record by rename, so a reader never sees a partial file. The
 /// record describes a live process and means nothing after a crash, so it is
@@ -359,6 +368,9 @@ mod tests {
 
     fn idle() -> StatusReport {
         StatusReport {
+            control: None,
+            messages: false,
+            activity: LiveActivity::default(),
             state: PublicState::Idle,
             reason: None,
             focused: false,
@@ -407,6 +419,9 @@ mod tests {
         let mut publisher = StatusPublisher::new().unwrap();
         publisher
             .publish(StatusReport {
+                control: None,
+                messages: false,
+                activity: LiveActivity::default(),
                 state: PublicState::NeedsAttention,
                 reason: Some(PublicReason::TurnComplete),
                 focused: false,
@@ -433,6 +448,7 @@ mod tests {
         let json: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(publisher.path()).unwrap()).unwrap();
         assert_eq!(json["schema"], SCHEMA_VERSION);
+        assert!(json.get("control").is_none());
         assert_eq!(json["state"], "needs_attention");
         assert_eq!(json["reason"], "turn_complete");
         assert_eq!(json["focused"], false);

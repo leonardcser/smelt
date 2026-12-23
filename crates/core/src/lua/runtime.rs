@@ -96,7 +96,6 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/async.lua"),
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
-    BootstrapChunk::host("bootstrap/ipc.lua"),
     BootstrapChunk::host("bootstrap/sqlite.lua"),
     BootstrapChunk::host("bootstrap/appearance.lua"),
     BootstrapChunk::host("bootstrap/state.lua"),
@@ -142,7 +141,12 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
 const AUTOLOAD_DIRS: &[&str] = &["tools", "commands", "completers", "plugins", "dialogs"];
 const HOST_AUTOLOAD_DIRS: &[&str] = &["tools"];
 /// Bundled plugins with work to do without a terminal UI.
-const HOST_PLUGINS: &[&str] = &["smelt.plugins.compact"];
+const HOST_PLUGINS: &[&str] = &[
+    "smelt.plugins.compact",
+    "smelt.commands.model",
+    "smelt.commands.toggles",
+    "smelt.commands.workspace",
+];
 
 /// Lua helper for filesystem-backed markdown slash commands. The regular
 /// autoloader skips it; startup calls it explicitly after built-in commands
@@ -411,6 +415,22 @@ pub struct LuaRuntime {
     module_roots: Arc<[PathBuf]>,
     load_warnings: Vec<String>,
     loaded_files: Arc<Mutex<Vec<PathBuf>>>,
+}
+
+/// Already separated words scheduled from Lua. Authority is captured at enqueue.
+pub struct Invocation {
+    pub(crate) name: String,
+    pub(crate) args: Vec<String>,
+    pub(crate) controlled: bool,
+}
+
+enum CommandInput {
+    Terminal(Option<String>),
+    Words {
+        args: Vec<String>,
+        busy: bool,
+        reply: Option<super::CommandReply>,
+    },
 }
 
 /// Owned handle for executing callbacks from an existing Lua generation.
@@ -715,10 +735,20 @@ impl LuaRuntime {
     /// Host bootstrap and bundled modules, then the config layers.
     /// Returns the first load error.
     pub fn load_host(&mut self, cwd: &std::path::Path) -> Result<(), String> {
+        self.lua
+            .set_app_data(crate::signals::Signals::for_declarations());
         self.load_host_bootstrap();
         self.load_host_autoload();
         self.load_config_layers(Some(cwd));
         self.load_error.clone().map_or(Ok(()), Err)
+    }
+
+    /// Attach the host configuration's signal and event registrations once
+    /// the session has resolved its settings and seeded the built-in signals.
+    pub fn install_host_signals(&self, signals: &mut crate::signals::Signals) {
+        if let Some(declarations) = self.lua.remove_app_data::<crate::signals::Signals>() {
+            signals.install_declarations(declarations);
+        }
     }
 
     fn load_user_config(&mut self) {
@@ -1292,80 +1322,191 @@ impl LuaRuntime {
     }
 
     pub fn run_command(&self, name: &str, arg: Option<String>) -> bool {
-        self.run_command_with_queue_target(name, arg, crate::lua::QueueStage::Turn, None)
+        self.run_command_with_queue_target(name, arg, smelt_kernel::queue::QueueStage::Turn, None)
     }
 
     pub fn run_command_with_queue_target(
         &self,
         name: &str,
         arg: Option<String>,
-        queue_target: crate::lua::QueueStage,
+        queue_target: smelt_kernel::queue::QueueStage,
         sent_at_ms: Option<u64>,
     ) -> bool {
+        match self.start_command(name, CommandInput::Terminal(arg), queue_target, sent_at_ms) {
+            Ok(found) => found,
+            Err(error) => {
+                self.record_error(error);
+                true
+            }
+        }
+    }
+
+    pub fn run_control_command(
+        &self,
+        name: String,
+        args: Vec<String>,
+        busy: bool,
+        reply: super::CommandReply,
+    ) -> Result<(), String> {
+        self.run_words(
+            Invocation {
+                name,
+                args,
+                controlled: true,
+            },
+            busy,
+            Some(reply),
+        )
+    }
+
+    pub fn run_deferred_command(&self, command: Invocation, busy: bool) {
+        if let Err(error) = self.run_words(command, busy, None) {
+            self.record_error(error);
+        }
+    }
+
+    fn run_words(
+        &self,
+        command: Invocation,
+        busy: bool,
+        reply: Option<super::CommandReply>,
+    ) -> Result<(), String> {
+        let Invocation {
+            name,
+            args,
+            controlled,
+        } = command;
+        let input = CommandInput::Words { args, busy, reply };
+        let start =
+            || self.start_command(&name, input, smelt_kernel::queue::QueueStage::Turn, None);
+        let started = if controlled {
+            super::with_control(start)
+        } else {
+            start()
+        }?;
+        if !started {
+            return Err(format!("/{name}: command not available"));
+        }
+        Ok(())
+    }
+
+    fn start_command(
+        &self,
+        name: &str,
+        input: CommandInput,
+        queue_target: smelt_kernel::queue::QueueStage,
+        sent_at_ms: Option<u64>,
+    ) -> Result<bool, String> {
         let (func, spec) = {
-            let Ok(map) = self.shared.commands.lock() else {
-                return false;
-            };
+            let map = self
+                .shared
+                .commands
+                .lock()
+                .map_err(|_| "command registry unavailable")?;
             let Some(entry) = map.get(name) else {
-                return false;
+                return Ok(false);
             };
-            let Ok(f) = self.lua.registry_value::<mlua::Function>(&entry.handle.key) else {
-                return false;
-            };
-            (f, entry.spec.clone())
+            if !entry.available(self.shared.frontend()) {
+                return Err(format!("/{name} requires a terminal UI"));
+            }
+            if super::controlled() && !entry.control {
+                return Err(format!("/{name} is not available to control"));
+            }
+            (
+                self.lua
+                    .registry_value::<mlua::Function>(&entry.handle.key)
+                    .map_err(|e| e.to_string())?,
+                entry.spec.clone(),
+            )
         };
         let _perf = smelt_perf::perf::begin("lua:cmd");
-
-        let parsed = match spec.map(|spec| spec.parse(arg.as_deref().unwrap_or_default())) {
-            Some(Err(error)) => {
-                self.record_error(format!("/{name}: {error}"));
-                return true;
+        let (source, text, parsed, reply) = match input {
+            CommandInput::Terminal(text) => {
+                let parsed = match spec {
+                    Some(spec) => spec.parse(text.as_deref().unwrap_or_default()),
+                    None => Ok(super::CommandArgs {
+                        name: name.into(),
+                        args: text.iter().cloned().collect(),
+                        ..Default::default()
+                    }),
+                };
+                ("terminal", text, parsed, None)
             }
-            Some(Ok(parsed)) => Some(parsed),
-            None => None,
-        };
-        let initial_args = match self.command_handler_args(arg, parsed) {
-            Ok(args) => args,
-            Err(e) => {
-                self.record_error(format!("cmd `{name}`: {e}"));
-                return true;
+            CommandInput::Words { args, busy, reply } => {
+                if busy
+                    && self
+                        .command_busy_behavior(name, args.first().map(String::as_str))
+                        .map_err(|e| e.to_string())?
+                        != Some(super::CommandBusyBehavior::Run)
+                {
+                    return Err(format!("/{name}: session busy; retry when idle"));
+                }
+                let parsed = match spec {
+                    Some(spec) => spec.parse_words(args),
+                    None => Ok(super::CommandArgs {
+                        name: name.into(),
+                        args,
+                        ..Default::default()
+                    }),
+                };
+                (
+                    if super::controlled() {
+                        "control"
+                    } else {
+                        "lua"
+                    },
+                    None,
+                    parsed,
+                    reply,
+                )
             }
         };
+        let parsed = parsed.map_err(|e| format!("/{name}: {e}"))?;
+        let initial_args = self
+            .command_handler_args(source, text, parsed)
+            .map_err(|e| format!("cmd `{name}`: {e}"))?;
 
         // Start only this command's coroutine. Yielding handlers park for the
         // next task tick; unrelated ready tasks keep their queue position.
         let task = {
-            let Ok(mut rt) = self.shared.tasks.lock() else {
-                self.record_error(format!("cmd `{name}`: task runtime unavailable"));
-                return true;
-            };
-            match rt.spawn(
-                &self.lua,
-                func,
-                initial_args,
-                TaskCompletion::Command {
-                    name: name.to_string(),
-                    queue_target,
-                    sent_at_ms,
-                },
-            ) {
-                Ok(id) => rt.take_task(id),
-                Err(error) => {
-                    self.record_error(format!("cmd `{name}`: {error}"));
-                    return true;
-                }
-            }
+            let mut rt = self
+                .shared
+                .tasks
+                .lock()
+                .map_err(|_| "task runtime unavailable")?;
+            let id = rt
+                .spawn(
+                    &self.lua,
+                    func,
+                    initial_args,
+                    TaskCompletion::Command {
+                        name: name.to_string(),
+                        reply: std::cell::Cell::new(reply),
+                        queue_target,
+                        sent_at_ms,
+                    },
+                )
+                .map_err(|error| format!("cmd `{name}`: {error}"))?;
+            rt.take_task(id)
         };
         if let Some(task) = task {
+            let payload = std::rc::Rc::new(name.to_owned());
+            for error in self.emit_event_now("cmd_pre", payload.clone()) {
+                self.record_error(error);
+            }
             let mut outputs = Vec::new();
-            let _ = self.step_task_outside_runtime_lock(task, Instant::now(), &mut outputs);
+            let now = self.shared.clock().instant_now();
+            let _ = self.step_task_outside_runtime_lock(task, now, &mut outputs);
             for output in outputs {
                 if let TaskDriveOutput::NotifyError(message) = output {
                     self.record_error(message);
                 }
             }
+            for error in self.emit_event_now("cmd_post", payload) {
+                self.record_error(error);
+            }
         }
-        true
+        Ok(true)
     }
 
     /// Run the binding `chord` resolves to in `frames`, innermost first.
@@ -1534,24 +1675,16 @@ impl LuaRuntime {
         }
     }
 
-    /// The arguments of a command handler: the text after its name, then
-    /// the free arguments, flag values and arguments after `--` that its
-    /// spec parsed.
     fn command_handler_args(
         &self,
+        source: &str,
         text: Option<String>,
-        parsed: Option<crate::lua::CommandArgs>,
+        parsed: super::CommandArgs,
     ) -> LuaResult<mlua::MultiValue> {
-        let mut args = mlua::MultiValue::new();
-        args.push_back(match text {
-            Some(text) => mlua::Value::String(self.lua.create_string(&text)?),
-            None => mlua::Value::Nil,
-        });
-        if let Some(parsed) = parsed {
-            let (free, flags, rest) = super::api::cli::command_to_lua(&self.lua, &parsed)?;
-            args.extend([free, flags, rest].map(mlua::Value::Table));
-        }
-        Ok(args)
+        let ctx = super::api::cli::command_to_lua(&self.lua, parsed)?;
+        ctx.set("source", source)?;
+        ctx.set("text", text)?;
+        Ok(mlua::MultiValue::from_vec(vec![mlua::Value::Table(ctx)]))
     }
 
     pub fn has_command(&self, name: &str) -> bool {
@@ -4421,7 +4554,7 @@ mod tests {
                 busy = "reject", busy_fn = busy_fn,
             })
             local row = smelt.cmd.list()[1]
-            assert(row.busy == "reject" and row.busy_fn == busy_fn)
+            assert(row.busy == "reject" and row.busy_fn == busy_fn and row.spec == nil)
             assert(calls == 0)
         "#,
             )
@@ -4440,6 +4573,30 @@ mod tests {
             );
         }
         assert_eq!(rt.command_busy_behavior("unknown", None).unwrap(), None);
+    }
+
+    #[test]
+    fn command_listing_returns_static_argument_specs() {
+        let rt = LuaRuntime::new();
+        rt.lua.load(r#"
+            local called = false
+            smelt.cmd.register('review', function() end, {
+                args_fn = function() called = true end,
+                spec = {
+                    args = 'BASE', args_description = 'Compare against',
+                    rest = 'PATH', rest_description = 'Limit to files',
+                    flags = {{name='limit', short='n', long='max', kind='integer',
+                              default=5, value_optional=true, description='Max files'}},
+                },
+            })
+            local spec = smelt.cmd.list()[1].spec
+            assert(not called and spec.args == 'BASE' and spec.rest == 'PATH')
+            assert(spec.args_description == 'Compare against' and spec.rest_description == 'Limit to files')
+            local flag = spec.flags[1]
+            assert(flag.name == 'limit' and flag.short == 'n' and flag.long == 'max')
+            assert(flag.kind == 'integer' and flag.value_optional and flag.description == 'Max files')
+            assert(flag.default == nil)
+        "#).exec().unwrap();
     }
 
     #[test]
@@ -4477,6 +4634,23 @@ mod tests {
             rt.command_busy_behavior("probe", None).unwrap(),
             Some(crate::lua::CommandBusyBehavior::QueueCommand)
         );
+    }
+
+    #[test]
+    fn command_registration_rejects_uninvokable_names() {
+        let rt = LuaRuntime::new();
+        rt.lua
+            .load(
+                r#"
+            for _, name in ipairs({ '', '/test', 'a/b', 'a b', 'a\t', 'a\0b' }) do
+                assert(not pcall(smelt.cmd.register, name, function() end, {control=true}))
+            end
+            assert(#smelt.cmd.list() == 0)
+            smelt.cmd.register('日本語', function() end)
+        "#,
+            )
+            .exec()
+            .unwrap();
     }
 
     #[test]

@@ -75,10 +75,8 @@ Lower is better. Bars show the median of three runs. Lines show the range.
 Add tools or replace built-in commands with Lua. Changes reload on save.
 
 ```lua
-local function hello(name)
-  if not name or name == "" then
-    name = "world"
-  end
+local function hello(ctx)
+  local name = ctx.args[1] or "world"
   local msg = "hello, " .. name
   smelt.notify.info(msg)
 end

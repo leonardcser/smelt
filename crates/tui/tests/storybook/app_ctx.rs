@@ -723,7 +723,11 @@ impl AppStoryCtx {
         // would also work, but ASCII command lines don't need escaping
         // beyond `\"`. Stories pass plain ASCII so a debug-format quote
         // matches Lua's string literal syntax.
-        let snippet = format!("smelt.cmd.run({line:?})");
+        let line = line.trim_start_matches('/');
+        let snippet = match line.split_once(' ') {
+            Some((name, arg)) => format!("smelt.cmd.run({name:?}, {{{arg:?}}})"),
+            None => format!("smelt.cmd.run({line:?})"),
+        };
         self.run_lua(&snippet);
         // The handler ran synchronously and called `smelt.spawn`, which
         // enqueued a coroutine on the task runtime. Pump the runtime to

@@ -1,6 +1,7 @@
 -- Built-in /handoff command.
 
-smelt.cmd.register("handoff", function(arg)
+smelt.cmd.register("handoff", function(ctx)
+  local arg = ctx.args[1]
   local body, err = smelt.skills.body("handoff")
   if not body then
     smelt.notify.error(err or "handoff skill not found")

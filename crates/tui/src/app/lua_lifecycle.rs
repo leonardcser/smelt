@@ -1001,7 +1001,7 @@ impl TuiApp {
         self.core.signals.clear_lua_generation(retiring);
         self.core.timers.clear_generation(retiring);
         self.busy_stack.retire_lua();
-        self.prompt.cancel_command_preparations();
+        self.queue_mut().update_preparing(|_| false);
         self.return_preparing_command_to_prompt();
         self.scroll.cancel();
         self.lua.commit_generation(generation);
@@ -1031,21 +1031,8 @@ impl TuiApp {
         name: &str,
         payload: impl std::any::Any,
     ) -> Vec<String> {
-        let Some(fire) = self
-            .core
-            .signals
-            .emit_now(name, std::rc::Rc::new(payload), self.lua.id)
-        else {
-            return Vec::new();
-        };
-        fire.callbacks
-            .iter()
-            .filter_map(|callback| {
-                smelt_harness::session_host::signals::call(self, &fire, callback)
-                    .err()
-                    .map(|error| format!("event `{name}`: {error}"))
-            })
-            .collect()
+        let lua = self.lua.execution();
+        crate::lua::scope_app(self, || lua.emit_event_now(name, std::rc::Rc::new(payload)))
     }
 
     /// Fire the launch generation's `ready` event, which the snapshot harness

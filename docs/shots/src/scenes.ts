@@ -46,9 +46,9 @@ export type Scene = {
 const helloPlugin = `local state = smelt.state.get("hello")
 
 state.greetings = state.greetings or 0
-smelt.cmd.register("hello", function(arg)
+smelt.cmd.register("hello", function(ctx)
   state.greetings = state.greetings + 1
-  local name = (arg and arg ~= "") and arg or "world"
+  local name = ctx.args[1] or "world"
   smelt.notify.info("hello, " .. name)
 end, { desc = "greet someone" })
 `;

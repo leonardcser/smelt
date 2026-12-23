@@ -48,9 +48,11 @@ end, {
   order = 1000,
 })
 
-smelt.cmd.register("colorblind", function(arg)
+smelt.cmd.register("colorblind", function(ctx)
   local words = {}
-  for w in (arg or ""):lower():gmatch("%S+") do words[#words + 1] = w end
+  for _, arg in ipairs(ctx.args) do
+    for w in arg:lower():gmatch("%S+") do words[#words + 1] = w end
+  end
   local f = words[1] == "fix"
   local v = words[f and 2 or 1]
   if v == nil or v == "off" then

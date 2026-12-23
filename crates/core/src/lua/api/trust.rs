@@ -42,6 +42,7 @@ pub(super) fn register(
         "Mark the current working directory as trusted, persisting it in the user's trust store.",
         &[],
         move |_, ()| -> LuaResult<String> {
+            crate::lua::require_local()?;
             trust_store
                 .mark_trusted(&mark_context.evaluation_cwd())
                 .map_err(LuaError::RuntimeError)

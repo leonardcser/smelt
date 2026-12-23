@@ -247,9 +247,9 @@ Unknown native tools are `full`.
 
 ## Headless mode
 
-`--headless` cannot ask, so calls that would ask are denied. Use `--mode write`
-for workspace writes in the sandbox, or `--mode yolo` for full autonomy. See
-[Headless Mode](../guide/headless.md#permissions).
+[One-shot runs](../guide/headless.md#permissions) deny calls that need
+confirmation. With `--headless --control`, you can [set up an approver](../guide/control.md#permission-decisions).
+Use `--mode write` for sandboxed workspace changes or `--mode yolo` for full autonomy.
 
 ## Project trust
 

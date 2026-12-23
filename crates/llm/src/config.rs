@@ -9,10 +9,15 @@ pub fn resolved_input_modalities(
     api_base: &str,
     catalog_name: &str,
 ) -> Vec<String> {
+    merged_input_modalities(
+        config,
+        crate::catalog::input_modalities(provider_type, api_base, catalog_name),
+    )
+}
+
+pub fn merged_input_modalities(config: &ModelConfig, catalog: Option<Vec<String>>) -> Vec<String> {
     let mut values = config.input_modalities.clone().unwrap_or_default();
-    values.extend(
-        crate::catalog::input_modalities(provider_type, api_base, catalog_name).unwrap_or_default(),
-    );
+    values.extend(catalog.unwrap_or_default());
     if values.is_empty() {
         values.push("text".to_string());
     }

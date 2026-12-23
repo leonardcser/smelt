@@ -166,7 +166,7 @@ fn file_jumps_paint_cached_syntax_on_the_first_frame() {
             .with_vim(true)
             .build();
         app.set_terminal_size(100, 32);
-        app.run_lua_result(&format!("smelt.cmd.run('{mode} jump.rs')"))
+        app.run_lua_result(&format!("smelt.cmd.run('{mode}', {{'jump.rs'}})"))
             .unwrap();
         for (keys, marker, warm) in [
             ("", "first_line", false),
@@ -213,7 +213,7 @@ fn file_viewer_edits_exact_source_and_saves_from_vim() {
         .with_cwd(dir.path())
         .with_vim(true)
         .build();
-    app.run_lua_result("smelt.cmd.run('open source.rs:2:2')")
+    app.run_lua_result("smelt.cmd.run('open', {'source.rs:2:2'})")
         .unwrap();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("abc"), "{frame}");
@@ -239,7 +239,8 @@ fn file_save_refuses_an_agent_change_and_keeps_the_edit() {
     let path = dir.path().join("note.md");
     std::fs::write(&path, "original").unwrap();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
-    app.run_lua_result("smelt.cmd.run('edit note.md')").unwrap();
+    app.run_lua_result("smelt.cmd.run('edit', {'note.md'})")
+        .unwrap();
     app.render_silent();
     app.type_text("mine");
     std::fs::write(&path, "agent change").unwrap();
@@ -274,7 +275,7 @@ fn file_link_can_be_pinned_and_insert_context_into_a_draft() {
         frame.contains("selected row") && frame.contains("draft"),
         "{frame}"
     );
-    app.run_lua_result("smelt.cmd.run('open note.md:2')")
+    app.run_lua_result("smelt.cmd.run('open', {'note.md:2'})")
         .unwrap();
     app.render_silent();
     app.type_char('a');
@@ -293,7 +294,7 @@ fn pinning_preserves_the_editor_and_blocks_reload_until_discarded() {
         .with_vim(true)
         .build();
     app.set_terminal_size(140, 32);
-    app.run_lua_result("smelt.cmd.run('edit unsaved.txt')")
+    app.run_lua_result("smelt.cmd.run('edit', {'unsaved.txt'})")
         .unwrap();
     app.render_silent();
     let editor = app.ui_probe().focus().unwrap();
@@ -304,7 +305,7 @@ fn pinning_preserves_the_editor_and_blocks_reload_until_discarded() {
     app.reload_lua();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("preserve this"), "{frame}");
-    app.run_lua_result("smelt.cmd.run('edit unsaved.txt')")
+    app.run_lua_result("smelt.cmd.run('edit', {'unsaved.txt'})")
         .unwrap();
     app.render_silent();
     app.press_mod(KeyCode::Char('p'), KeyModifiers::ALT);
@@ -334,7 +335,7 @@ fn a_file_name_ending_in_a_number_opens_itself() {
     std::fs::write(dir.path().join("report"), "first\nsecond").unwrap();
     std::fs::write(dir.path().join("report:2"), "named with a colon").unwrap();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
-    app.run_lua_result("smelt.cmd.run('open report:2')")
+    app.run_lua_result("smelt.cmd.run('open', {'report:2'})")
         .unwrap();
     let frame = app.render_to_frame().text();
     assert!(frame.contains("named with a colon"), "{frame}");
@@ -393,7 +394,8 @@ fn unsaved_edits_block_a_restart() {
         .with_cwd(dir.path())
         .with_ephemeral(false)
         .build();
-    app.run_lua_result("smelt.cmd.run('edit new.txt')").unwrap();
+    app.run_lua_result("smelt.cmd.run('edit', {'new.txt'})")
+        .unwrap();
     app.render_silent();
     app.type_text("keep me");
     let error = app.run_lua_result("smelt.restart()").unwrap_err();
@@ -417,7 +419,8 @@ fn a_broken_unsaved_check_does_not_block_a_reload() {
 fn file_editor_creates_new_files_and_preserves_indent() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
-    app.run_lua_result("smelt.cmd.run('edit new.txt')").unwrap();
+    app.run_lua_result("smelt.cmd.run('edit', {'new.txt'})")
+        .unwrap();
     app.render_silent();
     app.press(KeyCode::Tab);
     app.type_text("  first");
@@ -478,13 +481,13 @@ fn scratch_notes_save_on_dismiss_and_reopen() {
         "../../../../../docs/shots/gallery/scratch.lua"
     ))
     .unwrap();
-    app.run_lua_result("smelt.cmd.run('scratch notes')")
+    app.run_lua_result("smelt.cmd.run('scratch', {'notes'})")
         .unwrap();
     wait_for_frame(&mut app, "notes");
     app.type_text("remember me");
     app.press(KeyCode::Esc);
     assert!(!app.render_to_frame().text().contains("remember me"));
-    app.run_lua_result("smelt.cmd.run('scratch notes')")
+    app.run_lua_result("smelt.cmd.run('scratch', {'notes'})")
         .unwrap();
     wait_for_frame(&mut app, "remember me");
 }
@@ -495,7 +498,7 @@ fn recent_file_restores_the_cursor_across_tabs_and_wide_characters() {
     let path = dir.path().join("unicode.txt");
     std::fs::write(&path, "first\n\t中文word").unwrap();
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
-    app.run_lua_result("smelt.cmd.run('open unicode.txt:2:4')")
+    app.run_lua_result("smelt.cmd.run('open', {'unicode.txt:2:4'})")
         .unwrap();
     app.render_silent();
     app.type_char('q');

@@ -67,7 +67,7 @@ fn animate(app: &mut TestApp) {
 }
 
 /// Each slash command the plugin added, with every argument it lists, or bare when it lists none.
-fn added_commands(app: &mut TestApp, before: &[String]) -> Vec<String> {
+fn added_commands(app: &mut TestApp, before: &[String]) -> Vec<(String, Option<String>)> {
     let rows: Vec<(String, Vec<String>)> = app
         .eval_lua::<mlua::Table>("return smelt.cmd.list()")
         .unwrap()
@@ -90,9 +90,12 @@ fn added_commands(app: &mut TestApp, before: &[String]) -> Vec<String> {
                 .map(str::to_string)
                 .collect();
             if labels.len() > 1 {
-                labels.into_iter().map(|a| format!("{name} {a}")).collect()
+                labels
+                    .into_iter()
+                    .map(|a| (name.clone(), Some(a)))
+                    .collect()
             } else {
-                vec![name]
+                vec![(name, None)]
             }
         })
         .collect()
@@ -124,8 +127,9 @@ fn smoke(path: &Path) -> Result<(), String> {
     app.render_silent();
     play_turn(&mut app);
     animate(&mut app);
-    for command in added_commands(&mut app, &before) {
-        app.run_lua_result(&format!("smelt.cmd.run({command:?})"))?;
+    for (name, arg) in added_commands(&mut app, &before) {
+        let args = arg.map(|a| format!("{a:?}")).unwrap_or_default();
+        app.run_lua_result(&format!("smelt.cmd.run({name:?}, {{{args}}})"))?;
         animate(&mut app);
         app.press(KeyCode::Esc);
         app.render_silent();
@@ -374,7 +378,7 @@ fn mono_recolors_visible_scroll_pill_without_scrolling() {
             app.render_silent();
         }
         for tint in ["amber", "green", "amber"] {
-            app.run_lua_result(&format!("smelt.cmd.run('mono {tint}')"))
+            app.run_lua_result(&format!("smelt.cmd.run('mono', {{'{tint}'}})"))
                 .unwrap();
             let frame = app.render_to_frame();
             for pill in if off_tail {

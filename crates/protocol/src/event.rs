@@ -1091,7 +1091,7 @@ pub struct AskTask {
     /// Intended for foreground auxiliary work such as compaction.
     pub visible_retries: bool,
     /// The live session history `messages` continue.
-    pub inherited: Option<Box<InheritedHistory>>,
+    pub inherited: Option<std::sync::Arc<InheritedHistory>>,
     pub reply: AskReply,
 }
 

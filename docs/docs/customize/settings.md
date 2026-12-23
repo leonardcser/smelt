@@ -30,6 +30,8 @@ Read or write via `smelt.settings.<key>` from `init.lua`. Saved Lua config reloa
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
+| `control` | `boolean` | `false` | Allow local clients running as this user to read and drive this TUI on Unix. Permission decisions require a separate approver. |
+| `control_approver` | string | `""` | Ed25519 public key, in hex, allowed to answer individual permission requests through session control. Empty disables external approvals. |
 | `vim` | `boolean` | `false` | Vi keybindings in the prompt. |
 | `system_clipboard` | `boolean` | `true` | Sync prompt kills and yanks with the OS clipboard. Disable to keep `C-w`/`C-k`/`C-u`/`C-y` and vim `y`/`p` internal when OSC 52 clipboard writes are unreliable. Bracketed terminal paste still works. |
 | `auto_compact` | `boolean` | `true` | Auto-summarize when request context usage crosses `compact_threshold` (forced on in headless). |

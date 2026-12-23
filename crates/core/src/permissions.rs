@@ -18,20 +18,7 @@ use std::sync::Arc;
 
 pub use protocol::Access;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirectoryAccess {
-    Read,
-    Write,
-}
-
-impl DirectoryAccess {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Write => "write",
-        }
-    }
-}
+pub use protocol::session::DirectoryAccess;
 
 #[derive(Debug, Default)]
 pub struct Permissions {
@@ -89,6 +76,14 @@ impl Permissions {
             }
         }
         Ok(self.rules(explicit))
+    }
+
+    pub fn tool_approvals(&self) -> &HashMap<String, Access> {
+        &self.approvals
+    }
+
+    pub fn path_approvals(&self) -> &[(PathBuf, Access)] {
+        &self.path_approvals
     }
 
     pub fn directories(&self) -> &BTreeMap<PathBuf, DirectoryAccess> {

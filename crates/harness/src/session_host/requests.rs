@@ -171,7 +171,7 @@ fn resolve<F: SessionFrontend>(
             decision,
             HookDecision::Request(RequestDecision::Abort(_) | RequestDecision::Stop)
         )
-        && frontend.has_queued_request();
+        && frontend.runtime().queue.has_request();
     if !held {
         frontend.request_hooks().handoff = None;
     }

@@ -716,7 +716,7 @@ mod tests {
             start.recv_timeout(Duration::from_secs(5)).unwrap();
             releases.push(release);
         }
-        app.apply_lua_command("rewind");
+        app.run_prompt_command("/rewind");
         app.wait_for_lua_dialog();
         app.press(crossterm::event::KeyCode::Up);
         app.press(crossterm::event::KeyCode::Enter);
@@ -777,7 +777,7 @@ mod tests {
                 sent_at_ms: None,
             }),
         );
-        app.apply_lua_command("rewind");
+        app.run_prompt_command("/rewind");
         app.wait_for_lua_dialog();
         app.press(crossterm::event::KeyCode::Up);
         app.press(crossterm::event::KeyCode::Enter);
@@ -968,7 +968,7 @@ mod tests {
         let mut app = compacted_saved_session_app(128);
         let session_id = app.session_id();
         assert!(app.load_session_by_id(&session_id));
-        app.apply_lua_command("rewind");
+        app.run_prompt_command("/rewind");
         app.wait_for_lua_dialog();
         app.press(crossterm::event::KeyCode::Up);
         app.press(crossterm::event::KeyCode::Enter);
@@ -1080,7 +1080,7 @@ mod tests {
         assert!(app.load_session_by_id(&id));
         app.rewind_to_history_index(Some(100), false);
         let result = take_rewind_result(&mut app);
-        app.apply_lua_command("clear");
+        app.run_prompt_command("/clear");
         assert_ne!(app.tui.conversation.session().id, id);
         app.tui.handle_rewind_worker_result(result);
         assert_eq!(app.session_message_count(), 0);
@@ -1130,7 +1130,7 @@ mod tests {
             Some(smelt_core::BlockOrigin::History(TARGET_HISTORY_INDEX))
         );
 
-        app.apply_lua_command("rewind");
+        app.run_prompt_command("/rewind");
         app.wait_for_lua_dialog();
         assert!(app.state().active_modal.is_some());
         for _ in 0..HISTORY_LEN / 2 - TARGET_HISTORY_INDEX / 2 {
@@ -1168,7 +1168,7 @@ mod tests {
             TARGET_HISTORY_INDEX
         );
 
-        app.apply_lua_command("rewind");
+        app.run_prompt_command("/rewind");
         app.wait_for_lua_dialog();
         assert!(app.state().active_modal.is_some());
         app.press(crossterm::event::KeyCode::Up);

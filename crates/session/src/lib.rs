@@ -207,11 +207,14 @@ pub struct Session {
     pub session_usage: TokenUsage,
     /// The newest turn id, so ids keep growing across resumes.
     pub last_turn_id: u64,
+    /// Shared until a turn starts or ends, so each save can compare it.
+    pub turns: Arc<turns::TurnLog>,
 }
 
 pub use crate::error::{SessionStoreError, SessionStoreResult};
 
 pub mod context_estimate;
+pub mod conversation;
 pub mod document;
 mod ephemeral_dir;
 mod error;
@@ -220,6 +223,7 @@ pub mod id;
 mod open;
 mod snapshots;
 mod storage;
+pub mod turns;
 pub mod writer;
 pub use document::{
     ForkAddition, NoRecords, RecordChanges, RecordLog, RuntimeSessionMetadata, SessionDocument,
@@ -370,6 +374,7 @@ impl Session {
             session_cost_usd: 0.0,
             session_usage: TokenUsage::default(),
             last_turn_id: 0,
+            turns: Arc::default(),
         }
     }
 
@@ -780,6 +785,7 @@ impl Session {
             session_cost_usd: self.session_cost_usd,
             session_usage: self.session_usage.clone(),
             last_turn_id: self.last_turn_id,
+            turns: Arc::default(),
         }
     }
 }
