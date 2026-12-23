@@ -27,6 +27,7 @@ local function groups_of(data, capacity)
     skills = { name = "skills", style = muted("SmeltSuccess", 0.12) },
     instructions = { name = "instructions", style = muted("SmeltReasonMedium", 0.12) },
     plugins = { name = "plugins", style = muted("SmeltReasonHigh", 0.12) },
+    mcp = { name = "mcp", style = muted("SmeltReasonLow", 0.12) },
   }
   for _, section in ipairs(data.sections or {}) do
     local category = categories[section.kind]

@@ -66,74 +66,25 @@ impl TuiApp {
         let model = self.core.config.active_model();
         let native = model.is_some_and(|m| smelt_llm::BackendKind::is_agent(&m.provider_type));
         let tools_enabled = model.is_none_or(|m| m.config.tool_calling());
-        let mut sections = Vec::new();
-        let mut accounted = 0usize;
-        let mut add = |kind: &str, name: &str, text: &str| {
-            if !text.is_empty() {
-                accounted += text.len();
-                sections
-                    .push(serde_json::json!({ "kind": kind, "name": name, "bytes": text.len() }));
-            }
-        };
-        if let Some(prompt) = &self.core.prompt_inputs.system_prompt_override {
-            if !native {
-                add("system", "System prompt override", prompt);
-            }
-        } else if !native {
-            let base = engine::build_system_prompt(
-                engine::SystemPromptBehavior::Interactive,
-                engine::SystemPromptCapabilities::from_tool_calling(tools_enabled),
-                None,
-                None,
-            );
-            add("system", "Base system prompt", &base);
-        }
-        if native || self.core.prompt_inputs.system_prompt_override.is_none() {
-            let skills = (
-                "skills",
-                "Skill catalog",
-                if native {
-                    self.core
-                        .skills
-                        .as_ref()
-                        .and_then(|skills| skills.native_prompt_section())
-                } else {
-                    self.core.prompt_inputs.skill_section.as_deref()
-                },
-            );
-            let instructions = (
-                "instructions",
-                "AGENTS.md instructions",
-                self.core.prompt_inputs.instructions_text(),
-            );
-            let extras = if native {
-                [instructions, skills]
-            } else {
-                [skills, instructions]
-            };
-            for (kind, name, text) in extras {
-                if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
-                    add(kind, name, if native { text } else { text.trim() });
-                }
-            }
-        }
-        for (i, fragment) in self.lua.system_prompt_fragments().iter().enumerate() {
-            if !native || !fragment.trim().is_empty() {
-                add("plugins", &format!("Plugin guidance {}", i + 1), fragment);
-            }
-        }
-        let system_bytes = self.assemble_system_prompt().len();
-        if system_bytes > accounted {
-            let separators = serde_json::json!({
+        let prompt = self.system_prompt_sections();
+        let system_bytes = prompt.join().len();
+        let mut sections: Vec<_> = prompt
+            .iter()
+            .map(|section| {
+                serde_json::json!({
+                    "kind": section.kind,
+                    "name": section.name,
+                    "bytes": section.text.len(),
+                })
+            })
+            .collect();
+        let separators = system_bytes - prompt.iter().map(|s| s.text.len()).sum::<usize>();
+        if separators > 0 {
+            sections.push(serde_json::json!({
                 "kind": "system",
-                "name": if native { "Native host guidance and separators" } else { "Prompt separators" },
-                "bytes": system_bytes - accounted,
-            });
-            if native {
-                sections.insert(0, separators);
-            } else {
-                sections.push(separators);
-            }
+                "name": "Prompt separators",
+                "bytes": separators,
+            }));
         }
         let plugin_tools = if tools_enabled {
             self.lua

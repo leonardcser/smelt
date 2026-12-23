@@ -8,10 +8,7 @@ mod request_log;
 pub use external::stdio::{AgentLauncher, AgentPipes};
 pub use external::NativeToolCall;
 pub use native_prompt::build_native_system_prompt;
-pub use prompt::{
-    assemble_system_prompt, build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities,
-    HOST_INSTRUCTIONS,
-};
+pub use prompt::{build_system_prompt, SystemPromptBehavior, SystemPromptCapabilities};
 pub mod quota;
 mod task;
 mod turn;

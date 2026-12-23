@@ -9,39 +9,10 @@ fn introduction(agent: AgentKind) -> &'static str {
     }
 }
 
-/// Compose host additions without inserting smelt's model-agent persona or tool
-/// conventions into a native agent's preset. An explicit override replaces only
-/// that preset; application invariants and registered additions remain in force.
-pub fn build_native_system_prompt(
-    agent: AgentKind,
-    override_prompt: Option<&str>,
-    instructions: Option<&protocol::Instructions>,
-    skills: Option<&str>,
-    fragments: &[String],
-) -> protocol::NativeSystemPrompt {
-    let mut sections = vec![
-        introduction(agent).to_owned(),
-        HOST_INSTRUCTIONS.trim().to_owned(),
-    ];
-    for section in [
-        instructions.map(|instructions| instructions.text.as_str()),
-        skills,
-    ]
-    .into_iter()
-    .flatten()
-    .chain(fragments.iter().map(String::as_str))
-    {
-        if !section.trim().is_empty() {
-            sections.push(section.to_owned());
-        }
-    }
-    protocol::NativeSystemPrompt {
-        override_prompt: override_prompt.map(str::to_owned),
-        append: sections.join("\n\n"),
-        loaded_files: instructions
-            .map(|instructions| instructions.files.clone())
-            .unwrap_or_default(),
-    }
+/// What smelt tells every session of a native agent, on top of the agent's own
+/// preset. It carries none of smelt's model-agent persona or tool conventions.
+pub fn build_native_system_prompt(agent: AgentKind) -> String {
+    format!("{}\n\n{}", introduction(agent), HOST_INSTRUCTIONS.trim())
 }
 
 #[cfg(test)]
@@ -49,43 +20,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_preset_and_explicit_override_keep_host_and_plugin_rules_separate() {
-        for replacement in [None, Some("custom native persona")] {
-            let prompt = build_native_system_prompt(
-                AgentKind::ClaudeCode,
-                replacement,
-                Some(&protocol::Instructions {
-                    text: "project rules".into(),
-                    files: vec!["/repo/AGENTS.md".into()],
-                }),
-                Some("smelt-only skills"),
-                &["plugin guidance".into()],
-            );
-            assert_eq!(prompt.override_prompt.as_deref(), replacement);
-            assert_eq!(
-                prompt.loaded_files,
-                vec![std::path::PathBuf::from("/repo/AGENTS.md")]
-            );
-            for expected in [
-                "project rules",
-                "smelt-only skills",
-                "plugin guidance",
-                "Do not create a pull request, push a branch",
-            ] {
-                assert!(prompt.append.contains(expected));
-            }
-            assert!(!prompt
-                .append
-                .contains("edit_file and write_file refuse existing files"));
-            assert!(!prompt.append.contains("custom native persona"));
-        }
+    fn host_rules_come_without_smelt_tool_conventions() {
+        let prompt = build_native_system_prompt(AgentKind::ClaudeCode);
+        assert!(prompt.contains("Do not create a pull request, push a branch"));
+        assert!(!prompt.contains("edit_file and write_file refuse existing files"));
     }
 
     #[test]
     fn each_agent_is_told_only_about_its_own_host() {
-        let append = |agent| build_native_system_prompt(agent, None, None, None, &[]).append;
-        assert!(append(AgentKind::ClaudeCode).contains("through the Claude Code agent"));
-        let acp = append(AgentKind::Acp);
+        assert!(build_native_system_prompt(AgentKind::ClaudeCode)
+            .contains("through the Claude Code agent"));
+        let acp = build_native_system_prompt(AgentKind::Acp);
         assert!(acp.contains("Agent Client Protocol"));
         for claude_code in ["Claude Code", "AskUserQuestion", "ExitPlanMode"] {
             assert!(!acp.contains(claude_code), "{claude_code}");

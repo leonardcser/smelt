@@ -213,6 +213,8 @@ fn native_context_breakdown_follows_native_prompt_sources() {
     assert_eq!(sections[0]["kind"], "system");
     assert_eq!(sections[1]["kind"], "instructions");
     let prompt = app.assemble_system_prompt();
+    assert!(prompt.contains("Native project rules"));
+    assert!(!prompt.contains("native override"));
     assert!(!prompt.contains("ignored non-native skill catalog"));
     assert_eq!(
         sections

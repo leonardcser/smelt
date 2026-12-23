@@ -1,7 +1,7 @@
 //! smelt's system prompt for its own model loop.
 
 /// Rules every agent smelt hosts follows, whichever loop runs it.
-pub const HOST_INSTRUCTIONS: &str = include_str!("prompts/host.txt");
+pub(crate) const HOST_INSTRUCTIONS: &str = include_str!("prompts/host.txt");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SystemPromptBehavior {
@@ -20,61 +20,23 @@ impl SystemPromptCapabilities {
     }
 }
 
-struct PromptContext<'a> {
-    behavior: SystemPromptBehavior,
-    capabilities: SystemPromptCapabilities,
-    skills_section: Option<&'a str>,
-    extra_instructions: Option<&'a str>,
-}
-
+/// The part of the system prompt smelt ships.
 pub fn build_system_prompt(
     behavior: SystemPromptBehavior,
     capabilities: SystemPromptCapabilities,
-    extra_instructions: Option<&str>,
-    skill_section: Option<&str>,
 ) -> String {
-    let ctx = PromptContext {
+    collapse_blank_lines(&render_template(
+        include_str!("prompts/system.txt"),
         behavior,
         capabilities,
-        skills_section: skill_section,
-        extra_instructions,
-    };
-    render_system_prompt(&ctx)
+    ))
 }
 
-pub fn assemble_system_prompt(
-    system_prompt_override: Option<&str>,
+fn render_template(
+    template: &str,
     behavior: SystemPromptBehavior,
     capabilities: SystemPromptCapabilities,
-    extra_instructions: Option<&str>,
-    skill_section: Option<&str>,
 ) -> String {
-    system_prompt_override
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            build_system_prompt(behavior, capabilities, extra_instructions, skill_section)
-        })
-}
-
-fn render_system_prompt(ctx: &PromptContext<'_>) -> String {
-    let rendered = render_builtin_prompt_template(include_str!("prompts/system.txt"), ctx);
-
-    let mut result = collapse_blank_lines(&rendered);
-    for section in [ctx.skills_section, ctx.extra_instructions]
-        .into_iter()
-        .flatten()
-        .map(str::trim)
-        .filter(|section| !section.is_empty())
-    {
-        if !result.is_empty() {
-            result.push_str("\n\n");
-        }
-        result.push_str(section);
-    }
-    result
-}
-
-fn render_builtin_prompt_template(template: &str, ctx: &PromptContext<'_>) -> String {
     struct Frame {
         condition: bool,
     }
@@ -91,12 +53,12 @@ fn render_builtin_prompt_template(template: &str, ctx: &PromptContext<'_>) -> St
             "{% host_rules %}" => {}
             "{% if tools_enabled %}" => {
                 stack.push(Frame {
-                    condition: ctx.capabilities.tool_calling,
+                    condition: capabilities.tool_calling,
                 });
             }
             "{% if behavior == \"autonomous\" %}" => {
                 stack.push(Frame {
-                    condition: ctx.behavior == SystemPromptBehavior::Autonomous,
+                    condition: behavior == SystemPromptBehavior::Autonomous,
                 });
             }
             "{% else %}" => {
@@ -140,50 +102,28 @@ fn collapse_blank_lines(text: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn render_system_prompt_includes_static_sections_and_extra_instructions() {
-        let ctx = PromptContext {
-            behavior: SystemPromptBehavior::Interactive,
-            capabilities: SystemPromptCapabilities::from_tool_calling(true),
-            skills_section: None,
-            extra_instructions: Some("MARK-EXTRA-7384"),
-        };
-        let out = render_system_prompt(&ctx);
-        assert!(out.contains("# Managed worktrees"));
-        assert!(out.contains("Never expose, log, or commit secrets."));
-        assert!(out.contains("Judge the work done against the requested behavior"));
-        assert!(out.contains("Report what you verified and any remaining uncertainty"));
-        assert!(out.contains("MARK-EXTRA-7384"));
+    fn prompt(behavior: SystemPromptBehavior, tool_calling: bool) -> String {
+        build_system_prompt(
+            behavior,
+            SystemPromptCapabilities::from_tool_calling(tool_calling),
+        )
     }
 
     #[test]
-    fn render_system_prompt_collapses_runs_of_blank_lines() {
-        let ctx = PromptContext {
-            behavior: SystemPromptBehavior::Interactive,
-            capabilities: SystemPromptCapabilities::from_tool_calling(true),
-            skills_section: None,
-            extra_instructions: None,
-        };
-        let out = render_system_prompt(&ctx);
-        // No more than two consecutive newlines anywhere.
-        assert!(!out.contains("\n\n\n"));
+    fn template_renders_without_markers_or_runs_of_blank_lines() {
+        let rendered = prompt(SystemPromptBehavior::Interactive, true);
+        assert!(rendered.contains("# Managed worktrees"));
+        assert!(rendered.contains("Never expose, log, or commit secrets."));
+        assert!(rendered.contains("Judge the work done against the requested behavior"));
+        assert!(rendered.contains("Report what you verified and any remaining uncertainty"));
+        assert!(!rendered.contains("{%"));
+        assert!(!rendered.contains("\n\n\n"));
     }
 
     #[test]
-    fn system_prompt_behavior_switches_interactive_and_autonomous_text() {
-        let interactive = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            None,
-            None,
-        );
-        let autonomous = build_system_prompt(
-            SystemPromptBehavior::Autonomous,
-            SystemPromptCapabilities::from_tool_calling(true),
-            None,
-            None,
-        );
-
+    fn behavior_switches_interactive_and_autonomous_text() {
+        let interactive = prompt(SystemPromptBehavior::Interactive, true);
+        let autonomous = prompt(SystemPromptBehavior::Autonomous, true);
         assert!(interactive.contains("Collaborate with the user."));
         assert!(!interactive.contains("Work autonomously."));
         assert!(autonomous.contains("Work autonomously."));
@@ -191,20 +131,9 @@ mod tests {
     }
 
     #[test]
-    fn system_prompt_omits_tool_guidance_when_tools_disabled() {
-        let with_tools = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            None,
-            None,
-        );
-        let without_tools = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(false),
-            None,
-            None,
-        );
-
+    fn tool_guidance_is_only_for_models_that_call_tools() {
+        let with_tools = prompt(SystemPromptBehavior::Interactive, true);
+        let without_tools = prompt(SystemPromptBehavior::Interactive, false);
         assert!(with_tools.contains("# Tools"));
         assert!(with_tools.contains("read_file"));
         assert!(with_tools.contains("<attached_file ... tool=\"read_file\" already_read=\"true\">"));
@@ -212,48 +141,14 @@ mod tests {
         assert!(with_tools.contains("<skill ... included_by=\"smelt\">"));
         assert!(!without_tools.contains("# Tools"));
         assert!(!without_tools.contains("read_file"));
+        assert!(!without_tools.contains("{%"));
         assert!(without_tools.contains("# Code"));
     }
 
     #[test]
-    fn system_prompt_is_byte_stable_for_session_inputs() {
-        // The same (skills, instructions) must produce identical bytes
-        // every time so /mode and cwd switches don't bust the cache.
-        let a = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("hi"),
-            Some("# Skills\nfoo"),
-        );
-        let b = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("hi"),
-            Some("# Skills\nfoo"),
-        );
-        let c = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("hi"),
-            Some("# Skills\nfoo"),
-        );
-        assert_eq!(a, b);
-        assert_eq!(a, c);
-    }
-
-    #[test]
-    fn system_prompt_contains_no_time_or_date_substitutions() {
-        // Time-varying values (current date, current time, wall-clock
-        // timestamps) would silently rotate the cache key. pi-mono embeds
-        // `Current date:`; we explicitly don't. Scan the rendered prompt
-        // for tokens that would suggest a future regression sneaks one in.
-        let prompt = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("instructions"),
-            Some("# Skills\nfoo"),
-        );
-        let lower = prompt.to_ascii_lowercase();
+    fn prompt_names_no_time_or_date() {
+        // Text that changes with the clock would rotate the provider cache key.
+        let lower = prompt(SystemPromptBehavior::Interactive, true).to_ascii_lowercase();
         for needle in [
             "current date",
             "current time",
@@ -261,57 +156,7 @@ mod tests {
             "current datetime",
             "now is",
         ] {
-            assert!(
-                !lower.contains(needle),
-                "system prompt must not embed a time-varying substring (found `{needle}` in rendered output)",
-            );
+            assert!(!lower.contains(needle), "{needle}");
         }
-        // Also pin: rendering twice produces identical bytes - the template
-        // itself must not call into any time-of-day source.
-        let a = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("instructions"),
-            Some("# Skills\nfoo"),
-        );
-        let b = build_system_prompt(
-            SystemPromptBehavior::Interactive,
-            SystemPromptCapabilities::from_tool_calling(true),
-            Some("instructions"),
-            Some("# Skills\nfoo"),
-        );
-        assert_eq!(
-            a, b,
-            "system prompt drifted between calls with identical inputs",
-        );
-    }
-
-    fn prompt(behavior: SystemPromptBehavior, tool_calling: bool) -> String {
-        build_system_prompt(
-            behavior,
-            SystemPromptCapabilities::from_tool_calling(tool_calling),
-            Some("Extra instructions."),
-            Some("# Skills\nLoaded skill."),
-        )
-    }
-
-    #[test]
-    fn interactive_prompt_renders_collaborator_behavior_and_tools() {
-        let rendered = prompt(SystemPromptBehavior::Interactive, true);
-        assert!(rendered.contains("# Tools"));
-        assert!(rendered.contains("Collaborate with the user."));
-        assert!(!rendered.contains("Work autonomously."));
-        assert!(rendered.contains("# Skills\nLoaded skill."));
-        assert!(rendered.ends_with("Extra instructions."));
-        assert!(!rendered.contains("{%"));
-    }
-
-    #[test]
-    fn autonomous_prompt_can_omit_tools() {
-        let rendered = prompt(SystemPromptBehavior::Autonomous, false);
-        assert!(!rendered.contains("# Tools"));
-        assert!(rendered.contains("Work autonomously."));
-        assert!(!rendered.contains("Collaborate with the user."));
-        assert!(!rendered.contains("{%"));
     }
 }

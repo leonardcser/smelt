@@ -320,11 +320,11 @@ pub fn start<F: SessionFrontend>(
     let artifact_dir = open.artifact_dir();
     let ephemeral = open.is_ephemeral();
     let tool_visibility = frontend.tool_visibility();
-    let fragments = frontend.lua().system_prompt_fragments();
+    let lua = frontend.lua();
     let core = frontend.core();
     core.session_control.begin_turn(&session_id, turn_id);
     let native_prompt = smelt_llm::BackendKind::agent_of(&request.model_target.provider_type)
-        .map(|agent| super::prompt::native(core, agent, &fragments))
+        .map(|agent| super::prompt::native(core, &lua, agent))
         .unwrap_or_default();
     let payload = protocol::StartTurnPayload {
         turn_id,

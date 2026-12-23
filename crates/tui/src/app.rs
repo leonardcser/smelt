@@ -1632,12 +1632,16 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn assemble_system_prompt(&self) -> String {
-        smelt_harness::session_host::prompt::system(
+    pub(crate) fn system_prompt_sections(&self) -> smelt_harness::session_host::prompt::Sections {
+        smelt_harness::session_host::prompt::sections(
             &self.core,
-            &self.lua.system_prompt_fragments(),
+            &self.lua,
             engine::SystemPromptBehavior::Interactive,
         )
+    }
+
+    pub(crate) fn assemble_system_prompt(&self) -> String {
+        self.system_prompt_sections().join()
     }
 
     pub(crate) fn stop_shell_jobs(&mut self) {
