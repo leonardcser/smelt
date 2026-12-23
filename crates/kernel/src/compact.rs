@@ -3,7 +3,7 @@
 
 use crate::ask::text_answer;
 use futures_util::future::BoxFuture;
-use protocol::{Compaction, Content, Message, ModelError, Role};
+use protocol::{CompactionPrompt, Content, Message, ModelError, Role};
 
 /// What the model is asked to write. Everything before it mirrors the
 /// conversation, so the request shares the conversation's prompt cache.
@@ -23,37 +23,28 @@ const INTENT_MESSAGE_MAX: usize = 6_000;
 /// before them is worth summarizing: no messages, or only an earlier summary.
 pub fn message_boundary(messages: &[Message], keep_recent: usize) -> Option<usize> {
     let starts = exchange_starts(messages);
-    let count = plan(
-        starts.len(),
-        keep_recent,
-        messages.first().is_some_and(is_summary),
-    )?;
-    Some(starts.get(count).copied().unwrap_or(messages.len()))
+    let count = starts.len().saturating_sub(keep_recent);
+    let summarized = usize::from(messages.first().is_some_and(is_summary));
+    (count > summarized).then(|| starts.get(count).copied().unwrap_or(messages.len()))
 }
 
-/// Both wire and semantic histories count whole exchanges. A checkpoint
-/// with no new exchanges is never a useful summary request.
-pub(crate) fn plan(exchanges: usize, keep_recent: usize, checkpoint: bool) -> Option<usize> {
-    let count = exchanges.saturating_sub(keep_recent);
-    (count > usize::from(checkpoint)).then_some(count)
-}
-
-/// Summarizes the older messages of `messages`, keeping the recent ones
-/// `compaction` names. `answer` sends one request and returns the model's
-/// reply; it decides the model, the system prompt and the tools, so a
-/// request carrying the conversation's own shares its prompt cache.
+/// Summarizes `messages` except the last `keep_recent` exchanges. `answer`
+/// sends one request and returns the model's reply; it decides the model, the
+/// system prompt and the tools, so a request carrying the conversation's own
+/// shares its prompt cache.
 ///
 /// The summary is a [`text_answer`]. `Ok(None)` means nothing was old enough
 /// to summarize.
 pub async fn summarize_messages<'a>(
     messages: &[Message],
-    compaction: &Compaction,
+    keep_recent: usize,
+    prompt: &CompactionPrompt,
     answer: impl FnMut(Vec<Message>) -> BoxFuture<'a, Result<Message, ModelError>>,
 ) -> Result<Option<String>, ModelError> {
-    let Some(first_kept) = message_boundary(messages, compaction.keep_recent) else {
+    let Some(first_kept) = message_boundary(messages, keep_recent) else {
         return Ok(None);
     };
-    let prompt = task(&compaction.prompt, messages);
+    let prompt = task(prompt, messages);
     summarize(&messages[..first_kept], prompt, answer)
         .await
         .map(Some)
@@ -111,8 +102,7 @@ fn text(message: &Message) -> String {
 
 /// The final request message: the summary task, then what to pay attention
 /// to, from `instructions` and the latest user messages of `messages`.
-pub(crate) fn task(prompt: &protocol::CompactionPrompt, messages: &[Message]) -> String {
-    use protocol::CompactionPrompt;
+pub(crate) fn task(prompt: &CompactionPrompt, messages: &[Message]) -> String {
     let instructions = match prompt {
         CompactionPrompt::Replace(task) => return task.clone(),
         CompactionPrompt::Append(extra) => Some(extra.as_str()),
@@ -235,7 +225,7 @@ mod tests {
         }
 
         async fn compact(&mut self, messages: &[Message]) -> Result<Option<String>, ModelError> {
-            summarize_messages(messages, &Compaction::default(), |request| {
+            summarize_messages(messages, 1, &CompactionPrompt::Default, |request| {
                 self.requests.push(request);
                 Box::pin(std::future::ready(self.replies.remove(0)))
             })

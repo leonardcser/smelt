@@ -32,12 +32,11 @@ pub mod usage;
 pub use content::{Content, ContentPart};
 pub use event::{
     Access, ActionId, AgentProjectContext, AskReply, AskResponseFormat, AskTask,
-    ClaudeCodeToolPolicy, Compaction, CompactionPrompt, Decision, EngineEvent, HistoryDelta,
+    ClaudeCodeToolPolicy, CompactionPrompt, CompactionState, Decision, EngineEvent, HistoryDelta,
     InheritedHistory, Instructions, InvocationId, ModelError, ModelErrorKind,
-    ModelHistoryCoordinates, ModelHistorySource, NativeCompaction, NativeProcess,
-    NativeSystemPrompt, NativeTool, ReasoningKind, StartTurnInput, StartTurnPayload, SteerId,
-    Threshold, ToolDef, ToolEvaluation, ToolExecutionMode, ToolMetadata, ToolVisibility, TurnEvent,
-    UiCommand,
+    ModelHistoryCoordinates, ModelHistorySource, NativeProcess, NativeSystemPrompt, NativeTool,
+    ReasoningKind, StartTurnInput, StartTurnPayload, SteerId, ToolDef, ToolEvaluation,
+    ToolExecutionMode, ToolMetadata, ToolVisibility, TurnEvent, UiCommand,
 };
 pub use history::{
     apply_history_append, classify_user_history_content, compaction_summary_content,

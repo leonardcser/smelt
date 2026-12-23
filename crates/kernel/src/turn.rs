@@ -573,9 +573,6 @@ impl Runner<'_> {
         let Some(policy) = &self.compaction else {
             return Ok(false);
         };
-        if reason == crate::CompactionReason::ContextLimit && !policy.recover_on_context_limit {
-            return Ok(false);
-        }
         if reason == crate::CompactionReason::Threshold && policy.threshold.is_none() {
             return Ok(false);
         }
@@ -592,11 +589,6 @@ impl Runner<'_> {
                     )
                 }
             };
-        if reason == crate::CompactionReason::Threshold
-            && !policy.should_compact(estimate, self.settings.model.config.context_window)
-        {
-            return Ok(false);
-        }
         let summarizer = crate::compaction::Summarizer {
             settings: &self.settings,
             turn_id: Some(self.turn_id),
@@ -609,10 +601,10 @@ impl Runner<'_> {
         };
         let mut deferred = Vec::new();
         let result = {
-            let compact = summarizer.compact(policy, history, messages, estimate, reason);
-            tokio::pin!(compact);
+            let summary = summarizer.summarize(policy, history, messages, estimate, reason);
+            tokio::pin!(summary);
             loop {
-                match wait_step(&self.cancel, self.controls, compact.as_mut()).await {
+                match wait_step(&self.cancel, self.controls, summary.as_mut()).await {
                     Wait::Control(steer @ Control::Steer { .. }) => self.pending_steers.push(steer),
                     Wait::Control(control) => deferred.push(control),
                     Wait::Ready(value) => break Some(value),
@@ -621,8 +613,10 @@ impl Runner<'_> {
             }
         };
         let changed = match result {
-            Some(Ok(Some(replacement))) => {
-                self.replace_model_history(replacement);
+            Some(Ok(Some(summary))) => {
+                let mut history = history.to_vec();
+                summary.apply(&mut history);
+                self.replace_model_history(history);
                 self.stats.compactions += 1;
                 Ok(true)
             }

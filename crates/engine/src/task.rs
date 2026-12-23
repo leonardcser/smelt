@@ -190,7 +190,7 @@ pub(crate) fn spawn_ask_task(task: AskTask, ctx: &BackgroundCtx<'_>) {
 /// Answers `task` with `answerer` and reports the answer as `EngineAskResponse`.
 pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCtx<'_>) {
     let tx = ctx.event_tx.clone();
-    let speculative = matches!(&task.reply, AskReply::Summary(compaction) if compaction.ahead);
+    let speculative = matches!(&task.reply, AskReply::Summary { ahead: true, .. });
     let cancel = ctx.background.start_ask(task.id, speculative);
     let asks = Arc::clone(&ctx.background.asks);
     tokio::spawn(async move {
@@ -272,10 +272,16 @@ impl Answerer {
             };
             Box::pin(async move { self.answer(&attempt, tx, cancel).await })
         };
-        let AskReply::Summary(compaction) = reply else {
+        let AskReply::Summary {
+            keep_recent,
+            prompt,
+            ..
+        } = reply
+        else {
             return smelt_kernel::text_answer(messages, answer).await.map(Some);
         };
-        let summary = smelt_kernel::summarize_messages(&messages, &compaction, answer).await?;
+        let summary =
+            smelt_kernel::summarize_messages(&messages, keep_recent, &prompt, answer).await?;
         Ok(summary.map(|summary| Message::assistant(Some(Content::text(summary)), None, None)))
     }
 

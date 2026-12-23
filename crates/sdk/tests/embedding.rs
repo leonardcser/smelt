@@ -33,7 +33,7 @@ impl ChatTransport for Triage {
 }
 
 #[tokio::test]
-async fn one_shot_overrides_are_local_and_json_is_checked() {
+async fn one_shot_settings_are_local_and_json_is_checked() {
     let client = Client::from(
         ProviderClient::new(smelt_sdk::llm::http_client()).with_transport(Some(Arc::new(Triage))),
     );
@@ -45,7 +45,7 @@ async fn one_shot_overrides_are_local_and_json_is_checked() {
     );
     let ask = || {
         client
-            .ask(&model, "hello")
+            .agent(&model)
             .session_id("triage")
             .on_event(|context, _| {
                 assert_eq!(context.session_id, "triage");
@@ -54,6 +54,7 @@ async fn one_shot_overrides_are_local_and_json_is_checked() {
             .system_prompt("Classify")
             .temperature(0.)
             .max_tokens(4)
+            .ask(&[], "hello")
     };
     assert_eq!(ask().text().await.unwrap(), "AGENT");
     assert_eq!(

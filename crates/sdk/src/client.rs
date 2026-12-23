@@ -1,11 +1,10 @@
 use crate::{
-    kernel::{ask, Ask, CombinedHooks, TurnSettings},
+    kernel::{ask, Ask, CombinedHooks},
     llm::ProviderClient,
-    Agent, CancellationToken, Content, Hooks, Message, ModelError, ModelErrorKind, ModelTarget,
-    TurnEvent,
+    Agent, CancellationToken, Message, ModelError, ModelErrorKind, ModelTarget, TurnEvent,
 };
 use serde::de::DeserializeOwned;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Shared transport. Clones reuse the underlying connection pool.
 #[derive(Clone)]
@@ -32,38 +31,32 @@ impl Client {
         Agent::new(self.0.clone(), model.clone())
     }
 
-    /// One stateless request, with no tools, history, or events by default.
+    /// One stateless request with default settings. To change any, use
+    /// [`Agent::ask`] with an empty history.
     pub fn ask(&self, model: &ModelTarget, input: impl Into<String>) -> Inference {
-        Inference {
-            client: self.0.clone(),
-            request: Ask::new(
-                TurnSettings::new(model.clone()),
-                vec![Message::user(Content::text(input.into()))],
-            ),
-            timeout: None,
-            cancel: CancellationToken::new(),
-            hooks: CombinedHooks::default(),
-            observers: Observers::default(),
-        }
+        self.agent(model).ask(&[], input)
     }
 }
 
-/// Identity of the operation that emitted an event. One-shot inference
-/// and manual compaction have no turn ID.
+/// Identity of the operation that emitted an event. Side questions and
+/// summaries made outside a turn have no turn ID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventContext<'a> {
     pub session_id: &'a str,
     pub turn_id: Option<u64>,
 }
 
-type Observer = Box<dyn Fn(EventContext<'_>, &TurnEvent) + Send + Sync>;
+type Observer = Arc<dyn Fn(EventContext<'_>, &TurnEvent) + Send + Sync>;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Observers(Vec<Observer>);
 
 impl Observers {
-    pub fn push(&mut self, observer: Observer) {
-        self.0.push(observer);
+    pub fn push(
+        &mut self,
+        observer: impl Fn(EventContext<'_>, &TurnEvent) + Send + Sync + 'static,
+    ) {
+        self.0.push(Arc::new(observer));
     }
 
     pub fn scoped(&self, session_id: &str, turn_id: Option<u64>) -> impl Fn(TurnEvent) + '_ {
@@ -80,7 +73,8 @@ impl Observers {
     }
 }
 
-/// Per-request options override a copy of the original model configuration.
+/// One request that runs no tools, with the settings of the [`Agent`] that made
+/// it.
 pub struct Inference {
     client: ProviderClient,
     request: Ask,
@@ -90,34 +84,16 @@ pub struct Inference {
     observers: Observers,
 }
 
-pub(crate) fn answer_text(reply: Message) -> Result<String, ModelError> {
-    reply
-        .content
-        .map(|content| content.text_content().into_owned())
-        .filter(|text| !text.trim().is_empty())
-        .ok_or_else(|| ModelError::empty_answer(None))
-}
-
 impl Inference {
-    pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
-        self.request.settings.system_prompt = prompt.into();
-        self
-    }
-    pub fn session_id(mut self, id: impl Into<String>) -> Self {
-        self.request.settings.session_id = id.into();
-        self
-    }
-    pub fn reasoning_effort(mut self, effort: protocol::ReasoningEffort) -> Self {
-        self.request.settings.reasoning_effort = effort;
-        self
-    }
-    pub fn temperature(mut self, value: f64) -> Self {
-        self.request.settings.model.config.temperature = Some(value);
-        self
-    }
-    pub fn max_tokens(mut self, value: u32) -> Self {
-        self.request.settings.model.config.max_tokens = Some(value);
-        self
+    pub(crate) fn new(agent: Agent, messages: Vec<Message>) -> Self {
+        Self {
+            client: agent.client,
+            request: Ask::new(agent.settings, messages),
+            timeout: None,
+            cancel: CancellationToken::new(),
+            hooks: agent.hooks,
+            observers: agent.observers,
+        }
     }
     pub fn timeout(mut self, duration: Duration) -> Self {
         self.timeout = Some(duration);
@@ -125,17 +101,6 @@ impl Inference {
     }
     pub fn cancel(mut self, token: CancellationToken) -> Self {
         self.cancel = token.child_token();
-        self
-    }
-    pub fn hooks(mut self, hooks: impl Hooks + 'static) -> Self {
-        self.hooks = self.hooks.with(hooks);
-        self
-    }
-    pub fn on_event(
-        mut self,
-        observer: impl Fn(EventContext<'_>, &TurnEvent) + Send + Sync + 'static,
-    ) -> Self {
-        self.observers.push(Box::new(observer));
         self
     }
     /// Return the complete message, including any reasoning and tool calls.
@@ -162,7 +127,12 @@ impl Inference {
         }
     }
     pub async fn text(self) -> Result<String, ModelError> {
-        answer_text(self.run().await?)
+        self.run()
+            .await?
+            .content
+            .map(|content| content.text_content().into_owned())
+            .filter(|text| !text.trim().is_empty())
+            .ok_or_else(|| ModelError::empty_answer(None))
     }
     /// Request schema enforcement on providers that support it. Unsupported
     /// models may return unconstrained text; `json` always checks it locally.

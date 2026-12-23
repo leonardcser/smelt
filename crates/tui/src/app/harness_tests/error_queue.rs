@@ -1915,14 +1915,14 @@ fn compaction_blocks(app: &TestApp) -> (Vec<String>, bool) {
 
 #[test]
 fn native_compaction_shows_its_phase_and_leaves_a_marker() {
-    use protocol::NativeCompaction;
+    use protocol::CompactionState;
     let mut app = TestApp::builder().build();
     app.start_turn(1);
     app.engine_event(EngineEvent::ContextTokens { tokens: 27_445 });
 
-    app.engine_event(EngineEvent::NativeCompaction {
-        state: NativeCompaction::Started,
-    });
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Started,
+    }));
     assert_eq!(app.working_probe().phase_label(), Some("compacting"));
     assert_eq!(compaction_blocks(&app), (Vec::new(), true));
 
@@ -1938,12 +1938,12 @@ fn native_compaction_shows_its_phase_and_leaves_a_marker() {
             ),
         },
     )));
-    app.engine_event(EngineEvent::NativeCompaction {
-        state: NativeCompaction::Finished {
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Finished {
             before_tokens: Some(27_445),
             after_tokens: Some(1_192),
         },
-    });
+    }));
     assert_eq!(app.working_probe().phase_label(), Some("working"));
     assert_eq!(
         app.tui.conversation.session().display_context_tokens(),
@@ -1960,17 +1960,17 @@ fn native_compaction_shows_its_phase_and_leaves_a_marker() {
 
 #[test]
 fn failed_native_compaction_returns_to_working() {
-    use protocol::NativeCompaction;
+    use protocol::CompactionState;
     let mut app = TestApp::builder().build();
     app.start_turn(1);
-    app.engine_event(EngineEvent::NativeCompaction {
-        state: NativeCompaction::Started,
-    });
-    app.engine_event(EngineEvent::NativeCompaction {
-        state: NativeCompaction::Failed {
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Started,
+    }));
+    app.engine_event(EngineEvent::Turn(TurnEvent::Compaction {
+        state: CompactionState::Failed {
             message: Some("Could not compact.".into()),
         },
-    });
+    }));
     assert_eq!(app.working_probe().phase_label(), Some("working"));
     assert_eq!(compaction_blocks(&app), (Vec::new(), false));
     assert!(app.state().notification.is_some(), "the failure is shown");

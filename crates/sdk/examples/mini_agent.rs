@@ -11,7 +11,7 @@
 //! `smelt_sdk::model_from_env` describes the variables.
 
 use smelt_sdk::tools::{builtin::Bash, Env, Toolset};
-use smelt_sdk::{model_from_env, Client, Compaction, TurnEvent};
+use smelt_sdk::{model_from_env, CancellationToken, Client, Compaction, TurnEvent};
 use std::io::{BufRead, Write};
 
 const SYSTEM_PROMPT: &str = "You are a coding agent in a terminal. Use the bash tool to \
@@ -55,7 +55,7 @@ async fn main() {
         .tools(Toolset::new(Env::new(cwd)).with(Bash { background: false }))
         .on_event(show)
         .compaction(Compaction::default());
-    let mut conversation = agent.conversation();
+    let mut history = Vec::new();
 
     loop {
         print!("\n> ");
@@ -64,9 +64,19 @@ async fn main() {
         if input.trim().is_empty() {
             continue;
         }
-        tokio::select! {
-            _ = conversation.send(input.trim()) => println!(),
-            _ = tokio::signal::ctrl_c() => eprintln!("\nstopped"),
-        }
+        let cancel = CancellationToken::new();
+        let turn = agent.turn(input.trim()).history(history);
+        let turn = turn.cancel(cancel.clone()).run();
+        tokio::pin!(turn);
+        let outcome = tokio::select! {
+            outcome = &mut turn => outcome,
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("\nstopped");
+                cancel.cancel();
+                turn.await
+            }
+        };
+        println!();
+        history = outcome.history;
     }
 }

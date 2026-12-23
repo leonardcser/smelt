@@ -3006,15 +3006,15 @@ async fn claude_codes_compaction_is_reported_and_resets_the_context_reading() {
     let compaction: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            EngineEvent::NativeCompaction { state } => Some(state.clone()),
+            EngineEvent::Turn(TurnEvent::Compaction { state }) => Some(state.clone()),
             _ => None,
         })
         .collect();
     assert_eq!(
         compaction,
         [
-            protocol::NativeCompaction::Started,
-            protocol::NativeCompaction::Finished {
+            protocol::CompactionState::Started,
+            protocol::CompactionState::Finished {
                 before_tokens: Some(27445),
                 after_tokens: Some(1192),
             },
@@ -3065,7 +3065,7 @@ async fn claude_codes_compaction_is_reported_and_resets_the_context_reading() {
 #[tokio::test]
 #[serial(claude_code)]
 async fn notes_wait_for_claude_codes_compaction_however_it_ends() {
-    use protocol::NativeCompaction;
+    use protocol::CompactionState;
     let is_message = |note: &protocol::HistoryNote| {
         matches!(note, protocol::HistoryNote::Delivery {
             event: protocol::DeliveryEvent::AgentMessage { from },
@@ -3075,18 +3075,18 @@ async fn notes_wait_for_claude_codes_compaction_however_it_ends() {
     for (scenario, end) in [
         (
             "compact",
-            NativeCompaction::Finished {
+            CompactionState::Finished {
                 before_tokens: Some(27445),
                 after_tokens: Some(1192),
             },
         ),
         (
             "compact-failed",
-            NativeCompaction::Failed {
+            CompactionState::Failed {
                 message: Some("Could not compact.".into()),
             },
         ),
-        ("compact-stopped", NativeCompaction::Stopped),
+        ("compact-stopped", CompactionState::Stopped),
     ] {
         let fixture = Fixture::new(scenario);
         let mut handle = fixture.handle();
@@ -3095,19 +3095,19 @@ async fn notes_wait_for_claude_codes_compaction_however_it_ends() {
         let compaction: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                EngineEvent::NativeCompaction { state } => Some(state.clone()),
+                EngineEvent::Turn(TurnEvent::Compaction { state }) => Some(state.clone()),
                 _ => None,
             })
             .collect();
-        assert_eq!(compaction, [NativeCompaction::Started, end], "{scenario}");
+        assert_eq!(compaction, [CompactionState::Started, end], "{scenario}");
         let started = events
             .iter()
             .position(|event| {
                 matches!(
                     event,
-                    EngineEvent::NativeCompaction {
-                        state: NativeCompaction::Started
-                    }
+                    EngineEvent::Turn(TurnEvent::Compaction {
+                        state: CompactionState::Started
+                    })
                 )
             })
             .unwrap();

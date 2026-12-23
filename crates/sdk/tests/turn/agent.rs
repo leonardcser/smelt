@@ -1,7 +1,7 @@
 use super::*;
 use smelt_sdk::{
     Budget, BudgetKind, Client, Compaction, CompactionContext, CompactionPrompt, CompactionReason,
-    Completion, Hooks, Threshold, ToolResult, TurnError,
+    CompactionState, Completion, Hooks, Threshold, ToolResult, TurnError,
 };
 use std::time::Duration;
 
@@ -151,8 +151,9 @@ async fn required_terminal_tool_respects_limits_and_rejects_missing_tools() {
     assert!(script.requests().is_empty());
     let agent = agent.tools(Decide);
     let out = agent
-        .turn("choose")
+        .clone()
         .budget(Budget::new().max_rounds(1))
+        .turn("choose")
         .run()
         .await;
     assert!(matches!(
@@ -263,13 +264,11 @@ async fn truncated_text_is_not_an_answer_or_a_checkpoint() {
     let error = client.ask(&model(), "ask").text().await.unwrap_err();
     assert_eq!(error.kind, protocol::ModelErrorKind::InvalidResponse);
     let agent = client.agent(&model()).compaction(Compaction::default());
-    let mut history = vec![
+    let history = [
         HistoryItem::user(Content::text("old")),
         HistoryItem::user(Content::text("recent")),
     ];
-    let original = history.clone();
-    assert_eq!(agent.compact(&mut history).await.unwrap_err(), error);
-    assert_eq!(history, original);
+    assert_eq!(agent.summarize(&history).await.unwrap_err(), error);
     let out = agent.turn("ask").run().await;
     assert_eq!(out.result, Err(TurnError::Failed(error)));
     assert!(out.final_text().is_err());
@@ -441,7 +440,7 @@ async fn timeout_cancels_tools_and_commits_a_paired_history_step() {
 }
 
 #[tokio::test]
-async fn checkpoint_survives_persistence_and_a_change_of_prefix() {
+async fn summary_survives_persistence_and_a_change_of_prefix() {
     let script = Script::new(vec![message_reply("saved context")]);
     let client = Client::from(client(&script));
     let agent = client.agent(&model()).compaction(Compaction {
@@ -452,10 +451,13 @@ async fn checkpoint_survives_persistence_and_a_change_of_prefix() {
         HistoryItem::user(Content::text("old")),
         HistoryItem::user(Content::text("recent")),
     ];
-    assert!(agent.compact(&mut history).await.unwrap());
-    let mut restored = serde_json::from_value(serde_json::to_value(history).unwrap()).unwrap();
+    let summary = agent.summarize(&history).await.unwrap().unwrap();
+    assert_eq!(summary.text(), "saved context");
+    assert!(summary.apply(&mut history));
+    let restored: Vec<HistoryItem> =
+        serde_json::from_value(serde_json::to_value(history).unwrap()).unwrap();
     let agent = client.agent(&model()).compaction(Compaction::default());
-    assert!(!agent.compact(&mut restored).await.unwrap());
+    assert_eq!(agent.summarize(&restored).await.unwrap(), None);
     assert_eq!(
         protocol::history_to_messages(&restored)[0].content,
         Some(Content::text("saved context"))
@@ -470,7 +472,7 @@ async fn checkpoint_survives_persistence_and_a_change_of_prefix() {
 async fn cancellation_during_compaction_preserves_deferred_input() {
     struct Pause(Notify);
     impl Hooks for Pause {
-        fn before_compact<'a>(
+        fn on_compact<'a>(
             &'a self,
             _: CompactionContext<'a>,
         ) -> BoxFuture<'a, Result<(), protocol::ModelError>> {
@@ -478,14 +480,15 @@ async fn cancellation_during_compaction_preserves_deferred_input() {
             Box::pin(std::future::pending())
         }
     }
-    let script = Script::new(vec![]);
+    let script = Script::new(vec![message_reply("summary")]);
+    let recorder = Recorder::default();
     let pause = Pause(Notify::new());
     let mut request = turn("current");
     request
         .history
         .push(HistoryItem::user(Content::text("previous")));
     request.compaction = Some(Compaction {
-        threshold: Some(Threshold::Tokens(1)),
+        threshold: Some(Threshold::Tokens(20)),
         ..Default::default()
     });
     let (tx, mut controls) = mpsc::unbounded_channel();
@@ -495,7 +498,7 @@ async fn cancellation_during_compaction_preserves_deferred_input() {
         tools: &smelt_kernel::NoTools,
         policy: &AllowAll,
         hooks: &pause,
-        events: &|_| {},
+        events: &|event| recorder.record(event),
     };
     let host = async {
         pause.0.notified().await;
@@ -509,6 +512,10 @@ async fn cancellation_during_compaction_preserves_deferred_input() {
     let (out, ()) = tokio::join!(smelt_kernel::run(request, services, &mut controls), host);
     assert_eq!(out.result, Err(TurnError::Interrupted));
     assert_eq!(out.stats.compactions, 0);
+    assert_eq!(
+        recorder.compactions(),
+        [CompactionState::Started, CompactionState::Stopped]
+    );
     assert!(
         matches!(out.history.as_slice(), [HistoryItem::User { .. }, HistoryItem::User { .. }, HistoryItem::User { content, .. }] if content.as_text() == "queued")
     );
@@ -516,7 +523,7 @@ async fn cancellation_during_compaction_preserves_deferred_input() {
 
 struct Observe(Arc<Mutex<Vec<CompactionReason>>>);
 impl Hooks for Observe {
-    fn before_compact<'a>(
+    fn on_compact<'a>(
         &'a self,
         context: CompactionContext<'a>,
     ) -> BoxFuture<'a, Result<(), protocol::ModelError>> {
@@ -552,19 +559,20 @@ async fn explicit_and_threshold_compaction_share_the_same_lifecycle() {
             }
         })
         .compaction(Compaction {
-            threshold: Some(Threshold::Tokens(1)),
+            threshold: Some(Threshold::Tokens(20)),
             prompt: CompactionPrompt::Replace("Preserve facts".into()),
             prefix: "Notes:".into(),
             ..Default::default()
         });
     let mut history = vec![
         HistoryItem::user(Content::text("old")),
-        HistoryItem::user(Content::text("recent")).with_sent_at_ms(42),
+        HistoryItem::user(Content::text("recent ".repeat(40))).with_sent_at_ms(42),
     ];
     let retained = history[1].clone();
-    assert!(agent.compact(&mut history).await.unwrap());
+    let summary = agent.summarize(&history).await.unwrap().unwrap();
+    assert!(summary.apply(&mut history));
     assert_eq!(history[1], retained);
-    assert!(!agent.compact(&mut history).await.unwrap());
+    assert_eq!(agent.summarize(&history).await.unwrap(), None);
     let out = agent.turn("now").history(history).run().await;
     assert_eq!(out.final_text().unwrap(), "answer");
     assert_eq!(*usage_turns.lock().unwrap(), [None, Some(1), Some(1)]);
@@ -580,6 +588,107 @@ async fn explicit_and_threshold_compaction_share_the_same_lifecycle() {
     let request = request_text(&requests[2]);
     assert!(request.contains("Notes:") && request.contains("updated summary"));
     assert!(!request.contains("old summary"));
+}
+
+#[tokio::test]
+async fn a_summary_shares_the_settings_of_turns_and_applies_after_one() {
+    let script = Script::new(vec![message_reply("the past"), text_reply("answer")]);
+    let agent = Client::from(client(&script)).agent(&model());
+    let agent = agent
+        .system_prompt("Speak plainly.")
+        .tools(ReadFile::new(ToolExecutionMode::Concurrent));
+    let history = vec![
+        HistoryItem::user(Content::text("old")),
+        HistoryItem::user(Content::text("recent")),
+    ];
+    let limited = |tokens| {
+        agent.clone().compaction(Compaction {
+            threshold: Some(Threshold::Tokens(tokens)),
+            ..Default::default()
+        })
+    };
+    assert!(!agent.needs_summary(&history));
+    assert!(!limited(10_000).needs_summary(&history));
+    assert!(limited(10).needs_summary(&history));
+    assert!(!limited(10).needs_summary(&history[1..]));
+    let (summarizer, snapshot) = (agent.clone(), history.clone());
+    let summary = tokio::spawn(async move { summarizer.summarize(&snapshot).await })
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(summary.covered(), &history[..1]);
+
+    let mut history = agent.turn("now").history(history).run().await.history;
+    assert!(summary.apply(&mut history));
+    assert_eq!(history.len(), 4, "summary, recent, now, answer");
+    let requests = script.requests();
+    assert_eq!(requests[0]["system"][0]["text"], "Speak plainly.");
+    assert_eq!(
+        requests[0]["system"][0]["text"],
+        requests[1]["system"][0]["text"]
+    );
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+}
+
+#[tokio::test]
+async fn one_summary_makes_room_for_the_rest_of_a_turn() {
+    let mut replies = vec![message_reply("summary")];
+    replies.extend((0..8).map(|n| {
+        let id = n.to_string();
+        tool_reply(&id, "read_file", json!({"path": id}))
+    }));
+    replies.push(text_reply("done"));
+    let agent = Client::from(client(&Script::new(replies)))
+        .agent(&model())
+        .tools(ReadFile::new(ToolExecutionMode::Concurrent))
+        .compaction(Compaction {
+            threshold: Some(Threshold::Tokens(16_000)),
+            keep_tokens: 16_000,
+            ..Default::default()
+        });
+    let history = vec![HistoryItem::user(Content::text("a".repeat(8_000))); 20];
+    let out = agent.turn("go").history(history).run().await;
+    assert_eq!(out.final_text().unwrap(), "done");
+    assert_eq!(out.stats.compactions, 1);
+}
+
+#[tokio::test]
+async fn a_failed_compaction_hook_keeps_the_history() {
+    struct Refuse;
+    impl Hooks for Refuse {
+        fn on_compact<'a>(
+            &'a self,
+            _: CompactionContext<'a>,
+        ) -> BoxFuture<'a, Result<(), protocol::ModelError>> {
+            Box::pin(async { Err(protocol::ModelError::empty_answer(None)) })
+        }
+    }
+    let script = Script::new(vec![message_reply("summary")]);
+    let states = Arc::new(Mutex::new(Vec::new()));
+    let seen = states.clone();
+    let agent = Client::from(client(&script))
+        .agent(&model())
+        .hooks(Refuse)
+        .on_event(move |_, event| {
+            if let TurnEvent::Compaction { state } = event {
+                seen.lock().unwrap().push(state.clone());
+            }
+        });
+    let history = [
+        HistoryItem::user(Content::text("old")),
+        HistoryItem::user(Content::text("recent")),
+    ];
+    let error = agent.summarize(&history).await.unwrap_err();
+    assert_eq!(
+        *states.lock().unwrap(),
+        [
+            CompactionState::Started,
+            CompactionState::Failed {
+                message: Some(error.message)
+            }
+        ]
+    );
 }
 
 #[tokio::test]
@@ -783,7 +892,7 @@ async fn shared_agent_keeps_turn_identity_local_to_hooks_policies_and_handlers()
         });
     let (first, second) = tokio::join!(
         agent.turn("who").turn_id(7).run(),
-        agent.turn("who").session_id("two").turn_id(8).run(),
+        agent.clone().session_id("two").turn("who").turn_id(8).run(),
     );
     let expected = [("one".to_owned(), 7), ("two".to_owned(), 8)];
     assert_eq!(first.tool_result::<(String, u64)>().unwrap(), expected[0]);
@@ -826,46 +935,6 @@ async fn composed_policies_short_circuit_and_cannot_finish_a_denied_call() {
     assert_eq!(out.stats.tool_calls, 1);
     assert_eq!(out.stats.tools_rejected, 1);
     assert_eq!(out.stats.tools_started, 0);
-}
-
-#[tokio::test]
-async fn dropping_a_send_after_compaction_keeps_the_last_completed_history() {
-    struct Pause(Arc<Notify>);
-    impl Hooks for Pause {
-        fn on_response<'a>(
-            &'a self,
-            context: smelt_sdk::TurnContext,
-            _: protocol::Message,
-        ) -> BoxFuture<'a, Option<protocol::Message>> {
-            if context.turn_id == 2 {
-                self.0.notify_one();
-                Box::pin(std::future::pending())
-            } else {
-                Box::pin(std::future::ready(None))
-            }
-        }
-    }
-    let script = Script::new(vec![
-        text_reply("first answer"),
-        message_reply("summary"),
-        text_reply("second answer"),
-    ]);
-    let paused = Arc::new(Notify::new());
-    let agent = Client::from(client(&script))
-        .agent(&model())
-        .hooks(Pause(paused.clone()))
-        .compaction(Compaction {
-            threshold: Some(Threshold::Tokens(1)),
-            ..Default::default()
-        });
-    let mut conversation = agent.conversation();
-    let previous = conversation.send("first").await.history.clone();
-    tokio::select! {
-        _ = conversation.send("second") => panic!("response hook must block"),
-        () = paused.notified() => {}
-    }
-    assert_eq!(conversation.history(), previous);
-    assert_eq!(script.requests().len(), 3);
 }
 
 #[tokio::test]

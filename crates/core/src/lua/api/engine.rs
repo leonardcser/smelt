@@ -481,19 +481,9 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             &["spec", "on_response"],
             move |lua, (spec, on_response): (LuaCompactSpec, mlua::Function)| -> LuaResult<Sent> {
                 let messages = lua_messages(lua, &spec.messages);
-                let compaction = protocol::Compaction {
-                    ahead: spec.ahead.unwrap_or(false),
-                    keep_recent: spec
-                        .keep_recent
-                        .unwrap_or(protocol::Compaction::default().keep_recent),
-                    prompt: spec
-                        .instructions
-                        .map(protocol::CompactionPrompt::Append)
-                        .unwrap_or_default(),
-                    ..Default::default()
-                };
-                let Some(first_kept) =
-                    smelt_kernel::message_boundary(&messages, compaction.keep_recent)
+                let keep_recent = spec.keep_recent.unwrap_or(1);
+                let ahead = spec.ahead.unwrap_or(false);
+                let Some(first_kept) = smelt_kernel::message_boundary(&messages, keep_recent)
                 else {
                     return Ok((None, None, None));
                 };
@@ -506,8 +496,15 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let request = AskRequest {
                     messages,
                     model: spec.model,
-                    visible_retries: !compaction.ahead,
-                    reply: protocol::AskReply::Summary(compaction),
+                    visible_retries: !ahead,
+                    reply: protocol::AskReply::Summary {
+                        keep_recent,
+                        prompt: spec
+                            .instructions
+                            .map(protocol::CompactionPrompt::Append)
+                            .unwrap_or_default(),
+                        ahead,
+                    },
                     ..AskRequest::default()
                 };
                 Ok(match send_ask(lua, &s, handlers, None, request)? {

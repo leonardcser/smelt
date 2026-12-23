@@ -171,10 +171,10 @@ impl<T: Tools> Tools for SelectedTools<T> {
 }
 
 /// Tools from several sources, offered as one. A tool name belongs to the
-/// first source that has it.
-#[derive(Default)]
+/// first source that has it. Clones share the sources.
+#[derive(Clone, Default)]
 pub struct CombinedTools {
-    sources: Vec<Box<dyn Tools>>,
+    sources: Vec<Arc<dyn Tools>>,
 }
 
 impl CombinedTools {
@@ -184,7 +184,7 @@ impl CombinedTools {
 
     /// Adds `tools` after the sources already here.
     pub fn with(mut self, tools: impl Tools + 'static) -> Self {
-        self.sources.push(Box::new(tools));
+        self.sources.push(Arc::new(tools));
         self
     }
 
@@ -297,9 +297,11 @@ pub trait Hooks: Send + Sync {
         Box::pin(std::future::ready(RequestDecision::Continue))
     }
 
-    /// Called once per actual compaction, before any summary requests. Returning
-    /// an error leaves history unchanged. Handle errors locally for best effort.
-    fn before_compact<'a>(
+    /// Older history is being summarized. Runs beside the summary, once per
+    /// compaction, and the history changes only after both succeed. An error
+    /// leaves it unchanged; handle errors locally for best effort. When the
+    /// summary fails or the turn stops, the returned future is dropped.
+    fn on_compact<'a>(
         &'a self,
         _context: crate::CompactionContext<'a>,
     ) -> BoxFuture<'a, Result<(), protocol::ModelError>> {

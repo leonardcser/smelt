@@ -84,14 +84,14 @@ impl TuiApp {
 
     /// A native agent compacts its own context: show the phase while it runs.
     /// Its outcome reaches the transcript as a history note.
-    fn show_native_compaction(&mut self, state: protocol::NativeCompaction) {
-        use protocol::NativeCompaction;
+    fn show_native_compaction(&mut self, state: protocol::CompactionState) {
+        use protocol::CompactionState;
         match state {
-            NativeCompaction::Started => self.begin_native_compaction(),
-            NativeCompaction::Finished { .. } | NativeCompaction::Stopped => {
+            CompactionState::Started => self.begin_native_compaction(),
+            CompactionState::Finished { .. } | CompactionState::Stopped => {
                 self.end_native_compaction()
             }
-            NativeCompaction::Failed { message } => {
+            CompactionState::Failed { message } => {
                 self.end_native_compaction();
                 self.notify_warn(match message {
                     Some(message) => format!("compaction failed: {message}"),
@@ -385,7 +385,6 @@ impl TuiApp {
             match event {
                 EngineEvent::Turn(_)
                 | EngineEvent::NativeSessionEvent { .. }
-                | EngineEvent::NativeCompaction { .. }
                 | EngineEvent::NativeModeChanged { .. }
                 | EngineEvent::ContextTokens { .. }
                 | EngineEvent::RequestPermission { .. }
@@ -832,7 +831,7 @@ impl TuiApp {
                 });
                 SessionControl::Continue
             }
-            EngineEvent::NativeCompaction { state } => {
+            EngineEvent::Turn(TurnEvent::Compaction { state }) => {
                 self.show_native_compaction(state);
                 SessionControl::Continue
             }

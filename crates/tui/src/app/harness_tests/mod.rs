@@ -96,7 +96,7 @@ fn ask_messages(cmds: Vec<protocol::UiCommand>) -> Vec<(String, Vec<protocol::Me
 fn is_compaction_ask(command: &protocol::UiCommand) -> bool {
     matches!(
         command,
-        protocol::UiCommand::EngineAsk(ask) if matches!(ask.reply, protocol::AskReply::Summary(_))
+        protocol::UiCommand::EngineAsk(ask) if matches!(ask.reply, protocol::AskReply::Summary { .. })
     )
 }
 

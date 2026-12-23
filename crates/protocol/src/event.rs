@@ -19,6 +19,7 @@ pub struct AskResponseFormat {
     pub schema: serde_json::Value,
 }
 
+/// What a summary request asks the model to write.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompactionPrompt {
@@ -27,57 +28,6 @@ pub enum CompactionPrompt {
     Append(String),
     /// The entire task message, without the default task or intent anchors.
     Replace(String),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Threshold {
-    Tokens(u32),
-    /// Inactive with an unknown context window.
-    ContextPercent(u8),
-}
-
-/// How to summarize older exchanges. Explicit requests ignore automatic triggers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Compaction {
-    pub threshold: Option<Threshold>,
-    pub recover_on_context_limit: bool,
-    /// On EngineAsk, run as the session's speculative summary. CancelAsk
-    /// or a newer summary ends it, but cancelling just the turn does not.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub ahead: bool,
-    /// Exchanges to retain verbatim, counting each assistant step and its
-    /// tool results together.
-    pub keep_recent: usize,
-    pub prompt: CompactionPrompt,
-    /// Model-facing introduction to a checkpoint. May be empty.
-    pub prefix: String,
-}
-
-impl Default for Compaction {
-    fn default() -> Self {
-        Self {
-            threshold: None,
-            recover_on_context_limit: true,
-            ahead: false,
-            keep_recent: 1,
-            prompt: CompactionPrompt::Default,
-            prefix: crate::COMPACTION_SUMMARY_PREFIX.trim_end().into(),
-        }
-    }
-}
-
-impl Compaction {
-    pub fn should_compact(&self, estimate: u32, context_window: Option<u32>) -> bool {
-        match self.threshold {
-            None => false,
-            Some(Threshold::Tokens(limit)) => estimate >= limit,
-            Some(Threshold::ContextPercent(p)) => context_window.is_some_and(|limit| {
-                limit > 0 && u64::from(estimate) * 100 >= u64::from(limit) * u64::from(p)
-            }),
-        }
-    }
 }
 
 /// What an auxiliary request accepts as its answer.
@@ -91,7 +41,15 @@ pub enum AskReply {
     Text,
     /// A summary of the older messages. Nothing old enough answers with
     /// neither a message nor an error.
-    Summary(Compaction),
+    Summary {
+        /// Exchanges at the end to leave out, counting each assistant step and
+        /// its tool results together.
+        keep_recent: usize,
+        prompt: CompactionPrompt,
+        /// Run as the session's speculative summary. `CancelAsk` or a newer
+        /// summary ends it, but cancelling just the turn does not.
+        ahead: bool,
+    },
 }
 
 /// The live session history an auxiliary request continues. Agent backends
@@ -149,12 +107,12 @@ impl ModelErrorKind {
     }
 }
 
-/// Where a native agent's own context compaction stands.
+/// Where a compaction of the model's context stands.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NativeCompaction {
+pub enum CompactionState {
     Started,
     Finished {
-        /// Context size before and after, when the agent reports them.
+        /// Context size before and after, when known.
         before_tokens: Option<u32>,
         after_tokens: Option<u32>,
     },
@@ -575,10 +533,6 @@ pub enum EngineEvent {
     /// them from the agent's model cache.
     AgentModelsChanged { provider: String },
 
-    /// A native agent compacts its own context. smelt only reports it: the
-    /// agent owns the summary and the canonical history is unchanged.
-    NativeCompaction { state: NativeCompaction },
-
     /// Request audit persistence failed. The turn can continue, but request
     /// inspection for this attempt may be incomplete.
     RequestAuditError { message: String },
@@ -776,6 +730,11 @@ pub enum TurnEvent {
 
     /// LLM call failed, engine is retrying.
     Retrying { delay_ms: u64, attempt: u32 },
+
+    /// The model's context is being shortened, or that ended. An agent that
+    /// keeps its own conversation owns the summary, and the canonical history
+    /// is unchanged.
+    Compaction { state: CompactionState },
 
     /// Append-only committed history delta. The boundary is always canonical,
     /// even when the provider is operating on compacted model-visible history.

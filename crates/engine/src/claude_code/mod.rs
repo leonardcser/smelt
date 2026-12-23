@@ -1049,13 +1049,13 @@ impl Runtime<'_> {
                 let was_compacting = self.transcript.compacting();
                 self.transcript.set_compacting(compacting);
                 if compacting {
-                    protocol::NativeCompaction::Started
+                    protocol::CompactionState::Started
                 } else if frame["compact_result"] == "failed" {
-                    protocol::NativeCompaction::Failed {
+                    protocol::CompactionState::Failed {
                         message: frame["compact_error"].as_str().map(str::to_owned),
                     }
                 } else if was_compacting && frame["compact_result"] != "success" {
-                    protocol::NativeCompaction::Stopped
+                    protocol::CompactionState::Stopped
                 } else {
                     return Ok(false);
                 }
@@ -1083,14 +1083,16 @@ impl Runtime<'_> {
                         before_tokens,
                         after_tokens,
                     )));
-                protocol::NativeCompaction::Finished {
+                protocol::CompactionState::Finished {
                     before_tokens,
                     after_tokens,
                 }
             }
             _ => return Ok(false),
         };
-        let _ = self.live_tx().send(EngineEvent::NativeCompaction { state });
+        let _ = self
+            .live_tx()
+            .send(EngineEvent::Turn(protocol::TurnEvent::Compaction { state }));
         Ok(true)
     }
 

@@ -20,26 +20,45 @@ let answer = client.ask(&model, "What causes tides?").text().await?;
 println!("{answer}");
 ```
 
-Use `.json::<T>()` for typed JSON or `.run()` for the full message.
-For follow-ups, start a conversation:
+Use `.json::<T>()` for typed JSON or `.run()` for the full message. For a system
+prompt or other settings, make an agent and call `agent.ask(&[], question)`.
+
+## Agents and history
+
+An `Agent` holds every setting: model, system prompt, tools, limits. Your app
+holds the history, a plain `Vec<HistoryItem>` you can save as JSON. Three
+operations take both:
 
 ```rust
 let agent = client.agent(&model).system_prompt("Answer briefly.");
-let mut chat = agent.conversation();
-let first = chat.send("Name a moon of Jupiter.").await;
+
+// Run a turn. It returns the history with the turn, even after a failure.
+let first = agent.turn("Name a moon of Jupiter.").run().await;
 println!("{}", first.final_text()?);
-let next = chat.send("How big is it?").await;
-println!("{}", next.final_text()?);
+let next = agent.turn("How big is it?").history(first.history).run().await;
+let mut history = next.history;
+
+// Ask a side question. The history stays as it is.
+let aside = agent.ask(&history, "Which moon did I mean?").text().await?;
+
+// Summarize the older part, now or in the background.
+if let Some(summary) = agent.summarize(&history).await? {
+    summary.apply(&mut history);
+}
 ```
 
-`chat.send()` keeps history and returns `&Outcome`. To manage history yourself,
-use `agent.turn(input).history(history).run().await`. You get an owned `Outcome`
-with updated history even on failure.
+Agents are cheap to clone, and clones share tools, hooks and observers. Change a
+setting for one turn on a clone:
 
-## Control a turn or queue work
+```rust
+let outcome = agent.clone().system_prompt(today).turn(input).run().await;
+```
 
-Use `.controlled()` to get a turn future and a cloneable handle. Drive the
-future yourself. Your UI or another task can control only that turn.
+## Control a turn
+
+Pass `.cancel(token)` to stop a turn, or drop its future to abandon it. To steer
+a running turn, use `.controlled()`. It gives you the turn's future, which you
+drive yourself, and a handle you can clone.
 
 ```rust
 let (turn, handle) = agent.turn("Compare the proposals").controlled();
@@ -52,46 +71,52 @@ whether the command was queued, not whether it ran. Use a unique ID per steer
 within a turn. Keep input until `TurnEvent::Steered` or `Withdrawn`. If the
 turn ends first, your app decides what to do with it.
 
-For multiple callers, start a session and run its driver:
+To queue work from several callers, let one task own the history:
 
 ```rust
-let (session, driver) = agent.session();
-let task = tokio::spawn(driver);
-drop(session.submit("Summarize both proposals").await?); // Fire and forget.
-let receipt = session.submit("Which costs less?").await?;
-println!("{}", receipt.wait().await?.final_text()?);
-let aside = session.ask("What assumptions did you make?").await?;
-drop(session);
-let last = task.await?;
+let (queue, mut inputs) = tokio::sync::mpsc::channel::<String>(64);
+tokio::spawn(async move {
+    let mut history = Vec::new();
+    while let Some(input) = inputs.recv().await {
+        history = agent.turn(input).history(history).run().await.history;
+    }
+});
 ```
 
-- **Share:** Clone `session` for one conversation. For separate conversations on one `Arc<Agent>`, use `Session::new(agent.clone(), "chat-id")`. The ID covers turns and side questions.
-- **Queue:** `submit` waits for space, not execution. Turns run in order. Withdrawing a queued input frees its slot immediately. Clones of a receipt can `wait()` repeatedly for the same `Arc<Outcome>`.
-- **Control:** `receipt.state()` reports the submission's own progress. `receipt.cancel()` withdraws queued input without issuing a turn ID, or requests cancellation of its running turn. A withdrawn receipt returns `WaitError::Withdrawn`. A running turn still returns its outcome.
-- **Inspect:** `active()` returns the current turn handle. `last()` returns the latest outcome. History includes failed and interrupted turns.
-- **Stop:** Drop all session handles to finish accepted turns. Drop the driver to stop and close pending receipts.
+## Keep long histories short
 
-`session.ask` and `chat.ask` use history through the last finished turn at
-call time. They don't wait for the active turn, offer tools or change history.
-Use `agent.ask(&history, question)` to supply your own history.
+`agent.compaction(Compaction::default())` summarizes older history when the model
+rejects a request as too long, then retries. It never splits a tool exchange.
 
-## Resume a conversation
+- **Earlier:** set `threshold` to `Some(Threshold::Tokens(n))` or
+  `Some(Threshold::ContextPercent(p))`, which needs a known context window.
+- **Kept word for word:** the latest exchange, plus older ones up to
+  `keep_tokens`. A summary has to make room, so it may keep fewer.
+- **Progress:** `TurnEvent::Compaction` reports when a summary starts and ends.
 
-`chat.snapshot()` and `session.snapshot()` return a serializable `ConversationState`.
-Save it in your own store. It holds settled history and the last issued turn ID.
-An active turn reserves its ID, but its work isn't saved. Queued inputs, model
-settings and credentials aren't saved either.
+A turn waits for its summary. To avoid that, make one earlier, on a clone with a
+lower threshold. `apply` works after more turns have run:
 
 ```rust
-let saved = chat.snapshot();
-let (session, driver) = agent.session_from(saved);
-let task = tokio::spawn(driver);
+let early = agent.clone().compaction(Compaction {
+    threshold: Some(Threshold::Tokens(100_000)),
+    ..Default::default()
+});
+if early.needs_summary(&history) {
+    let snapshot = history.clone();
+    summary = Some(tokio::spawn(async move { early.summarize(&snapshot).await }));
+}
 ```
 
-For sequential chat, use `agent.conversation_from(saved)`. For a shared agent,
-use `Session::from_state(agent.clone(), "chat-id", saved)`. Set the session ID
-separately. `ask` sees restored history immediately. `last()` stays `None`
-until the first new turn finishes.
+`apply` returns `false` and changes nothing if the summarized part changed.
+
+`Hooks::on_compact` receives the items about to be summarized, for example to
+save notes. It runs beside the summary, and the history changes only after both
+succeed. Handle nonfatal errors yourself and make writes idempotent.
+
+`CompactionPrompt::Replace` replaces the summary task. `prefix` controls how
+later requests introduce the summary. Store `HistoryItem::Summary`, not
+rendered text.
 
 ## Add tools
 
@@ -148,7 +173,7 @@ but no tools from that response run. A truncated summary never replaces history.
 ## Configure an agent
 
 Limits are opt-in: `agent.budget(Budget::new().max_rounds(4).max_tool_calls(10))`.
-**Session IDs don't store history.** Pass `.history(history)` or use a conversation.
+**Session IDs don't store history.** Pass `.history(history)`.
 
 <details>
 <summary>Per-turn limits and cancellation</summary>
@@ -164,31 +189,14 @@ Limits are opt-in: `agent.budget(Budget::new().max_rounds(4).max_tool_calls(10))
 <details>
 <summary>Sessions, turn IDs and events</summary>
 
-- `.session_id(key)` sets the provider cache key. Requests can override the agent's default.
-- Conversations number turns automatically. Independent turns default to `1` unless you set `.turn_id(id)`.
+- `agent.session_id(key)` names the conversation and sets the provider cache key.
+- Turns have ID `1` unless you set `.turn_id(id)`.
 - `.on_event(|context, event| ...)` receives the session ID and optional turn ID.
-  Automatic summaries share the turn ID. Manual compaction and `ask` have none.
+  Summaries inside a turn share its ID. `ask` and `summarize` have none.
 - `agent.turn(input).on_event(|event| activity.push(event.clone()))` can borrow
   a local vector. `TurnEvent::ToolFinished` includes `tool_name` and `result`.
 - `TurnContext` carries both IDs and cancellation. Typed tools and turn hooks
   receive it directly; policies and low-level tools use `call.context`.
-
-</details>
-
-<details>
-<summary>Compacting long histories</summary>
-
-`agent.compaction(Compaction::default())` enables context-limit recovery without
-splitting tool exchanges. To summarize earlier, set `threshold` to
-`Some(Threshold::Tokens(n))` or `Some(Threshold::ContextPercent(p))` (requires a
-known context window). `agent.compact(&mut history).await?` runs it manually.
-
-- `Hooks::before_compact` receives the exact history prefix and reason once
-  per plan, not per retry. Errors block replacement. Handle nonfatal errors
-  locally and make writes idempotent: summarization can still fail.
-- `CompactionPrompt::Replace` replaces the final task message. `prefix` controls
-  how future requests display the summary. Store `HistoryItem::Summary`, not
-  rendered text, to identify summaries even without a prefix.
 
 </details>
 

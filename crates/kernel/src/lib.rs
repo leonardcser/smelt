@@ -31,13 +31,15 @@ mod usage;
 pub use ask::{ask, text_answer, Ask};
 pub use chain::{CombinedHooks, CombinedPolicies};
 pub use compact::{message_boundary, summarize_messages, SUMMARY_TASK};
-pub use compaction::{compact_history, CompactionContext, CompactionReason};
+pub use compaction::{
+    summarize_history, Compaction, CompactionContext, CompactionReason, Summary, Threshold,
+};
 pub use control::{Control, Controls};
 pub use estimate::serialized_json_len;
 /// The future type the kernel's traits return.
 pub use futures_util::future::BoxFuture;
 pub use outcome::{Budget, BudgetKind, Completion, Outcome, OutcomeError, TurnError, TurnStats};
-pub use protocol::{Compaction, CompactionPrompt, Threshold};
+pub use protocol::{CompactionPrompt, CompactionState};
 pub use result_dedup::dedup_tool_results;
 pub use services::{
     AllowAll, CombinedTools, Events, Hooks, NoHooks, NoTools, OutputSink, Policy,

@@ -88,7 +88,7 @@ fn smaller_model_compaction_stops_on_context_rejection() {
             .into_iter()
             .find_map(|command| match command {
                 protocol::UiCommand::EngineAsk(ask)
-                    if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+                    if matches!(ask.reply, protocol::AskReply::Summary { .. }) =>
                 {
                     Some(ask.id)
                 }
@@ -892,7 +892,7 @@ fn sent_compaction_ids(app: &mut TestApp) -> Vec<u64> {
         .into_iter()
         .filter_map(|cmd| match cmd {
             protocol::UiCommand::EngineAsk(ask)
-                if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+                if matches!(ask.reply, protocol::AskReply::Summary { .. }) =>
             {
                 Some(ask.id)
             }
@@ -2285,7 +2285,7 @@ fn late_compaction_callbacks_preserve_new_preview() {
             .into_iter()
             .filter_map(|command| match command {
                 protocol::UiCommand::EngineAsk(ask)
-                    if matches!(ask.reply, protocol::AskReply::Summary(_)) =>
+                    if matches!(ask.reply, protocol::AskReply::Summary { .. }) =>
                 {
                     Some(ask.id)
                 }

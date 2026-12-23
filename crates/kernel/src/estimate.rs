@@ -45,6 +45,12 @@ pub(crate) fn estimate_prompt_tokens(
     tokens.min(u32::MAX as usize) as u32
 }
 
+/// Approximate tokens `messages` add to a request.
+pub(crate) fn estimate_message_tokens(messages: &[Message]) -> u32 {
+    let bytes: usize = messages.iter().map(serialized_json_len).sum();
+    bytes.div_ceil(4).min(u32::MAX as usize) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

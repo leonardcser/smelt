@@ -5,30 +5,36 @@
 //! use smelt_sdk::{Budget, Client, model_from_env};
 //! let model = model_from_env(None)?;
 //! let client = Client::new();
-//! let title = client.ask(&model, "Name a star").max_tokens(8).text().await?;
-//! let agent = client.agent(&model).budget(Budget::new().max_rounds(4));
-//! let outcome = agent.turn(title).session_id("stars").run().await;
+//! let title = client.ask(&model, "Name a star").text().await?;
+//! let agent = client.agent(&model).session_id("stars").budget(Budget::new().max_rounds(4));
+//! let outcome = agent.turn(title).run().await;
 //! println!("{}", outcome.final_text()?);
 //! let next = agent.turn("How far away?").history(outcome.history).run().await;
 //! # Ok(()) }
 //! ```
 //!
-//! [`Agent::turn`] consumes and returns owned history. [`Agent::conversation`]
-//! retains it for sequential use. [`TurnRequest::controlled`] gives the host a
-//! [`TurnHandle`] alongside the turn future. For multiple callers, [`Agent::session`]
-//! returns a cloneable queue handle and a driver you run yourself:
+//! An [`Agent`] holds settings and an application holds history, a plain
+//! `Vec<HistoryItem>`. Three operations take both:
+//!
+//! - [`Agent::turn`] runs tools until the model answers. It takes the history
+//!   and returns it with the turn, even after a failure.
+//! - [`Agent::ask`] answers a side question.
+//! - [`Agent::summarize`] makes a [`Summary`] to [`apply`](Summary::apply) now
+//!   or after more turns:
 //!
 //! ```no_run
-//! # async fn demo(agent: smelt_sdk::Agent) -> Result<(), Box<dyn std::error::Error>> {
-//! let (session, driver) = agent.session();
-//! let task = tokio::spawn(driver);
-//! let receipt = session.submit("Name a star").await?;
-//! println!("{}", receipt.wait().await?.final_text()?);
-//! let aside = session.ask("Which constellation is it in?").await?;
-//! drop(session); // Let the driver drain and exit.
-//! task.await?;
+//! # async fn demo(agent: smelt_sdk::Agent, mut history: Vec<smelt_sdk::HistoryItem>) -> Result<(), Box<dyn std::error::Error>> {
+//! let (summarizer, snapshot) = (agent.clone(), history.clone());
+//! let summary = tokio::spawn(async move { summarizer.summarize(&snapshot).await });
+//! history = agent.turn("Name a star").history(history).run().await.history;
+//! if let Some(summary) = summary.await?? {
+//!     summary.apply(&mut history);
+//! }
 //! # Ok(()) }
 //! ```
+//!
+//! [`TurnRequest::controlled`] gives the host a [`TurnHandle`] to steer and
+//! cancel one turn. Change a setting for one turn on a clone of the agent.
 //!
 //! [`Agent::tools`], [`Agent::hooks`],
 //! [`Agent::policy`] and [`Agent::on_event`] add sources in registration order.
@@ -41,14 +47,14 @@
 mod agent;
 mod client;
 mod env_model;
-mod session;
 #[cfg(feature = "typed-tools")]
 mod tool;
-pub use agent::{Agent, Conversation, ConversationState, TurnRequest};
+mod turn;
+pub use agent::Agent;
 pub use client::{Client, EventContext, Inference};
-pub use session::{Receipt, Session, SubmissionState, TurnHandle, WaitError};
 #[cfg(feature = "typed-tools")]
 pub use tool::{Tool, ToolSchemaError};
+pub use turn::{TurnHandle, TurnRequest};
 
 pub use env_model::{model_from_env, EnvModelError, DEFAULT_ANTHROPIC_MODEL};
 pub use protocol;
@@ -64,10 +70,10 @@ pub use protocol::{
     StartTurnInput, SteerId, TokenUsage, ToolExecutionMode, ToolOutcome, TurnEvent,
 };
 pub use smelt_kernel::{
-    queue, BoxFuture, Budget, BudgetKind, CombinedHooks, CombinedPolicies, CombinedTools,
-    Compaction, CompactionContext, CompactionPrompt, CompactionReason, Completion, Control, Hooks,
-    Outcome, OutcomeError, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision,
-    Threshold, ToolCall, ToolOutputBudget, ToolResult, Tools, TurnContext, TurnError, TurnStats,
-    Verdict,
+    BoxFuture, Budget, BudgetKind, CombinedHooks, CombinedPolicies, CombinedTools, Compaction,
+    CompactionContext, CompactionPrompt, CompactionReason, CompactionState, Completion, Control,
+    Hooks, Outcome, OutcomeError, Policy, PreparedRequestMessages, RequestAttempt, RequestDecision,
+    Summary, Threshold, ToolCall, ToolOutputBudget, ToolResult, Tools, TurnContext, TurnError,
+    TurnStats, Verdict,
 };
 pub use smelt_llm::{CancellationToken, FunctionSchema, ToolDefinition};

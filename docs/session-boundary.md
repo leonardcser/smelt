@@ -34,16 +34,11 @@ flowchart TB
 ## Embedding without the harness
 
 The [Rust SDK](../crates/sdk/README.md) exposes the kernel's turn controls
-without requiring Lua, storage or a running smelt process. Use `Agent::turn`
-for application-owned history, `Agent::conversation` for sequential chat or
-`Agent::session` for a bounded FIFO with a caller-run driver. A `TurnHandle`
-addresses one turn, never the next one. Side questions use a history snapshot.
-
-`smelt_sdk::Receipt` is cloneable. `state()` follows one submission, `cancel()`
-withdraws queued work or signals its exact turn, and repeated `wait()` calls
-return the same `Arc<Outcome>`. The harness delivers a `TurnAnswer` instead of
-an engine outcome. Both observe one submission, not the next turn to finish.
-The SDK queues whole turns and leaves steering to the host.
+without requiring Lua, storage or a running smelt process. An `Agent` holds
+settings and the application holds the history. `Agent::turn`, `Agent::ask` and
+`Agent::summarize` take both. A `TurnHandle` addresses one turn, never the next
+one. Queueing turns, storing history and deciding when to summarize in the
+background are the application's.
 
 ## Two ways to drive the harness
 

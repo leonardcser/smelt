@@ -4,9 +4,10 @@ use crate::{
     RequestDecision, ToolCall, Verdict,
 };
 use protocol::{HistoryItem, Message, ModelError, ToolInvocation};
+use std::sync::Arc;
 
-#[derive(Default)]
-pub struct CombinedPolicies(Vec<Box<dyn Policy>>);
+#[derive(Clone, Default)]
+pub struct CombinedPolicies(Vec<Arc<dyn Policy>>);
 
 impl CombinedPolicies {
     pub fn new() -> Self {
@@ -14,7 +15,7 @@ impl CombinedPolicies {
     }
 
     pub fn with(mut self, policy: impl Policy + 'static) -> Self {
-        self.0.push(Box::new(policy));
+        self.0.push(Arc::new(policy));
         self
     }
 }
@@ -34,8 +35,8 @@ impl Policy for CombinedPolicies {
 
 /// Decisions stop at the first non-Continue. Response edits, tool edits and
 /// observers run in insertion order, each seeing the edits before it.
-#[derive(Default)]
-pub struct CombinedHooks(Vec<Box<dyn Hooks>>);
+#[derive(Clone, Default)]
+pub struct CombinedHooks(Vec<Arc<dyn Hooks>>);
 
 impl CombinedHooks {
     pub fn new() -> Self {
@@ -43,7 +44,7 @@ impl CombinedHooks {
     }
 
     pub fn with(mut self, hooks: impl Hooks + 'static) -> Self {
-        self.0.push(Box::new(hooks));
+        self.0.push(Arc::new(hooks));
         self
     }
 }
@@ -100,13 +101,13 @@ impl Hooks for CombinedHooks {
             replacement
         })
     }
-    fn before_compact<'a>(
+    fn on_compact<'a>(
         &'a self,
         context: CompactionContext<'a>,
     ) -> BoxFuture<'a, Result<(), ModelError>> {
         Box::pin(async move {
             for hook in &self.0 {
-                hook.before_compact(context).await?;
+                hook.on_compact(context).await?;
             }
             Ok(())
         })

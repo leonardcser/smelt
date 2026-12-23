@@ -1615,10 +1615,11 @@ async fn background_summary_survives_turn_cancel_until_explicitly_invalidated() 
             stream: true,
             visible_retries: false,
             inherited: None,
-            reply: protocol::AskReply::Summary(protocol::Compaction {
+            reply: protocol::AskReply::Summary {
+                keep_recent: 1,
+                prompt: Default::default(),
                 ahead,
-                ..Default::default()
-            }),
+            },
         }))
     };
     handle.send(ask(3, true));

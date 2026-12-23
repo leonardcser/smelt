@@ -1,30 +1,35 @@
-//! Reusable turn configuration. History belongs to the caller or a conversation.
+//! Reusable agent configuration. History belongs to the caller.
 use protocol::clock::{Clock, RealClock};
 use protocol::{HistoryItem, ModelError, ModelTarget, StartTurnInput, TurnEvent};
 use smelt_kernel::{
-    Budget, CombinedHooks, CombinedPolicies, CombinedTools, Compaction, Hooks, Outcome, Policy,
-    Services, Tools, Turn, TurnSettings,
+    Budget, CombinedHooks, CombinedPolicies, CombinedTools, Compaction, Events, Hooks, Policy,
+    Services, Summary, Tools, TurnSettings,
 };
-use smelt_llm::{CancellationToken, ProviderClient};
+use smelt_llm::ProviderClient;
 
 use crate::client::{EventContext, Observers};
-use crate::{Session, TurnHandle};
-use std::future::Future;
+use crate::{Inference, TurnRequest};
 use std::sync::Arc;
 
-/// Share across sessions. Tools, policies, hooks and observers are additive;
-/// scalar options replace earlier values. No tools or limits by default.
+/// Every setting of a conversation, with no history. Turns and summaries of one
+/// agent send the same system prompt and tools, so they share its prompt cache.
+/// Clones are cheap and share tools, policies, hooks and observers:
+/// change a setting for one turn on a clone.
+///
+/// Tools, policies, hooks and observers are additive; other options replace
+/// earlier values. No tools or limits by default.
+#[derive(Clone)]
 pub struct Agent {
-    settings: TurnSettings,
-    client: ProviderClient,
-    clock: Box<dyn Clock>,
-    tools: CombinedTools,
-    policies: CombinedPolicies,
-    hooks: CombinedHooks,
-    observers: Observers,
-    budget: Budget,
-    require_terminal_tool: bool,
-    compaction: Option<Compaction>,
+    pub(crate) settings: TurnSettings,
+    pub(crate) client: ProviderClient,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) tools: CombinedTools,
+    pub(crate) policies: CombinedPolicies,
+    pub(crate) hooks: CombinedHooks,
+    pub(crate) observers: Observers,
+    pub(crate) budget: Budget,
+    pub(crate) require_terminal_tool: bool,
+    pub(crate) compaction: Option<Compaction>,
 }
 
 impl Agent {
@@ -32,7 +37,7 @@ impl Agent {
         Self {
             settings: TurnSettings::new(model),
             client,
-            clock: Box::new(RealClock),
+            clock: Arc::new(RealClock),
             tools: CombinedTools::new(),
             policies: CombinedPolicies::default(),
             hooks: CombinedHooks::default(),
@@ -42,7 +47,8 @@ impl Agent {
             compaction: None,
         }
     }
-    /// Default for conversations, manual compaction and independent turns.
+    /// Names the conversation to observers, tools and the provider's prompt
+    /// cache. It stores no history.
     pub fn session_id(mut self, id: impl Into<String>) -> Self {
         self.settings.session_id = id.into();
         self
@@ -53,6 +59,15 @@ impl Agent {
     }
     pub fn reasoning_effort(mut self, effort: protocol::ReasoningEffort) -> Self {
         self.settings.reasoning_effort = effort;
+        self
+    }
+    pub fn temperature(mut self, value: f64) -> Self {
+        self.settings.model.config.temperature = Some(value);
+        self
+    }
+    /// Most tokens the model may write in one response.
+    pub fn max_tokens(mut self, value: u32) -> Self {
+        self.settings.model.config.max_tokens = Some(value);
         self
     }
     pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
@@ -82,10 +97,57 @@ impl Agent {
         mut self,
         observer: impl Fn(EventContext<'_>, &TurnEvent) + Send + Sync + 'static,
     ) -> Self {
-        self.observers.push(Box::new(observer));
+        self.observers.push(observer);
         self
     }
-    fn services<'a>(&'a self, events: smelt_kernel::Events<'a>) -> Services<'a> {
+    pub fn clock(mut self, clock: impl Clock + 'static) -> Self {
+        self.clock = Arc::new(clock);
+        self
+    }
+    pub fn budget(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+    /// Let turns summarize older history when it grows too long.
+    pub fn compaction(mut self, policy: Compaction) -> Self {
+        self.compaction = Some(policy);
+        self
+    }
+
+    /// Start a turn. Pass earlier history with [`TurnRequest::history`].
+    pub fn turn<'a>(&self, input: impl Into<StartTurnInput>) -> TurnRequest<'a> {
+        TurnRequest::new(self.clone(), input.into())
+    }
+
+    /// Ask about `history` without offering tools or changing it.
+    pub fn ask(&self, history: &[HistoryItem], question: impl Into<String>) -> Inference {
+        let mut messages = protocol::history_to_messages(history);
+        messages.push(protocol::Message::user(protocol::Content::text(
+            question.into(),
+        )));
+        Inference::new(self.clone(), messages)
+    }
+
+    /// Summarize the older part of `history`, whatever the compaction
+    /// threshold, leaving `history` as it is. `None` means nothing is old
+    /// enough. [`Summary::apply`] puts it in place, also after more turns.
+    /// Dropping the future cancels it.
+    pub async fn summarize(&self, history: &[HistoryItem]) -> Result<Option<Summary>, ModelError> {
+        let policy = self.compaction.clone().unwrap_or_default();
+        let events = self.observers.scoped(&self.settings.session_id, None);
+        let services = self.services(&events);
+        smelt_kernel::summarize_history(history, &policy, &self.settings, services).await
+    }
+
+    /// Whether `history` has reached the compaction threshold and a summary
+    /// would shorten it. Turns decide the same way before each request.
+    pub fn needs_summary(&self, history: &[HistoryItem]) -> bool {
+        self.compaction
+            .as_ref()
+            .is_some_and(|policy| policy.is_due(history, &self.settings, &self.tools.definitions()))
+    }
+
+    pub(crate) fn services<'a>(&'a self, events: Events<'a>) -> Services<'a> {
         Services {
             client: self.client.clone(),
             clock: self.clock.as_ref(),
@@ -94,274 +156,5 @@ impl Agent {
             hooks: &self.hooks,
             events,
         }
-    }
-    pub fn clock(mut self, clock: impl Clock + 'static) -> Self {
-        self.clock = Box::new(clock);
-        self
-    }
-    pub fn budget(mut self, budget: Budget) -> Self {
-        self.budget = budget;
-        self
-    }
-    pub fn compaction(mut self, policy: Compaction) -> Self {
-        self.compaction = Some(policy);
-        self
-    }
-    /// Start an independent turn. No history is implicitly shared.
-    pub fn turn(&self, input: impl Into<StartTurnInput>) -> TurnRequest<'_> {
-        let turn = Turn {
-            budget: self.budget,
-            require_terminal_tool: self.require_terminal_tool,
-            compaction: self.compaction.clone(),
-            ..Turn::new(self.settings.clone(), input)
-        };
-        TurnRequest {
-            agent: self,
-            turn,
-            observers: Vec::new(),
-        }
-    }
-    pub fn conversation(&self) -> Conversation<'_> {
-        self.conversation_from(ConversationState::default())
-    }
-
-    /// Resume from application-owned history and the last issued turn number.
-    pub fn conversation_from(&self, state: ConversationState) -> Conversation<'_> {
-        Conversation::new(self, &self.settings.session_id, state.into())
-    }
-
-    /// A queued conversation using this agent's session ID. Run the driver
-    /// alongside clients or spawn it. Dropping all clients drains accepted work.
-    pub fn session(self) -> (Session, impl Future<Output = Option<Arc<Outcome>>>) {
-        self.session_from(ConversationState::default())
-    }
-
-    /// Start a queued conversation from the same state as [`Self::conversation_from`].
-    pub fn session_from(
-        self,
-        state: ConversationState,
-    ) -> (Session, impl Future<Output = Option<Arc<Outcome>>>) {
-        let id = self.settings.session_id.clone();
-        Session::from_state(Arc::new(self), id, state)
-    }
-
-    /// Ask against a snapshot without executing tools or advancing history.
-    /// Uses the agent's model, system prompt, request hooks and observers.
-    pub fn ask(
-        &self,
-        history: &[HistoryItem],
-        question: impl Into<String>,
-    ) -> impl Future<Output = Result<String, ModelError>> + '_ {
-        self.ask_in(&self.settings.session_id, history, question)
-    }
-
-    pub(crate) fn ask_in(
-        &self,
-        session_id: &str,
-        history: &[HistoryItem],
-        question: impl Into<String>,
-    ) -> impl Future<Output = Result<String, ModelError>> + '_ {
-        let mut messages = protocol::history_to_messages(history);
-        messages.push(protocol::Message::user(protocol::Content::text(
-            question.into(),
-        )));
-        let mut request = smelt_kernel::Ask::new(self.settings.clone(), messages);
-        session_id.clone_into(&mut request.settings.session_id);
-        async move {
-            let events = self.observers.scoped(&request.settings.session_id, None);
-            let message = smelt_kernel::ask(
-                request,
-                &self.client,
-                &CancellationToken::new(),
-                &events,
-                &self.hooks,
-            )
-            .await?;
-            crate::client::answer_text(message)
-        }
-    }
-
-    /// Apply the configured policy on demand, regardless of threshold.
-    /// Returns false when disabled or nothing is old enough to summarize.
-    pub async fn compact(&self, history: &mut Vec<HistoryItem>) -> Result<bool, ModelError> {
-        let Some(policy) = &self.compaction else {
-            return Ok(false);
-        };
-        smelt_kernel::compact_history(
-            history,
-            policy,
-            &self.settings,
-            self.services(&self.observers.scoped(&self.settings.session_id, None)),
-            &CancellationToken::new(),
-        )
-        .await
-    }
-}
-
-/// A single use of an agent. Per-request changes never mutate the agent.
-pub struct TurnRequest<'a> {
-    agent: &'a Agent,
-    turn: Turn,
-    observers: Vec<ScopedObserver<'a>>,
-}
-
-type ScopedObserver<'a> = Box<dyn FnMut(&TurnEvent) + Send + 'a>;
-
-impl<'a> TurnRequest<'a> {
-    /// Observe only this turn. The callback may borrow local state until `run` returns.
-    pub fn on_event(mut self, observer: impl FnMut(&TurnEvent) + Send + 'a) -> Self {
-        self.observers.push(Box::new(observer));
-        self
-    }
-    /// Application-assigned ID for an independent turn (defaults to 1).
-    pub fn turn_id(mut self, id: u64) -> Self {
-        self.turn.turn_id = id;
-        self
-    }
-    pub fn history(mut self, history: Vec<HistoryItem>) -> Self {
-        self.turn.history = history;
-        self
-    }
-    pub fn session_id(mut self, id: impl Into<String>) -> Self {
-        self.turn.settings.session_id = id.into();
-        self
-    }
-    pub fn system_prompt(mut self, prompt: impl Into<String>) -> Self {
-        self.turn.settings.system_prompt = prompt.into();
-        self
-    }
-    pub fn budget(mut self, budget: Budget) -> Self {
-        self.turn.budget = budget;
-        self
-    }
-    pub fn cancel(mut self, cancel: CancellationToken) -> Self {
-        self.turn.cancel = cancel;
-        self
-    }
-    /// Split execution from control. The caller drives the future; no task is spawned.
-    pub fn controlled(self) -> (impl Future<Output = Outcome> + 'a, TurnHandle) {
-        let (handle, controls) = TurnHandle::new(self.turn.turn_id);
-        (self.run_with(controls), handle)
-    }
-
-    pub async fn run(self) -> Outcome {
-        self.controlled().0.await
-    }
-
-    async fn run_with(self, mut controls: smelt_kernel::Controls) -> Outcome {
-        let agent = self.agent;
-        let events = agent
-            .observers
-            .scoped(&self.turn.settings.session_id, Some(self.turn.turn_id));
-        if self.observers.is_empty() {
-            return smelt_kernel::run(self.turn, agent.services(&events), &mut controls).await;
-        }
-        let observers = std::sync::Mutex::new(self.observers);
-        let dispatch = |event: TurnEvent| {
-            for observer in observers.lock().unwrap().iter_mut() {
-                observer(&event);
-            }
-            events(event);
-        };
-        smelt_kernel::run(self.turn, agent.services(&dispatch), &mut controls).await
-    }
-}
-
-/// Application-owned history and the last issued turn number. Keep the ID,
-/// settings and tools on the agent, not in the saved conversation.
-#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub struct ConversationState {
-    pub history: Vec<HistoryItem>,
-    pub turns: u64,
-}
-
-/// Share history with queued readers without copying it or inventing an outcome.
-#[derive(Clone)]
-pub(crate) struct Progress {
-    pub(crate) turns: u64,
-    initial: Option<Arc<Vec<HistoryItem>>>,
-    pub(crate) last: Option<Arc<Outcome>>,
-}
-
-impl From<ConversationState> for Progress {
-    fn from(state: ConversationState) -> Self {
-        Self {
-            turns: state.turns,
-            initial: (!state.history.is_empty()).then(|| Arc::new(state.history)),
-            last: None,
-        }
-    }
-}
-
-impl Progress {
-    pub(crate) fn history(&self) -> &[HistoryItem] {
-        self.last
-            .as_ref()
-            .map(|out| &out.history)
-            .or(self.initial.as_deref())
-            .map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn snapshot(&self) -> ConversationState {
-        ConversationState {
-            history: self.history().to_vec(),
-            turns: self.turns,
-        }
-    }
-}
-
-/// A serial conversation. The last completed turn owns its history. Dropping
-/// a send future leaves that history intact. Use `Agent::turn` for owned results.
-pub struct Conversation<'a> {
-    agent: &'a Agent,
-    session_id: &'a str,
-    pub(crate) progress: Progress,
-}
-
-impl<'a> Conversation<'a> {
-    pub(crate) fn new(agent: &'a Agent, session_id: &'a str, progress: Progress) -> Self {
-        Self {
-            agent,
-            session_id,
-            progress,
-        }
-    }
-
-    pub fn history(&self) -> &[HistoryItem] {
-        self.progress.history()
-    }
-
-    pub fn snapshot(&self) -> ConversationState {
-        self.progress.snapshot()
-    }
-    /// Snapshot the conversation now. A later send cannot change this question.
-    pub fn ask(
-        &self,
-        question: impl Into<String>,
-    ) -> impl Future<Output = Result<String, ModelError>> + 'a {
-        self.agent.ask_in(self.session_id, self.history(), question)
-    }
-
-    pub(crate) async fn send_with(
-        &mut self,
-        input: StartTurnInput,
-        controls: smelt_kernel::Controls,
-    ) -> &Arc<Outcome> {
-        self.progress.turns += 1;
-        let outcome = self
-            .agent
-            .turn(input)
-            .session_id(self.session_id)
-            .turn_id(self.progress.turns)
-            .history(self.history().to_vec())
-            .run_with(controls)
-            .await;
-        self.progress.initial = None;
-        self.progress.last.insert(Arc::new(outcome))
-    }
-
-    pub async fn send(&mut self, input: impl Into<StartTurnInput>) -> &Outcome {
-        let (_, controls) = TurnHandle::new(self.progress.turns + 1);
-        self.send_with(input.into(), controls).await
     }
 }
