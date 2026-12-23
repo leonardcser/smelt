@@ -17,8 +17,8 @@ Two kinds of workload answer different questions:
   test harness's layout checks.
 - **`live`** runs a smelt binary in a real terminal, and headless, against a
   local model. It measures what users notice: CPU while idle, waiting and
-  streaming, how evenly text appears, how soon a key shows, memory, startup and
-  quit. It runs any binary, so it also compares releases.
+  streaming, how evenly text appears, how soon a key or a file shows, memory,
+  startup and quit. It runs any binary, so it also compares releases.
 
 Start with `live` to find what matters, then use an in-process suite to work on
 it. A faster suite that does not move `live` is rarely worth more code.
@@ -98,10 +98,15 @@ second copy of one build shows how much of a difference is noise.
 | `text_unevenness`, `sent_unevenness` | Variation of words per 200 ms on screen, and as the model sent them |
 | `row_flashes`                        | Rows that changed and changed back within three frames              |
 | `key_echo`, `wheel_to_frame`         | From input to the frame that shows it                               |
+| `text`, `color`                      | From opening a file to its text, and to its syntax colors           |
 | `memory_heap`, `memory_file`         | Private and file-backed proportional memory                         |
 
 A smooth stream has `text_unevenness` well below `sent_unevenness` with a low
 `text_lag`: smelt hides the bursts of the model without holding text back.
+
+The `editor-*` and `viewer-scroll` scenarios open generated Rust files with
+`/open` and `/edit`: a small one of 500 lines, and one of 80,000 lines just below
+the 2 MiB editing limit.
 
 ## Transcript suites
 

@@ -6,6 +6,7 @@
 //! streaming, how evenly text appears, and how soon a key shows. It runs any
 //! binary, so it also compares releases.
 
+mod editor;
 mod headless;
 mod model;
 mod pty;
@@ -27,6 +28,10 @@ const SETTLE: Duration = Duration::from_millis(1500);
 const READY: &str = "bench-model";
 /// Typed one key at a time. No prefix repeats, so each key is found alone.
 const TYPED: &str = "qzjxkvbwpyfgmcuqxzvjkwbpfygcmuxqjzkvwbpyfgmc";
+
+const KEY_GAP: Duration = Duration::from_millis(110);
+const WHEEL_UP: &[u8] = b"\x1b[<64;40;10M";
+const WHEEL_DOWN: &[u8] = b"\x1b[<65;40;10M";
 
 struct Scenario {
     name: &'static str,
@@ -91,6 +96,36 @@ const SCENARIOS: &[Scenario] = &[
         run: scroll,
     },
     Scenario {
+        name: "editor-open",
+        about: "opening source files, to the first colored frame",
+        run: editor::open,
+    },
+    Scenario {
+        name: "editor-idle",
+        about: "an open, untouched 2 MiB file",
+        run: editor::idle,
+    },
+    Scenario {
+        name: "editor-typing",
+        about: "typing into a small file",
+        run: |lab| editor::typing(lab, "editor-typing", editor::SMALL),
+    },
+    Scenario {
+        name: "editor-typing-large",
+        about: "typing into a 2 MiB file",
+        run: |lab| editor::typing(lab, "editor-typing-large", editor::LARGE),
+    },
+    Scenario {
+        name: "editor-scroll",
+        about: "wheel scrolling through a 2 MiB file being edited",
+        run: |lab| editor::scroll(lab, "editor-scroll", "edit"),
+    },
+    Scenario {
+        name: "viewer-scroll",
+        about: "wheel scrolling through a 2 MiB file being viewed",
+        run: |lab| editor::scroll(lab, "viewer-scroll", "open"),
+    },
+    Scenario {
         name: "flood",
         about: "a shell command that prints 200,000 lines",
         run: flood,
@@ -134,8 +169,15 @@ struct Lab {
 struct Running {
     session: Session,
     model: Model,
-    _home: tempfile::TempDir,
+    home: tempfile::TempDir,
     spans: bool,
+}
+
+impl Running {
+    fn write_file(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.home.path().join("workspace").join(name), text)
+            .map_err(|error| error.to_string())
+    }
 }
 
 impl Drop for Running {
@@ -233,7 +275,7 @@ fn usage(error: &str) -> ! {
     eprintln!("--jobs runs scenarios at once, each pinned to two cores of its own from core 2 up.");
     eprintln!("--spans also prints smelt's own timing spans. They add a little time of their own.");
     for scenario in SCENARIOS {
-        eprintln!("  {:<14} {}", scenario.name, scenario.about);
+        eprintln!("  {:<19} {}", scenario.name, scenario.about);
     }
     std::process::exit(if error.is_empty() { 0 } else { 2 });
 }
@@ -251,7 +293,7 @@ impl Lab {
         Ok(Running {
             session,
             model,
-            _home: home,
+            home,
             spans: self.spans,
         })
     }
@@ -469,10 +511,9 @@ fn fill_transcript(running: &mut Running, words: usize) -> Result<(), String> {
 }
 
 fn typing(lab: &Lab, case: &str, rate: Option<f64>) -> Result<(), String> {
-    const GAP: Duration = Duration::from_millis(110);
     let mut running = lab.settled([])?;
     if let Some(rate) = rate {
-        let words = (rate * (GAP.as_secs_f64() * TYPED.len() as f64 + 2.0)) as usize;
+        let words = (rate * (KEY_GAP.as_secs_f64() * TYPED.len() as f64 + 2.0)) as usize;
         running.model.push(Reply::Text {
             first: 0,
             words,
@@ -481,13 +522,18 @@ fn typing(lab: &Lab, case: &str, rate: Option<f64>) -> Result<(), String> {
         submit(&mut running)?;
         std::thread::sleep(Duration::from_secs(1));
     }
+    type_keys(lab, case, &mut running)
+}
+
+/// Type `TYPED` where the cursor is and report how soon each key shows.
+fn type_keys(lab: &Lab, case: &str, running: &mut Running) -> Result<(), String> {
     let (from, chunk) = (running.session.usage(), running.session.chunks());
     let started = Instant::now();
     let mut keys = Vec::new();
     for (index, key) in TYPED.bytes().enumerate() {
         // Keys land at different points of the frame grid.
         let due =
-            started + GAP * index as u32 + Duration::from_micros(index as u64 * 1370 % 16_000);
+            started + KEY_GAP * index as u32 + Duration::from_micros(index as u64 * 1370 % 16_000);
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         keys.push(
             running
@@ -497,7 +543,7 @@ fn typing(lab: &Lab, case: &str, rate: Option<f64>) -> Result<(), String> {
         );
     }
     std::thread::sleep(Duration::from_millis(200));
-    let frames = lab.cost(case, &running, from, chunk);
+    let frames = lab.cost(case, running, from, chunk);
     let echoes = screen::echoes(&frames, TYPED, &keys);
     let missed = echoes.iter().filter(|echo| echo.is_none()).count();
     if missed > 0 {
@@ -521,6 +567,17 @@ fn typing(lab: &Lab, case: &str, rate: Option<f64>) -> Result<(), String> {
 fn scroll(lab: &Lab) -> Result<(), String> {
     let mut running = lab.settled([])?;
     fill_transcript(&mut running, 60_000)?;
+    turn_wheel(lab, "scroll", &mut running, WHEEL_UP, WHEEL_DOWN)
+}
+
+/// Turn the wheel `first` for two thirds of the time, then `back`.
+fn turn_wheel(
+    lab: &Lab,
+    case: &str,
+    running: &mut Running,
+    first: &[u8],
+    back: &[u8],
+) -> Result<(), String> {
     let (from, chunk) = (running.session.usage(), running.session.chunks());
     let started = Instant::now();
     let ticks = (lab.seconds * 60.0) as u32;
@@ -528,12 +585,7 @@ fn scroll(lab: &Lab) -> Result<(), String> {
     for tick in 0..ticks {
         let due = started + Duration::from_secs_f64(f64::from(tick) / 60.0);
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
-        let up = tick < ticks * 2 / 3;
-        let wheel: &[u8] = if up {
-            b"\x1b[<64;40;10M"
-        } else {
-            b"\x1b[<65;40;10M"
-        };
+        let wheel = if tick < ticks * 2 / 3 { first } else { back };
         sent.push(
             running
                 .session
@@ -542,13 +594,8 @@ fn scroll(lab: &Lab) -> Result<(), String> {
         );
     }
     std::thread::sleep(Duration::from_millis(100));
-    let frames = lab.cost("scroll", &running, from, chunk);
-    lab.record(
-        "scroll",
-        "frame_interval",
-        "ms",
-        &screen::intervals(&frames),
-    );
+    let frames = lab.cost(case, running, from, chunk);
+    lab.record(case, "frame_interval", "ms", &screen::intervals(&frames));
     let latency: Vec<f64> = sent
         .iter()
         .filter_map(|sent| {
@@ -556,9 +603,9 @@ fn scroll(lab: &Lab) -> Result<(), String> {
             frames.get(next).map(|frame| ms(frame.at - *sent))
         })
         .collect();
-    lab.record("scroll", "wheel_to_frame", "ms", &latency);
+    lab.record(case, "wheel_to_frame", "ms", &latency);
     lab.record(
-        "scroll",
+        case,
         "row_flashes",
         "count",
         &[screen::flashes(&frames) as f64],

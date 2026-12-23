@@ -143,6 +143,21 @@ impl Session {
 
     /// Wait until the screen shows `marker` and return when it did.
     pub fn wait_for(&mut self, marker: &str, timeout: Duration) -> Result<Instant, String> {
+        self.wait_until(marker, timeout, |session| session.shows(marker))
+    }
+
+    /// Wait until `marker` is on the screen in more than one color, as
+    /// highlighted source is.
+    pub fn wait_for_color(&mut self, marker: &str, timeout: Duration) -> Result<Instant, String> {
+        self.wait_until(marker, timeout, |session| session.shows_colored(marker))
+    }
+
+    fn wait_until(
+        &mut self,
+        marker: &str,
+        timeout: Duration,
+        reached: impl Fn(&Self) -> bool,
+    ) -> Result<Instant, String> {
         let deadline = Instant::now() + timeout;
         let mut shown_at = Instant::now();
         loop {
@@ -152,11 +167,11 @@ impl Session {
                     self.screen.process(&chunk.bytes);
                     self.replayed += 1;
                     shown_at = chunk.at;
-                    if self.shows(marker) {
+                    if reached(self) {
                         return Ok(shown_at);
                     }
                 }
-            } else if self.shows(marker) {
+            } else if reached(self) {
                 return Ok(shown_at);
             }
             if Instant::now() >= deadline {
@@ -174,6 +189,19 @@ impl Session {
             .screen()
             .rows(0, COLS)
             .any(|row| row.contains(marker))
+    }
+
+    fn shows_colored(&self, marker: &str) -> bool {
+        let screen = self.screen.screen();
+        screen.rows(0, COLS).zip(0..).any(|(text, row)| {
+            text.split_once(marker).is_some_and(|(before, _)| {
+                let first = before.chars().count() as u16;
+                let color = |col| screen.cell(row, col).map(vt100::Cell::fgcolor);
+                // The cursor may recolor the first cell.
+                let start = color(first + 1);
+                (first + 2..first + marker.len() as u16).any(|col| color(col) != start)
+            })
+        })
     }
 
     pub fn chunks(&self) -> usize {
