@@ -82,6 +82,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -418,6 +427,17 @@ name = "deadpool-runtime"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "092966b41edc516079bdf31ec78a2e0588d1d0c08f78b91d8307215928642b2b"
+
+[[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
 
 [[package]]
 name = "digest"
@@ -1170,6 +1190,16 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+
+[[package]]
+name = "libfuzzer-sys"
+version = "0.4.13"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
+dependencies = [
+ "arbitrary",
+ "cc",
+]
 
 [[package]]
 name = "libm"
@@ -2616,6 +2646,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "smelt-fuzz"
+version = "0.0.0-dev"
+dependencies = [
+ "arbitrary",
+ "bytes",
+ "crossterm",
+ "http",
+ "libfuzzer-sys",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "smelt-ansi",
+ "smelt-buffer",
+ "smelt-core",
+ "smelt-edit",
+ "smelt-engine",
+ "smelt-kernel",
+ "smelt-llm",
+ "smelt-mermaid",
+ "smelt-protocol",
+ "smelt-store",
+ "smelt-style",
+ "smelt-term",
+ "smelt-test-support",
+ "smelt-text",
+ "smelt-tools",
+ "smelt-transcript",
+ "smelt-tui",
+ "smelt-view",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "vt100",
+]
+
+[[package]]
 name = "smelt-harness"
 version = "0.0.0-dev"
 dependencies = [
@@ -3254,6 +3321,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
+ "tokio",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
  "tokio",
 ]
 

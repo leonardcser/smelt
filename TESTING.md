@@ -33,14 +33,7 @@ tests in crates that depend on it. Say which tests you ran.
 ```bash
 rumdl fmt --check
 cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
-```
-
-`fuzz/` is a separate workspace. If you changed it, also run:
-
-```bash
-cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
-cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib
+cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench,smelt-fuzz/scenario-tools -- -D warnings
 ```
 
 CI runs every check on each pull request and push to `main`. After you land,
@@ -59,8 +52,7 @@ flaky test is fixed, repeat it under load with `--stress-count <n>`.
 - Subprocess tests: CLI and real terminal behavior, with an independent parser.
 - Protocol tests: `smelt-llm`; engine tests cover orchestration/persistence.
 - Fuzz seeds: `fuzz/seeds/<target>/<bug-slug>.json`, replayed by
-  `cargo test --profile seeds --manifest-path fuzz/Cargo.toml --lib`; see the
-  [fuzz guide](fuzz/README.md).
+  `cargo nextest run -p smelt-fuzz`; see the [fuzz guide](fuzz/README.md).
 
 ## Async tests
 

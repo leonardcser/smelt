@@ -35,7 +35,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all --check
       - name: Run lints
-        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench,smelt-fuzz/scenario-tools -- -D warnings
       - name: Check Lua API docs are in sync
         run: |
           cargo run --locked -p xtask -- gen-lua-docs
@@ -140,20 +140,4 @@ jobs:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
       - name: Check Windows targets
-        run: cargo check --locked --workspace --all-targets --features smelt-tui/harness
-
-  fuzz-seeds:
-    name: Fuzz regression seeds
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/rust
-        with:
-          workspaces: fuzz
-      - name: Check fuzz crate formatting
-        run: cargo fmt --manifest-path fuzz/Cargo.toml --check
-      - name: Lint fuzz crate
-        run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
-      - name: Replay every regression seed in-process
-        run: cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib
+        run: cargo check --locked --workspace --exclude smelt-fuzz --all-targets --features smelt-tui/harness

@@ -185,9 +185,7 @@ fn verify(project: &build::Project, targets: Vec<String>) -> Result<()> {
     project.build_targets(&targets, "none")?;
     let mut command = Command::new("cargo");
     command
-        .args(["test", "--profile", "seeds", "--lib", "--manifest-path"])
-        .arg(project.root.join("fuzz/Cargo.toml"))
-        .arg("regression")
+        .args(["test", "--package", "smelt-fuzz", "--lib", "regression"])
         .current_dir(&project.root);
     command.env_remove("SMELT_FUZZ_TARGETS");
     if targets.len() != project.targets.len() {

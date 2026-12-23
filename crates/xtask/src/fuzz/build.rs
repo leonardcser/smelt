@@ -157,11 +157,22 @@ impl Project {
         self.binary("tools", "release", "fuzz_tool")
     }
 
-    pub fn build_tool(&self) -> Result<()> {
+    /// Cargo building optimized fuzz code. cargo-fuzz only offers the `release`
+    /// profile, whose stripping and LTO would hide symbols and slow rebuilds.
+    fn release_cargo(&self) -> Command {
         let mut command = Command::new("cargo");
         command
-            .args(["build", "--manifest-path"])
-            .arg(self.root.join("fuzz/Cargo.toml"))
+            .current_dir(&self.root)
+            .env("CARGO_PROFILE_RELEASE_DEBUG", "1")
+            .env("CARGO_PROFILE_RELEASE_STRIP", "none")
+            .env("CARGO_PROFILE_RELEASE_LTO", "false");
+        command
+    }
+
+    pub fn build_tool(&self) -> Result<()> {
+        let mut command = self.release_cargo();
+        command
+            .args(["build", "--package", "smelt-fuzz"])
             .args([
                 "--release",
                 "--bin",
@@ -172,13 +183,12 @@ impl Project {
                 self.host()?,
                 "--target-dir",
             ])
-            .arg(self.build_dir("tools"))
-            .current_dir(&self.root);
+            .arg(self.build_dir("tools"));
         self.run_build(command, "build fuzz_tool")
     }
 
     pub fn cargo_fuzz(&self, subcommand: &str, sanitizer: &str) -> Result<Command> {
-        let mut command = Command::new("cargo");
+        let mut command = self.release_cargo();
         command
             .args(["+nightly", "fuzz", subcommand, "--fuzz-dir"])
             .arg(self.root.join("fuzz"))
@@ -193,8 +203,7 @@ impl Project {
                 "coverage"
             } else {
                 sanitizer
-            }))
-            .current_dir(&self.root);
+            }));
         Ok(command)
     }
 

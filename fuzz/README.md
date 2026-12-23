@@ -116,8 +116,8 @@ after it. Then delete the artifact files.
 ## Regression seeds
 
 ```sh
-cargo test --profile seeds --manifest-path fuzz/Cargo.toml --lib
-SMELT_FUZZ_TARGETS=text_ops,lua_loop cargo test --profile seeds --manifest-path fuzz/Cargo.toml --lib
+cargo nextest run -p smelt-fuzz
+SMELT_FUZZ_TARGETS=text_ops,lua_loop cargo nextest run -p smelt-fuzz
 ```
 
 The fuzz crate's tests replay every seed in-process on stable Rust, continue past
@@ -139,7 +139,7 @@ operation or a different motion fails the expectation.
 ## `fuzz_tool`
 
 ```sh
-cargo run --release --manifest-path fuzz/Cargo.toml --features scenario-tools --bin fuzz_tool -- <command>
+cargo run --profile release-fast -p smelt-fuzz --features scenario-tools --bin fuzz_tool -- <command>
 ```
 
 | command                                 | what                                                           |
@@ -165,5 +165,5 @@ sanitizer and one for coverage.
 
 ## CI
 
-- Every change: fuzz crate formatting and clippy, and the in-process seed replay.
+- Every change: the seed replay, with the workspace formatting, clippy and tests.
 - Nightly: build every target under AddressSanitizer, then fuzz each for a minute.

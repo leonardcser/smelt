@@ -25,7 +25,6 @@ fn prepare(root: &Path, version: &str, refresh_locks: bool) -> Result<(), String
     workspace.write()?;
     if refresh_locks {
         refresh_lockfile(root, &root.join("Cargo.toml"))?;
-        refresh_lockfile(root, &root.join("fuzz/Cargo.toml"))?;
     }
     println!(
         "prepared runner-local release version {version} across {} package(s)",
@@ -188,10 +187,6 @@ impl Workspace {
                 &root.join(member).join("Cargo.toml"),
             )?)?);
         }
-        let fuzz_manifest = root.join("fuzz/Cargo.toml");
-        if fuzz_manifest.exists() {
-            manifests.push(Manifest::load(canonical_manifest(&fuzz_manifest)?)?);
-        }
 
         let mut names = HashSet::new();
         for manifest in &manifests {
@@ -217,18 +212,13 @@ impl Workspace {
     }
 
     fn materialize(&mut self, release_version: &str) -> Result<(), String> {
-        let fuzz_manifest = self
-            .manifests
-            .iter()
-            .position(|manifest| manifest.package_name.as_deref() == Some("smelt-fuzz"));
         let mut versions_by_manifest = HashMap::new();
 
-        for (index, manifest) in self.manifests.iter_mut().enumerate() {
+        for manifest in &mut self.manifests {
             let Some(name) = manifest.package_name.clone() else {
                 continue;
             };
-            let managed = Some(index) != fuzz_manifest && !self.independent.contains(&name);
-            if managed {
+            if !self.independent.contains(&name) {
                 manifest.set_package_version(release_version)?;
                 self.managed_packages += 1;
             }
@@ -382,20 +372,6 @@ name = "library"
 version = "2.1.0"
 "#,
         );
-        write(
-            &root.join("fuzz/Cargo.toml"),
-            r#"[workspace]
-
-[package]
-name = "smelt-fuzz"
-version = "0.0.0"
-
-[dependencies]
-app = { path = "../crates/app" }
-library = { path = "../crates/library" }
-"#,
-        );
-
         prepare(root, "0.6.0", false).unwrap();
 
         let root_doc = std::fs::read_to_string(root.join("Cargo.toml"))
@@ -435,20 +411,6 @@ library = { path = "../crates/library" }
             .parse::<DocumentMut>()
             .unwrap();
         assert_eq!(library["package"]["version"].as_str(), Some("2.1.0"));
-
-        let fuzz = std::fs::read_to_string(root.join("fuzz/Cargo.toml"))
-            .unwrap()
-            .parse::<DocumentMut>()
-            .unwrap();
-        assert_eq!(fuzz["package"]["version"].as_str(), Some("0.0.0"));
-        assert_eq!(
-            fuzz["dependencies"]["app"]["version"].as_str(),
-            Some("0.6.0")
-        );
-        assert_eq!(
-            fuzz["dependencies"]["library"]["version"].as_str(),
-            Some("2.1.0")
-        );
     }
 
     #[test]

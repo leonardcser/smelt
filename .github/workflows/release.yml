@@ -42,7 +42,6 @@ jobs:
           VERSION="${RELEASE_TAG#v}"
           cargo run --locked -p xtask -- prepare-release "$VERSION"
           cargo metadata --locked --no-deps --format-version 1 > /tmp/cargo-metadata.json
-          cargo metadata --locked --no-deps --format-version 1 --manifest-path fuzz/Cargo.toml > /dev/null
           python3 - "$VERSION" <<'PY'
           import json
           import sys
@@ -72,10 +71,10 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run lints
-        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench,smelt-fuzz/scenario-tools -- -D warnings
 
       - name: Build
-        run: cargo build --locked --workspace
+        run: cargo build --locked --workspace --exclude smelt-fuzz
 
       - name: Run tests
         run: cargo nextest run --locked --workspace --features smelt-tui/harness

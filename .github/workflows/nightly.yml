@@ -38,7 +38,7 @@ jobs:
       - name: Run tests with coverage floor
         env:
           CARGO_INCREMENTAL: "0"
-        run: cargo llvm-cov nextest --locked --workspace --features smelt-tui/harness --failure-mode all --fail-under-lines 80
+        run: cargo llvm-cov nextest --locked --workspace --exclude smelt-fuzz --features smelt-tui/harness --failure-mode all --fail-under-lines 80
 
   latest-stable:
     name: Latest stable compatibility
@@ -89,10 +89,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
-        with:
-          workspaces: |
-            .
-            fuzz
       - name: Set up Rust (nightly for cargo-fuzz)
         uses: dtolnay/rust-toolchain@nightly
 

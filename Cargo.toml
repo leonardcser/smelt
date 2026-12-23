@@ -1,6 +1,5 @@
 [workspace]
-members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats"]
-exclude = ["fuzz"]
+members = ["crates/protocol", "crates/llm", "crates/engine", "crates/style", "crates/ansi", "crates/perf", "crates/text", "crates/paths", "crates/worktree", "crates/transcript", "crates/view", "crates/buffer", "crates/term", "crates/edit", "crates/core", "crates/tools", "crates/tui", "crates/lua-doc-derive", "crates/xtask", "crates/store", "crates/test-support", "crates/mermaid", "crates/sandbox", "crates/kernel", "crates/session", "crates/harness", "crates/sdk", "crates/mcp", "crates/jsonrpc", "crates/cli", "crates/pty", "crates/control", "crates/lua-cats", "fuzz"]
 
 [workspace.package]
 rust-version = "1.95"
@@ -52,7 +51,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "htt
 
 # Serde
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 
 # Terminal
 crossterm = { version = "0.29", default-features = false, features = ["event-stream", "bracketed-paste", "windows"] }
