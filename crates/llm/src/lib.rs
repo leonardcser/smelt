@@ -23,6 +23,7 @@ mod event;
 mod extract;
 mod format;
 mod http;
+mod image_fit;
 pub mod kimi_code;
 mod kind;
 mod openai;

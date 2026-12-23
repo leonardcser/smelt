@@ -1,3 +1,4 @@
+use crate::image_fit::ImageFitter;
 use crate::{
     anthropic, api_key_auth, apply_response_format, chat_completions, clamp_prompt_cache_key,
     codex, copilot, endpoint_url, kimi_code, openai, retry_delay_for, ApiKeyAuth, CacheConfig,
@@ -21,12 +22,14 @@ pub trait ChatTransport: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<reqwest::Response, String>> + Send>>;
 }
 
-/// HTTP client wrapper for provider chat integrations.
+/// HTTP client wrapper for provider chat integrations. Clones share one
+/// connection pool and the images already made to fit an API.
 #[derive(Clone)]
 pub struct ProviderClient {
     client: reqwest::Client,
     transport: Option<Arc<dyn ChatTransport>>,
     clock: Arc<dyn Clock>,
+    images: ImageFitter,
 }
 
 impl ProviderClient {
@@ -35,6 +38,7 @@ impl ProviderClient {
             client,
             transport: None,
             clock: Arc::new(RealClock),
+            images: ImageFitter::default(),
         }
     }
 
@@ -129,10 +133,17 @@ impl ProviderClient {
         request: ChatRequest<'_>,
         opts: &ChatOptions<'_>,
     ) -> Result<ChatResponse, ProviderError> {
-        let prepared = {
+        let mut prepared = {
             let _perf = smelt_perf::perf::begin("provider:request:build_body");
             request.prepare(opts.on_delta.is_some())?
         };
+        if prepared.wire_api == WireApi::AnthropicMessages {
+            prepared.body = tokio::select! {
+                biased;
+                _ = opts.cancel.cancelled() => return Err(ProviderError::Cancelled),
+                body = anthropic::fit_images(prepared.body, &self.images) => body,
+            };
+        }
         let transport = HttpChatRequest {
             headers: request.provider.headers(&prepared, request.model),
             url: prepared.url,

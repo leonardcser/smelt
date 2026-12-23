@@ -31,7 +31,7 @@ pub(crate) async fn run_session(
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     tx: &EngineEventSender,
     host: &HostCallSender,
-    client: &reqwest::Client,
+    client: &smelt_llm::ProviderClient,
     background: &crate::task::BackgroundTasks,
     next_command: &mut Option<UiCommand>,
 ) {

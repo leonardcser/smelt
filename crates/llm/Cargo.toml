@@ -11,7 +11,7 @@ name = "smelt_llm"
 [dependencies]
 smelt-protocol = { workspace = true }
 reqwest = { workspace = true, features = ["stream"] }
-tokio = { workspace = true, features = ["fs", "io-util", "macros", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "rt", "sync", "time"] }
 tokio-util = { workspace = true, features = ["rt"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -32,6 +32,7 @@ getrandom = "0.4.4"
 # internationalized domain support instead of the ICU4X one, which costs
 # about 25 crates of build time.
 idna_adapter = "~1.1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 # Platforms where reqwest's verifier reads the system CA bundle from disk.
 [target.'cfg(all(unix, not(target_os = "android"), not(target_vendor = "apple")))'.dependencies]

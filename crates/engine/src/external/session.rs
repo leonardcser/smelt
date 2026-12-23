@@ -21,7 +21,7 @@ pub(crate) struct ExternalSession<'a> {
     pub(crate) commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
     pub(crate) tx: &'a EngineEventSender,
     pub(crate) host: &'a HostCallSender,
-    client: &'a reqwest::Client,
+    client: &'a smelt_llm::ProviderClient,
     pub(crate) background: &'a task::BackgroundTasks,
     /// A command for the engine to run once the session ends, such as a
     /// turn of another session.
@@ -41,7 +41,7 @@ impl<'a> ExternalSession<'a> {
         commands: &'a mut mpsc::UnboundedReceiver<UiCommand>,
         tx: &'a EngineEventSender,
         host: &'a HostCallSender,
-        client: &'a reqwest::Client,
+        client: &'a smelt_llm::ProviderClient,
         background: &'a task::BackgroundTasks,
         next_command: &'a mut Option<UiCommand>,
     ) -> Self {
@@ -172,7 +172,7 @@ impl<'a> ExternalSession<'a> {
     pub(crate) fn background_ctx(&self) -> task::BackgroundCtx<'_> {
         task::BackgroundCtx {
             config: self.config,
-            http_client: self.client,
+            client: self.client,
             mcp_tools: self.mcp_tools,
             event_tx: self.tx,
             host_tx: self.host,

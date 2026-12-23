@@ -3,7 +3,7 @@
 //! channel, which this adapter reads while the turn runs.
 
 use crate::host::{HostCall, RequestReply};
-use crate::task::{dispatch_background_cmd, next_request_id, provider_client, BackgroundCtx};
+use crate::task::{dispatch_background_cmd, next_request_id, BackgroundCtx};
 use crate::{EngineConfig, EngineEventSender, HostCallSender};
 use futures_util::future::BoxFuture;
 use protocol::{
@@ -34,7 +34,7 @@ pub(crate) async fn run(
     commands: &mut mpsc::UnboundedReceiver<UiCommand>,
     event_tx: &EngineEventSender,
     host_tx: &HostCallSender,
-    client: &reqwest::Client,
+    client: &smelt_llm::ProviderClient,
     background: &crate::task::BackgroundTasks,
 ) {
     let StartTurnPayload {
@@ -85,7 +85,7 @@ pub(crate) async fn run(
             )
         },
         Services {
-            client: provider_client(client, config),
+            client: client.clone(),
             clock: clock.as_ref(),
             tools: &frontend,
             policy: &frontend,
@@ -165,7 +165,7 @@ pub(crate) async fn run(
                     Some(other) => {
                         let ctx = BackgroundCtx {
                             config,
-                            http_client: client,
+                            client,
                             mcp_tools,
                             event_tx,
                             host_tx,

@@ -4,8 +4,7 @@ use protocol::{
     AskReply, AskTask, Content, EngineEvent, Message, ModelError, TurnEvent, UiCommand,
 };
 use smelt_kernel::Tools;
-use smelt_llm::AgentKind;
-use smelt_llm::CancellationToken;
+use smelt_llm::{AgentKind, CancellationToken, ProviderClient};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +33,9 @@ pub(crate) async fn engine_task(
     if config.transport.is_none() {
         smelt_llm::catalog::init(Some(smelt_paths::cache_dir().join("web")), client.clone());
     }
+    let client = ProviderClient::new(client)
+        .with_transport(config.transport.clone())
+        .with_clock(config.clock.clone());
 
     let _ = event_tx.send(EngineEvent::Ready);
 
@@ -93,7 +95,7 @@ pub(crate) async fn engine_task(
             other => {
                 let ctx = BackgroundCtx {
                     config: &config,
-                    http_client: &client,
+                    client: &client,
                     mcp_tools: &*mcp_tools,
                     event_tx: &event_tx,
                     host_tx: &host_tx,
@@ -152,7 +154,8 @@ impl Drop for BackgroundTasks {
 /// background commands through [`dispatch_background_cmd`] with it.
 pub(crate) struct BackgroundCtx<'a> {
     pub config: &'a EngineConfig,
-    pub http_client: &'a reqwest::Client,
+    /// How turns and asks reach model providers.
+    pub client: &'a ProviderClient,
     pub mcp_tools: &'a dyn Tools,
     pub event_tx: &'a crate::EngineEventSender,
     pub host_tx: &'a crate::HostCallSender,
@@ -204,7 +207,7 @@ pub(crate) fn spawn_answer(task: AskTask, answerer: Answerer, ctx: &BackgroundCt
 /// Where an ask is answered: by the kernel on a provider, or by an agent.
 pub(crate) enum Answerer {
     Kernel {
-        client: smelt_llm::ProviderClient,
+        client: ProviderClient,
         tools: Vec<smelt_llm::ToolDefinition>,
         hooks: crate::turn::HostHooks,
     },
@@ -235,7 +238,7 @@ impl Answerer {
             crate::turn::tool_section(ctx.mcp_tools.definitions(), &task.tools, &task.mode)
         };
         Self::Kernel {
-            client: provider_client(ctx.http_client, ctx.config),
+            client: ctx.client.clone(),
             tools,
             hooks: crate::turn::HostHooks::new(
                 ctx.host_tx.clone(),
@@ -327,16 +330,6 @@ impl Answerer {
             Self::Acp { cwd } => crate::acp::ask(cwd, task, tx, cancel).await,
         }
     }
-}
-
-/// How the engine's turns and asks reach model providers.
-pub(crate) fn provider_client(
-    client: &reqwest::Client,
-    config: &EngineConfig,
-) -> smelt_llm::ProviderClient {
-    smelt_llm::ProviderClient::new(client.clone())
-        .with_transport(config.transport.clone())
-        .with_clock(config.clock.clone())
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use crate::image_fit::{ImageFitter, ImageLimits};
 use crate::sse;
 use crate::{
     non_empty, non_empty_blocks, parse_claude_model_version, sum_tokens,
@@ -125,16 +126,74 @@ fn parse_usage(u: &serde_json::Value) -> TokenUsage {
 }
 
 fn anthropic_image_source(url: &str) -> serde_json::Value {
-    if let Some(rest) = url.strip_prefix("data:") {
-        if let Some((media_type, data)) = rest.split_once(";base64,") {
-            return serde_json::json!({
-                "type": "base64",
-                "media_type": media_type,
-                "data": data,
-            });
+    match protocol::image::split_data_url(url) {
+        Some((media_type, data)) => anthropic_base64_image(media_type, data),
+        None => serde_json::json!({"type": "url", "url": url}),
+    }
+}
+
+/// The API scales images down to at most 2576 pixels a side, rejects sides
+/// over 8000, or over 3000 once a request holds more than 20 images, and
+/// rejects more than 10 MB of base64. One size for every request keeps the
+/// prompt cache valid as images add up.
+const IMAGE_LIMITS: ImageLimits = ImageLimits {
+    side: 2576,
+    base64_bytes: 10 * 1024 * 1024,
+};
+
+fn anthropic_base64_image(media_type: &str, data: &str) -> serde_json::Value {
+    serde_json::json!({
+        "type": "base64",
+        "media_type": media_type,
+        "data": data,
+    })
+}
+
+/// The base64 images in the user messages and tool results of `body`.
+fn base64_images(body: &mut serde_json::Value) -> Vec<&mut serde_json::Value> {
+    fn collect<'a>(
+        content: &'a mut serde_json::Value,
+        images: &mut Vec<&'a mut serde_json::Value>,
+    ) {
+        for block in content.as_array_mut().into_iter().flatten() {
+            match block["type"].as_str() {
+                Some("image") if block["source"]["type"] == "base64" => {
+                    images.push(&mut block["source"]);
+                }
+                Some("tool_result") => collect(&mut block["content"], images),
+                _ => {}
+            }
         }
     }
-    serde_json::json!({"type": "url", "url": url})
+    let mut images = Vec::new();
+    for message in body["messages"].as_array_mut().into_iter().flatten() {
+        collect(&mut message["content"], &mut images);
+    }
+    images
+}
+
+/// `body` with every image within the API's limits. Decoding and scaling
+/// take long enough to need a thread of their own.
+pub(crate) async fn fit_images(
+    mut body: serde_json::Value,
+    fitter: &ImageFitter,
+) -> serde_json::Value {
+    if base64_images(&mut body).is_empty() {
+        return body;
+    }
+    let fitter = fitter.clone();
+    let fitting = tokio::task::spawn_blocking(move || {
+        for source in base64_images(&mut body) {
+            let fitted = source["data"]
+                .as_str()
+                .and_then(|data| fitter.fit(data, IMAGE_LIMITS));
+            if let Some(fitted) = fitted {
+                *source = anthropic_base64_image(fitted.mime, &fitted.base64);
+            }
+        }
+        body
+    });
+    fitting.await.expect("fitting images does not panic")
 }
 
 /// The API rejects text blocks that hold only whitespace, so they are left out.
@@ -160,18 +219,20 @@ fn anthropic_content_blocks(content: Option<&protocol::Content>) -> Vec<serde_js
 }
 
 fn anthropic_file_attachment_block(attachment: ToolAttachment) -> serde_json::Value {
-    let block_type = match attachment.modality() {
-        ToolAttachmentModality::Image => "image",
-        ToolAttachmentModality::Pdf => "document",
-    };
-    serde_json::json!({
-        "type": block_type,
-        "source": {
-            "type": "base64",
-            "media_type": attachment.mime(),
-            "data": attachment.base64_data(),
-        },
-    })
+    match attachment.modality() {
+        ToolAttachmentModality::Image => serde_json::json!({
+            "type": "image",
+            "source": anthropic_base64_image(attachment.mime(), attachment.base64_data()),
+        }),
+        ToolAttachmentModality::Pdf => serde_json::json!({
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": attachment.mime(),
+                "data": attachment.base64_data(),
+            },
+        }),
+    }
 }
 
 /// Tool results take images and PDF documents.
@@ -1076,6 +1137,32 @@ mod tests {
         assert_eq!(result_content[1]["type"], "image");
         assert_eq!(result_content[1]["source"]["media_type"], "image/png");
         assert_eq!(result_content[1]["source"]["type"], "base64");
+    }
+
+    #[tokio::test]
+    async fn fit_images_scales_user_and_tool_result_images() {
+        let wide = crate::image_fit::tests::flat(IMAGE_LIMITS.side + 1, 1);
+        let small = crate::image_fit::tests::flat(1, 1);
+        let image = |data: &str| json!({"type": "image", "source": anthropic_base64_image("image/png", data)});
+        let linked =
+            json!({"type": "image", "source": {"type": "url", "url": "https://example.com/a.png"}});
+        let body = json!({"messages": [
+            {"role": "user", "content": [image(&wide), image(&small), linked.clone()]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "a", "content": [image(&wide)]},
+                {"type": "tool_result", "tool_use_id": "b", "content": "text"},
+            ]},
+        ]});
+
+        let fitted = fit_images(body.clone(), &ImageFitter::default()).await;
+
+        let user = &fitted["messages"][0]["content"];
+        let result = &fitted["messages"][1]["content"];
+        assert_ne!(user[0]["source"]["data"], wide);
+        assert_eq!(result[0]["content"][0], user[0]);
+        assert_eq!(user[1], image(&small));
+        assert_eq!(user[2], linked);
+        assert_eq!(result[1], body["messages"][1]["content"][1]);
     }
 
     #[test]

@@ -2740,6 +2740,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "idna_adapter",
+ "image",
  "reqwest",
  "rustls",
  "rustls-native-certs",
