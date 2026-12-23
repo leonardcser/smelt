@@ -15,6 +15,8 @@ Look at a file or change it yourself, without leaving smelt.
 | `/search [--git] [--regex] [query]` | Search file contents, with a preview of each match |
 
 - Words match in any order: `lua resume` finds `runtime/lua/smelt/dialogs/resume.lua`.
+- With [several projects](parallel.md#work-across-projects), `Alt+J` and `Alt+K` switch between
+  all of them and each one.
 - `--git` (`-g`) lists only files Git tracks.
 - `--regex` (`-e`) reads a `/search` query as a regular expression.
 

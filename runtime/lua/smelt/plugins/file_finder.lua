@@ -20,13 +20,17 @@ local NEAR = 2
 smelt.keymap.scope("file_finder", {
   description = "/files and /search pickers",
   actions = {
-    open  = "Open the selected result",
-    close = "Close the picker",
+    open         = "Open the selected result",
+    close        = "Close the picker",
+    next_project = "Show the next project, or all of them",
+    prev_project = "Show the previous project, or all of them",
   },
   keys = {
-    { "", "<CR>",  "open"  },
-    { "", "<Esc>", "close" },
-    { "", "<C-c>", "close" },
+    { "", "<CR>",  "open"         },
+    { "", "<Esc>", "close"        },
+    { "", "<C-c>", "close"        },
+    { "", "<M-j>", "next_project" },
+    { "", "<M-k>", "prev_project" },
   },
 })
 
@@ -151,13 +155,26 @@ local function neighbors(target_at)
   end
 end
 
+-- The projects a picker can narrow to: none for a standalone picker, which
+-- searches one directory, and only repositories when it lists tracked files.
+local function attached(opts)
+  local projects = {}
+  if opts.standalone then return projects end
+  for _, project in ipairs(smelt.workspace.projects()) do
+    if project.git or not opts.tracked then projects[#projects + 1] = project end
+  end
+  return projects
+end
+
 -- The overlay both pickers share: results above a query input, and a
 -- preview of the selected file (see `smelt.widgets.finder`). `spec` supplies
 -- the behaviour: `query(text)`, `move(delta)`, `selected()`, `submit()`,
 -- `close()` and an optional `layout()` run before the list paints at a new
 -- height, plus the results window `list_win`, the `list_width` beside the
--- preview, the `title`, whether it is `standalone` and the initial query
--- `text`. `ui.count(text)` sets the count right of the query.
+-- preview, the `title`, the `projects` to switch between with `rescope()`
+-- run after a switch, whether it is `standalone` and the initial query
+-- `text`. `ui.count(text)` sets the count right of the query, and `ui.root()`
+-- is the project to search, or nil for all of them.
 local function shell(spec)
   local ui = { closed = false }
 
@@ -176,9 +193,41 @@ local function shell(spec)
   end
   -- The previewed target first, then its neighbors (see `ui.preview`).
   local shown = {}
-  local surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {
-    title = spec.title,
-    hints = function() return shown[1] and { { action = "open" }, panes.KEYS } or { panes.KEYS } end,
+  local projects = spec.projects
+  local several = #projects > 1
+  -- Index of the project shown; 0 shows all.
+  local scope = 0
+  local surface
+
+  function ui.root() return scope > 0 and projects[scope].root or nil end
+
+  local function cycle(step)
+    if not several then return end
+    scope = (scope + step) % (#projects + 1)
+    surface:invalidate()
+    spec.rescope()
+  end
+
+  local function title()
+    if not several then return spec.title end
+    local project = scope > 0 and { label = projects[scope].label, index = scope, count = #projects }
+      or { label = "all projects" }
+    return { { text = spec.title }, table.unpack(panes.project(project)) }
+  end
+
+  surface = Surface.new((spec.name:gsub("^smelt%.", "")), spec.standalone, {
+    title = title,
+    hints = function()
+      local actions = {}
+      if shown[1] then actions[1] = { action = "open" } end
+      if several then actions[#actions + 1] = { action = "next_project", label = "project" } end
+      actions[#actions + 1] = panes.KEYS
+      return actions
+    end,
+    on_title_press = function(x)
+      local first = smelt.text.width(spec.title)
+      if several and x >= first and x < spans.width(title()) then cycle(1) end
+    end,
   })
 
   ui.list_win = spec.list_win
@@ -228,7 +277,10 @@ local function shell(spec)
   end
 
   input:scope("list.nav", smelt.list.nav(spec.move))
-  local actions = { open = function() spec.submit() end, close = function() ui.close() end }
+  local actions = {
+    open = function() spec.submit() end, close = function() ui.close() end,
+    next_project = function() cycle(1) end, prev_project = function() cycle(-1) end,
+  }
   input:on("text_changed", function(event) spec.query((event and event.text) or "") end)
   input:on("submit", spec.submit)
   ui.list_win:on("submit", spec.submit)
@@ -300,7 +352,9 @@ local function open_files(opts)
   end
 
   local function refilter(reset)
-    local result = smelt.files.search(query, { source = source, limit = FILE_LIMIT, include_dirs = false })
+    local result = smelt.files.search(query, {
+      cwd = ui.root(), source = source, limit = FILE_LIMIT, include_dirs = false,
+    })
     if result.status == "error" then
       ui.fail(result.message or "cannot search files")
       return
@@ -316,7 +370,7 @@ local function open_files(opts)
       item.root = item.root or result.root or smelt.os.cwd()
       item.id = item.id or smelt.path.join(item.root, item.path)
     end
-    ui.count(result.total_matched == result.total_files and string.format("%d files", result.total_files)
+    ui.count(result.total_matched == result.total_files and string.format("%d %s", result.total_files, result.total_files == 1 and "file" or "files")
       or string.format("%d of %d", result.total_matched, result.total_files))
     if displayed_query ~= query then
       displayed_query, highlight, reset = query, search.path(query), true
@@ -339,6 +393,8 @@ local function open_files(opts)
     standalone = opts.standalone,
     list_win = list:win(),
     text = query,
+    projects = attached(opts),
+    rescope = function() displayed_query = nil; refilter(true) end,
     query = function(text) query = text; refilter(true) end,
     move = function(delta) list:move_cursor(delta); show_selected() end,
     selected = show_selected,
@@ -421,7 +477,7 @@ local function open_search(opts)
     end
     local err
     search, err = smelt.files.grep(query, {
-      source = source, regex = opts.regex, reverse = true,
+      cwd = ui.root(), source = source, regex = opts.regex, reverse = true,
       icons = smelt.settings.file_icons
         and { colors = smelt.settings.file_icon_colors, light = smelt.theme.current().light } or nil,
     })
@@ -491,6 +547,8 @@ local function open_search(opts)
     list_win = list_win,
     text = query,
     list_width = "55%",
+    projects = attached(opts),
+    rescope = function() start(); update() end,
     query = function(text) query = text; start(); update() end,
     move = move,
     selected = show_selected,

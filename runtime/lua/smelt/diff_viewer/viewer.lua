@@ -84,8 +84,7 @@ end
 function Workspace:project()
   local count = #self.repositories
   if count < 2 then return nil end
-  local repo = self.repositories[self.index]
-  return { label = (repo.label:gsub("%c", " ")), index = self.index, count = count }
+  return { label = self.repositories[self.index].label, index = self.index, count = count }
 end
 
 local Viewer = {}

@@ -58,8 +58,9 @@ files too:
 - The picker finds Git checkouts below your home directory, or below your own
   [search roots](../customize/settings.md#directory-roots). Start with `~`, `/` or
   `..` to browse, and press `Tab` to step into a directory.
-- Start a search with a project's name to narrow it: `backend/main.rs`.
-- In `/diff`, click a repository in the bar or press `Alt+J` and `Alt+K`.
+- In `/files`, `/search` and `/diff`, press `Alt+J` and `Alt+K` or click the project in the
+  title to switch project. `/files` and `/search` start with all of them.
+- In `/files` and `@`, you can also start with a project's name: `backend/main.rs`.
 - An added project's own Lua config is not trusted.
 
 If the agent only needs to write to a directory, use `/access add <path>`.

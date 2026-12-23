@@ -9,6 +9,7 @@ local ui = smelt.ui
 local M = {}
 
 local EDGE = { fg = "SmeltSeparator" }
+local MUTED = { fg = "Comment" }
 
 -- A side-by-side split remembered under `key`.
 function M.split(key, opts)
@@ -37,6 +38,17 @@ function M.filter(input, count, label)
     { row, height = 1 },
     { M.rule(), height = "max:1" },
   })
+end
+
+-- The title spans naming what a tool shows of several projects: `label`, and
+-- its place `index` of `count` when it is one of them.
+function M.project(project)
+  local out = {
+    { text = "  " .. glyphs.sep .. "  ", style = MUTED },
+    { text = (project.label:gsub("%c", " ")), style = { fg = false } },
+  }
+  if project.index then out[3] = { text = " " .. project.index .. "/" .. project.count, style = MUTED } end
+  return out
 end
 
 -- The keys help hint of a tool focused on an input or a text pane, where

@@ -1023,6 +1023,53 @@ fn search_fixture() -> (tempfile::TempDir, TestApp) {
 }
 
 #[test]
+fn finders_switch_between_all_projects_and_each_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let front = dir.path().join("frontend");
+    let back = dir.path().join("backend");
+    for (path, file) in [(&front, "page.rs"), (&back, "server.rs")] {
+        std::fs::create_dir(path).unwrap();
+        std::fs::write(
+            path.join(file),
+            format!("fn shared_name() {{}} // {file}\n"),
+        )
+        .unwrap();
+    }
+    let mut app = TestApp::builder().with_cwd(&front).build();
+    app.set_terminal_size(120, 30);
+    app.run_lua_result("assert(smelt.workspace.attach('../backend'))")
+        .unwrap();
+    for (command, all, one) in [
+        ("smelt.cmd.run('files', {'rs'})", "2 files", "1 file "),
+        (
+            "smelt.cmd.run('search', {'shared_name'})",
+            "2 matches",
+            "1 match ",
+        ),
+    ] {
+        app.run_lua_result(command).unwrap();
+        // The count is of the results, so wait for it before reading rows.
+        let expect = |app: &mut TestApp, title: &str, count: &str, absent: &str| {
+            wait_for_frame(app, count);
+            let frame = app.render_to_frame().text();
+            assert!(frame.contains(title), "{frame}");
+            assert!(absent.is_empty() || !frame.contains(absent), "{frame}");
+        };
+        expect(&mut app, "all projects", all, "");
+        app.press_mod(KeyCode::Char('j'), KeyModifiers::ALT);
+        expect(&mut app, "frontend 1/2", one, "server.rs");
+        app.press_mod(KeyCode::Char('j'), KeyModifiers::ALT);
+        wait_for_frame(&mut app, "server.rs");
+        expect(&mut app, "backend 2/2", one, "page.rs");
+        app.press_mod(KeyCode::Char('j'), KeyModifiers::ALT);
+        expect(&mut app, "all projects", all, "");
+        app.press_mod(KeyCode::Char('k'), KeyModifiers::ALT);
+        expect(&mut app, "backend 2/2", one, "page.rs");
+        app.press(KeyCode::Esc);
+    }
+}
+
+#[test]
 fn search_warms_distant_hits_in_one_file() {
     let dir = tempfile::tempdir().unwrap();
     let body =

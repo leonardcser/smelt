@@ -531,7 +531,9 @@ A scope is a part of the UI with its own keys and actions, such as `diff`. Use t
     | --- | ---- | ------ | ----------- |
     | `ctrl+c` | all | `close` | Close the picker |
     | `esc` | all | `close` | Close the picker |
+    | `alt+j` | all | `next_project` | Show the next project, or all of them |
     | `enter` | all | `open` | Open the selected result |
+    | `alt+k` | all | `prev_project` | Show the previous project, or all of them |
 
 ??? note "`help` - Keys"
 

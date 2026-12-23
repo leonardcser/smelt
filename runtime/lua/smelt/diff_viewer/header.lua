@@ -5,6 +5,7 @@
 -- the style's header.
 
 local glyphs = require("smelt.chrome.glyphs")
+local panes = require("smelt.widgets.panes")
 local spans = require("smelt.widgets.spans")
 local tabs = require("smelt.chrome.tabs")
 
@@ -69,14 +70,7 @@ function Header:title()
   end
   local o = self.o
   local project = o.project()
-  local tail = {}
-  if project then
-    tail = {
-      { text = "  " .. glyphs.sep .. "  ", style = MUTED },
-      { text = project.label, style = { fg = false } },
-      { text = " " .. project.index .. "/" .. project.count, style = MUTED },
-    }
-  end
+  local tail = project and panes.project(project) or {}
   local tail_width = spans.width(tail)
   -- The tabs shrink before the context drops.
   local right = self:context() or {}
