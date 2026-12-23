@@ -12,12 +12,14 @@ name = "smelt_mcp"
 [dependencies]
 futures-util.workspace = true
 process-wrap = { version = "11", default-features = false, features = ["tokio1", "process-group", "job-object", "kill-on-drop"] }
+reqwest.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 smelt-jsonrpc.workspace = true
 smelt-kernel.workspace = true
 smelt-llm.workspace = true
 smelt-protocol.workspace = true
+smelt-text.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "process", "io-util"] }
 tokio-util = { workspace = true, features = ["rt"] }
 

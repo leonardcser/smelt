@@ -31,7 +31,7 @@ mod pricing;
 mod provider;
 mod random;
 mod response;
-mod sse;
+pub mod sse;
 mod stream;
 mod tool;
 pub mod usage;

@@ -7,11 +7,11 @@
 ---@class smelt.mcp
 local mcp = {}
 
---- Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, and `tools` contains `{ server, name, qualified_name, description, schema }` rows. Lifecycle reads are sync - safe to call from a status renderer or keymap.
+--- Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model. Lifecycle reads are sync - safe to call from a status renderer or keymap.
 ---@type fun(): table
 mcp.list = nil
 
---- Declare an MCP server named `name`. See `smelt.mcp.Config`. Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.
+--- Declare an MCP server named `name`. See `smelt.mcp.Config`. Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`, which also retries servers that failed.
 ---@see smelt.mcp.Config
 ---@type fun(name: string, cfg: smelt.mcp.Config): smelt.Reg
 mcp.register = nil

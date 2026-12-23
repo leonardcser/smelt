@@ -66,6 +66,9 @@ local function details(server, width)
   if info and info.name then
     lines[#lines + 1] = rows.kv(width, "server", info.name .. (info.version and (" " .. info.version) or ""), { label_w = 8 })[1]
   end
+  for _, tool in ipairs(server.skipped_tools or {}) do
+    rows.add(lines, wrapped(glyphs.warn .. " skipped " .. tool.name .. ": " .. tool.reason, width, { fg = "WarningMsg" }))
+  end
   local tools = sorted_tools(server)
   if #tools > 0 then
     local name_w = 8

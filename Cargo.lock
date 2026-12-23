@@ -2779,6 +2779,7 @@ version = "0.0.0-dev"
 dependencies = [
  "futures-util",
  "process-wrap",
+ "reqwest",
  "serde",
  "serde_json",
  "smelt-jsonrpc",
@@ -2786,6 +2787,7 @@ dependencies = [
  "smelt-llm",
  "smelt-protocol",
  "smelt-test-support",
+ "smelt-text",
  "tempfile",
  "tokio",
  "tokio-util",

@@ -68,15 +68,33 @@ smelt.mcp.register("filesystem", {
 })
 ```
 
+For a server on the web, set its `url` instead of a command. Keep tokens out of the file:
+
+```lua
+smelt.mcp.register("github", {
+  url = "https://api.githubcopilot.com/mcp/",
+  headers = { Authorization = "Bearer " .. (os.getenv("GITHUB_TOKEN") or "") },
+})
+```
+
+smelt speaks Streamable HTTP, not the older SSE transport. It has no browser sign-in, so a
+server that needs an account must accept a token.
+
 | Field         | Description                                                     |
 | ------------- | --------------------------------------------------------------- |
 | `description` | Summary shown by `/mcp`                                         |
 | `command`     | Executable, as a string or an argv array                        |
 | `args`        | Extra arguments appended to `command`                           |
 | `env`         | Environment variables for the server process                    |
+| `url`         | Address of a server on the web                                  |
+| `headers`     | HTTP headers sent with every request to `url`                   |
 | `timeout_ms`  | Connect and tool-call timeout in milliseconds (default `30000`) |
 | `enabled`     | Set `false` to skip connecting on startup (default `true`)      |
 
 `/mcp` shows the servers and their tools, which are named `server_tool`, such as
 `filesystem_read_file`. A tool the server marks as read-only runs without asking. Any
 other asks, unless you [change the policy](../reference/permissions.md#customize-the-policy).
+A tool whose input schema no model accepts is skipped, and `/mcp` says why.
+
+The model also gets the instructions a server sends about its tools, so only add servers you
+trust. If a server failed to connect, `/reload` tries again.

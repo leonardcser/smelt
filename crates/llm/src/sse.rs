@@ -1,4 +1,4 @@
-use crate::{CancellationToken, ProviderError};
+use crate::ProviderError;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct StreamSummary {
@@ -27,14 +27,17 @@ impl Event {
     }
 }
 
-/// Retain unfinished events and the scan position across network chunks.
+/// Splits a stream of server-sent events, however the network cuts it up:
+/// [`push`](Self::push) each chunk, then take its events with
+/// [`next_event`](Self::next_event) until there are none.
 #[derive(Default)]
 pub struct Decoder {
     buf: Vec<u8>,
-    scan: usize,
+    /// Where the first event not yet returned starts in `buf`.
+    start: usize,
     line_start: usize,
+    scan: usize,
     summary: StreamSummary,
-    error: Option<ProviderError>,
 }
 
 impl Decoder {
@@ -43,7 +46,7 @@ impl Decoder {
     }
 
     pub fn buffered_bytes(&self) -> usize {
-        self.buf.len()
+        self.buf.len() - self.start
     }
 
     pub fn diagnostic(&self) -> String {
@@ -55,78 +58,54 @@ impl Decoder {
         )
     }
 
-    pub fn feed(
-        &mut self,
-        bytes: &[u8],
-        cancel: &CancellationToken,
-        handler: &mut impl FnMut(&Event) -> Result<(), ProviderError>,
-    ) -> Result<(), ProviderError> {
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
+    pub fn push(&mut self, bytes: &[u8]) {
+        self.buf.drain(..self.start);
+        self.line_start -= self.start;
+        self.scan -= self.start;
+        self.start = 0;
         self.buf.extend_from_slice(bytes);
-        let mut consumed = 0;
-        let result = (|| {
-            if cancel.is_cancelled() {
-                return Err(ProviderError::Cancelled);
+    }
+
+    /// The next complete event that carries data.
+    pub fn next_event(&mut self) -> Option<Event> {
+        while self.scan < self.buf.len() {
+            let end = self.scan;
+            self.scan += 1;
+            if self.buf[end] != b'\n' {
+                continue;
             }
-            while self.scan < self.buf.len() {
-                let end = self.scan;
-                self.scan += 1;
-                if self.buf[end] != b'\n' {
+            let frame_end = self.line_start;
+            self.line_start = self.scan;
+            if !matches!(&self.buf[frame_end..end], b"" | b"\r") {
+                continue;
+            }
+            let event = parse_event(&self.buf[self.start..frame_end]);
+            self.start = self.scan;
+            let Some(mut event) = event else { continue };
+            self.summary.data_events += 1;
+            event.index = self.summary.data_events;
+            if event.name.is_empty() || event.name == "message" {
+                // Empty messages are commonly used as keepalives.
+                if event.data.is_empty() {
                     continue;
                 }
-                let line = self.buf[self.line_start..end]
-                    .strip_suffix(b"\r")
-                    .unwrap_or(&self.buf[self.line_start..end]);
-                let frame_end = self.line_start;
-                self.line_start = self.scan;
-                if !line.is_empty() {
+                if event.data == b"[DONE]" {
+                    self.summary.saw_done = true;
                     continue;
                 }
-                let event = parse_event(&self.buf[consumed..frame_end]);
-                consumed = self.scan;
-                let Some(mut event) = event else { continue };
-                self.summary.data_events += 1;
-                event.index = self.summary.data_events;
-                if event.name.is_empty() || event.name == "message" {
-                    // Empty messages are commonly used as keepalives.
-                    if event.data.is_empty() {
-                        continue;
-                    }
-                    if event.data == b"[DONE]" {
-                        self.summary.saw_done = true;
-                        continue;
-                    }
-                }
-                if cancel.is_cancelled() {
-                    return Err(ProviderError::Cancelled);
-                }
-                let result = handler(&event);
-                if cancel.is_cancelled() {
-                    return Err(ProviderError::Cancelled);
-                }
-                result?;
             }
-            Ok(())
-        })();
-        self.buf.drain(..consumed);
-        self.scan -= consumed;
-        self.line_start -= consumed;
-        if let Err(error) = &result {
-            self.error = Some(error.clone());
+            return Some(event);
         }
-        result
+        None
     }
 
     pub fn finish(&self) -> Result<StreamSummary, ProviderError> {
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-        let comments_only = self.buf.split(|byte| *byte == b'\n').all(|line| {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            line.is_empty() || line.starts_with(b":")
-        });
+        let comments_only = self.buf[self.start..]
+            .split(|byte| *byte == b'\n')
+            .all(|line| {
+                let line = line.strip_suffix(b"\r").unwrap_or(line);
+                line.is_empty() || line.starts_with(b":")
+            });
         if !comments_only {
             return Err(ProviderError::Stream(format!(
                 "EOF with incomplete SSE event ({})",
@@ -174,12 +153,10 @@ mod tests {
         let mut decoder = Decoder::default();
         let mut events = Vec::new();
         for chunk in chunks {
-            decoder
-                .feed(chunk, &CancellationToken::new(), &mut |event| {
-                    events.push(event.json()?);
-                    Ok(())
-                })
-                .unwrap();
+            decoder.push(chunk);
+            while let Some(event) = decoder.next_event() {
+                events.push(event.json().unwrap());
+            }
         }
         (decoder, events)
     }
@@ -231,69 +208,10 @@ mod tests {
         }
         let (mut decoder, events) = decode(&[b"data: {\"ok\":true}\n"]);
         assert!(events.is_empty());
-        let mut events = Vec::new();
-        decoder
-            .feed(b"\n", &CancellationToken::new(), &mut |event| {
-                events.push(event.json()?);
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(events, vec![json!({"ok": true})]);
+        decoder.push(b"\n");
+        let event = decoder.next_event().unwrap();
+        assert_eq!(event.json().unwrap(), json!({"ok": true}));
+        assert!(decoder.next_event().is_none());
         assert!(decoder.finish().is_ok());
-    }
-
-    #[test]
-    fn callback_failure_is_terminal_at_every_partition() {
-        for failure in [
-            "{sensitive-fixture}",
-            "{\"error\":{\"message\":\"sensitive-fixture\"}}",
-        ] {
-            let raw =
-                format!("data: {{\"ok\":true}}\n\ndata: {failure}\n\ndata: {{\"later\":true}}\n\n");
-            for split in 0..=raw.len() {
-                let mut decoder = Decoder::default();
-                let mut events = Vec::new();
-                let cancel = CancellationToken::new();
-                let mut handler = |event: &Event| {
-                    events.push(crate::error::parse_openai_stream_event(event, 0)?);
-                    Ok(())
-                };
-                let result = decoder
-                    .feed(&raw.as_bytes()[..split], &cancel, &mut handler)
-                    .and_then(|_| decoder.feed(&raw.as_bytes()[split..], &cancel, &mut handler));
-                let error = result.unwrap_err().to_string();
-                assert!(!error.contains("sensitive-fixture"));
-                assert_eq!(events, vec![json!({"ok": true})]);
-                assert_eq!(decoder.summary().data_events, 2);
-                let buffered = decoder.buffered_bytes();
-                let terminal = decoder.feed(b"data: {}\n\n", &cancel, &mut |_| {
-                    panic!("event after failure")
-                });
-                assert_eq!(terminal.unwrap_err().to_string(), error);
-                assert_eq!(decoder.buffered_bytes(), buffered);
-                assert_eq!(decoder.finish().unwrap_err().to_string(), error);
-            }
-        }
-    }
-
-    #[test]
-    fn cancellation_stops_same_batch_and_precedes_callback_error() {
-        for fail in [false, true] {
-            let mut decoder = Decoder::default();
-            let cancel = CancellationToken::new();
-            let mut events = 0;
-            let result = decoder.feed(b"data: {}\n\ndata: {}\n\n", &cancel, &mut |_| {
-                events += 1;
-                cancel.cancel();
-                if fail {
-                    Err(ProviderError::InvalidResponse("callback failed".into()))
-                } else {
-                    Ok(())
-                }
-            });
-            assert_eq!(events, 1);
-            assert!(matches!(result, Err(ProviderError::Cancelled)));
-            assert!(matches!(decoder.finish(), Err(ProviderError::Cancelled)));
-        }
     }
 }

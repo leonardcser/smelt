@@ -913,9 +913,11 @@
 
 --- MCP server config accepted by `smelt.mcp.register`.
 ---@class smelt.mcp.Config
----@field type? string Server kind. Only `"local"` (the default) is supported.
+---@field type? string Server kind: `"http"` with `url`, `"local"` with `command`. Defaults to the one whose field is set.
 ---@field command? string|string[] Executable + leading argv. Either a string (`"my-server"`) or a list (`{"my-server", "--flag"}`).
 ---@field args? string[] Trailing arguments appended after `command`.
+---@field url? string Address of a server reached over Streamable HTTP.
+---@field headers? table<string, string> HTTP headers sent with every request to `url`, such as `Authorization`.
 ---@field description? string Human-readable description shown by `/mcp`.
 ---@field env? table<string, string> Extra environment variables to set on the child process.
 ---@field timeout_ms? integer Request timeout in milliseconds. Defaults to `30000`.

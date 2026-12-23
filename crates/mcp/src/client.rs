@@ -1,6 +1,7 @@
 //! The client side of an MCP connection: the `initialize` handshake, requests
 //! sharing one stream pair, and answers to what the server asks of smelt.
 
+use crate::http::HttpServer;
 use crate::schema::{
     CallToolResult, InitializeResult, ListToolsResult, Tool, KNOWN_PROTOCOL_VERSIONS,
     PROTOCOL_VERSION,
@@ -13,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot};
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 
 /// Pages `tools/list` may take before smelt gives up on a server that never
 /// stops returning a cursor.
@@ -24,6 +25,19 @@ const PEER_NAME: &str = "the server";
 
 /// Why requests fail once smelt has closed the connection.
 const CLOSED: &str = "the connection was closed";
+
+pub(crate) const INITIALIZE: &str = "initialize";
+pub(crate) const INITIALIZED: &str = "notifications/initialized";
+const CANCELLED: &str = "notifications/cancelled";
+
+/// What smelt says about itself in `initialize`.
+pub(crate) fn initialize_params() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "smelt", "title": "smelt", "version": env!("CARGO_PKG_VERSION")},
+    })
+}
 
 /// Why a request got no result.
 #[derive(Debug, Clone)]
@@ -80,6 +94,23 @@ impl McpClient {
         }
     }
 
+    /// Speaks MCP with a server over Streamable HTTP.
+    pub(crate) fn start_http(server: Arc<HttpServer>) -> Self {
+        let (outgoing, queued) = mpsc::unbounded_channel();
+        let shared = Arc::new(Shared {
+            state: Mutex::new(Ok(Waiting::default())),
+            outgoing,
+        });
+        Self {
+            tasks: vec![tokio::spawn(post_messages(
+                server,
+                queued,
+                Arc::clone(&shared),
+            ))],
+            peer: Peer { shared },
+        }
+    }
+
     pub(crate) fn peer(&self) -> &Peer {
         &self.peer
     }
@@ -115,13 +146,10 @@ impl Peer {
     /// `notifications/initialized`. An unknown protocol version is logged,
     /// not refused.
     pub(crate) async fn initialize(&self) -> Result<InitializeResult, ClientError> {
-        let params = json!({
-            "protocolVersion": PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "smelt", "title": "smelt", "version": env!("CARGO_PKG_VERSION")},
-        });
         // The spec forbids cancelling `initialize`.
-        let result = self.send_request("initialize", params, false).await?;
+        let result = self
+            .send_request(INITIALIZE, initialize_params(), false)
+            .await?;
         let result: InitializeResult = decode("initialize", result)?;
         if !KNOWN_PROTOCOL_VERSIONS.contains(&result.protocol_version.as_str()) {
             protocol::log::entry(
@@ -130,10 +158,8 @@ impl Peer {
                 &json!({"version": &result.protocol_version}),
             );
         }
-        self.shared.send(jsonrpc::notification(
-            "notifications/initialized",
-            Value::Null,
-        ));
+        self.shared
+            .send(jsonrpc::notification(INITIALIZED, Value::Null));
         Ok(result)
     }
 
@@ -206,7 +232,7 @@ impl Drop for Abandon<'_> {
         };
         if self.shared.forget(id) {
             self.shared.send(jsonrpc::notification(
-                "notifications/cancelled",
+                CANCELLED,
                 json!({"requestId": id, "reason": "smelt stopped waiting for the result"}),
             ));
         }
@@ -325,6 +351,60 @@ async fn write_messages<W>(
         if let Err(error) = writer.write(&message).await {
             shared.end(error);
             return;
+        }
+    }
+}
+
+/// Posts each message on its own, so a slow call holds up no other. A failed
+/// post fails only its request: the next one may reach the server again.
+async fn post_messages(
+    server: Arc<HttpServer>,
+    mut queued: mpsc::UnboundedReceiver<Value>,
+    shared: Arc<Shared>,
+) {
+    let mut posts = JoinSet::new();
+    let mut requests: HashMap<u64, AbortHandle> = HashMap::new();
+    loop {
+        let message = tokio::select! {
+            message = queued.recv() => match message {
+                Some(message) => message,
+                None => return,
+            },
+            Some(_) = posts.join_next() => {
+                requests.retain(|_, post| !post.is_finished());
+                continue;
+            }
+        };
+        let method = message["method"].as_str();
+        if method == Some(INITIALIZED) {
+            // The server takes no request before this one has arrived.
+            server.notify(&message).await;
+            continue;
+        }
+        if method == Some(CANCELLED) {
+            let request = message["params"]["requestId"].as_u64();
+            if let Some(post) = request.and_then(|id| requests.remove(&id)) {
+                post.abort();
+            }
+        }
+        let request = method.and(message["id"].as_u64());
+        let (server, shared) = (Arc::clone(&server), Arc::clone(&shared));
+        let post = posts.spawn(async move {
+            let Some(id) = request else {
+                server.notify(&message).await;
+                return;
+            };
+            let reason = match server
+                .request(&message, |frame| shared.receive(frame))
+                .await
+            {
+                Ok(()) => return,
+                Err(reason) => reason,
+            };
+            shared.answer(id, Err(ClientError::Closed(reason)));
+        });
+        if let Some(id) = request {
+            requests.insert(id, post);
         }
     }
 }

@@ -926,10 +926,10 @@ async fn a_lua_tool_calls_mcp_tools() {
         smelt_mcp::McpServerConfig {
             description: String::new(),
             enabled: true,
+            timeout: 30_000,
             transport: smelt_mcp::McpTransportConfig::Local {
                 command: vec!["sh".into(), "-c".into(), script],
                 env: HashMap::new(),
-                timeout: 30_000,
             },
         },
     )]);

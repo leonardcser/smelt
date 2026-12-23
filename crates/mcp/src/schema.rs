@@ -2,7 +2,7 @@
 //! are left out and ignored when a server sends them.
 
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 /// The protocol version smelt asks for in `initialize`.
 pub(crate) const PROTOCOL_VERSION: &str = "2025-11-25";
@@ -47,7 +47,8 @@ pub(crate) struct Tool {
     pub(crate) name: String,
     #[serde(default)]
     pub(crate) description: Option<String>,
-    pub(crate) input_schema: Map<String, Value>,
+    #[serde(default)]
+    pub(crate) input_schema: Value,
     #[serde(default)]
     pub(crate) annotations: Option<ToolAnnotations>,
 }

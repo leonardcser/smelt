@@ -1,20 +1,26 @@
 mod client;
+mod http;
 mod process;
 mod schema;
 pub mod tools;
+mod unicode;
 
 use client::McpClient;
+use http::HttpServer;
 use process::{spawn_local_process, LocalProcess, ProcessCleanup};
 use protocol::log;
 use schema::{ContentBlock, ResourceContents};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, RwLock as StdRwLock};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::{watch, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
+
+/// How much of a server's instructions the model gets in every request.
+const MAX_INSTRUCTIONS_BYTES: usize = 8 * 1024;
 
 pub const STARTUP_DISCOVERY_WAIT: Duration = Duration::from_secs(3);
 
@@ -25,6 +31,10 @@ pub struct McpServerConfig {
     pub description: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// How long connecting, listing tools or one tool call may take, in
+    /// milliseconds.
+    #[serde(default = "default_timeout")]
+    pub timeout: u64,
     #[serde(flatten)]
     pub transport: McpTransportConfig,
 }
@@ -38,8 +48,13 @@ pub enum McpTransportConfig {
         command: Vec<String>,
         #[serde(default)]
         env: HashMap<String, String>,
-        #[serde(default = "default_timeout")]
-        timeout: u64,
+    },
+    /// A server reached over Streamable HTTP.
+    #[serde(rename = "http")]
+    Http {
+        url: String,
+        #[serde(default)]
+        headers: HashMap<String, String>,
     },
 }
 
@@ -101,6 +116,29 @@ impl McpToolDef {
     }
 }
 
+/// A tool smelt leaves out, since a model API would reject every request that
+/// offers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedTool {
+    pub name: String,
+    pub reason: String,
+}
+
+/// The input schema as model APIs take it: one of type `object`.
+fn object_schema(mut schema: serde_json::Value) -> Result<serde_json::Value, String> {
+    let Some(fields) = schema.as_object_mut() else {
+        return Err("its input schema is missing or not a JSON object".into());
+    };
+    match fields.get("type") {
+        None => {
+            fields.insert("type".into(), "object".into());
+        }
+        Some(kind) if kind == "object" => {}
+        Some(kind) => return Err(format!("its input schema has type {kind}, not \"object\"")),
+    }
+    Ok(schema)
+}
+
 /// Per-server lifecycle state. Updated by `McpServer::connect`; read
 /// synchronously by Lua introspection. Carries Unix-epoch timestamps so
 /// callers can render "since 12s ago" without holding a clock.
@@ -131,8 +169,15 @@ fn now_ms() -> u64 {
     protocol::clock::unix_ms(std::time::SystemTime::now())
 }
 
-/// Per-server state. Splits sync-readable status and tool metadata from
-/// the async-only connection (`tokio::RwLock`). Lua bindings never need
+/// What a server said about itself when it connected.
+struct Discovered {
+    info: McpServerInfo,
+    tools: Vec<McpToolDef>,
+    skipped_tools: Vec<SkippedTool>,
+}
+
+/// Per-server state. Splits sync-readable status and what the server offers
+/// from the async-only connection (`tokio::RwLock`). Lua bindings never need
 /// to enter the tokio runtime; `call_tool` uses the async lock once per
 /// invocation.
 pub struct McpServer {
@@ -140,24 +185,32 @@ pub struct McpServer {
     pub config: McpServerConfig,
     cwd: PathBuf,
     status: watch::Sender<McpStatus>,
-    info: StdRwLock<Option<McpServerInfo>>,
-    tools: StdRwLock<Vec<McpToolDef>>,
+    discovered: OnceLock<Discovered>,
     connection: RwLock<Option<Connection>>,
     process_cleanup: Mutex<Option<ProcessCleanup>>,
     cancel: CancellationToken,
 }
 
-/// A connected server: the MCP session and the process it runs in.
+/// A connected server: the MCP client and what it talks through.
 struct Connection {
     client: McpClient,
-    process: LocalProcess,
+    transport: Transport,
+}
+
+enum Transport {
+    Local(LocalProcess),
+    Http(Arc<HttpServer>),
 }
 
 impl Connection {
-    /// End the server's input, then let it exit.
+    /// Stop talking to the server, then let a local process exit or end the
+    /// HTTP session.
     async fn close(self) {
         self.client.close().await;
-        self.process.shutdown().await;
+        match self.transport {
+            Transport::Local(process) => process.shutdown().await,
+            Transport::Http(server) => server.end_session().await,
+        }
     }
 }
 
@@ -174,8 +227,7 @@ impl McpServer {
             config,
             cwd,
             status,
-            info: StdRwLock::new(None),
-            tools: StdRwLock::new(Vec::new()),
+            discovered: OnceLock::new(),
             connection: RwLock::new(None),
             process_cleanup: Mutex::new(None),
             cancel: CancellationToken::new(),
@@ -186,12 +238,24 @@ impl McpServer {
         self.status.borrow().clone()
     }
 
-    pub fn tools(&self) -> Vec<McpToolDef> {
-        self.tools.read().map(|t| t.clone()).unwrap_or_default()
+    fn failed(&self) -> bool {
+        matches!(*self.status.borrow(), McpStatus::Error { .. })
     }
 
-    pub fn info(&self) -> Option<McpServerInfo> {
-        self.info.read().map(|i| i.clone()).unwrap_or_default()
+    /// The tools the server offers, once it has connected.
+    pub fn tools(&self) -> &[McpToolDef] {
+        self.discovered.get().map_or(&[], |found| &found.tools)
+    }
+
+    /// Tools the server offers that smelt cannot use.
+    pub fn skipped_tools(&self) -> &[SkippedTool] {
+        self.discovered
+            .get()
+            .map_or(&[], |found| &found.skipped_tools)
+    }
+
+    pub fn info(&self) -> Option<&McpServerInfo> {
+        self.discovered.get().map(|found| &found.info)
     }
 
     pub fn description(&self) -> String {
@@ -200,18 +264,6 @@ impl McpServer {
 
     fn set_status(&self, status: McpStatus) {
         self.status.send_replace(status);
-    }
-
-    fn set_tools(&self, tools: Vec<McpToolDef>) {
-        if let Ok(mut t) = self.tools.write() {
-            *t = tools;
-        }
-    }
-
-    fn set_info(&self, info: Option<McpServerInfo>) {
-        if let Ok(mut i) = self.info.write() {
-            *i = info;
-        }
     }
 
     async fn record_failure(&self, msg: String) {
@@ -233,53 +285,64 @@ impl McpServer {
         }
     }
 
+    /// Starts talking to the server, or returns `None` once cancelled.
+    async fn open(&self) -> Result<Option<Connection>, String> {
+        match &self.config.transport {
+            McpTransportConfig::Local { command, env } => {
+                let Some((program, args)) = command.split_first() else {
+                    return Err("missing command".into());
+                };
+                log::entry(
+                    log::Level::Info,
+                    "mcp_connecting",
+                    &serde_json::json!({"server": &self.name, "command": command}),
+                );
+                let mut cmd = Command::new(program);
+                cmd.args(args).envs(env).current_dir(&self.cwd);
+
+                let mut process_cleanup = self.process_cleanup.lock().await;
+                if self.cancel.is_cancelled() {
+                    return Ok(None);
+                }
+                let spawned = spawn_local_process(cmd)
+                    .map_err(|error| format!("failed to spawn: {error}"))?;
+                *process_cleanup = Some(spawned.cleanup);
+                Ok(Some(Connection {
+                    client: McpClient::start(spawned.stdout, spawned.stdin),
+                    transport: Transport::Local(spawned.process),
+                }))
+            }
+            McpTransportConfig::Http { url, headers } => {
+                let server = Arc::new(HttpServer::new(url, headers)?);
+                log::entry(
+                    log::Level::Info,
+                    "mcp_connecting",
+                    &serde_json::json!({"server": &self.name, "url": server.location()}),
+                );
+                Ok(Some(Connection {
+                    client: McpClient::start_http(Arc::clone(&server)),
+                    transport: Transport::Http(server),
+                }))
+            }
+        }
+    }
+
     async fn connect_inner(&self) {
         if !self.config.enabled {
             return;
         }
-        let McpTransportConfig::Local {
-            command,
-            env,
-            timeout,
-        } = &self.config.transport;
-        if command.is_empty() {
-            return self.record_failure("missing command".into()).await;
-        }
-
-        let timeout_dur = Duration::from_millis(*timeout);
-
-        log::entry(
-            log::Level::Info,
-            "mcp_connecting",
-            &serde_json::json!({"server": &self.name, "command": command}),
-        );
-
-        let mut cmd = Command::new(&command[0]);
-        cmd.args(&command[1..]).current_dir(&self.cwd);
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-
-        let (client, process) = {
-            let mut process_cleanup = self.process_cleanup.lock().await;
-            if self.cancel.is_cancelled() {
-                return;
-            }
-            let spawned = match spawn_local_process(cmd) {
-                Ok(spawned) => spawned,
-                Err(e) => return self.record_failure(format!("failed to spawn: {e}")).await,
-            };
-            *process_cleanup = Some(spawned.cleanup);
-            (
-                McpClient::start(spawned.stdout, spawned.stdin),
-                spawned.process,
-            )
+        let connection = match self.open().await {
+            Ok(Some(opened)) => opened,
+            Ok(None) => return,
+            Err(error) => return self.record_failure(error).await,
         };
+        let peer = connection.client.peer();
+        let timeout_dur = Duration::from_millis(self.config.timeout);
 
         let info = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return,
-            result = tokio::time::timeout(timeout_dur, client.peer().initialize()) => match result {
+            result = tokio::time::timeout(timeout_dur, peer.initialize()) => match result {
                 Ok(Ok(info)) => info,
                 Ok(Err(error)) => {
                     return self.record_failure(format!("handshake failed: {error}")).await;
@@ -287,12 +350,11 @@ impl McpServer {
                 Err(_) => return self.record_failure("connection timed out".into()).await,
             },
         };
-        self.set_info(Some(McpServerInfo::from(info)));
 
         let mcp_tools = tokio::select! {
             biased;
             _ = self.cancel.cancelled() => return,
-            result = tokio::time::timeout(timeout_dur, client.peer().list_tools()) => match result {
+            result = tokio::time::timeout(timeout_dur, peer.list_tools()) => match result {
                 Ok(Ok(tools)) => tools,
                 Ok(Err(error)) => {
                     return self.record_failure(format!("list_tools failed: {error}")).await;
@@ -301,27 +363,41 @@ impl McpServer {
             },
         };
 
-        let tool_defs: Vec<McpToolDef> = mcp_tools
-            .into_iter()
-            .map(|t| McpToolDef {
-                server_name: self.name.clone(),
-                tool_name: t.name,
-                description: t.description.unwrap_or_default(),
-                input_schema: serde_json::Value::Object(t.input_schema),
-                timeout: timeout_dur,
-                read_only: t
-                    .annotations
-                    .and_then(|annotations| annotations.read_only_hint)
-                    .unwrap_or(false),
-            })
-            .collect();
+        let mut tools = Vec::new();
+        let mut skipped_tools = Vec::new();
+        for tool in mcp_tools {
+            match object_schema(tool.input_schema) {
+                Ok(input_schema) => tools.push(McpToolDef {
+                    server_name: self.name.clone(),
+                    tool_name: tool.name,
+                    description: tool.description.unwrap_or_default(),
+                    input_schema,
+                    timeout: timeout_dur,
+                    read_only: tool
+                        .annotations
+                        .and_then(|annotations| annotations.read_only_hint)
+                        .unwrap_or(false),
+                }),
+                Err(reason) => skipped_tools.push(SkippedTool {
+                    name: tool.name,
+                    reason,
+                }),
+            }
+        }
+        for tool in &skipped_tools {
+            log::entry(
+                log::Level::Warn,
+                "mcp_tool_skipped",
+                &serde_json::json!({"server": &self.name, "tool": &tool.name, "reason": &tool.reason}),
+            );
+        }
 
         log::entry(
             log::Level::Info,
             "mcp_connected",
             &serde_json::json!({
                 "server": &self.name,
-                "tools": tool_defs.iter().map(|t| t.qualified_name()).collect::<Vec<_>>(),
+                "tools": tools.iter().map(McpToolDef::qualified_name).collect::<Vec<_>>(),
             }),
         );
 
@@ -329,8 +405,12 @@ impl McpServer {
         if self.cancel.is_cancelled() {
             return;
         }
-        self.set_tools(tool_defs);
-        *installed = Some(Connection { client, process });
+        let _ = self.discovered.set(Discovered {
+            info: info.into(),
+            tools,
+            skipped_tools,
+        });
+        *installed = Some(connection);
         self.set_status(McpStatus::Connected { since_ms: now_ms() });
     }
 
@@ -538,7 +618,8 @@ impl McpManager {
     }
 
     /// Reserve a desired revision and remove obsolete servers before returning so
-    /// new dispatches cannot reach them. Equal desired maps are idempotent.
+    /// new dispatches cannot reach them. Equal desired maps only start failed
+    /// servers again.
     pub fn prepare_reconcile(
         self: &Arc<Self>,
         desired: HashMap<String, McpServerConfig>,
@@ -548,7 +629,8 @@ impl McpManager {
             .controller
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if controller.desired == desired && controller.cwd == cwd {
+        let unchanged = controller.desired == desired && controller.cwd == cwd;
+        if unchanged && !self.servers_snapshot().iter().any(|server| server.failed()) {
             return None;
         }
         controller.desired_revision = controller.desired_revision.wrapping_add(1);
@@ -564,7 +646,8 @@ impl McpManager {
                 let keep = desired
                     .get(name)
                     .is_some_and(|config| config == &server.config)
-                    && server.cwd == cwd;
+                    && server.cwd == cwd
+                    && !server.failed();
                 if !keep {
                     server.cancel.cancel();
                     removed_servers.push(Arc::clone(server));
@@ -671,6 +754,32 @@ impl McpManager {
             .find(|def| def.qualified_name() == qualified_name)
     }
 
+    /// What connected servers tell the model about using their tools, as a
+    /// system prompt section.
+    pub fn prompt_section(&self) -> Option<String> {
+        let mut instructions: Vec<_> = self
+            .servers_snapshot()
+            .iter()
+            .filter(|server| !server.tools().is_empty())
+            .filter_map(|server| Some((server.name.clone(), server.info()?.instructions.clone())))
+            .filter(|(_, text)| !text.trim().is_empty())
+            .collect();
+        if instructions.is_empty() {
+            return None;
+        }
+        instructions.sort();
+        let mut section = "# MCP servers\n\nHow each server says to use its tools:".to_owned();
+        for (name, text) in instructions {
+            let text = smelt_text::truncate_middle(
+                text.trim(),
+                MAX_INSTRUCTIONS_BYTES,
+                "\n[instructions shortened]\n",
+            );
+            section.push_str(&format!("\n\n## {name}\n\n{text}"));
+        }
+        Some(section)
+    }
+
     /// Snapshot of every discovered tool across every connected server.
     /// Sorted by `(server_name, tool_name)` so callers see a stable order
     /// despite the underlying `HashMap`.
@@ -678,7 +787,7 @@ impl McpManager {
         let mut defs: Vec<McpToolDef> = self
             .servers_snapshot()
             .iter()
-            .flat_map(|s| s.tools())
+            .flat_map(|s| s.tools().to_vec())
             .collect();
         defs.sort_by(|a, b| {
             (a.server_name.as_str(), a.tool_name.as_str())
@@ -939,16 +1048,13 @@ mod tests {
         let config: McpServerConfig = serde_json::from_value(json).unwrap();
         assert_eq!(config.description, "Node tools");
         assert!(!config.enabled);
+        assert_eq!(config.timeout, 5000);
         match config.transport {
-            McpTransportConfig::Local {
-                command,
-                env,
-                timeout,
-            } => {
+            McpTransportConfig::Local { command, env } => {
                 assert_eq!(command, vec!["node", "server.js"]);
                 assert_eq!(env.get("API_KEY").map(String::as_str), Some("secret"));
-                assert_eq!(timeout, 5000);
             }
+            other => panic!("expected a local server, got {other:?}"),
         }
     }
 
@@ -961,16 +1067,13 @@ mod tests {
         let config: McpServerConfig = serde_json::from_value(json).unwrap();
         assert!(config.description.is_empty());
         assert!(config.enabled);
+        assert_eq!(config.timeout, 30000);
         match config.transport {
-            McpTransportConfig::Local {
-                command,
-                env,
-                timeout,
-            } => {
+            McpTransportConfig::Local { command, env } => {
                 assert_eq!(command, vec!["mcp-server"]);
                 assert!(env.is_empty());
-                assert_eq!(timeout, 30000);
             }
+            other => panic!("expected a local server, got {other:?}"),
         }
     }
 
@@ -978,6 +1081,19 @@ mod tests {
     fn deserialize_unknown_type_fails() {
         let json = json!({"type": "remote", "url": "https://example.com"});
         assert!(serde_json::from_value::<McpServerConfig>(json).is_err());
+    }
+
+    // ── object_schema ────────────────────────────────────────────────
+
+    #[test]
+    fn object_schema_accepts_only_what_a_model_api_takes() {
+        assert_eq!(
+            object_schema(json!({"properties": {}})),
+            Ok(json!({"properties": {}, "type": "object"}))
+        );
+        for unusable in [json!({"type": "string"}), json!(null), json!([])] {
+            assert!(object_schema(unusable.clone()).is_err(), "{unusable}");
+        }
     }
 
     // ── format_call_tool_content ─────────────────────────────────────
@@ -1111,10 +1227,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: true,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["sleep".into(), "30".into()],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )]);
@@ -1153,6 +1269,7 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: true,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec![
                         "sh".into(),
@@ -1164,7 +1281,6 @@ mod tests {
                         "MCP_CWD_MARKER".into(),
                         marker.to_string_lossy().into_owned(),
                     )]),
-                    timeout: 30_000,
                 },
             },
         )]);
@@ -1196,14 +1312,14 @@ mod tests {
     }
 
     /// A server named "sh" that answers `initialize` and `tools/list` (ids 0
-    /// and 1) with one read-only tool `echo`, then runs `rest`.
+    /// and 1) with one read-only tool `echo` and two unusable ones, then runs `rest`.
     #[cfg(unix)]
     fn scripted_server(rest: &str) -> HashMap<String, McpServerConfig> {
         let script = format!(
             r#"
             read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":0,"result":{{"protocolVersion":"2025-06-18","capabilities":{{"tools":{{}}}},"serverInfo":{{"name":"sh","version":"1"}},"instructions":"be nice"}}}}'
             read -r _
-            read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"tools":[{{"name":"echo","description":"Echoes","inputSchema":{{"type":"object"}},"annotations":{{"readOnlyHint":true}}}}]}}}}'
+            read -r _; printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"tools":[{{"name":"echo","description":"Echoes","inputSchema":{{"type":"object"}},"annotations":{{"readOnlyHint":true}}}},{{"name":"broken","inputSchema":{{"type":"string"}}}},{{"name":"bare"}}]}}}}'
             {rest}
             "#
         );
@@ -1212,10 +1328,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: true,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["sh".into(), "-c".into(), script],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )])
@@ -1246,6 +1362,12 @@ mod tests {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].qualified_name(), "sh_echo");
         assert_eq!(tools[0].access(), protocol::Access::Read);
+        let skipped: Vec<_> = server
+            .skipped_tools()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(skipped, ["broken", "bare"]);
 
         let output = manager.call("sh_echo", json!({})).await.unwrap();
         assert_eq!(output.text, "cut \u{fffd}");
@@ -1280,10 +1402,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: true,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["sh".into(), "-c".into(), "exit 0".into()],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )]);
@@ -1317,10 +1439,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: false,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["unused".into()],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )]);
@@ -1342,10 +1464,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: false,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["unused".into()],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )]);
@@ -1380,10 +1502,10 @@ mod tests {
         let retained_config = McpServerConfig {
             description: String::new(),
             enabled: true,
+            timeout: 30_000,
             transport: McpTransportConfig::Local {
                 command: vec!["unused".into()],
                 env: HashMap::new(),
-                timeout: 30_000,
             },
         };
         let first = manager
@@ -1404,10 +1526,10 @@ mod tests {
                         McpServerConfig {
                             description: String::new(),
                             enabled: false,
+                            timeout: 30_000,
                             transport: McpTransportConfig::Local {
                                 command: vec!["unused".into()],
                                 env: HashMap::new(),
-                                timeout: 30_000,
                             },
                         },
                     ),
@@ -1438,10 +1560,10 @@ mod tests {
             McpServerConfig {
                 description: String::new(),
                 enabled: false,
+                timeout: 30_000,
                 transport: McpTransportConfig::Local {
                     command: vec!["unused".into()],
                     env: HashMap::new(),
-                    timeout: 30_000,
                 },
             },
         )]);

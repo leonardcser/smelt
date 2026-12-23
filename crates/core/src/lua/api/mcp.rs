@@ -30,12 +30,9 @@ fn config_to_table(lua: &Lua, config: &McpServerConfig) -> LuaResult<mlua::Table
     let t = lua.create_table()?;
     t.set("description", config.description.as_str())?;
     t.set("enabled", config.enabled)?;
+    t.set("timeout_ms", config.timeout)?;
     match &config.transport {
-        McpTransportConfig::Local {
-            command,
-            env,
-            timeout,
-        } => {
+        McpTransportConfig::Local { command, env } => {
             t.set("type", "local")?;
             let cmd_tbl = lua.create_table()?;
             for (i, arg) in command.iter().enumerate() {
@@ -47,7 +44,15 @@ fn config_to_table(lua: &Lua, config: &McpServerConfig) -> LuaResult<mlua::Table
                 env_tbl.set(k.as_str(), v.as_str())?;
             }
             t.set("env", env_tbl)?;
-            t.set("timeout_ms", *timeout)?;
+        }
+        McpTransportConfig::Http { url, headers } => {
+            t.set("type", "http")?;
+            t.set("url", url.as_str())?;
+            let headers_tbl = lua.create_table()?;
+            for (name, value) in headers {
+                headers_tbl.set(name.as_str(), value.as_str())?;
+            }
+            t.set("headers", headers_tbl)?;
         }
     }
     Ok(t)
@@ -109,7 +114,7 @@ impl LuaTypeTuple for LuaCommand {
 #[derive(Default, Debug, LuaOpts)]
 #[lua(name = "smelt.mcp.Config")]
 pub struct LuaMcpConfig {
-    /// Server kind. Only `"local"` (the default) is supported.
+    /// Server kind: `"http"` with `url`, `"local"` with `command`. Defaults to the one whose field is set.
     #[lua(rename = "type")]
     pub kind: Option<String>,
     /// Executable + leading argv. Either a string (`"my-server"`) or a list (`{"my-server", "--flag"}`).
@@ -118,6 +123,11 @@ pub struct LuaMcpConfig {
     /// Trailing arguments appended after `command`.
     #[lua(default)]
     pub args: Vec<String>,
+    /// Address of a server reached over Streamable HTTP.
+    pub url: Option<String>,
+    /// HTTP headers sent with every request to `url`, such as `Authorization`.
+    #[lua(default)]
+    pub headers: std::collections::HashMap<String, String>,
     /// Human-readable description shown by `/mcp`.
     pub description: Option<String>,
     /// Extra environment variables to set on the child process.
@@ -127,6 +137,35 @@ pub struct LuaMcpConfig {
     pub timeout_ms: Option<u64>,
     /// Whether the server is enabled. Defaults to `true`.
     pub enabled: Option<bool>,
+}
+
+impl LuaMcpConfig {
+    fn transport(self) -> Result<McpTransportConfig, String> {
+        let default_kind = if self.url.is_some() { "http" } else { "local" };
+        match self.kind.as_deref().unwrap_or(default_kind) {
+            "local" => {
+                if self.url.is_some() || !self.headers.is_empty() {
+                    return Err("`url` and `headers` are only for `http` servers".into());
+                }
+                let mut command = self.command.0;
+                command.extend(self.args);
+                Ok(McpTransportConfig::Local {
+                    command,
+                    env: self.env,
+                })
+            }
+            "http" => {
+                if !self.command.0.is_empty() || !self.args.is_empty() || !self.env.is_empty() {
+                    return Err("`command`, `args` and `env` are only for `local` servers".into());
+                }
+                Ok(McpTransportConfig::Http {
+                    url: self.url.ok_or("an `http` server needs a `url`")?,
+                    headers: self.headers,
+                })
+            }
+            kind => Err(format!("unknown type `{kind}`; use `local` or `http`")),
+        }
+    }
 }
 
 pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) -> LuaResult<()> {
@@ -140,26 +179,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     let shared = Arc::clone(shared);
     m.fn_(
         "register",
-        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](mcp.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.",
+        "Declare an MCP server named `name`. See [`smelt.mcp.Config`](mcp.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`, which also retries servers that failed.",
         &["name", "cfg"],
         move |_, (name, cfg): (String, LuaMcpConfig)| -> LuaResult<crate::lua::reg::LuaReg> {
-            let kind = cfg.kind.as_deref().unwrap_or("local");
-            if kind != "local" {
-                return Err(mlua::Error::external(format!(
-                    "smelt.mcp.register: unknown type `{kind}`; only `local` is supported"
-                )));
-            }
-
-            let mut full_cmd = cfg.command.0;
-            full_cmd.extend(cfg.args);
             let config = McpServerConfig {
-                description: cfg.description.unwrap_or_default(),
+                description: cfg.description.clone().unwrap_or_default(),
                 enabled: cfg.enabled.unwrap_or(true),
-                transport: McpTransportConfig::Local {
-                    command: full_cmd,
-                    env: cfg.env,
-                    timeout: cfg.timeout_ms.unwrap_or(30000),
-                },
+                timeout: cfg.timeout_ms.unwrap_or(30000),
+                transport: cfg.transport().map_err(|error| {
+                    mlua::Error::external(format!("smelt.mcp.register: {name}: {error}"))
+                })?,
             };
             let token = lock(&shared.mcp_configs).register(&name, config);
             let shared = Arc::clone(&shared);
@@ -171,7 +200,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.fn_(
         "list",
-        "Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = \"disabled\"|\"connecting\"|\"connected\"|\"error\", since_ms?, error?, at_ms? }`, and `tools` contains `{ server, name, qualified_name, description, schema }` rows. Lifecycle reads are sync - safe to call from a status renderer or keymap.",
+        "Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = \"disabled\"|\"connecting\"|\"connected\"|\"error\", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model. Lifecycle reads are sync - safe to call from a status renderer or keymap.",
         &[],
         |lua, ()| -> LuaResult<mlua::Table> {
             let out = lua.create_table()?;
@@ -186,14 +215,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     row.set("description", server.description())?;
                     if let Some(info) = server.info() {
                         let info_tbl = lua.create_table()?;
-                        info_tbl.set("name", info.name)?;
-                        info_tbl.set("version", info.version)?;
-                        info_tbl.set("instructions", info.instructions)?;
+                        info_tbl.set("name", info.name.as_str())?;
+                        info_tbl.set("version", info.version.as_str())?;
+                        info_tbl.set("instructions", info.instructions.as_str())?;
                         row.set("server_info", info_tbl)?;
                     }
                     row.set("config", config_to_table(lua, &server.config)?)?;
                     row.set("status", status_to_table(lua, &server.status())?)?;
-                    let mut tools = server.tools();
+                    let mut tools = server.tools().to_vec();
                     tools.sort_by(|a, b| a.tool_name.cmp(&b.tool_name));
                     row.set("tool_count", tools.len())?;
                     let tools_tbl = lua.create_table()?;
@@ -201,6 +230,14 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                         tools_tbl.set(i + 1, tool_to_table(lua, def)?)?;
                     }
                     row.set("tools", tools_tbl)?;
+                    let skipped_tbl = lua.create_table()?;
+                    for tool in server.skipped_tools() {
+                        let skipped = lua.create_table()?;
+                        skipped.set("name", tool.name.as_str())?;
+                        skipped.set("reason", tool.reason.as_str())?;
+                        skipped_tbl.push(skipped)?;
+                    }
+                    row.set("skipped_tools", skipped_tbl)?;
                     rows.push(row);
                 }
                 rows.sort_by(|a, b| {
@@ -230,7 +267,10 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 };
                 let mut rows = Vec::new();
                 let defs = match &server {
-                    Some(name) => mgr.server(name).map(|s| s.tools()).unwrap_or_default(),
+                    Some(name) => mgr
+                        .server(name)
+                        .map(|server| server.tools().to_vec())
+                        .unwrap_or_default(),
                     None => mgr.tool_defs(),
                 };
                 for def in defs {

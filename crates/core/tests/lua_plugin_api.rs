@@ -2943,3 +2943,26 @@ fn smelt_state_returns_same_table_for_same_name() {
     assert!(same, "second call must return the same table");
     assert_eq!(counter, 1);
 }
+
+#[test]
+fn mcp_servers_take_a_command_or_a_url() {
+    let rt = fresh();
+    rt.lua
+        .load(
+            r#"
+            smelt.mcp.register("local", { command = "server", args = { "--flag" } })
+            smelt.mcp.register("web", { url = "https://example.com/mcp", headers = { Authorization = "x" } })
+            for expected, config in pairs({
+                ["only for `http`"] = { command = "server", url = "https://example.com/mcp", type = "local" },
+                ["only for `local`"] = { command = "server", url = "https://example.com/mcp" },
+                ["needs a `url`"] = { type = "http" },
+                ["unknown type `sse`"] = { type = "sse", url = "https://example.com/mcp" },
+            }) do
+                local ok, err = pcall(smelt.mcp.register, "bad", config)
+                assert(not ok and tostring(err):find(expected, 1, true), expected .. ": " .. tostring(err))
+            end
+            "#,
+        )
+        .exec()
+        .unwrap();
+}

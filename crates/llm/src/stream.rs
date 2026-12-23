@@ -15,6 +15,7 @@ pub struct StreamParser {
     decoder: sse::Decoder,
     state: WireState,
     now_secs: u64,
+    error: Option<ProviderError>,
 }
 
 enum WireState {
@@ -36,6 +37,7 @@ impl StreamParser {
             decoder: sse::Decoder::default(),
             state,
             now_secs,
+            error: None,
         }
     }
 
@@ -47,21 +49,46 @@ impl StreamParser {
         cancel: &CancellationToken,
         on_event: &mut dyn FnMut(ProviderStreamEvent<'_>),
     ) -> Result<(), ProviderError> {
-        let Self {
-            decoder,
-            state,
-            now_secs,
-        } = self;
-        decoder.feed(bytes, cancel, &mut |event| match state {
-            WireState::ChatCompletions(state) => state.apply(event, on_event, *now_secs),
-            WireState::OpenAiResponses(state) => state.apply(event, on_event, *now_secs),
-            WireState::AnthropicMessages(state) => state.apply(event, on_event),
-        })
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        let result = self.apply(bytes, cancel, on_event);
+        self.error = result.as_ref().err().cloned();
+        result
+    }
+
+    /// Cancellation wins over an event that fails, and stops the rest of
+    /// `bytes`.
+    fn apply(
+        &mut self,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+        on_event: &mut dyn FnMut(ProviderStreamEvent<'_>),
+    ) -> Result<(), ProviderError> {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        self.decoder.push(bytes);
+        while let Some(event) = self.decoder.next_event() {
+            let applied = match &mut self.state {
+                WireState::ChatCompletions(state) => state.apply(&event, on_event, self.now_secs),
+                WireState::OpenAiResponses(state) => state.apply(&event, on_event, self.now_secs),
+                WireState::AnthropicMessages(state) => state.apply(&event, on_event),
+            };
+            if cancel.is_cancelled() {
+                return Err(ProviderError::Cancelled);
+            }
+            applied?;
+        }
+        Ok(())
     }
 
     /// End of the response body: the parsed response, or why the stream is
     /// not a complete response.
     pub fn finish(self) -> Result<ParsedResponse, ProviderError> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
         let summary = self.decoder.finish()?;
         match self.state {
             WireState::ChatCompletions(state) => state.finish(summary),
@@ -195,7 +222,11 @@ mod tests {
     async fn cancellation_after_delta_precedes_parse_and_eof_errors() {
         let delta = json!({"type": "content_block_delta", "index": 0,
             "delta": {"type": "text_delta", "text": "x"}});
-        for tail in ["data: {", "data: {malformed}\n\n"] {
+        for tail in [
+            "data: {",
+            "data: {malformed}\n\n",
+            &format!("data: {delta}\n\n"),
+        ] {
             let resp = response(&format!("data: {delta}\n\n{tail}")).await;
             let cancel = CancellationToken::new();
             let events = AtomicUsize::new(0);
@@ -208,6 +239,38 @@ mod tests {
                 .await;
             assert_eq!(events.load(Ordering::Relaxed), 1);
             assert!(matches!(result, Err(ProviderError::Cancelled)));
+        }
+    }
+
+    #[test]
+    fn a_failed_event_is_terminal_at_every_partition() {
+        let delta = |text| json!({"choices": [{"delta": {"content": text}}]});
+        for failure in [
+            "{sensitive-fixture}",
+            "{\"error\":{\"message\":\"sensitive-fixture\"}}",
+        ] {
+            let raw = format!(
+                "data: {}\n\ndata: {failure}\n\ndata: {}\n\n",
+                delta("first"),
+                delta("later")
+            );
+            for split in 0..=raw.len() {
+                let mut parser = StreamParser::new(WireApi::ChatCompletions, 0);
+                let cancel = CancellationToken::new();
+                let mut drafts = 0;
+                let mut on_event = |_: ProviderStreamEvent<'_>| drafts += 1;
+                let (head, tail) = raw.as_bytes().split_at(split);
+                let error = parser
+                    .feed(head, &cancel, &mut on_event)
+                    .and_then(|()| parser.feed(tail, &cancel, &mut on_event))
+                    .unwrap_err()
+                    .to_string();
+                assert!(!error.contains("sensitive-fixture"));
+                let again = parser.feed(b"data: {}\n\n", &cancel, &mut on_event);
+                assert_eq!(again.unwrap_err().to_string(), error);
+                assert_eq!(drafts, 1);
+                assert_eq!(parser.finish().unwrap_err().to_string(), error);
+            }
         }
     }
 

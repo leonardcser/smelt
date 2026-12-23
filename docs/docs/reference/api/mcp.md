@@ -15,7 +15,7 @@ Config-time MCP server registration. Unknown fields raise errors.
 smelt.mcp.list(): table
 ```
 
-Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, and `tools` contains `{ server, name, qualified_name, description, schema }` rows. Lifecycle reads are sync - safe to call from a status renderer or keymap.
+Snapshot every declared MCP server. Each row is `{ name, description, server_info, config, status, tool_count, tools, skipped_tools }` where `description` is the configured human summary, `server_info` is `{ name, version, instructions }?`, `status` is `{ kind = "disabled"|"connecting"|"connected"|"error", since_ms?, error?, at_ms? }`, `tools` contains `{ server, name, qualified_name, description, schema }` rows, and `skipped_tools` contains `{ name, reason }` rows for tools smelt cannot offer to a model. Lifecycle reads are sync - safe to call from a status renderer or keymap.
 
 ## `smelt.mcp.register`
 
@@ -23,7 +23,7 @@ Snapshot every declared MCP server. Each row is `{ name, description, server_inf
 smelt.mcp.register(name: string, cfg: smelt.mcp.Config): smelt.Reg
 ```
 
-Declare an MCP server named `name`. See [`smelt.mcp.Config`](mcp.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`.
+Declare an MCP server named `name`. See [`smelt.mcp.Config`](mcp.md#smeltmcpconfig). Registering an existing name replaces that server until the returned `Reg` is removed. A running server follows at the next `/reload`, which also retries servers that failed.
 
 Types: [`smelt.mcp.Config`](mcp.md#smeltmcpconfig), [`smelt.Reg`](types.md#smeltreg)
 
@@ -51,9 +51,11 @@ MCP server config accepted by `smelt.mcp.register`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `type` | `string` |  | Server kind. Only `"local"` (the default) is supported. |
+| `type` | `string` |  | Server kind: `"http"` with `url`, `"local"` with `command`. Defaults to the one whose field is set. |
 | `command` | `string\|string[]` |  | Executable + leading argv. Either a string (`"my-server"`) or a list (`{"my-server", "--flag"}`). |
 | `args` | `string[]` |  | Trailing arguments appended after `command`. |
+| `url` | `string` |  | Address of a server reached over Streamable HTTP. |
+| `headers` | `table<string, string>` |  | HTTP headers sent with every request to `url`, such as `Authorization`. |
 | `description` | `string` |  | Human-readable description shown by `/mcp`. |
 | `env` | `table<string, string>` |  | Extra environment variables to set on the child process. |
 | `timeout_ms` | `integer` |  | Request timeout in milliseconds. Defaults to `30000`. |
