@@ -477,14 +477,14 @@ fn default_config_lua() -> String {
     lua.push_str("--   type = \"openai\",\n");
     lua.push_str("--   api_base = \"https://api.openai.com/v1\",\n");
     lua.push_str("--   api_key_env = \"OPENAI_API_KEY\",\n");
-    lua.push_str("--   models = { \"gpt-5.5\" },\n");
+    lua.push_str("--   models = { \"gpt-6.3-astra\", \"gpt-6.2-sol\" },\n");
     lua.push_str("-- })\n");
     lua.push_str("--\n");
     lua.push_str("-- smelt.provider.register(\"ollama\", {\n");
     lua.push_str("--   type = \"openai-compatible\",\n");
     lua.push_str("--   api_base = \"http://localhost:11434/v1\",\n");
     lua.push_str("--   models = {\n");
-    lua.push_str("--     { name = \"qwen3.6:27b\", temperature = 0.8, top_p = 0.95 },\n");
+    lua.push_str("--     { name = \"qwen4:35b-a3b\", temperature = 0.8, top_p = 0.95 },\n");
     lua.push_str("--   },\n");
     lua.push_str("-- })\n\n");
 
@@ -492,7 +492,7 @@ fn default_config_lua() -> String {
     lua.push_str("-- nil means no configured cold-start default. Startup falls back to\n");
     lua.push_str("-- CLI flags, recent choices, then the first registered provider/model.\n");
     lua.push_str("smelt.settings.defaults = {\n");
-    lua.push_str("  model = nil,             -- example: \"openai/gpt-5.5\"\n");
+    lua.push_str("  model = nil,             -- example: \"openai/gpt-6.2-sol\"\n");
     lua.push_str(
         "  mode = nil,              -- possible: \"read\", \"plan\", \"write\", \"yolo\"\n",
     );
@@ -572,8 +572,8 @@ fn default_config_lua() -> String {
     );
     lua.push_str("-- when one is known; compact and btw use the active model.\n");
     lua.push_str("-- Names used by bundled plugins: title, compact, predict, btw, web_fetch.\n");
-    lua.push_str("-- smelt.model.set_preferred(\"title\", \"openai/gpt-5-mini\")\n");
-    lua.push_str("-- smelt.model.set_preferred(\"compact\", \"anthropic/claude-haiku-4-5\")\n\n");
+    lua.push_str("-- smelt.model.set_preferred(\"title\", \"openai/gpt-6-luna\")\n");
+    lua.push_str("-- smelt.model.set_preferred(\"compact\", \"anthropic/claude-haiku-5-5\")\n\n");
 
     lua.push_str("-- MCP servers\n");
     lua.push_str("-- No MCP servers are registered by default. Uncomment to add one.\n");

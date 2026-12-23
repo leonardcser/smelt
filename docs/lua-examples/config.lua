@@ -16,14 +16,14 @@
 --   type = "openai",
 --   api_base = "https://api.openai.com/v1",
 --   api_key_env = "OPENAI_API_KEY",
---   models = { "gpt-5.5" },
+--   models = { "gpt-6.3-astra", "gpt-6.2-sol" },
 -- })
 --
 -- smelt.provider.register("ollama", {
 --   type = "openai-compatible",
 --   api_base = "http://localhost:11434/v1",
 --   models = {
---     { name = "qwen3.6:27b", temperature = 0.8, top_p = 0.95 },
+--     { name = "qwen4:35b-a3b", temperature = 0.8, top_p = 0.95 },
 --   },
 -- })
 
@@ -31,7 +31,7 @@
 -- nil means no configured cold-start default. Startup falls back to
 -- CLI flags, recent choices, then the first registered provider/model.
 smelt.settings.defaults = {
-  model = nil,             -- example: "openai/gpt-5.5"
+  model = nil,             -- example: "openai/gpt-6.2-sol"
   mode = nil,              -- possible: "read", "plan", "write", "yolo"
   reasoning_effort = nil,  -- possible: "off", "low", "medium", "high", "xhigh", "max", "ultra"
 }
@@ -185,8 +185,8 @@ smelt.settings.transcript = {
 -- Defaults are nil: title, predict and web_fetch use a cheaper provider model
 -- when one is known; compact and btw use the active model.
 -- Names used by bundled plugins: title, compact, predict, btw, web_fetch.
--- smelt.model.set_preferred("title", "openai/gpt-5-mini")
--- smelt.model.set_preferred("compact", "anthropic/claude-haiku-4-5")
+-- smelt.model.set_preferred("title", "openai/gpt-6-luna")
+-- smelt.model.set_preferred("compact", "anthropic/claude-haiku-5-5")
 
 -- MCP servers
 -- No MCP servers are registered by default. Uncomment to add one.

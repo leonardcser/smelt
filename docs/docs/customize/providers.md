@@ -19,10 +19,10 @@ Any server that speaks the OpenAI API works. Change the model name to one of you
     smelt.provider.register("ollama", {
       type = "openai-compatible",
       api_base = "http://localhost:11434/v1",
-      models = { "qwen3.6:27b" },
+      models = { "qwen4:35b-a3b" },
     })
 
-    smelt.settings.defaults = { model = "ollama/qwen3.6:27b" }
+    smelt.settings.defaults = { model = "ollama/qwen4:35b-a3b" }
     smelt.settings.show_cost = false
     ```
 
@@ -62,7 +62,7 @@ The config names the variable, and the key stays in your environment.
       type = "openai",
       api_base = "https://api.openai.com/v1",
       api_key_env = "OPENAI_API_KEY",
-      models = { "gpt-5.5" },
+      models = { "gpt-6.3-astra", "gpt-6.2-sol" },
     })
     ```
 
@@ -73,7 +73,7 @@ The config names the variable, and the key stays in your environment.
       type = "anthropic",
       api_base = "https://api.anthropic.com/v1",
       api_key_env = "ANTHROPIC_API_KEY",
-      models = { "claude-sonnet-5-5" },
+      models = { "claude-opus-5-6", "claude-sonnet-5-6" },
     })
     ```
 
@@ -176,8 +176,8 @@ smelt uses a small model for small tasks. Pick another one for each:
 | `compact`, `btw`                | The session model, as both need the whole conversation                          |
 
 ```lua
-smelt.model.set_preferred("title", "openai/gpt-5-mini")
-smelt.model.set_preferred("compact", "anthropic/claude-haiku-4-5")
+smelt.model.set_preferred("title", "openai/gpt-6-luna")
+smelt.model.set_preferred("compact", "anthropic/claude-haiku-5-5")
 ```
 
 ## Per-model options
@@ -189,7 +189,7 @@ smelt.provider.register("ollama", {
   type = "openai-compatible",
   api_base = "http://localhost:11434/v1",
   models = {
-    { name = "qwen3.6:27b", temperature = 0.8, top_p = 0.95, top_k = 40 },
+    { name = "qwen4:35b-a3b", temperature = 0.8, top_p = 0.95, top_k = 40 },
     { name = "custom-model", input_cost = 2.0, output_cost = 8.0 },
   },
 })
@@ -223,9 +223,9 @@ smelt.provider.register("box", {
   api_base = "http://localhost:8080/v1",
   models = {
     {
-      name = "Qwen3.8-27B",
+      name = "Qwen4-35B-A3B",
       supports_reasoning = true,
-      supported_reasoning_efforts = { "off", "low", "medium", "xhigh" },
+      supported_reasoning_efforts = { "off", "low", "high", "xhigh" },
       default_reasoning_effort = "xhigh",
     },
   },

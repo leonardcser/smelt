@@ -88,7 +88,7 @@ Run `smelt` for a guided setup, or connect a provider yourself:
     With `OPENAI_API_KEY` set:
 
     ```bash
-    smelt --model gpt-5.5 --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
+    smelt --model gpt-6.2-sol --api-base https://api.openai.com/v1 --api-key-env OPENAI_API_KEY
     ```
 
 === "Local model"
@@ -96,7 +96,7 @@ Run `smelt` for a guided setup, or connect a provider yourself:
     For Ollama, use a model from `ollama list`:
 
     ```bash
-    smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
+    smelt --model qwen4:35b-a3b --api-base http://localhost:11434/v1
     ```
 
 Switch models with `/model`. To keep an API key or a local model for the next start, add it

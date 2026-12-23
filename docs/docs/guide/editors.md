@@ -11,7 +11,7 @@ it to run `smelt --acp` in your project, with any [flags](../reference/cli.md#fl
 like:
 
 ```bash
-smelt --acp --model openai/gpt-5.5 --mode write
+smelt --acp --model openai/gpt-6.2-sol --mode write
 ```
 
 ## Zed

@@ -60,7 +60,7 @@ cargo install --locked --git https://github.com/leonardcser/smelt.git smelt-agen
 For a local model with Ollama:
 
 ```bash
-smelt --model qwen3.6:27b --api-base http://localhost:11434/v1
+smelt --model qwen4:35b-a3b --api-base http://localhost:11434/v1
 ```
 
 See [provider setup](https://smeltagent.dev/guide/getting-started/#sign-in-and-pick-a-model) for API keys and ACP agents.

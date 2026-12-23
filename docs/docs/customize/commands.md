@@ -15,7 +15,7 @@ name is the command, and its text the prompt. This is `commit.md`:
 ```markdown
 ---
 description: commit staged changes
-model: openai/gpt-4o
+model: openai/gpt-6-luna
 reasoning_effort: low
 ---
 

@@ -87,7 +87,7 @@ resumed session keeps its own. To always start with your defaults, turn off `rem
 
 ```lua
 smelt.settings.defaults = {
-  model = "openai/gpt-5.5",
+  model = "openai/gpt-6.3-astra",
   mode = "plan",
   reasoning_effort = "high",
 }

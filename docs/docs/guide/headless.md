@@ -24,7 +24,7 @@ Slash commands do not work.
 
 ```bash
 smelt --headless --mode write --color=never \
-  --model openai/gpt-5.5 \
+  --model openai/gpt-6.2-sol \
   "run cargo clippy and fix any warnings" 2> smelt.log
 ```
 
@@ -34,7 +34,7 @@ You need no config file: `--api-base` and `--api-key-env` name a provider for on
 smelt --headless \
   --api-base https://api.openai.com/v1 \
   --api-key-env OPENAI_API_KEY \
-  --model gpt-5.5 \
+  --model gpt-6.2-sol \
   "fix the failing tests"
 ```
 
