@@ -93,6 +93,14 @@ impl DoubleEndedIterator for GraphemeIndices<'_> {
     }
 }
 
+/// Checks whole blocks without leaving early, which compiles to vector code.
+fn is_printable_ascii(bytes: &[u8]) -> bool {
+    let printable = |b: &u8| matches!(b, b' '..=b'~');
+    let mut blocks = bytes.chunks_exact(16);
+    blocks.all(|block| block.iter().fold(true, |all, b| all & printable(b)))
+        && blocks.remainder().iter().all(printable)
+}
+
 /// Width of emitted text in terminal cells.
 ///
 /// Measure the same grapheme units that the grid paints. Shaping across
@@ -100,7 +108,7 @@ impl DoubleEndedIterator for GraphemeIndices<'_> {
 pub fn text_width(text: &str) -> usize {
     use unicode_width::UnicodeWidthStr;
     // Printable ASCII is one cell per byte; most painted text is ASCII.
-    if text.bytes().all(|b| matches!(b, b' '..=b'~')) {
+    if is_printable_ascii(text.as_bytes()) {
         return text.len();
     }
     graphemes(text)
@@ -194,6 +202,12 @@ mod tests {
             UnicodeWidthStr::width(printable.as_str())
         );
         for b in 0..=0x7f_u8 {
+            let long = format!("{printable}{}{printable}", char::from(b));
+            assert_eq!(
+                text_width(&long),
+                graphemes(&long).map(UnicodeWidthStr::width).sum(),
+                "{b:#x}"
+            );
             let text = char::from(b).to_string();
             assert_eq!(
                 text_width(&text),
