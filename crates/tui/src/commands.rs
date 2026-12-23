@@ -262,6 +262,7 @@ impl TuiApp {
                 .run(
                     &cmd,
                     smelt_tools::process::JobRunConfig {
+                        description: None,
                         timeout: None,
                         shell: smelt_tools::process::ShellSpec::default(),
                         cwd,

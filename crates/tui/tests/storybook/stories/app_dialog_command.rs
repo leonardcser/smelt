@@ -270,7 +270,7 @@ app_story!(ps_dialog_navigation, |ctx| {
         r#"
         local rows = {
           { id = "proc_1", command = "first command", elapsed_ms = 1000, running = true },
-          { id = "proc_2", command = "second command", elapsed_ms = 2000, running = true },
+          { id = "proc_2", command = "second command", description = "Run tests", elapsed_ms = 2000, running = true },
           { id = "proc_3", command = "third command", elapsed_ms = 3000, running = true },
         }
         smelt.process.list = function() return rows end
@@ -317,12 +317,16 @@ app_story!(ps_dialog_navigation, |ctx| {
     );
     let frame = ctx.frame_text();
     assert!(frame.contains("x stop"), "{frame}");
+    assert!(
+        frame.contains("Run tests") && !frame.contains("second command"),
+        "{frame}"
+    );
     ctx.press_key(
         crossterm::event::KeyCode::Char('x'),
         crossterm::event::KeyModifiers::CONTROL,
     );
     ctx.run_lua("assert(killed_process == 'proc_2', tostring(killed_process))");
-    assert!(!ctx.frame_text().contains("second command"));
+    assert!(!ctx.frame_text().contains("Run tests"));
     ctx.press_enter();
     ctx.run_lua("assert(opened_process == 'proc_3', tostring(opened_process))");
     ctx.press_key(

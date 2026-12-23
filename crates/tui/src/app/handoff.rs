@@ -169,6 +169,7 @@ mod tests {
             jobs: vec![UnattendedJob {
                 id: "proc_3".into(),
                 command: "npm run dev".into(),
+                description: None,
                 cwd: "/work".into(),
                 sandbox: None,
                 output_path: None,

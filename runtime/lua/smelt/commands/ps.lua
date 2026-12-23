@@ -48,15 +48,18 @@ local function state(job)
   return "stopped", "ended"
 end
 
-local function render(job, width)
+-- What a job does, or its command, on one line.
+local function name(job)
+  return smelt.text.trim((job.description or job.command or ""):gsub("%s+", " "))
+end
+
+local function render(job)
   local kind, status = state(job)
   local glyph, gstyle = glyphs.status(kind)
-  local command = smelt.text.trim((job.command or ""):gsub("%s+", " "))
   return { cells = {
     { name = "icon", text = glyph, style = gstyle },
-    { name = "id", text = job.id or "", w = 14, flex = width < 60, style = { fg = false, bold = kind == "running" } },
-    { name = "command", text = command, flex = true, min = 60, style = MUTED },
-    { name = "status", text = kind == "running" and "" or status, w = 8, align = "right", min = 60,
+    { name = "name", text = name(job), flex = true, style = { fg = false, bold = kind == "running" } },
+    { name = "status", text = kind == "running" and "" or status, w = 8, align = "right",
       style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
     { name = "time", text = job.elapsed_ms and duration(job.elapsed_ms) or "", w = 7, align = "right", style = MUTED },
   } }
@@ -74,7 +77,7 @@ local function split(text)
   return lines
 end
 
--- How long a job ran, when and as which process, on one line.
+-- How long a job ran, when and under which IDs, on one line.
 local function status_line(job)
   local kind, status = state(job)
   local glyph, style = glyphs.status(kind)
@@ -89,6 +92,7 @@ local function status_line(job)
     end
   end
   if job.pid then facts[#facts + 1] = "pid " .. job.pid end
+  facts[#facts + 1] = job.id
   return {
     { text = glyph .. " " .. status, style = style },
     { text = (#facts > 0 and " " or "") .. table.concat(facts, SEP), style = MUTED },
@@ -165,7 +169,7 @@ local function output(selected)
   return {
     name = LOGS,
     kind = "view",
-    title = "processes " .. glyphs.crumb .. " " .. job.id,
+    title = "processes " .. glyphs.crumb .. " " .. name(job),
     hints = function() return hints(job, { "esc", "back" }) end,
     panels = {
       { details, height = "fit" },

@@ -2764,6 +2764,7 @@ async fn background_shell_keeps_claude_code_until_it_wakes_smelt() {
                 None,
                 protocol::JobTermination::Failed,
             )
+            .named(Some("make serve".into()))
             .ended_at(ended_at),
             "tick 1\ntick 2",
         ))

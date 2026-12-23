@@ -108,7 +108,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field event? "notice"|"custom"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
 ---@field run? "process"|"monitor"|"agent"|"custom" What a delivery is about. Deliveries of one run that arrive together join side by side and group.
 ---@field failed? boolean Whether a delivery reports a failure.
----@field source? string Where a delivery comes from: the process, monitor, sender, or agent.
+---@field source? string Where a delivery comes from: the process (its name, or its id without one), monitor, sender, or agent.
 ---@field source_before? string Delivery text before `source`; `text` is `source_before .. source .. source_after`.
 ---@field source_after? string Delivery text after `source`.
 ---@field job_id? string Background job a delivery is about: a process, a monitor, or an agent.
@@ -116,7 +116,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field exit_code? integer Background process exit code when known.
 ---@field termination? "exited"|"signaled"|"oom"|"stopped"|"failed" How a background process ended.
 ---@field ended_at_ms? integer When the process or agent a delivery reports ended, as Unix epoch milliseconds.
----@field name? string Monitor that reported a delivery.
+---@field name? string Monitor that reported a delivery, or what the process that ended did.
 ---@field from? string Sender of an agent message.
 ---@field agent_id? string Background agent that ended or waits.
 ---@field output_id? integer Stable shared-content id for exec output or a delivery body.

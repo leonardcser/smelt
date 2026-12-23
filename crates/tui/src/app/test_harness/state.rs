@@ -928,6 +928,7 @@ impl TestApp {
         self.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id,
+                name: None,
                 exit_code,
                 termination,
                 output: String::new(),

@@ -183,6 +183,9 @@ pub enum DeliveryEvent {
     /// A background process ended.
     ProcessEnded {
         process_id: String,
+        /// What the process did, for people; see [`process_name`].
+        #[serde(skip_serializing_if = "Option::is_none", default)]
+        name: Option<Box<str>>,
         termination: JobTermination,
         #[serde(skip_serializing_if = "Option::is_none", default)]
         exit_code: Option<i32>,
@@ -233,10 +236,19 @@ impl DeliveryEvent {
     ) -> Self {
         Self::ProcessEnded {
             process_id: process_id.into(),
+            name: None,
             termination,
             exit_code,
             ended_at_ms: None,
         }
+    }
+
+    /// The event, with the process it reports ended called `process_name`.
+    pub fn named(mut self, process_name: Option<String>) -> Self {
+        if let Self::ProcessEnded { name, .. } = &mut self {
+            *name = process_name.map(String::into_boxed_str);
+        }
+        self
     }
 
     /// The event, recording that its work ended at `at_ms`.
@@ -299,6 +311,7 @@ impl DeliveryEvent {
                 termination,
                 exit_code,
                 ended_at_ms,
+                ..
             } => Some((
                 process_id,
                 BackgroundOutcome::of_process(*termination, *exit_code),
@@ -368,7 +381,7 @@ impl DeliveryEvent {
     }
 
     /// The name that identifies where the event came from: the sender, the
-    /// agent, the monitor, or the process.
+    /// agent, the monitor, or the process, by its name if it has one.
     pub fn source_name(&self) -> &str {
         self.display_parts().1
     }
@@ -378,6 +391,20 @@ impl DeliveryEvent {
         format!("{before}{name}{after}")
     }
 
+    /// [`Self::display_text`] for the model, which knows a process by its ID.
+    fn model_text(&self) -> Option<String> {
+        let Self::ProcessEnded {
+            process_id,
+            name: Some(_),
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let (before, name, after) = self.display_parts();
+        Some(format!("{before}{process_id} ({name}){after}"))
+    }
+
     /// [`Self::display_text`] split around [`Self::source_name`].
     fn display_parts(&self) -> (&'static str, &str, String) {
         match self {
@@ -385,6 +412,7 @@ impl DeliveryEvent {
             Self::Notice => ("", "", String::new()),
             Self::ProcessEnded {
                 process_id,
+                name,
                 termination,
                 exit_code,
                 ..
@@ -400,7 +428,11 @@ impl DeliveryEvent {
                     (JobTermination::Stopped, _) => " was stopped".to_owned(),
                     (JobTermination::Failed, _) => " failed".to_owned(),
                 };
-                ("background process ", process_id, status)
+                (
+                    "background process ",
+                    name.as_deref().unwrap_or(process_id),
+                    status,
+                )
             }
             Self::MonitorEvent { name, .. } => ("event from monitor ", name, String::new()),
             Self::AgentMessage { from } => ("message from ", from, String::new()),
@@ -420,6 +452,25 @@ impl DeliveryEvent {
             ),
         }
     }
+}
+
+/// What to call a shell command: the description its caller gave, or the start
+/// of the command, on one line. `None` when both are blank.
+pub fn process_name(description: Option<&str>, command: &str) -> Option<String> {
+    let short = |text: &str, max_bytes: usize| {
+        let line = text
+            .split(|c: char| c.is_whitespace() || c.is_control())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if line.len() > max_bytes {
+            return Some(format!("{}…", text::slice(&line, 0..max_bytes).trim_end()));
+        }
+        (!line.is_empty()).then_some(line)
+    };
+    description
+        .and_then(|description| short(description, 80))
+        .or_else(|| short(command, 40))
 }
 
 /// A raw token count as `1.2k`, `3.4m`, or the bare integer under 1000.
@@ -826,7 +877,7 @@ impl HistoryNote {
             HistoryNote::Context { text, .. } => crate::note::context_note(text),
             HistoryNote::Delivery { text, event, body } => crate::note::delivery_note(
                 event.channel(),
-                text,
+                event.model_text().as_deref().unwrap_or(text),
                 if event.body_reaches_model() { body } else { "" },
             ),
             HistoryNote::Compaction { text } => crate::note::compaction_note(text),
@@ -2120,7 +2171,21 @@ mod tests {
             process.to_model_text(),
             "[smelt:process] background process proc_1 finished successfully"
         );
-        for note in [message, process] {
+        // People read the name of a process; the model also needs its ID.
+        let named = HistoryNote::delivery(
+            DeliveryEvent::process_ended("proc_1", Some(1), JobTermination::Exited)
+                .named(process_name(Some("Run core\ntests"), "cargo test")),
+            "",
+        );
+        assert_eq!(
+            named.text(),
+            "background process Run core tests exited with code 1"
+        );
+        assert_eq!(
+            named.to_model_text(),
+            "[smelt:process] background process proc_1 (Run core tests) exited with code 1"
+        );
+        for note in [message, process, named] {
             let item = HistoryItem::note(note);
             let json = serde_json::to_value(&item).unwrap();
             assert_eq!(serde_json::from_value::<HistoryItem>(json).unwrap(), item);

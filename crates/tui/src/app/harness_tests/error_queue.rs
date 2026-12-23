@@ -687,6 +687,7 @@ fn complete_background_job(app: &mut TestApp) {
     app.tui
         .handle_job_completed(smelt_tools::process::JobCompletion {
             id: "quota-test-job".into(),
+            name: None,
             exit_code: Some(0),
             termination: protocol::JobTermination::Exited,
             output: String::new(),

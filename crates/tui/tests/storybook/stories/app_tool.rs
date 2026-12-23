@@ -99,6 +99,7 @@ fn foreground_commands(calls: &[&str]) -> EngineEvent {
             .map(|call| protocol::NativeProcess {
                 id: format!("claude-code:{call}"),
                 command: "cargo build".into(),
+                description: None,
                 started_at_ms: 0,
                 background: false,
                 agent_id: None,
@@ -152,6 +153,7 @@ fn dev_server(background: bool) -> EngineEvent {
         processes: vec![protocol::NativeProcess {
             id: "claude-code:task".into(),
             command: "npm run dev".into(),
+            description: None,
             started_at_ms: 0,
             background,
             agent_id: None,

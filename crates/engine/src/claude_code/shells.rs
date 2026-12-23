@@ -29,8 +29,9 @@ pub(super) struct Printed {
 pub(super) struct Shells {
     provider: String,
     live: BTreeMap<String, Shell>,
-    /// Commands of Bash calls whose task has not started yet.
-    commands: HashMap<String, String>,
+    /// Commands of Bash calls whose task has not started yet, each with its
+    /// description.
+    commands: HashMap<String, (String, Option<String>)>,
     reading: HashSet<String>,
     changed: bool,
     /// Notes on background shells that finished since the last call.
@@ -66,10 +67,10 @@ impl Shells {
         match frame["subtype"].as_str() {
             Some("task_started") if frame["task_type"] == "local_bash" => {
                 let tool_use_id = frame["tool_use_id"].as_str().map(str::to_owned);
-                let command = tool_use_id
+                let (command, about) = tool_use_id
                     .as_ref()
                     .and_then(|id| self.commands.remove(id))
-                    .unwrap_or_else(|| description(frame));
+                    .unwrap_or_else(|| (description(frame), None));
                 let agent_id = frame["parent_task_id"]
                     .as_str()
                     .filter(|_| frame["owned_by_subagent"] != false)
@@ -77,6 +78,7 @@ impl Shells {
                 // A background shell joins the level before it starts.
                 let shell = self.track(task, now_ms);
                 shell.process.command = command;
+                shell.process.description = about;
                 shell.process.background = frame["is_backgrounded"] == true;
                 shell.process.call_id = tool_use_id;
                 shell.process.agent_id = agent_id;
@@ -141,6 +143,7 @@ impl Shells {
             process: NativeProcess {
                 id: super::native_id(&self.provider, task),
                 command: String::new(),
+                description: None,
                 started_at_ms: now_ms,
                 background: false,
                 agent_id: None,
@@ -161,7 +164,8 @@ impl Shells {
                 if let (Some(id), Some(command)) =
                     (block["id"].as_str(), block["input"]["command"].as_str())
                 {
-                    self.commands.insert(id.into(), command.into());
+                    let about = block["input"]["description"].as_str().map(str::to_owned);
+                    self.commands.insert(id.into(), (command.into(), about));
                 }
             }
         }
@@ -300,8 +304,11 @@ fn finished(frame: &Value, process: NativeProcess, now_ms: u64) -> HistoryNote {
         .filter(|path| !path.is_empty())
         .and_then(|path| tail(path, FINISHED_OUTPUT_BYTES))
         .unwrap_or(process.output);
+    let name = protocol::process_name(process.description.as_deref(), &process.command);
     HistoryNote::delivery(
-        DeliveryEvent::process_ended(process.id, exit_code, termination).ended_at(now_ms),
+        DeliveryEvent::process_ended(process.id, exit_code, termination)
+            .named(name)
+            .ended_at(now_ms),
         output.trim_end(),
     )
 }
@@ -526,9 +533,14 @@ mod tests {
             ("killed", None, JobTermination::Stopped),
         ] {
             let mut shells = Shells::new("claude-code");
+            let call = json!({"type":"assistant", "message":{"content":[{"type":"tool_use",
+                "name":"Bash", "id":"call",
+                "input":{"command":"cargo test", "description":"Run tests"}}]}});
+            shells.frame(&call, 0);
             shells.frame(&started("task", "call", true), 0);
             shells.frame(&ended("task", status), 5_000);
             let event = DeliveryEvent::process_ended("claude-code:task", exit_code, termination)
+                .named(Some("Run tests".into()))
                 .ended_at(5_000);
             assert_eq!(
                 shells.finished(),

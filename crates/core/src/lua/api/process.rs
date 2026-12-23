@@ -32,6 +32,8 @@ pub struct LuaListOpts {
 #[derive(Default, LuaOpts)]
 #[lua(name = "smelt.process.SpawnBgOpts")]
 struct SpawnBgOpts {
+    /// What the command does, in a few words. Names the job in lists and notices; defaults to the start of the command.
+    description: Option<String>,
     /// Keep the session waiting for the job and start a turn when it exits. Defaults to true; set false for detached services.
     notify_on_completion: Option<bool>,
     /// Inside a tool call the job runs in the call's sandbox; false runs it unconfined.
@@ -174,7 +176,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
     m.fn_(
         "list",
-        "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
+        "List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, description?, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.",
         &["opts"],
         |lua, opts: Option<LuaListOpts>| -> LuaResult<mlua::Table> {
             let finished = opts.is_some_and(|opts| opts.finished.unwrap_or(false));
@@ -186,6 +188,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 row.set("id", p.id)?;
                 row.set("pid", p.pid)?;
                 row.set("command", p.command)?;
+                row.set("description", p.description)?;
                 row.set("cwd", p.cwd.map(|cwd| cwd.to_string_lossy().into_owned()))?;
                 row.set("started_at_ms", p.started_at_ms)?;
                 row.set("elapsed_ms", p.elapsed_ms)?;
@@ -244,6 +247,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     supervisor
                         .spawn_background_with_notification(
                             &command,
+                            opts.description,
                             &shell,
                             &cwd,
                             now,

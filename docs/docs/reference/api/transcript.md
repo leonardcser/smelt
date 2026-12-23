@@ -396,7 +396,7 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `event` | `"notice"\|"custom"\|"process_ended"\|"monitor_event"\|"agent_message"\|"agent_ended"\|"agent_waiting"` |  | What a delivery reports. |
 | `run` | `"process"\|"monitor"\|"agent"\|"custom"` |  | What a delivery is about. Deliveries of one run that arrive together join side by side and group. |
 | `failed` | `boolean` |  | Whether a delivery reports a failure. |
-| `source` | `string` |  | Where a delivery comes from: the process, monitor, sender, or agent. |
+| `source` | `string` |  | Where a delivery comes from: the process (its name, or its id without one), monitor, sender, or agent. |
 | `source_before` | `string` |  | Delivery text before `source`; `text` is `source_before .. source .. source_after`. |
 | `source_after` | `string` |  | Delivery text after `source`. |
 | `job_id` | `string` |  | Background job a delivery is about: a process, a monitor, or an agent. |
@@ -404,7 +404,7 @@ Bounded semantic transcript metadata passed to the root renderer.
 | `exit_code` | `integer` |  | Background process exit code when known. |
 | `termination` | `"exited"\|"signaled"\|"oom"\|"stopped"\|"failed"` |  | How a background process ended. |
 | `ended_at_ms` | `integer` |  | When the process or agent a delivery reports ended, as Unix epoch milliseconds. |
-| `name` | `string` |  | Monitor that reported a delivery. |
+| `name` | `string` |  | Monitor that reported a delivery, or what the process that ended did. |
 | `from` | `string` |  | Sender of an agent message. |
 | `agent_id` | `string` |  | Background agent that ended or waits. |
 | `output_id` | `integer` |  | Stable shared-content id for exec output or a delivery body. |

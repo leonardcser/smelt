@@ -25,7 +25,7 @@ Move every command and agent the main agent waits for to the background. Those o
 smelt.process.list(opts: smelt.process.ListOpts?): table
 ```
 
-List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
+List running jobs and native agent commands without reading output. Each row is `{ id, pid?, command, description?, cwd?, started_at_ms, elapsed_ms, running, stopping, awaited, exit_code?, termination? }`. `started_at_ms` is in Unix milliseconds; `elapsed_ms` stops counting when the job ends. `cwd` is absent for native commands. `awaited` tells whether the agent still gets the result; a server it left running is not awaited. Use the stable `id` for `output` and `stop`; the OS may not expose a `pid`. Pass `{ finished = true }` to include stopping jobs and retained background results, newest results first.
 
 Types: [`smelt.process.ListOpts`](process.md#smeltprocesslistopts)
 
@@ -149,6 +149,7 @@ Options of `smelt.process.spawn_bg`.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `description` | `string` |  | What the command does, in a few words. Names the job in lists and notices; defaults to the start of the command. |
 | `notify_on_completion` | `boolean` |  | Keep the session waiting for the job and start a turn when it exits. Defaults to true; set false for detached services. |
 | `sandbox` | `boolean` |  | Inside a tool call the job runs in the call's sandbox; false runs it unconfined. |
 

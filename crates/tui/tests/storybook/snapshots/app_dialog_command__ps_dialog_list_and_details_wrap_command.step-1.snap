@@ -2,12 +2,12 @@
 source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
-─ processes › proc_123 ───────────────────────────────────────────────
+─ processes › ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfi…
  ls -ld /Users/leo/.dotfiles; realpath /Users/leo/.dotfiles
  2>/dev/null || true; cd /Users/leo/dev/rust/smelt && cargo test -p
  smelt-tui
 
- ● running 2m 5s · started Dec 31 23:57 · pid 4242
+ ● running 2m 5s · started Dec 31 23:57 · pid 4242 · proc_123
  in /work/smelt
  output ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  running tests...

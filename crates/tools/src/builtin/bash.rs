@@ -135,6 +135,9 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
     } else {
         "foreground"
     };
+    let description = Some(str_arg(args, "description"))
+        .filter(|description| !description.trim().is_empty())
+        .map(str::to_owned);
     let notify = match run_mode {
         "" | "foreground" => None,
         "background" => Some(true),
@@ -151,6 +154,7 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
             .jobs
             .spawn_background_with_notification(
                 command,
+                description,
                 &shell,
                 &cx.env.cwd,
                 cx.env.clock.instant_now(),
@@ -175,6 +179,7 @@ async fn run(background: bool, args: &Args, cx: &Context) -> ToolOutcome {
     }
 
     let config = JobRunConfig {
+        description,
         timeout: Some(Duration::from_millis(timeout_ms(args))),
         shell,
         cwd: cx.env.cwd.clone(),

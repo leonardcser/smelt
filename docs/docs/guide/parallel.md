@@ -82,9 +82,9 @@ Press `Ctrl+G` to move the running commands to the background, so the agent goes
 them. The bar above the prompt reminds you after 10 seconds, or at once when you steer. A
 command that takes longer than its timeout moves there on its own.
 
-`/ps` lists them with the latest output of the selected one. `Enter` opens its full command,
-start time, folder and whole output, and `x` stops it. Finished commands stay in the list as
-long as smelt keeps their output.
+`/ps` lists them by what the agent says they do, or by their command, with the latest output of
+the selected one. `Enter` opens its full command, start time, folder and whole output, and `x`
+stops it. Finished commands stay in the list as long as smelt keeps their output.
 
 ## Watch subagents
 

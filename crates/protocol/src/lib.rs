@@ -42,7 +42,7 @@ pub use history::{
     apply_history_append, classify_user_history_content, compaction_summary_content,
     displayed_tool_name, effective_mode_at, format_tokens, history_from_messages,
     history_item_from_user_content, history_item_message_count, history_to_messages,
-    in_arrival_runs, plan_history_append, replace_last_note_kind,
+    in_arrival_runs, plan_history_append, process_name, replace_last_note_kind,
     transcript_block_kind_matches_history_item, AssistantStep, BackgroundOutcome, DeliveryChannel,
     DeliveryEvent, HistoryAppend, HistoryAppendPlan, HistoryAppendPolicy, HistoryAppendResult,
     HistoryAppendView, HistoryItem, HistoryNote, HistoryNoteKind, HistoryNoteProjection,

@@ -1228,6 +1228,7 @@
 
 --- Options of `smelt.process.spawn_bg`.
 ---@class smelt.process.SpawnBgOpts
+---@field description? string What the command does, in a few words. Names the job in lists and notices; defaults to the start of the command.
 ---@field notify_on_completion? boolean Keep the session waiting for the job and start a turn when it exits. Defaults to true; set false for detached services.
 ---@field sandbox? boolean Inside a tool call the job runs in the call's sandbox; false runs it unconfined.
 
@@ -1420,7 +1421,7 @@
 ---@field label? string `custom`: title in the transcript.
 ---@field from? string `agent_message`: who wrote.
 ---@field process_id? string `monitor_event` and `process_ended`: id of the background process.
----@field name? string `monitor_event`: name of the monitor.
+---@field name? string `monitor_event`: name of the monitor. `process_ended`: what the process did, shown instead of its id; optional.
 ---@field agent_id? string `agent_waiting` and `agent_ended`: id of the agent.
 ---@field title? string `agent_waiting` and `agent_ended`: title of the agent's task.
 ---@field status? smelt.session.AgentStatus `agent_ended`: how the agent ended.
@@ -1722,7 +1723,7 @@
 ---@field event? "notice"|"custom"|"process_ended"|"monitor_event"|"agent_message"|"agent_ended"|"agent_waiting" What a delivery reports.
 ---@field run? "process"|"monitor"|"agent"|"custom" What a delivery is about. Deliveries of one run that arrive together join side by side and group.
 ---@field failed? boolean Whether a delivery reports a failure.
----@field source? string Where a delivery comes from: the process, monitor, sender, or agent.
+---@field source? string Where a delivery comes from: the process (its name, or its id without one), monitor, sender, or agent.
 ---@field source_before? string Delivery text before `source`; `text` is `source_before .. source .. source_after`.
 ---@field source_after? string Delivery text after `source`.
 ---@field job_id? string Background job a delivery is about: a process, a monitor, or an agent.
@@ -1730,7 +1731,7 @@
 ---@field exit_code? integer Background process exit code when known.
 ---@field termination? "exited"|"signaled"|"oom"|"stopped"|"failed" How a background process ended.
 ---@field ended_at_ms? integer When the process or agent a delivery reports ended, as Unix epoch milliseconds.
----@field name? string Monitor that reported a delivery.
+---@field name? string Monitor that reported a delivery, or what the process that ended did.
 ---@field from? string Sender of an agent message.
 ---@field agent_id? string Background agent that ended or waits.
 ---@field output_id? integer Stable shared-content id for exec output or a delivery body.

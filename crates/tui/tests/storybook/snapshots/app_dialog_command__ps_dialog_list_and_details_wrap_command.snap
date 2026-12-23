@@ -3,7 +3,7 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ processes ────────────────────────────────────────────── 1 running ─
- ●  proc_123        ls -ld /Users/leo/.dotfiles; …                 2m
+ ●  ls -ld /Users/leo/.dotfiles; realpath /Users/…                 2m
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  running tests...
 

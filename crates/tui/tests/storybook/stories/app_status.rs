@@ -145,6 +145,7 @@ fn background_process(id: &str, command: &str) -> protocol::NativeProcess {
     protocol::NativeProcess {
         id: id.into(),
         command: command.into(),
+        description: None,
         started_at_ms: 1_742_567_823_000,
         background: true,
         agent_id: None,

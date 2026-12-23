@@ -94,7 +94,7 @@ struct DeliverSpec {
     from: Option<String>,
     /// `monitor_event` and `process_ended`: id of the background process.
     process_id: Option<String>,
-    /// `monitor_event`: name of the monitor.
+    /// `monitor_event`: name of the monitor. `process_ended`: what the process did, shown instead of its id; optional.
     name: Option<String>,
     /// `agent_waiting` and `agent_ended`: id of the agent.
     agent_id: Option<String>,
@@ -143,7 +143,8 @@ impl DeliverSpec {
                 need(self.process_id, "process_id")?,
                 self.exit_code,
                 need(self.termination, "termination")?.into(),
-            ),
+            )
+            .named(self.name),
         };
         delivery_note(event, self.body)
     }

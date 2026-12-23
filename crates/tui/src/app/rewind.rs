@@ -1420,6 +1420,7 @@ mod tests {
             async move {
                 jobs.spawn_background_with_notification(
                     "sleep 30",
+                    None,
                     &smelt_tools::process::ShellSpec::default(),
                     &cwd,
                     std::time::Instant::now(),
@@ -1455,6 +1456,7 @@ mod tests {
             .set_native_processes(vec![protocol::NativeProcess {
                 id: "claude-code:task".into(),
                 command: "npm run dev".into(),
+                description: None,
                 started_at_ms: 0,
                 background: true,
                 agent_id: None,

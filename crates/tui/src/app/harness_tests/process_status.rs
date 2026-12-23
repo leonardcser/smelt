@@ -127,6 +127,7 @@ async fn public_status_waits_for_notifying_background_jobs() {
     let detached = jobs
         .spawn_background_with_notification(
             "sleep 30",
+            None,
             &Default::default(),
             &cwd,
             std::time::Instant::now(),
@@ -768,11 +769,13 @@ async fn completed_background_process_output_expands_in_transcript() {
     app.tui
         .core
         .jobs
-        .spawn_background(
+        .spawn_background_with_notification(
             "printf '\\033[32mbackground stdout\\033[0m\\n'; printf 'background stderr\\n' >&2; exit 7",
+            Some("Print both streams".into()),
             &smelt_tools::process::ShellSpec::default(),
             &app.tui.core.env.cwd(),
             std::time::Instant::now(),
+            true,
         )
         .await
         .expect("spawn background process");
@@ -788,7 +791,10 @@ async fn completed_background_process_output_expands_in_transcript() {
     app.wait_for_session_lifecycle();
 
     let collapsed = app.render_to_frame().text();
-    assert!(collapsed.contains("exited with code 7"), "{collapsed}");
+    assert!(
+        collapsed.contains("background process Print both streams exited with code 7"),
+        "{collapsed}"
+    );
     assert!(!collapsed.contains("background stdout"), "{collapsed}");
     app.focus_transcript();
     app.configure_transcript_vim(true, VimMode::Normal);
@@ -910,6 +916,7 @@ fn job_completion_after_final_request_starts_follow_up_turn() {
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
             smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
                 output: "queued output".into(),
@@ -950,6 +957,7 @@ fn platform_completion_before_ready_turn_complete_starts_follow_up_turn() {
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
             smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
                 output: "queued output".into(),
@@ -989,6 +997,7 @@ fn job_completion_consumed_mid_turn_does_not_start_follow_up_turn() {
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
             smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),
@@ -1021,6 +1030,7 @@ fn mid_turn_job_completions_wait_dimmed_at_the_transcript_end() {
             .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
                 smelt_tools::process::JobCompletion {
                     id: id.into(),
+                    name: None,
                     exit_code: Some(code),
                     termination: protocol::JobTermination::Exited,
                     output: String::new(),
@@ -1100,6 +1110,7 @@ fn pending_job_completions_scroll_with_the_transcript() {
         .handle_platform_event(crate::app::platform_runtime::PlatformEvent::JobCompleted(
             smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),

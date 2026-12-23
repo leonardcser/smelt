@@ -1474,6 +1474,7 @@ impl TuiApp {
             completion.exit_code,
             completion.termination,
         )
+        .named(completion.name.clone())
         .ended_at(protocol::clock::unix_time_ms(self.core.clock.as_ref()));
         let note =
             protocol::HistoryNote::delivery(event, completion.into_model_output(&self.core.jobs));
@@ -3317,6 +3318,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "1234".into(),
+                name: None,
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),
@@ -3338,6 +3340,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "proc_123".into(),
+                name: None,
                 exit_code: None,
                 termination: protocol::JobTermination::OutOfMemory,
                 output: String::new(),
@@ -3358,6 +3361,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: String::new(),
+                name: None,
                 exit_code: None,
                 termination: protocol::JobTermination::Signaled,
                 output: String::new(),
@@ -3395,6 +3399,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(9),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),
@@ -3461,6 +3466,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "751225".into(),
+                name: None,
                 exit_code: Some(1),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),

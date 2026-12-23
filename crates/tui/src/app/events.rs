@@ -2842,6 +2842,7 @@ mod tests {
         app.tui
             .handle_job_completed(smelt_tools::process::JobCompletion {
                 id: "4242".into(),
+                name: None,
                 exit_code: Some(0),
                 termination: protocol::JobTermination::Exited,
                 output: String::new(),

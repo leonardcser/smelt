@@ -649,6 +649,7 @@ fn native_shell(started_at_ms: u64, background: bool) -> EngineEvent {
         processes: vec![protocol::NativeProcess {
             id: "claude-code:task".into(),
             command: "npm run dev".into(),
+            description: None,
             started_at_ms,
             background,
             agent_id: None,

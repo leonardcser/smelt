@@ -1939,7 +1939,9 @@ fn delivery_event_retained_bytes(event: &protocol::DeliveryEvent) -> usize {
     match event {
         E::Notice => 0,
         E::Custom { topic, label } => topic.capacity() + label.capacity(),
-        E::ProcessEnded { process_id, .. } => process_id.capacity(),
+        E::ProcessEnded {
+            process_id, name, ..
+        } => process_id.capacity() + name.as_ref().map_or(0, |name| name.len()),
         E::MonitorEvent { process_id, name } => process_id.capacity() + name.capacity(),
         E::AgentMessage { from } => from.capacity(),
         E::AgentEnded {

@@ -90,6 +90,8 @@ impl From<JobOutput> for JobRunOutput {
 }
 
 pub struct JobRunConfig {
+    /// What the command does, in the words of its caller.
+    pub description: Option<String>,
     pub timeout: Option<Duration>,
     pub shell: ShellSpec,
     pub cwd: PathBuf,
@@ -178,6 +180,7 @@ enum JobStart {
 pub struct UnattendedJob {
     pub id: String,
     pub command: String,
+    pub description: Option<String>,
     pub cwd: PathBuf,
     pub sandbox: Option<smelt_sandbox::Policy>,
     pub output_path: Option<PathBuf>,
@@ -202,6 +205,7 @@ struct Job {
     visibility: JobVisibility,
     waiting_call: Option<String>,
     command: String,
+    description: Option<String>,
     cwd: PathBuf,
     /// How to run the job again, if it is unattended.
     unattended: Option<UnattendedJob>,
@@ -238,6 +242,8 @@ impl JobStopRequest {
 #[derive(Debug, Clone)]
 pub struct JobCompletion {
     pub id: String,
+    /// See [`protocol::process_name`].
+    pub name: Option<String>,
     pub exit_code: Option<i32>,
     pub termination: JobTermination,
     /// Bounded stdout and stderr captured before the completed job can be pruned.
@@ -258,6 +264,8 @@ pub struct JobInfo {
     pub id: String,
     pub pid: Option<u32>,
     pub command: String,
+    /// What the command does, in the words of its caller.
+    pub description: Option<String>,
     /// Where the command started, when known.
     pub cwd: Option<PathBuf>,
     /// Unix milliseconds.
@@ -489,6 +497,7 @@ impl Job {
             id: id.to_owned(),
             pid: self.pid,
             command: self.command.clone(),
+            description: self.description.clone(),
             cwd: Some(self.cwd.clone()),
             started_at_ms: self.started_at_ms,
             elapsed_ms: self.elapsed_ms(),
@@ -699,6 +708,7 @@ impl JobSupervisor {
         let mut follower = match self
             .start_foreground(
                 command,
+                config.description,
                 &config.shell,
                 &config.cwd,
                 config.started_at,
@@ -828,13 +838,14 @@ impl JobSupervisor {
         cwd: &Path,
         started_at: Instant,
     ) -> io::Result<String> {
-        self.spawn_background_with_notification(command, shell, cwd, started_at, true)
+        self.spawn_background_with_notification(command, None, shell, cwd, started_at, true)
             .await
     }
 
     pub async fn spawn_background_with_notification(
         &self,
         command: &str,
+        description: Option<String>,
         shell: &ShellSpec,
         cwd: &Path,
         started_at: Instant,
@@ -843,7 +854,7 @@ impl JobSupervisor {
         let start = JobStart::Background {
             notify: notify_on_completion,
         };
-        self.spawn_job(command, shell, cwd, started_at, start)
+        self.spawn_job(command, description, shell, cwd, started_at, start)
             .await
             .map(|(id, _)| id)
     }
@@ -878,9 +889,16 @@ impl JobSupervisor {
             id: job.id,
             output_path: job.output_path,
         };
-        self.spawn_job(&job.command, &shell, &job.cwd, started_at, start)
-            .await
-            .map(drop)
+        self.spawn_job(
+            &job.command,
+            job.description,
+            &shell,
+            &job.cwd,
+            started_at,
+            start,
+        )
+        .await
+        .map(drop)
     }
 
     pub fn has_pending_continuation(&self) -> bool {
@@ -952,13 +970,14 @@ impl JobSupervisor {
     async fn start_foreground(
         &self,
         command: &str,
+        description: Option<String>,
         shell: &ShellSpec,
         cwd: &Path,
         started_at: Instant,
         waiting_call: Option<String>,
     ) -> io::Result<JobFollower> {
         let start = JobStart::Foreground { waiting_call };
-        self.spawn_job(command, shell, cwd, started_at, start)
+        self.spawn_job(command, description, shell, cwd, started_at, start)
             .await
             .map(|(_, follower)| follower.expect("foreground jobs have a follower"))
     }
@@ -966,6 +985,7 @@ impl JobSupervisor {
     async fn spawn_job(
         &self,
         command: &str,
+        description: Option<String>,
         shell: &ShellSpec,
         cwd: &Path,
         started_at: Instant,
@@ -995,6 +1015,7 @@ impl JobSupervisor {
         let unattended = (background == Some(false)).then(|| UnattendedJob {
             id: id.clone(),
             command: command.to_owned(),
+            description: description.clone(),
             cwd: cwd.to_path_buf(),
             sandbox: shell.sandbox.clone(),
             output_path: log.as_ref().map(|log| log.path.to_path_buf()),
@@ -1084,6 +1105,7 @@ impl JobSupervisor {
             visibility,
             waiting_call,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
+            description,
             cwd: cwd.to_path_buf(),
             unattended,
             started_at,
@@ -1540,6 +1562,7 @@ fn completion_if_ready(
         .insert(id.to_string());
     Some(JobCompletion {
         id: id.to_string(),
+        name: protocol::process_name(job.description.as_deref(), &job.command),
         exit_code,
         termination,
         output: job.output.format_text(),
@@ -1630,6 +1653,7 @@ mod tests {
             },
             waiting_call: None,
             command: "cmd".into(),
+            description: None,
             cwd: test_cwd(),
             unattended: None,
             started_at,
@@ -1773,6 +1797,7 @@ mod tests {
         let out = run_test_job(
             "printf 'besta'; printf '\\314'; sleep 0.01; printf '\\210tigt 日本 👩‍💻\\n'; printf 'confirmée 🇨🇦\\n' >&2",
             JobRunConfig {
+description: None,
                 timeout: Some(Duration::from_secs(2)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -1796,6 +1821,7 @@ mod tests {
         let out = run_test_job(
             "printf '\\377bad\\nok\\n'",
             JobRunConfig {
+                description: None,
                 timeout: Some(Duration::from_secs(2)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -1819,6 +1845,7 @@ mod tests {
         let out = run_test_job(
             "printf 'first\\nβeta\\n'",
             JobRunConfig {
+                description: None,
                 timeout: Some(Duration::from_secs(2)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -1843,6 +1870,7 @@ mod tests {
         let out = run_test_job(
             "i=0; while [ $i -lt 3000 ]; do echo line-$i; i=$((i + 1)); done",
             JobRunConfig {
+                description: None,
                 timeout: Some(Duration::from_secs(5)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -1898,6 +1926,7 @@ mod tests {
             .run(
                 "echo start; sleep 5",
                 JobRunConfig {
+                    description: None,
                     timeout: Some(Duration::from_millis(100)),
                     shell: ShellSpec::default(),
                     cwd: test_cwd(),
@@ -1936,6 +1965,7 @@ mod tests {
             run_test_job(
                 "exec >/dev/null 2>/dev/null; sleep 5",
                 JobRunConfig {
+                    description: None,
                     timeout: Some(Duration::from_millis(100)),
                     shell: ShellSpec::default(),
                     cwd: test_cwd(),
@@ -1966,6 +1996,7 @@ mod tests {
                     .run(
                         "sleep 30",
                         JobRunConfig {
+                            description: None,
                             timeout: None,
                             shell: ShellSpec::default(),
                             cwd: test_cwd(),
@@ -2008,6 +2039,7 @@ mod tests {
                     .run(
                         "echo started; sleep 30",
                         JobRunConfig {
+                            description: None,
                             timeout: None,
                             shell: ShellSpec::default(),
                             cwd: test_cwd(),
@@ -2042,6 +2074,7 @@ mod tests {
                     .run(
                         "echo started; sleep 30",
                         JobRunConfig {
+                            description: None,
                             timeout: None,
                             shell: ShellSpec::default(),
                             cwd: test_cwd(),
@@ -2080,6 +2113,7 @@ mod tests {
                     .run(
                         "echo start; sleep 5",
                         JobRunConfig {
+                            description: None,
                             timeout: Some(Duration::from_secs(5)),
                             shell: ShellSpec::default(),
                             cwd: test_cwd(),
@@ -2126,6 +2160,7 @@ mod tests {
             let follower = supervisor
                 .start_foreground(
                     "sleep 30",
+                    None,
                     &ShellSpec::default(),
                     &test_cwd(),
                     Instant::now(),
@@ -2166,6 +2201,7 @@ mod tests {
                 supervisor
                     .spawn_background_with_notification(
                         command,
+                        None,
                         &ShellSpec::default(),
                         &test_cwd(),
                         Instant::now(),
@@ -2205,6 +2241,7 @@ mod tests {
             .run(
                 "echo done",
                 JobRunConfig {
+                    description: None,
                     timeout: Some(Duration::from_secs(2)),
                     shell: ShellSpec::default(),
                     cwd: test_cwd(),
@@ -2229,6 +2266,7 @@ mod tests {
         let mut follower = supervisor
             .start_foreground(
                 "echo done",
+                None,
                 &ShellSpec::default(),
                 &test_cwd(),
                 Instant::now(),
@@ -2283,6 +2321,7 @@ mod tests {
         let out = run_test_job(
             "cat /dev/tty",
             JobRunConfig {
+                description: None,
                 timeout: Some(Duration::from_secs(1)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -2340,6 +2379,7 @@ mod tests {
         let out = run_test_job(
             &command,
             JobRunConfig {
+                description: None,
                 timeout: Some(Duration::from_secs(5)),
                 shell: ShellSpec::default(),
                 cwd: test_cwd(),
@@ -2711,6 +2751,7 @@ mod tests {
             previous
                 .spawn_background_with_notification(
                     command,
+                    None,
                     &shell,
                     dir.path(),
                     Instant::now(),

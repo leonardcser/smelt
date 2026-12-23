@@ -69,6 +69,7 @@ async fn session_complete_targets_owning_turn_after_cwd_changes() {
     .run(
         "exec \"$SMELT_TEST_BIN\" session complete",
         smelt_tools::process::JobRunConfig {
+            description: None,
             timeout: Some(std::time::Duration::from_secs(10)),
             shell,
             cwd: std::path::PathBuf::from("/"),

@@ -1007,6 +1007,9 @@ pub struct AgentProjectContext {
 pub struct NativeProcess {
     pub id: String,
     pub command: String,
+    /// What the agent says the command does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub started_at_ms: u64,
     /// Whether the agent left it running rather than waiting for it.
     pub background: bool,

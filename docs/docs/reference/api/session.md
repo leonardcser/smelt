@@ -342,7 +342,7 @@ An event for `smelt.session.deliver`. A field that names events is required for 
 | `label` | `string` |  | `custom`: title in the transcript. |
 | `from` | `string` |  | `agent_message`: who wrote. |
 | `process_id` | `string` |  | `monitor_event` and `process_ended`: id of the background process. |
-| `name` | `string` |  | `monitor_event`: name of the monitor. |
+| `name` | `string` |  | `monitor_event`: name of the monitor. `process_ended`: what the process did, shown instead of its id; optional. |
 | `agent_id` | `string` |  | `agent_waiting` and `agent_ended`: id of the agent. |
 | `title` | `string` |  | `agent_waiting` and `agent_ended`: title of the agent's task. |
 | `status` | [smelt.session.AgentStatus](session.md#smeltsessionagentstatus) |  | `agent_ended`: how the agent ended. |
