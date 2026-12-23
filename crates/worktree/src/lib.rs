@@ -56,6 +56,11 @@ impl ProjectContext {
             .then(|| self.branch.clone())
             .filter(|name| !name.is_empty());
     }
+
+    /// The root of the repository's main worktree, when this is a linked one.
+    pub fn main_root(&self) -> Option<PathBuf> {
+        main_worktree(self.repository_key.as_deref()?).filter(|main| *main != self.active_root)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -319,15 +324,16 @@ pub fn repository_root(cwd: &Path) -> Option<PathBuf> {
 /// bare or submodule repository, and outside Git.
 pub fn linked_worktree_roots(cwd: &Path) -> Option<(PathBuf, PathBuf)> {
     let facts = cached_git_facts(cwd);
-    let main = facts
-        .repository_key
-        .as_deref()
-        .filter(|common| common.file_name().and_then(|name| name.to_str()) == Some(".git"))
-        .and_then(Path::parent)?
-        .to_path_buf();
+    let main = main_worktree(facts.repository_key.as_deref()?)?;
     let linked = facts.toplevel?;
     let linked = std::fs::canonicalize(&linked).unwrap_or(linked);
     (linked != main).then_some((linked, main))
+}
+
+/// The main worktree of the repository whose shared Git directory is `common`.
+/// `None` for a bare or submodule repository.
+fn main_worktree(common: &Path) -> Option<PathBuf> {
+    (common.file_name()? == ".git").then(|| common.parent().map(Path::to_path_buf))?
 }
 
 /// The directory that holds the managed worktrees `enter_or_create` makes

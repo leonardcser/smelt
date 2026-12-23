@@ -61,6 +61,8 @@ files too:
 - In `/files`, `/search` and `/diff`, press `Alt+J` and `Alt+K` or click the project in the
   title to switch project. `/files` and `/search` start with all of them.
 - In `/files` and `@`, you can also start with a project's name: `backend/main.rs`.
+- The agent is told where the added project's `AGENTS.md` and `AGENTS.local.md` are, and to read
+  them before working there.
 - An added project's own Lua config is not trusted.
 
 If the agent only needs to write to a directory, use `/access add <path>`.

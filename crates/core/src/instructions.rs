@@ -43,15 +43,10 @@ fn paths(config_dir: Option<&Path>, cwd: &Path, main: Option<&MainWorktree>) -> 
         }
     }
 
-    let project = cwd.ancestors().find_map(|dir| {
-        let shared = Some(dir.join(FILENAME)).filter(|path| path.exists());
-        let local = std::iter::once(dir.to_path_buf())
-            .chain(main.and_then(|main| main.mirror(dir)))
-            .map(|dir| dir.join(LOCAL_FILENAME))
-            .find(|path| path.exists());
-        let found: Vec<PathBuf> = shared.into_iter().chain(local).collect();
-        (!found.is_empty()).then_some(found)
-    });
+    let project = cwd
+        .ancestors()
+        .map(|dir| paths_in(dir, main))
+        .find(|found| !found.is_empty());
     for path in project.into_iter().flatten() {
         if !paths.contains(&path) {
             paths.push(path);
@@ -59,6 +54,25 @@ fn paths(config_dir: Option<&Path>, cwd: &Path, main: Option<&MainWorktree>) -> 
     }
 
     paths
+}
+
+/// `AGENTS.md` and `AGENTS.local.md` of the folder `dir`.
+fn paths_in(dir: &Path, main: Option<&MainWorktree>) -> Vec<PathBuf> {
+    let shared = Some(dir.join(FILENAME)).filter(|path| path.exists());
+    let local = std::iter::once(dir.to_path_buf())
+        .chain(main.and_then(|main| main.mirror(dir)))
+        .map(|dir| dir.join(LOCAL_FILENAME))
+        .find(|path| path.exists());
+    shared.into_iter().chain(local).collect()
+}
+
+/// The instruction files at the root of `project`.
+pub fn project_paths(project: &smelt_worktree::ProjectContext) -> Vec<PathBuf> {
+    let main = project.main_root().map(|main_root| MainWorktree {
+        linked_root: project.active_root.clone(),
+        main_root,
+    });
+    paths_in(&project.active_root, main.as_ref())
 }
 
 /// Returns all instruction files rendered for the system prompt, or `None` if

@@ -12,6 +12,17 @@ pub fn workspace_note(cwd: &Path, core: &smelt_core::Core) -> String {
             "\nAttached project: {}",
             project.active_root.display()
         ));
+        let instructions = smelt_core::instructions::project_paths(project);
+        if !instructions.is_empty() {
+            let files: Vec<_> = instructions
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            text.push_str(&format!(
+                ". Read its instructions before working there: {}",
+                files.join(", ")
+            ));
+        }
     }
     for (path, access) in core.permissions.directories() {
         text.push_str(&format!(
