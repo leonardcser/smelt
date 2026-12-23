@@ -2925,6 +2925,7 @@ dependencies = [
 name = "smelt-test-support"
 version = "0.0.0-dev"
 dependencies = [
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

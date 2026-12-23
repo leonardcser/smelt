@@ -1,5 +1,5 @@
 use super::*;
-use crate::regression::lcg_bytes;
+use crate::explore::SplitMix;
 use arbitrary::Unstructured;
 
 fn input(bytes: &[u8]) -> Input {
@@ -195,7 +195,7 @@ fn background_work_outlives_the_turn_and_reports() {
 fn generated_scenarios_replay_identically() {
     let _guard = crate::serial_test_guard();
     for seed in 0..60 {
-        let bytes = lcg_bytes(seed, 384);
+        let bytes = SplitMix(seed).bytes(384);
         let first = trace(input(&bytes));
         let second = trace(input(&bytes));
         assert_eq!(first, second, "seed {seed} produced different traces");
@@ -207,7 +207,7 @@ fn generated_scenarios_satisfy_every_oracle() {
     let _guard = crate::serial_test_guard();
     let mut failures = Vec::new();
     for seed in 0..300 {
-        let bytes = lcg_bytes(seed, 384);
+        let bytes = SplitMix(seed).bytes(384);
         let scenario = input(&bytes);
         let outcome = std::panic::catch_unwind(|| run(scenario.clone()));
         if let Err(payload) = outcome {

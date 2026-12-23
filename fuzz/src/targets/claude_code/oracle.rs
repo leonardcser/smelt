@@ -14,6 +14,11 @@ impl Sim {
     );
         for turn in &self.turns {
             assert!(turn.outcome.is_some(), "turn {} never ended", turn.id);
+            assert!(
+                !(turn.cancelled && turn.outcome == Some(Outcome::Complete)),
+                "cancelled turn {} completed",
+                turn.id
+            );
         }
         assert!(
             self.pending.is_empty(),

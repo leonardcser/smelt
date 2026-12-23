@@ -56,7 +56,6 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
                 PostCheck::None,
             )
         }
-        FuzzOp::Tick(ms) => (Some(SourceEvent::Tick(u64::from(ms))), PostCheck::None),
         FuzzOp::LuaWakeup => (Some(SourceEvent::LuaWakeup), PostCheck::None),
         FuzzOp::Resize { w, h } => (
             Some(SourceEvent::Resize {
@@ -323,6 +322,7 @@ pub(crate) fn plan(app: &TestApp, op: FuzzOp) -> (Option<SourceEvent>, PostCheck
         | FuzzOp::Unsteer { .. }
         | FuzzOp::SetAgentMode { .. }
         | FuzzOp::InstallPromptCursorTrap { .. }
+        | FuzzOp::Tick(_)
         | FuzzOp::StartCustomCommand { .. }
         | FuzzOp::StartEngineAsk { .. }
         | FuzzOp::ScheduleReload
@@ -567,6 +567,10 @@ pub(crate) fn try_dispatch_side_channel(app: &mut TestApp, op: FuzzOp) -> Result
         FuzzOp::SetAgentMode { mode } => {
             app.set_agent_mode(mode.into());
         }
+        // Time passes with the timers it makes due, and a frame.
+        FuzzOp::Tick(ms) => {
+            app.advance_animation(u64::from(ms));
+        }
         FuzzOp::InstallPromptCursorTrap { variant } => {
             app.install_prompt_cursor_trap(variant);
         }
@@ -649,7 +653,7 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
     // false` case.
     let (ev, check) = match op {
         FuzzOp::EngineTurnComplete { msg_count } => {
-            let count = usize::from(msg_count);
+            let incoming = synth_history(usize::from(msg_count));
             // An idle completion is a cancelled turn's, whose history still
             // applies.
             let id = app.current_turn_id().unwrap_or_else(|| app.next_turn_id());
@@ -657,32 +661,32 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::TurnComplete {
                     turn_id: id,
-                    history: Some(HistoryDelta::new(first_index, synth_history(count))),
+                    history: Some(HistoryDelta::new(first_index, incoming.clone())),
                     meta: None,
                 },
             ));
             (
                 Some(ev),
                 PostCheck::TurnCompleted {
-                    msg_count: count,
+                    incoming,
                     targeted_active: pre.agent_running,
                 },
             )
         }
         FuzzOp::EngineMessages { msg_count } => {
-            let count = usize::from(msg_count);
+            let incoming = synth_history(usize::from(msg_count));
             let id = app.current_turn_id().unwrap_or(0);
             let first_index = pre.checkpoint_first_live_index.unwrap_or(0);
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::HistoryUpdated {
                     turn_id: id,
-                    update: HistoryDelta::new(first_index, synth_history(count)),
+                    update: HistoryDelta::new(first_index, incoming.clone()),
                 },
             ));
             (
                 Some(ev),
                 PostCheck::MessagesReplaced {
-                    msg_count: count,
+                    incoming,
                     targeted_active: pre.agent_running,
                 },
             )

@@ -2,31 +2,32 @@
 //! assertions each planned op must satisfy.
 
 use super::*;
+use protocol::{HistoryAppend, HistoryItem, HistoryNoteKind};
+use smelt_test_support::checks;
 
 /// Cheap snapshot of state needed by event-specific post-checks. Captured
 /// before dispatch so a `PostCheck` can compare pre/post without re-deriving
 /// what it cares about from scratch.
-#[cfg_attr(test, derive(Debug, PartialEq))]
+#[cfg_attr(test, derive(Debug))]
 pub(crate) struct Snapshot {
     pub(crate) agent_running: bool,
+    active_turn: Option<u64>,
     pending: Vec<protocol::InvocationId>,
     streaming: tui::app::test_harness::StreamingState,
-    session_messages: usize,
-    queued_messages: usize,
+    history: Vec<HistoryItem>,
+    /// What joins the history at the next request or at the end of the turn.
+    deferred: Vec<HistoryAppend>,
+    queued: Vec<String>,
+    queued_requests: usize,
     queue_empty: bool,
     turn_paused: bool,
-    queued_next_starts: bool,
-    follow_up_context_append: bool,
-    follow_up_context_append_unfiltered: bool,
+    /// The context note that describes the session now.
+    context_note: String,
     working: tui::app::test_harness::WorkingSnapshot,
     session_cost_usd: f64,
     context_tokens: Option<u32>,
     pub(crate) checkpoint_first_live_index: Option<usize>,
-    pending_history_appends: usize,
-    pending_history_follow_up: bool,
-    pending_history_follow_up_unfiltered: bool,
     submitted_history_idx: Option<usize>,
-    lua_transition_pending: bool,
     transcript_blocks: usize,
     open_confirms: usize,
     deferred_dialogs: usize,
@@ -46,25 +47,21 @@ impl Snapshot {
         let prompt_selection_range = app.prompt_selection_range();
         Self {
             agent_running: app.agent_running(),
+            active_turn: app.active_turn(),
             pending: app.pending_tool_invocation_ids(),
             streaming: app.streaming_state(),
-            session_messages: app.session_message_count(),
-            queued_messages: app.queued_request_count(),
+            history: app.session_history(),
+            deferred: app.deferred_history_appends(),
+            queued: app.queued_texts(),
+            queued_requests: app.queued_request_count(),
             queue_empty: app.queue_is_empty(),
             turn_paused: app.turn_is_paused(),
-            queued_next_starts: app.next_queued_input_starts_turn(),
-            follow_up_context_append: app.next_follow_up_appends_context_note(),
-            follow_up_context_append_unfiltered: app
-                .next_follow_up_appends_context_note_unfiltered(),
+            context_note: app.context_note(),
             working: app.working_state(),
             session_cost_usd: app.session_cost_usd(),
             context_tokens: app.context_tokens(),
             checkpoint_first_live_index: app.checkpoint_first_live_index(),
-            pending_history_appends: app.pending_history_append_count(),
-            pending_history_follow_up: app.has_pending_history_follow_up(),
-            pending_history_follow_up_unfiltered: app.has_pending_history_follow_up_unfiltered(),
             submitted_history_idx: app.submitted_history_idx(),
-            lua_transition_pending: app.lua_transition_pending(),
             transcript_blocks: app.transcript_block_count(),
             open_confirms: app.open_confirm_count(),
             deferred_dialogs: app.pending_deferred_dialog_count(),
@@ -79,62 +76,174 @@ impl Snapshot {
     }
 }
 
-pub(crate) fn expected_model_history_len(pre: &Snapshot, msg_count: usize) -> usize {
-    pre.checkpoint_first_live_index.unwrap_or(0) + msg_count
+/// The history after a turn reported `incoming` as everything from the
+/// checkpoint on.
+fn merged_history(pre: &Snapshot, incoming: &[HistoryItem]) -> Vec<HistoryItem> {
+    let first = pre.checkpoint_first_live_index.unwrap_or(0);
+    [&pre.history[..first], incoming].concat()
 }
 
-/// Whether the turn's final history drops the item the active turn submitted.
-pub(crate) fn submitted_item_dropped(pre: &Snapshot, msg_count: usize) -> bool {
-    let first_index = pre.checkpoint_first_live_index.unwrap_or(0);
-    pre.submitted_history_idx
-        .is_some_and(|idx| idx >= first_index && idx - first_index >= msg_count)
-}
+/// Checks the history that a completed turn leaves: the merged one, then only
+/// what the end of the turn adds.
+fn check_completed_history(
+    pre: &Snapshot,
+    post: &Snapshot,
+    incoming: &[HistoryItem],
+    targeted_active: bool,
+    new_actions: &[Action],
+) {
+    let mut merged = merged_history(pre, incoming);
+    // The turn's report cannot rewrite the input it answers.
+    if let Some(index) = pre.submitted_history_idx {
+        let live = index >= pre.checkpoint_first_live_index.unwrap_or(0);
+        if let (true, Some(item), Some(submitted)) =
+            (live, merged.get_mut(index), pre.history.get(index))
+        {
+            *item = submitted.clone();
+        }
+    }
+    let context = || {
+        format!(
+            "merged {merged:#?}\npost {:#?}\ndeferred {:#?}\nqueued {:?}\nbusy {}",
+            post.history, pre.deferred, pre.queued, pre.working.busy
+        )
+    };
+    if !targeted_active {
+        assert!(
+            post.history == merged,
+            "a cancelled turn's report did not become the history\n{}",
+            context()
+        );
+        return;
+    }
 
-/// Whether a deferred note still needs to start a follow-up once the turn's
-/// final history is merged. A note identical to the submitted item is delivered
-/// by that item unless the incoming history replaces the item away.
-pub(crate) fn pending_follow_up_after_merge(pre: &Snapshot, msg_count: usize) -> bool {
-    if submitted_item_dropped(pre, msg_count) {
-        pre.pending_history_follow_up_unfiltered
-    } else {
-        pre.pending_history_follow_up
+    // A mode change at the end of the turn replaces a mode note at the tail.
+    let mode_changed = mode_changed_at_turn_end(new_actions);
+    let replaced = mode_changed
+        && merged.last().and_then(HistoryItem::note_kind) == Some(HistoryNoteKind::ModeChange)
+        && post.history.get(merged.len() - 1) != merged.last();
+    let kept = merged.len() - usize::from(replaced);
+    assert!(
+        post.history.starts_with(&merged[..kept]),
+        "TurnComplete did not merge the history\n{}",
+        context()
+    );
+    let added = &post.history[kept..];
+
+    // Notes the report already holds are delivered. The last delivery left or
+    // the first queued input starts a turn; the other one keeps waiting.
+    let mut deferred = pre.deferred.clone();
+    let settle = |deferred: &mut Vec<HistoryAppend>, item: &HistoryItem| {
+        let index = deferred
+            .iter()
+            .position(|append| append.matches_history_item(item));
+        index.map(|index| deferred.remove(index)).is_some()
+    };
+    for item in &merged[merged.len() - incoming.len()..] {
+        settle(&mut deferred, item);
+    }
+    let delivery = deferred
+        .iter()
+        .rfind(|append| append.is_delivery())
+        .cloned();
+    let queued = pre.queued.first().filter(|text| !text.is_empty());
+    let answers = |item: &HistoryItem| {
+        delivery
+            .as_ref()
+            .is_some_and(|delivery| delivery.matches_history_item(item))
+            || queued.is_some_and(|text| answers_queued(item, text))
+    };
+    let starts = checks::applies(
+        "a waiting input starts the next turn",
+        !pre.working.busy && (delivery.is_some() || queued.is_some()),
+    );
+    assert!(
+        !starts || added.last().is_some_and(answers),
+        "TurnComplete did not start a turn for what waited\n{}",
+        context()
+    );
+
+    let (mut contexts, mut modes, mut inputs) = (0, 0, 0);
+    for item in added {
+        if settle(&mut deferred, item) {
+            continue;
+        }
+        match item.note_kind() {
+            _ if starts && queued.is_some_and(|text| answers_queued(item, text)) => inputs += 1,
+            Some(HistoryNoteKind::Context) => contexts += 1,
+            Some(HistoryNoteKind::ModeChange) => modes += 1,
+            _ => panic!(
+                "TurnComplete added an item that nothing asked for\nitem {item:#?}\n{}",
+                context()
+            ),
+        }
+    }
+    assert!(
+        contexts <= usize::from(starts) && modes <= usize::from(mode_changed) && inputs <= 1,
+        "TurnComplete added a note twice\ncontexts {contexts}, modes {modes}, inputs {inputs}\n{}",
+        context()
+    );
+    let lost = deferred.iter().find(|append| {
+        append.is_delivery()
+            && !post
+                .queued
+                .iter()
+                .any(|text| Some(text.as_str()) == append.item.note_text())
+    });
+    assert!(
+        lost.is_none(),
+        "TurnComplete lost a deferred delivery\nlost {lost:#?}\n{}",
+        context()
+    );
+    let context_note = |history: &[HistoryItem]| {
+        history
+            .iter()
+            .rev()
+            .filter_map(HistoryItem::as_note)
+            .find(|note| note.context_name() == Some(protocol::DEFAULT_CONTEXT_NOTE_NAME))
+            .map(|note| note.text().to_owned())
+    };
+    if starts {
+        assert_eq!(
+            context_note(&post.history).as_ref(),
+            Some(&post.context_note),
+            "a turn started without the current context note"
+        );
+        assert!(
+            contexts == 0 || context_note(&merged).as_ref() != Some(&post.context_note),
+            "a turn repeated the context note it already had\n{}",
+            context()
+        );
     }
 }
 
-pub(crate) fn completed_turn_starts_queued_followup(
-    pre: &Snapshot,
-    msg_count: usize,
-    targeted_active: bool,
-) -> bool {
-    targeted_active
-        && (pre.queued_next_starts || pending_follow_up_after_merge(pre, msg_count))
-        && !pre.working.busy
+/// Whether `item` is what the queued request or delivery `text` becomes.
+fn answers_queued(item: &HistoryItem, text: &str) -> bool {
+    match item {
+        HistoryItem::User {
+            display: Some(display),
+            ..
+        } => display == text,
+        HistoryItem::User { content, .. } => content.text_content() == text,
+        item => item.note_text() == Some(text),
+    }
 }
 
-pub(crate) fn expected_completed_history_len(
-    pre: &Snapshot,
-    msg_count: usize,
-    targeted_active: bool,
-) -> usize {
-    let queued_followup = completed_turn_starts_queued_followup(pre, msg_count, targeted_active);
-    let context_append = if submitted_item_dropped(pre, msg_count) {
-        pre.follow_up_context_append_unfiltered
-    } else {
-        pre.follow_up_context_append
-    };
-    let queued_context_append = usize::from(queued_followup && context_append);
-    let queued_request_append = usize::from(queued_followup);
-    expected_model_history_len(pre, msg_count) + queued_context_append + queued_request_append
+/// Whether the mode changed while the turn ended.
+fn mode_changed_at_turn_end(new_actions: &[Action]) -> bool {
+    count_action(new_actions, |c| matches!(c, UiCommand::SetMode { .. })) > 0
 }
 
-pub(crate) fn scheduled_reload_mode_change(
-    pre: &Snapshot,
-    targeted_active: bool,
-    new_actions: &[Action],
-) -> bool {
-    pre.lua_transition_pending
-        && targeted_active
-        && count_action(new_actions, |c| matches!(c, UiCommand::SetMode { .. })) > 0
+/// Checks that `event` ended the turn that was running. A finished background
+/// job or queued message can start the next one in the same step.
+fn assert_turn_ended(pre: &Snapshot, post: &Snapshot, event: &str) {
+    if let Some(turn) = pre.active_turn {
+        assert_ne!(
+            post.active_turn,
+            Some(turn),
+            "{event} did not end the active turn"
+        );
+    }
 }
 
 pub(crate) fn normalize_prompt_paste_text(text: &str) -> String {
@@ -183,7 +292,7 @@ pub(crate) enum PostCheck {
     /// `TurnComplete` against the active turn. Non-empty messages replace
     /// session.messages; an active turn ends.
     TurnCompleted {
-        msg_count: usize,
+        incoming: Vec<HistoryItem>,
         targeted_active: bool,
     },
     /// `TurnError`. When an active turn was running, it ends.
@@ -208,7 +317,7 @@ pub(crate) enum PostCheck {
     /// `Messages` against the active turn (matching turn_id) merges
     /// `session.messages` mid-turn; idle dispatch is a no-op.
     MessagesReplaced {
-        msg_count: usize,
+        incoming: Vec<HistoryItem>,
         targeted_active: bool,
     },
     /// `RequestPermission` against an active turn lands on exactly one of
@@ -329,67 +438,22 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             );
         }
         PostCheck::TurnCompleted {
-            msg_count,
+            incoming,
             targeted_active,
         } => {
-            // Either active-turn dispatch (matching turn_id) or idle
-            // dispatch with non-empty messages merges history. A compaction
-            // checkpoint preserves its pre-summary prefix before appending
-            // incoming model messages.
-            let history_path = targeted_active || msg_count > 0;
-            if history_path {
-                let expected = expected_completed_history_len(pre, msg_count, targeted_active);
-                let pending_appends = if targeted_active {
-                    pre.pending_history_appends
-                        .saturating_sub(usize::from(pending_follow_up_after_merge(pre, msg_count)))
-                } else {
-                    0
-                };
-                if scheduled_reload_mode_change(pre, targeted_active, new_actions) {
-                    // A reload deferred until turn end can invalidate the
-                    // active mode and switch back to normal mode. That queues
-                    // a mode-change history note after the final model history
-                    // snapshot has been merged; depending on whether the
-                    // merged tail is already a mode note, it either appends or
-                    // replaces in place.
-                    let max_expected = expected + pending_appends + usize::from(expected > 0);
-                    assert!(
-                        (expected..=max_expected).contains(&post.session_messages),
-                        "TurnComplete did not merge session.messages with scheduled reload mode change: post {} (expected {expected}..={max_expected}, incoming {msg_count}, checkpoint prefix {:?}, pending appends {}, queued follow-up {}, queued context append {}, busy {})",
-                        post.session_messages,
-                        pre.checkpoint_first_live_index,
-                        pending_appends,
-                        pre.queued_next_starts,
-                        pre.follow_up_context_append,
-                        pre.working.busy,
-                    );
-                } else {
-                    let max_expected = expected + pending_appends;
-                    assert!(
-                        (expected..=max_expected).contains(&post.session_messages),
-                        "TurnComplete did not merge session.messages: post {} (expected {expected}..={max_expected}, incoming {msg_count}, checkpoint prefix {:?}, pending appends {}, queued follow-up {}, queued context append {}, busy {})",
-                        post.session_messages,
-                        pre.checkpoint_first_live_index,
-                        pending_appends,
-                        pre.queued_next_starts,
-                        pre.follow_up_context_append,
-                        pre.working.busy,
-                    );
-                }
+            // An idle completion without history reports nothing.
+            if checks::applies(
+                "a completed turn leaves the right history",
+                targeted_active || !incoming.is_empty(),
+            ) {
+                check_completed_history(pre, post, &incoming, targeted_active, new_actions);
             }
-            if targeted_active
-                && !completed_turn_starts_queued_followup(pre, msg_count, targeted_active)
-            {
-                assert!(
-                    !post.agent_running,
-                    "TurnComplete against active turn did not end it",
-                );
+            if targeted_active {
+                assert_turn_ended(pre, post, "TurnComplete");
             }
         }
         PostCheck::TurnErrored => {
-            if pre.agent_running {
-                assert!(!post.agent_running, "TurnError did not end the active turn",);
-            }
+            assert_turn_ended(pre, post, "TurnError");
         }
         PostCheck::TokenUsageReceived {
             prompt,
@@ -423,7 +487,9 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
         }
         PostCheck::JobCompleted => {
             // A queued input or a paused turn holds the completion back.
-            if !pre.agent_running && !pre.working.busy && pre.queue_empty && !pre.turn_paused {
+            let shows =
+                !pre.agent_running && !pre.working.busy && pre.queue_empty && !pre.turn_paused;
+            if checks::applies("a finished job shows at once", shows) {
                 assert_eq!(
                     post.transcript_blocks,
                     pre.transcript_blocks + 1,
@@ -434,30 +500,25 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             }
         }
         PostCheck::MessagesReplaced {
-            msg_count,
+            incoming,
             targeted_active,
         } => {
-            // Only the active-turn arm with matching turn_id calls
-            // set_history; idle dispatch is an explicit no-op.
-            if targeted_active {
-                let expected = expected_model_history_len(pre, msg_count);
-                assert_eq!(
-                    post.session_messages, expected,
-                    "Messages did not merge session.messages: post {} (expected {expected}, incoming {msg_count}, checkpoint prefix {:?})",
-                    post.session_messages,
-                    pre.checkpoint_first_live_index,
-                );
+            // Idle dispatch is an explicit no-op.
+            let expected = if checks::applies("Messages replaces the history", targeted_active) {
                 // Doesn't end the turn.
                 assert!(
                     post.agent_running,
                     "Messages on active turn ended it unexpectedly",
                 );
+                merged_history(pre, &incoming)
             } else {
-                assert_eq!(
-                    post.session_messages, pre.session_messages,
-                    "Messages in idle dispatch should not change session.messages",
-                );
-            }
+                pre.history.clone()
+            };
+            assert!(
+                post.history == expected,
+                "Messages left another history\nexpected {expected:#?}\npost {:#?}",
+                post.history
+            );
         }
         PostCheck::Retrying => {
             if pre.agent_running {
@@ -475,19 +536,19 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
         }
         PostCheck::Steered { count } => {
             // Idle dispatch is a no-op for Steered; only enforce on active.
-            if pre.agent_running {
+            if checks::applies("Steered takes queued input", pre.agent_running) {
                 assert!(
                     !post.streaming.text && !post.streaming.thinking,
                     "Steered left streaming active: {:?}",
                     post.streaming
                 );
-                let drained = count.min(pre.queued_messages);
+                let drained = count.min(pre.queued_requests);
                 assert_eq!(
-                    post.queued_messages,
-                    pre.queued_messages - drained,
+                    post.queued_requests,
+                    pre.queued_requests - drained,
                     "Steered(count={count}) drain mismatch: pre {} → post {} (expected drain {})",
-                    pre.queued_messages,
-                    post.queued_messages,
+                    pre.queued_requests,
+                    post.queued_requests,
                     drained,
                 );
             }
@@ -496,7 +557,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             // Idle dispatch falls through to the `_ => {}` arm in
             // `handle_idle_engine_event` - no state change. Only enforce
             // the trichotomy when a turn was running.
-            if pre.agent_running {
+            if checks::applies("a permission request has one effect", pre.agent_running) {
                 let new_confirms = post.open_confirms.saturating_sub(pre.open_confirms);
                 let new_deferred = post.deferred_dialogs.saturating_sub(pre.deferred_dialogs);
                 let new_decisions = count_action(new_actions, |c| {
@@ -515,7 +576,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
         } => {
             // Side-channel returns false when no confirm was pending -
             // skip in that case.
-            if pre.open_confirms == 0 {
+            if !checks::applies("an answer resolves one confirm", pre.open_confirms > 0) {
                 return;
             }
             assert_eq!(
@@ -583,14 +644,10 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             }
         }
         PostCheck::ShutdownReceived => {
-            if pre.agent_running {
-                assert!(!post.agent_running, "Shutdown did not end the active turn",);
-            }
+            assert_turn_ended(pre, post, "Shutdown");
         }
         PostCheck::TurnCancelled => {
-            if pre.agent_running {
-                assert!(!post.agent_running, "Cancel did not end the active turn",);
-            }
+            assert_turn_ended(pre, post, "Cancel");
             assert!(
                 !post.streaming.text && !post.streaming.thinking,
                 "Cancel left streaming active: {:?}",
@@ -601,12 +658,12 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             ch,
             lua_keymap_bound,
         } => {
-            if !pre.prompt_text_input_ready
-                || lua_keymap_bound
-                || ch.is_control()
-                || ch == '\u{FFFC}'
-                || (ch == '?' && pre.prompt_source.is_empty())
-            {
+            let types = pre.prompt_text_input_ready
+                && !lua_keymap_bound
+                && !ch.is_control()
+                && ch != '\u{FFFC}'
+                && (ch != '?' || !pre.prompt_source.is_empty());
+            if !checks::applies("a typed char lands at the cursor", types) {
                 return;
             }
             let mut expected = pre.prompt_source.clone();
@@ -625,7 +682,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             );
         }
         PostCheck::PromptTextInserted { text } => {
-            if !pre.prompt_paste_target_ready {
+            if !checks::applies("a paste lands at the cursor", pre.prompt_paste_target_ready) {
                 return;
             }
             let inserted = normalize_prompt_paste_text(&text);

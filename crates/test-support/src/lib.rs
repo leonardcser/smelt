@@ -1,4 +1,5 @@
 pub mod bench;
+pub mod checks;
 pub mod http;
 
 use std::cell::RefCell;

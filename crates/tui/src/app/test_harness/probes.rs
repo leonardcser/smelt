@@ -1,4 +1,5 @@
 use super::*;
+use smelt_test_support::checks;
 
 /// `text` as a Lua string literal of decimal byte escapes, which hold any
 /// bytes, quotes and newlines alike.
@@ -278,12 +279,23 @@ impl TestApp {
             .expect("wait returns at least one ask");
 
         self.bump_input_epoch_for_probe();
-        self.respond_ask_with_text(prediction_id, "stale prompt placeholder");
+        self.respond_ask_with_text(prediction_id, "stale prediction");
         assert_eq!(
-            self.tui.placeholder_text(crate::app::PROMPT_WIN),
+            self.suggested_text(),
             None,
-            "stale prompt prediction response installed a placeholder in probe variant {variant}"
+            "a stale prediction was suggested\nprobe variant {variant}"
         );
+    }
+
+    /// The ghost text a suggestion shows in the prompt.
+    fn suggested_text(&mut self) -> Option<String> {
+        let marks = self
+            .tui
+            .ui
+            .win_buf_mut(crate::app::PROMPT_WIN)?
+            .source_marks();
+        let text: String = marks.texts().into_iter().map(|(_, text, _)| text).collect();
+        (!text.is_empty()).then_some(text)
     }
 
     fn prediction_user_text(variant: u8) -> String {
@@ -293,7 +305,7 @@ impl TestApp {
     fn focus_prompt_without_clearing_transients(&mut self) {
         // Prompt-docked pickers can open from pending Lua tasks after the
         // probe's initial cleanup. Reloading drops their prompt keymaps while
-        // leaving the prediction placeholder intact for the oracle below.
+        // leaving the prediction intact for the oracle below.
         if self.has_pickers() {
             self.reload_lua();
         }
@@ -377,6 +389,10 @@ impl TestApp {
             self.install_prompt_cursor_trap(variant);
         }
 
+        // An ask from an earlier turn must not pass for this turn's prediction.
+        self.drive_lua_tasks();
+        self.drain_engine_sends();
+
         let mut turn_id = self.next_turn_id();
         let prediction_probe = variant & 0x80 != 0 && matches!(variant % 4, 0 | 1);
         self.start_turn(turn_id);
@@ -417,6 +433,7 @@ impl TestApp {
                     },
                 )));
                 if prediction_probe {
+                    self.drive_lua_tasks();
                     prediction_ids =
                         self.drain_prediction_ask_ids(&Self::prediction_user_text(variant));
                 }
@@ -432,14 +449,16 @@ impl TestApp {
             self.probe_stale_prompt_prediction_response(variant);
         }
         if prediction_probe {
-            // The prediction reads the conversation on a worker, so its ask
-            // may not have been issued yet; only an issued ask is checked.
-            if let (false, Some(&id)) = (reloaded, prediction_ids.last()) {
+            // An unchanged conversation is not predicted twice, so only an
+            // issued ask is checked.
+            let id = prediction_ids.last().filter(|_| !reloaded);
+            checks::applies("the prompt suggests the prediction", id.is_some());
+            if let Some(&id) = id {
                 self.respond_ask_with_text(id, "predicted follow-up");
                 assert_eq!(
-                    self.tui.placeholder_text(crate::app::PROMPT_WIN).as_deref(),
+                    self.suggested_text().as_deref(),
                     (!superseded).then_some("predicted follow-up"),
-                    "turn-end prediction placeholder mismatch (superseded: {superseded}) in probe variant {variant}"
+                    "the prompt suggests something other than the turn-end prediction\nsuperseded: {superseded}, probe variant {variant}"
                 );
             }
             self.focus_prompt_without_clearing_transients();

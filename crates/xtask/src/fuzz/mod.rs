@@ -10,6 +10,7 @@ mod build;
 mod coverage;
 mod process;
 mod run;
+mod scenarios;
 mod session;
 mod status;
 mod triage;
@@ -289,7 +290,7 @@ fn corpus_digest(
     inputs: &[SnapshotInput],
     runner: &process::Runner,
 ) -> Result<String> {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut hash = HASH_START;
     let mut buffer = [0; 64 * 1024];
     for input in inputs {
         runner.check_cancelled()?;
@@ -314,6 +315,8 @@ fn corpus_digest(
     }
     Ok(format!("fnv1a64:{hash:016x}"))
 }
+
+const HASH_START: u64 = 0xcbf2_9ce4_8422_2325;
 
 fn hash_bytes(hash: &mut u64, bytes: &[u8]) {
     for byte in bytes {
@@ -342,10 +345,11 @@ fn git_text(project: &build::Project, args: &[&str]) -> Result<String> {
 /// build a whole app per input, so the allowance covers the slowest target.
 pub(super) const REPLAY_PER_INPUT: Duration = Duration::from_secs(6);
 
-/// Longest one input may run before libFuzzer fails it as a timeout and saves
-/// it. Far above the slowest normal input, and short enough that a session
+/// Longest one input may run before it fails as a timeout and is saved. Longer
+/// than the 60 seconds the app harness waits for background work, so a stuck
+/// wait fails with its own message first, and short enough that a session
 /// turn's watchdog never stops a worker before it reports a hang.
-pub(super) const INPUT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const INPUT_TIMEOUT: Duration = Duration::from_secs(75);
 
 fn metadata_target_is_fuzz_bin(target: &serde_json::Value) -> bool {
     let is_bin = target
@@ -361,6 +365,11 @@ fn metadata_target_is_fuzz_bin(target: &serde_json::Value) -> bool {
         .map(|path| path.replace('\\', "/").contains("/fuzz_targets/"))
         .unwrap_or(false)
 }
+
+/// Random inputs an empty corpus starts with, each this much longer than the
+/// one before.
+const BOOTSTRAP_INPUTS: u64 = 8;
+const BOOTSTRAP_BYTES: usize = 512;
 
 #[derive(Clone, Debug)]
 pub(super) struct FuzzData {
@@ -445,12 +454,23 @@ impl FuzzData {
         }
         let corpus = self.corpus(target);
         if input_files(&corpus)?.is_empty() {
-            let mut seed = tempfile::NamedTempFile::new_in(&corpus)?;
-            seed.write_all(&[0; 256])?;
-            match seed.persist_noclobber(corpus.join("bootstrap-zeroes")) {
-                Ok(_) => {}
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(error).context("publish bootstrap seed"),
+            // Structured inputs decode a short or uniform input to nearly
+            // nothing, so start from random ones of growing length.
+            let mut bytes = Vec::new();
+            for index in 0..BOOTSTRAP_INPUTS {
+                let mut hash = HASH_START;
+                hash_bytes(&mut hash, &index.to_le_bytes());
+                while bytes.len() < BOOTSTRAP_BYTES * (index as usize + 1) {
+                    hash_bytes(&mut hash, &[0]);
+                    bytes.push((hash >> 32) as u8);
+                }
+                let mut seed = tempfile::NamedTempFile::new_in(&corpus)?;
+                seed.write_all(&bytes)?;
+                match seed.persist_noclobber(corpus.join(format!("bootstrap-{index}"))) {
+                    Ok(_) => {}
+                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(error).context("publish bootstrap seed"),
+                }
             }
         }
         Ok(())
@@ -467,7 +487,7 @@ fn git_common_dir(project: &build::Project) -> Result<PathBuf> {
 }
 
 fn stable_path_hash(path: &Path) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    let mut hash = HASH_START;
     hash_bytes(&mut hash, path.as_os_str().as_encoded_bytes());
     hash
 }
@@ -578,20 +598,15 @@ mod tests {
         };
 
         data.prepare_target("example").unwrap();
-        assert_eq!(
-            std::fs::read(data.corpus("example").join("bootstrap-zeroes")).unwrap(),
-            vec![0; 256]
-        );
+        let corpus = data.corpus("example");
+        assert_eq!(input_files(&corpus).unwrap().len() as u64, BOOTSTRAP_INPUTS);
         assert!(data.artifacts("example").is_dir());
 
-        std::fs::remove_file(data.corpus("example").join("bootstrap-zeroes")).unwrap();
-        std::fs::write(data.corpus("example").join("existing"), b"seed").unwrap();
+        std::fs::remove_dir_all(&corpus).unwrap();
+        std::fs::create_dir(&corpus).unwrap();
+        std::fs::write(corpus.join("existing"), b"seed").unwrap();
         data.prepare_target("example").unwrap();
-        assert!(!data.corpus("example").join("bootstrap-zeroes").exists());
-        assert_eq!(
-            std::fs::read(data.corpus("example").join("existing")).unwrap(),
-            b"seed"
-        );
+        assert_eq!(input_files(&corpus).unwrap(), [corpus.join("existing")]);
     }
 
     #[test]

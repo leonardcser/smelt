@@ -8,6 +8,7 @@
 pub mod app;
 pub mod arb;
 pub mod capture;
+pub mod explore;
 pub mod history;
 pub mod runtime;
 pub mod shrink;

@@ -13,6 +13,9 @@ use std::sync::{Mutex, Once, PoisonError};
 /// Longest message prefix that contributes to a fingerprint.
 const MESSAGE_CHARS: usize = 512;
 
+/// Fingerprint of an input whose JSON form its target refuses.
+pub const INVALID_INPUT: &str = "decoded input is not valid JSON input";
+
 static FIRST_PANIC: Mutex<Option<String>> = Mutex::new(None);
 static QUIET: AtomicBool = AtomicBool::new(false);
 
@@ -55,8 +58,8 @@ fn install_hook() {
     });
 }
 
-/// `<file>:<line>:<col>: <message>`, with digit runs in the message replaced
-/// by `#` so data-dependent numbers don't split one bug into many.
+/// `<file>:<line>:<col>: <message>`, with the data in the message left out so
+/// it does not split one bug into many.
 fn fingerprint(info: &PanicHookInfo<'_>) -> String {
     let location = info.location().map_or_else(
         || "<unknown location>".to_string(),
@@ -83,24 +86,30 @@ fn payload_message(payload: &(dyn Any + Send)) -> String {
     }
 }
 
-/// Collapse digit runs to `#` and escape control characters, so the
-/// fingerprint is stable across numeric noise and fits on one line.
+/// The first line of `message`, which says what failed, with `#` for each digit
+/// run and `"…"` for each quoted string. Assertions print the values they
+/// compared on the lines after it.
 fn normalize_message(message: &str) -> String {
-    let mut normalized = String::with_capacity(message.len().min(MESSAGE_CHARS));
-    let mut in_digits = false;
-    for ch in message.chars().take(MESSAGE_CHARS) {
-        if ch.is_ascii_digit() {
-            if !in_digits {
+    let first_line = message.trim_start().lines().next().unwrap_or_default();
+    let mut normalized = String::with_capacity(first_line.len().min(MESSAGE_CHARS));
+    let mut chars = first_line.chars().take(MESSAGE_CHARS).peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '0'..='9' => {
+                while chars.next_if(char::is_ascii_digit).is_some() {}
                 normalized.push('#');
             }
-            in_digits = true;
-            continue;
-        }
-        in_digits = false;
-        if ch.is_control() {
-            normalized.extend(ch.escape_default());
-        } else {
-            normalized.push(ch);
+            '"' => {
+                while let Some(quoted) = chars.next_if(|ch| *ch != '"') {
+                    if quoted == '\\' {
+                        chars.next();
+                    }
+                }
+                chars.next();
+                normalized.push_str("\"…\"");
+            }
+            ch if ch.is_control() => normalized.extend(ch.escape_default()),
+            ch => normalized.push(ch),
         }
     }
     normalized
@@ -111,11 +120,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalized_messages_collapse_digits_and_stay_on_one_line() {
+    fn fingerprints_leave_out_the_data_of_a_failure() {
         assert_eq!(
-            normalize_message("index 12 out of 3\nleft: 450"),
-            "index # out of #\\nleft: #"
+            normalize_message("row 12 is \"a \\\"b\\\" 3\", not \"c\"\n  left: 450"),
+            "row # is \"…\", not \"…\""
         );
+        assert_eq!(normalize_message("\nopen \"quote"), "open \"…\"");
     }
 
     #[test]

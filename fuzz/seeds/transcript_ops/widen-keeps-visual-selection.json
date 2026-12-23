@@ -1,0 +1,28 @@
+{
+  "_about": "Widening the terminal reflows a transcript with a restored Visual selection, which then covered other text.",
+  "_fix": "Place the selection's marks by their text once the projection knows the new rows.",
+  "records": 0,
+  "fixture": 0,
+  "width": 24,
+  "height": 141,
+  "ops": [
+    {
+      "Agreement": {
+        "pair": 0,
+        "count": 0
+      }
+    },
+    {
+      "Append": {
+        "variant": 43
+      }
+    },
+    "ReselectYank",
+    {
+      "Resize": {
+        "width": 127,
+        "height": 0
+      }
+    }
+  ]
+}

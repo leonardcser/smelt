@@ -1,0 +1,44 @@
+{
+  "_about": "Triple-click, scroll up, widen the terminal and press again: the release copied other text than the drag highlighted.",
+  "_fix": "Keep pointer selections on their content while the rows around them are measured.",
+  "records": 59682,
+  "fixture": 1,
+  "width": 73,
+  "height": 13,
+  "ops": [
+    {
+      "Press": {
+        "row": 0,
+        "col": 0,
+        "clicks": 3
+      }
+    },
+    {
+      "Wheel": {
+        "down": false,
+        "row": 1,
+        "ticks": 243
+      }
+    },
+    {
+      "Resize": {
+        "width": 199,
+        "height": 42
+      }
+    },
+    {
+      "Press": {
+        "row": 110,
+        "col": 156,
+        "clicks": 0
+      }
+    },
+    {
+      "Press": {
+        "row": 0,
+        "col": 0,
+        "clicks": 0
+      }
+    }
+  ]
+}

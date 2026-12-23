@@ -3,6 +3,7 @@
 //! Seeds live at `seeds/<target>/<slug>.json`. Set `SMELT_FUZZ_TARGETS=a,b`
 //! to replay only some targets.
 
+use crate::explore::SplitMix;
 use crate::targets::{claude_code, engine_turns, smelt_loop};
 use crate::{run_json, JSON_ROUND_TRIPS, TARGETS};
 use serde_json::Value;
@@ -171,7 +172,7 @@ fn decoded_inputs_survive_json_round_trip() {
         let target = crate::target(name).expect("round trip for a registered target");
         let mut decoded = 0;
         for seed in 0..64u64 {
-            let bytes = lcg_bytes(seed, 16 + (seed as usize * 37) % 2048);
+            let bytes = SplitMix(seed).bytes(16 + (seed as usize * 37) % 2048);
             let Ok(value) = (target.decode)(&bytes) else {
                 continue;
             };
@@ -185,18 +186,4 @@ fn decoded_inputs_survive_json_round_trip() {
         }
         assert!(decoded > 0, "{name}: none of the sample inputs decoded");
     }
-}
-
-pub(crate) fn lcg_bytes(seed: u64, len: usize) -> Vec<u8> {
-    let mut state = seed
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1442695040888963407);
-    (0..len)
-        .map(|_| {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (state >> 33) as u8
-        })
-        .collect()
 }

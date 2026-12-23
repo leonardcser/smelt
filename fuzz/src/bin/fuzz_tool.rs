@@ -5,6 +5,7 @@
 //! fuzz_tool decode <target> <artifact>
 //! fuzz_tool replay <target> <case.json> [--trace]
 //! fuzz_tool shrink <target> <in.json> <out.json>
+//! fuzz_tool explore <target> <seed> <seconds> <artifacts> <current>
 //! fuzz_tool play <case.json>
 //! ```
 //!
@@ -12,7 +13,10 @@
 //! as `fuzz_target!` does. `replay` and `shrink` run inputs in-process; a run
 //! fails when any thread panics, and its last stderr line is
 //! `fingerprint: <file>:<line>:<col>: <message>`. `shrink` keeps only
-//! candidates with the original fingerprint. `play` steps through a
+//! candidates with the original fingerprint. `explore` runs random inputs for
+//! some seconds, saves one input per new failure in the `<artifacts>` directory
+//! and prints each event as a line of JSON; the file `<current>` holds the input
+//! that is running. `play` steps through a
 //! `smelt_loop` scenario in the terminal.
 //!
 //! Exit codes: 0 success, 1 when the operation's answer is negative (bytes do
@@ -21,8 +25,10 @@
 
 use serde_json::Value;
 use smelt_fuzz::targets::smelt_loop;
-use smelt_fuzz::{capture, shrink, Replay, Target, TARGETS};
+use smelt_fuzz::{capture, explore, shrink, Replay, Target, TARGETS};
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 use std::{env, fs};
 
 const USAGE: &str = "usage:
@@ -30,6 +36,7 @@ const USAGE: &str = "usage:
   fuzz_tool decode <target> <artifact>
   fuzz_tool replay <target> <case.json> [--trace]
   fuzz_tool shrink <target> <in.json> <out.json>
+  fuzz_tool explore <target> <seed> <seconds> <artifacts> <current>
   fuzz_tool play <case.json>";
 
 /// A failed command: the message for stderr and the exit code.
@@ -57,6 +64,9 @@ fn main() -> ExitCode {
             replay(target, case, true)
         }
         ["shrink", target, input, output] => shrink(target, input, output),
+        ["explore", target, seed, seconds, artifacts, current] => {
+            explore(target, seed, seconds, artifacts, current)
+        }
         ["play", case] => play(case),
         ["-h" | "--help" | "help"] => {
             println!("{USAGE}");
@@ -189,6 +199,31 @@ fn shrink(target: &str, input: &str, output: &str) -> Result<(), Failure> {
     );
     eprintln!("fingerprint: {expected}");
     Ok(())
+}
+
+fn explore(
+    target: &str,
+    seed: &str,
+    seconds: &str,
+    artifacts: &str,
+    current: &str,
+) -> Result<(), Failure> {
+    let target = find_target(target)?;
+    let number = |text: &str| {
+        text.parse()
+            .map_err(|e| Failure::usage(format!("error: {text:?} is not a number: {e}")))
+    };
+    let options = explore::Options {
+        seed: number(seed)?,
+        duration: Duration::from_secs(number(seconds)?),
+        artifacts: Path::new(artifacts),
+        current: Path::new(current),
+    };
+    capture::set_quiet(true);
+    explore::explore(target, &options, |event| {
+        println!("{}", serde_json::json!(event));
+    })
+    .map_err(|e| Failure::usage(format!("error: explore {}: {e}", target.name)))
 }
 
 fn pretty(value: &Value) -> String {

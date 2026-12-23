@@ -1,0 +1,28 @@
+{
+  "_about": "`yE` from the start of a thinking block took other text than `vE`: word scans read the block's `│ ` bar as part of the word.",
+  "_fix": "Scan decoration as blank space of the same length.",
+  "records": 0,
+  "fixture": 0,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Command": {
+        "kind": 165,
+        "repeat": 5
+      }
+    },
+    {
+      "VimKeys": [
+        23,
+        69
+      ]
+    },
+    {
+      "Agreement": {
+        "pair": 113,
+        "count": 0
+      }
+    }
+  ]
+}

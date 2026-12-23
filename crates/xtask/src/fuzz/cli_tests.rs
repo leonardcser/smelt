@@ -45,7 +45,7 @@ impl Fixture {
             std::fs::create_dir_all(root.join(name)).unwrap();
         }
         let mut manifest =
-            "[package]\nname = 'smelt-fuzz'\nversion = '0.0.0'\nedition = '2021'\n[workspace]\n"
+            "[package]\nname = 'smelt-fuzz'\nversion = '0.0.0'\nedition = '2021'\n[package.metadata]\nscenario-targets = ['smelt_loop']\n[workspace]\n"
                 .to_string();
         for target in TARGETS {
             manifest.push_str(&format!(
@@ -268,7 +268,7 @@ fn run_preflights_then_fuzzes_with_a_private_tmpdir_and_dictionary() {
     for expected in [
         "-fork=1",
         "-ignore_crashes=0",
-        "-timeout=30",
+        "-timeout=75",
         "-max_total_time=1",
         "/fuzz/dicts/text_ops.dict",
     ] {
@@ -298,30 +298,52 @@ fn session_rejects_invalid_budgets_before_building() {
 }
 
 #[test]
-fn session_rotates_healthy_targets_and_retains_failures() {
+fn session_goes_on_past_failures_and_reports_them_at_the_end() {
     let fixture = Fixture::new();
-    let output = fixture.run(&["session", "--cpus", "1", "--sanitizer", "none"], "rotate");
+    let output = fixture.run(
+        &[
+            "session",
+            "--cpus",
+            "1",
+            "--duration",
+            "4",
+            "--sanitizer",
+            "none",
+        ],
+        "rotate",
+    );
     assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
-    assert_eq!(
-        fixture.log(),
-        concat!(
-            "build none all\nreplay ansi_parser\nreplay smelt_loop\nturn smelt_loop\n",
-            "replay text_ops\nturn text_ops\nturn text_ops\n"
-        )
+    let log = fixture.log();
+    assert!(
+        log.starts_with(concat!(
+            "build none ansi_parser\nbuild none text_ops\nreplay ansi_parser\n",
+            "explore smelt_loop\nreplay text_ops\nturn text_ops\nexplore ansi_parser\n",
+            "explore smelt_loop\nturn text_ops\nexplore ansi_parser\n"
+        )),
+        "{log}"
+    );
+    let stdout = output.stdout.text();
+    assert!(
+        stdout.contains("smelt_loop: known: b.rs:2:2: known\nsmelt_loop: new: a.rs:1:1: broke"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("smelt_loop: NEVER CHECKED b: 0 of "),
+        "{stdout}"
     );
     assert!(output
         .stderr
         .text()
-        .contains("session failures: ansi_parser, smelt_loop, text_ops"));
+        .contains("new failures: ansi_parser, smelt_loop, text_ops"));
     let logs = std::fs::read_dir(fixture.data().join("sessions"))
         .unwrap()
         .next()
         .unwrap()
         .unwrap()
         .path();
-    assert!(std::fs::read_to_string(logs.join("session.txt"))
-        .unwrap()
-        .contains("HEAD 0123456789abcdef"));
+    let session = std::fs::read_to_string(logs.join("session.txt")).unwrap();
+    assert!(session.starts_with("HEAD 0123456789abcdef"), "{session}");
+    assert!(session.contains("new: a.rs:1:1: broke"), "{session}");
     assert!(std::fs::read_to_string(logs.join("text_ops.log"))
         .unwrap()
         .contains("diagnostic for text_ops"));
@@ -329,6 +351,36 @@ fn session_rotates_healthy_targets_and_retains_failures() {
         .data()
         .join("artifacts/text_ops/crash-test")
         .is_file());
+}
+
+#[test]
+fn session_keeps_the_input_that_took_an_explorer_down() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        &["session", "--cpus", "1", "--duration", "5", "smelt_loop"],
+        "explorer-dies",
+    );
+    assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
+    assert_eq!(fixture.log(), "explore smelt_loop\n");
+    let artifacts: Vec<_> = std::fs::read_dir(fixture.data().join("artifacts/smelt_loop"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    let [artifact] = artifacts.as_slice() else {
+        panic!("expected one artifact, got {artifacts:?}");
+    };
+    assert_eq!(std::fs::read(artifact).unwrap(), b"fatal");
+}
+
+#[test]
+fn session_fails_when_an_explorer_ends_without_its_result() {
+    let fixture = Fixture::new();
+    let output = fixture.run(
+        &["session", "--cpus", "1", "--duration", "5", "smelt_loop"],
+        "explorer-silent",
+    );
+    assert_eq!(output.termination.code(), 2, "{}", output.stderr.text());
+    assert!(output.stderr.text().contains("ended without its result"));
 }
 
 #[test]
@@ -342,7 +394,7 @@ fn session_shares_workers_and_stops_at_deadline() {
             "--duration",
             "1",
             "text_ops",
-            "smelt_loop",
+            "ansi_parser",
             "text_ops",
         ],
         "countdown",
@@ -441,7 +493,7 @@ fn coverage_publishes_typed_results_that_status_compares() {
     let metadata = fixture.metadata();
     assert_eq!(metadata.len(), 2);
     let record = &metadata[1]["targets"][0];
-    assert_eq!(record["corpus_files"], 1);
+    assert_eq!(record["corpus_files"], super::BOOTSTRAP_INPUTS);
     assert_eq!(record["totals"]["lines"]["covered"], 95);
     assert!(!fixture.root().join("fuzz/coverage/text_ops").exists());
     let status = fixture.run(&["status"], "ok").success("status").unwrap();
@@ -569,6 +621,19 @@ case "$1" in
     if [ "$(cat "$3")" = changed ]; then line=43; fi
     printf 'fingerprint: example.rs:%s:7: value # failed\n' "$line" >&2
     exit 1 ;;
+  explore)
+    printf 'explore %s\n' "$2" >> "$FUZZ_CLI_TEST_ROOT/log"
+    if [ "$FUZZ_CLI_TEST_MODE" = explorer-dies ]; then printf fatal > "$6"; exit 134; fi
+    if [ "$FUZZ_CLI_TEST_MODE" = explorer-silent ]; then exit 0; fi
+    known=
+    if [ "$2" = smelt_loop ]; then
+      known='"b.rs:2:2: known"'
+      if mkdir "$FUZZ_CLI_TEST_ROOT/explored" 2>/dev/null; then
+        printf '{"event":"failure","fingerprint":"a.rs:1:1: broke","artifact":"crash-a"}\n'
+      fi
+    fi
+    sleep 0.1
+    printf 'not an event\n{"event":"done","runs":3,"known":[%s],"checks":{"a":{"compared":1,"reached":2},"b":{"compared":0,"reached":2}}}\n' "$known" ;;
 esac
 "#;
 

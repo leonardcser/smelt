@@ -85,7 +85,7 @@ jobs:
   fuzz-smoke:
     name: Fuzz smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
@@ -95,27 +95,41 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
 
-      - name: Build every target under AddressSanitizer
-        run: cargo run --locked -p xtask -- fuzz build
+      # Corpora and the failures already reported, so a night adds to the last.
+      - name: Restore fuzz data
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/smelt-fuzz
+          key: fuzz-data-${{ github.run_id }}
+          restore-keys: fuzz-data-
 
-      - name: Fuzz each target briefly
+      - name: Fuzz every target
         env:
           SMELT_FUZZ_HOME: ${{ runner.temp }}/smelt-fuzz
+        run: cargo run --locked -p xtask -- fuzz session --cpus 4 --duration 1800
+
+      - name: Save fuzz data
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/smelt-fuzz
+          key: fuzz-data-${{ github.run_id }}
+
+      # A failure of an earlier night does not fail this one, so show it.
+      - name: Report failures and checks
+        if: always()
         run: |
-          targets=$(cargo run --locked -p xtask -- fuzz list)
-          test -n "$targets"
-          failed=()
-          for target in $targets; do
-            cargo run --locked -p xtask -- fuzz run "$target" --fork 2 -max_total_time=60 || failed+=("$target")
-          done
-          if (( ${#failed[@]} )); then
-            echo "::error::Failed fuzz targets: ${failed[*]}"
-            exit 1
-          fi
+          {
+            echo '```'
+            find "$RUNNER_TEMP/smelt-fuzz/sessions" -name session.txt | sort | tail -n 1 | xargs -r cat
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Preserve failing inputs
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: fuzz-artifacts
-          path: ${{ runner.temp }}/smelt-fuzz/artifacts
+          path: |
+            ${{ runner.temp }}/smelt-fuzz/artifacts
+            ${{ runner.temp }}/smelt-fuzz/sessions

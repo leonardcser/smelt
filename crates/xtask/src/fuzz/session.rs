@@ -1,13 +1,18 @@
-//! Rotate healthy targets through a shared worker budget. Failed targets sit
-//! out the rest of the session; their corpora and artifacts stay in place.
+//! Rotate targets through a shared worker budget, past the failures they find.
+//!
+//! Targets that drive the whole app explore random scenarios; the rest run
+//! under libFuzzer. libFuzzer stops at its first failure and would stop at it
+//! again, so a target it fails on explores scenarios for the rest of the
+//! session. Corpora and artifacts stay in place.
 
 use super::build::Project;
 use super::process::{OutputMode, Termination};
 use super::run::{prepare, prepare_replay, replay_timeout, workers};
-use super::{input_files, FuzzData, INPUT_TIMEOUT};
+use super::{input_files, scenarios, FuzzData, INPUT_TIMEOUT};
 use anyhow::{bail, Context, Result};
 use smelt_cli::{Flag, Matches};
-use std::collections::VecDeque;
+use smelt_test_support::checks::Count;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Mutex;
@@ -43,7 +48,7 @@ impl Options {
 
 pub(super) fn command() -> smelt_cli::Command {
     smelt_cli::Command::new("session")
-        .about("Rotate selected targets (default: all), retiring failures until the next session")
+        .about("Rotate selected targets (default: all) and collect the failures they find")
         .operand(super::targets())
         .flag(
             Flag::new("cpus")
@@ -63,14 +68,52 @@ pub(super) fn command() -> smelt_cli::Command {
 struct Target {
     name: String,
     first: bool,
+    engine: Engine,
     /// Seconds the target last took to replay its corpus.
     startup: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Engine {
+    Scenarios,
+    LibFuzzer,
 }
 
 struct Queue {
     pending: VecDeque<Target>,
     free: usize,
-    failed: Vec<String>,
+    found: BTreeMap<String, Found>,
+}
+
+/// What a session found out about a target.
+#[derive(Default)]
+struct Found {
+    /// New failures, with the input that shows each when an explorer saved it.
+    failures: BTreeMap<String, Option<PathBuf>>,
+    /// Failures that inputs saved earlier still show.
+    known: BTreeSet<String>,
+    checks: BTreeMap<String, Count>,
+}
+
+impl Found {
+    fn add(&mut self, turn: Found) {
+        self.failures.extend(turn.failures);
+        self.known.extend(turn.known);
+        // What one turn finds is saved for the next.
+        self.known
+            .retain(|failure| !self.failures.contains_key(failure));
+        for (check, count) in turn.checks {
+            *self.checks.entry(check).or_default() += count;
+        }
+    }
+}
+
+/// How a target's turn went.
+#[derive(Default)]
+struct Turn {
+    found: Found,
+    /// Why the target could not go on.
+    error: Option<anyhow::Error>,
 }
 
 impl Queue {
@@ -87,7 +130,12 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
     let data = FuzzData::for_repo(project)?;
     let revision =
         super::git_text(project, &["rev-parse", "HEAD"]).unwrap_or_else(|_| "unknown".into());
-    project.build_targets(&targets, &options.sanitizer)?;
+    let (scenario_targets, fuzzed): (Vec<_>, Vec<_>) = targets
+        .iter()
+        .cloned()
+        .partition(|target| project.runs_scenarios(target));
+    project.build_targets(&fuzzed, &options.sanitizer)?;
+    project.build_tool()?;
     let logs =
         data.root
             .join("sessions")
@@ -122,13 +170,18 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
         pending: targets
             .into_iter()
             .map(|name| Target {
+                engine: if scenario_targets.contains(&name) {
+                    Engine::Scenarios
+                } else {
+                    Engine::LibFuzzer
+                },
                 name,
                 first: true,
                 startup: 0,
             })
             .collect(),
         free: options.cpus,
-        failed: Vec::new(),
+        found: BTreeMap::new(),
     });
     thread::scope(|scope| {
         for _ in 0..slots {
@@ -146,14 +199,46 @@ pub(super) fn run(project: &Project, options: Options) -> Result<()> {
     if !skipped.is_empty() {
         eprintln!("session expired before running: {}", skipped.join(", "));
     }
-    if !queue.failed.is_empty() {
+    let report = report(&queue.found);
+    print!("{report}");
+    std::fs::write(
+        session.logs.join("session.txt"),
+        format!("{summary}\n{report}"),
+    )?;
+    let failed: Vec<_> = queue
+        .found
+        .iter()
+        .filter(|(_, found)| !found.failures.is_empty())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !failed.is_empty() {
         bail!(
-            "session failures: {}; inspect {}",
-            queue.failed.join(", "),
+            "new failures: {}; inspect {}",
+            failed.join(", "),
             session.logs.display()
         );
     }
     Ok(())
+}
+
+/// The failures of each target, and how often its checks compared something.
+fn report(found: &BTreeMap<String, Found>) -> String {
+    let mut lines = Vec::new();
+    for (name, found) in found {
+        let known = found.known.iter().map(|known| format!("known: {known}"));
+        let new = found.failures.iter().map(|(failure, input)| match input {
+            Some(input) => format!("new: {failure}\n  {}", input.display()),
+            None => format!("new: {failure}"),
+        });
+        lines.extend(known.chain(new).map(|line| format!("{name}: {line}")));
+    }
+    for (name, found) in found {
+        for (check, Count { compared, reached }) in &found.checks {
+            let never = if *compared == 0 { "NEVER CHECKED " } else { "" };
+            lines.push(format!("{name}: {never}{check}: {compared} of {reached}"));
+        }
+    }
+    lines.into_iter().map(|line| line + "\n").collect()
 }
 
 struct Session<'a> {
@@ -177,24 +262,81 @@ impl Session<'_> {
             let Some((mut target, forks)) = queue.lock().unwrap().take() else {
                 return;
             };
-            let result = self.turn(&mut target, forks);
+            let turn = match target.engine {
+                Engine::Scenarios => {
+                    self.explore(&mut target, forks)
+                        .unwrap_or_else(|error| Turn {
+                            error: Some(error),
+                            ..Turn::default()
+                        })
+                }
+                Engine::LibFuzzer => Turn {
+                    error: self.fuzz(&mut target, forks).err(),
+                    ..Turn::default()
+                },
+            };
             if self.project.runner.check_cancelled().is_err() {
                 return;
             }
             let mut queue = queue.lock().unwrap();
             queue.free += forks;
-            match result {
-                Ok(()) => queue.pending.push_back(target),
-                Err(error) => {
+            let found = queue.found.entry(target.name.clone()).or_default();
+            found.add(turn.found);
+            match turn.error {
+                None => queue.pending.push_back(target),
+                Some(error) => {
                     eprintln!("{}: {error:#}", target.name);
-                    queue.failed.push(target.name);
+                    found.failures.insert(format!("{error:#}"), None);
+                    // An explorer steps over failures, so only one that takes
+                    // the process down or hangs it ends up here again.
+                    if target.engine == Engine::LibFuzzer {
+                        target.engine = Engine::Scenarios;
+                        queue.pending.push_back(target);
+                    }
                 }
             }
         }
     }
 
+    fn explore(&self, target: &mut Target, workers: usize) -> Result<Turn> {
+        let name = &target.name;
+        self.data.prepare_target(name)?;
+        let seconds = self.seconds.min(self.remaining().as_secs().max(1));
+        println!(">>> explore {name} ({workers} workers, {seconds}s)");
+        let mut turn = scenarios::turn(
+            self.project,
+            &self.data,
+            name,
+            workers,
+            Duration::from_secs(seconds),
+        )?;
+        println!(
+            "{name}: {} scenarios, {} new failures, {} known",
+            turn.runs,
+            turn.failures.len(),
+            turn.known.len()
+        );
+        target.first = false;
+        let error = turn.errors.pop();
+        let others = turn.errors.iter().map(|error| (format!("{error:#}"), None));
+        let failures = turn
+            .failures
+            .into_iter()
+            .map(|(fingerprint, artifact)| (fingerprint, Some(artifact)))
+            .chain(others)
+            .collect();
+        Ok(Turn {
+            found: Found {
+                failures,
+                known: turn.known,
+                checks: turn.checks,
+            },
+            error,
+        })
+    }
+
     /// A turn can end before fuzzing starts if replay consumes the budget.
-    fn turn(&self, target: &mut Target, forks: usize) -> Result<()> {
+    fn fuzz(&self, target: &mut Target, forks: usize) -> Result<()> {
         let name = &target.name;
         if target.first {
             self.data.prepare_target(name)?;

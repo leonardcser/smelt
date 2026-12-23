@@ -133,8 +133,16 @@ impl Sim {
                 assert!(!tool.finished, "tool {call_id} finished twice");
                 tool.finished = true;
             }
-            EngineEvent::RequestPermission { request_id, .. } => {
-                self.pending.push(Pending::Permission(request_id));
+            EngineEvent::RequestPermission {
+                request_id,
+                provider,
+                native,
+                ..
+            } => {
+                self.pending.push(Pending::Permission {
+                    request_id,
+                    native: provider.is_some() || native.is_some(),
+                });
             }
             EngineEvent::ToolEvaluationRequest { request_id, .. } => {
                 self.pending.push(Pending::SmeltEval(request_id));

@@ -7,6 +7,9 @@ publish = false
 
 [package.metadata]
 cargo-fuzz = true
+# Targets that drive the whole app. Sessions explore them with random scenarios
+# (`fuzz_tool explore`) instead of libFuzzer.
+scenario-targets = ["engine_events", "lua_loop", "smelt_loop", "transcript_ops", "transcript_render"]
 
 [lib]
 path = "src/lib.rs"

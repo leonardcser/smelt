@@ -5,8 +5,11 @@
 //! it, and an operator and its Visual counterpart take the same range.
 
 use super::TestApp;
-use crate::smelt_edit::{DocPosition, DocRange, VimMode};
+use crate::app::transcript::PositionMark;
+use crate::smelt_edit::{DisplayDocument, DocPosition, DocRange, DocumentCommand, VimMode};
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use protocol::clock::MonoClock;
+use smelt_test_support::checks;
 
 /// Keys the selection ops type, each one token of Vim's transcript grammar.
 /// Text objects come after `v`, `V` or `y`, so sequences such as `viw`,
@@ -67,8 +70,36 @@ struct PointerState {
     unit_text: Option<String>,
 }
 
+/// Whether two copies of one selection match, made at different widths. The
+/// width decides how long a divider is, how much a preview omits and where
+/// padding is, so dividers compare as one cell, and neither paragraphs that
+/// omit lines nor blank copies compare.
+fn same_text_across_widths(a: &str, b: &str) -> bool {
+    let blank = a.trim().is_empty() || b.trim().is_empty();
+    if !checks::applies("a selection keeps its text across widths", !blank) {
+        return true;
+    }
+    let paragraphs = |text: &str| -> Vec<String> {
+        text.split("\n\n")
+            .map(|paragraph| {
+                let mut chars: Vec<char> = paragraph.chars().collect();
+                chars.dedup_by(|a, b| *a == '─' && *b == '─');
+                chars.into_iter().collect()
+            })
+            .collect()
+    };
+    let omits = |paragraph: &str| paragraph.contains(" omitted …");
+    let (a, b) = (paragraphs(a), paragraphs(b));
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(a, b)| a == b || omits(a) || omits(b))
+}
+
 #[derive(Debug, Default)]
 pub(super) struct TranscriptSelectionProbeState {
+    /// The screen cell of the left button while it is down.
+    button: Option<(u16, u16)>,
     pointer: PointerState,
     yanked: Option<YankedVisual>,
 }
@@ -77,32 +108,72 @@ impl TestApp {
     /// The text the transcript selection copies now, as `y` would, without
     /// copying it. `None` without a selection.
     pub(crate) fn transcript_selection_copy(&mut self) -> Option<String> {
-        let range = self.transcript_highlighted_range()?;
-        self.transcript_copy_of(range)
+        self.transcript_selection_copy_with(crate::smelt_edit::BlockMarkdown::default())
     }
 
-    /// The range the transcript highlights as selected.
-    fn transcript_highlighted_range(&self) -> Option<DocRange> {
-        let win = self.tui.transcript_win();
-        let buf = self.tui.ui.buf(win.buf)?;
-        win.row_selection_anchor_range(buf)
+    fn transcript_selection_copy_with(
+        &mut self,
+        markdown: crate::smelt_edit::BlockMarkdown,
+    ) -> Option<String> {
+        self.assert_transcript_selection_is_highlighted();
+        let mut state = self.transcript_selection_state();
+        let linewise = self.transcript_vim_mode() == VimMode::VisualLine;
+        self.transcript_read(|document| {
+            // The first read measures the rows at both ends, so the second
+            // finds them where they stay.
+            state.selected_range(document, linewise)?;
+            state.set_marks(document.keep_marks(state.marks()));
+            let range = state.selected_range(document, linewise)?;
+            document.copy_range(range, markdown)
+        })
+        .map(|copy| copy.clipboard)
     }
 
     fn transcript_copy_of(&mut self, range: DocRange) -> Option<String> {
-        self.transcript_copy_with(range, crate::smelt_edit::BlockMarkdown::default())
+        self.transcript_read(|document| {
+            document.copy_range(range, crate::smelt_edit::BlockMarkdown::default())
+        })
+        .map(|copy| copy.clipboard)
     }
 
-    fn transcript_copy_with(
+    /// Reads the transcript document outside a user's input. Reading measures
+    /// rows, which moves the rows below them; the render moves the window's
+    /// marks along, as after a copy the user makes.
+    fn transcript_read<R>(
         &mut self,
-        range: DocRange,
-        markdown: crate::smelt_edit::BlockMarkdown,
-    ) -> Option<String> {
-        self.tui
-            .with_display_document_for_win(crate::app::TRANSCRIPT_WIN, |document| {
-                document.copy_range(range, markdown)
-            })
-            .flatten()
-            .map(|copy| copy.clipboard)
+        read: impl FnOnce(&mut dyn DisplayDocument) -> Option<R>,
+    ) -> Option<R> {
+        let read = self
+            .tui
+            .with_display_document_for_win(crate::app::TRANSCRIPT_WIN, read)
+            .flatten();
+        self.render_silent();
+        read
+    }
+
+    /// While the screen shows the rows at both ends of the selection, it
+    /// highlights the range the document selects.
+    fn assert_transcript_selection_is_highlighted(&mut self) {
+        let win = self.tui.transcript_win();
+        let state = win.document_view_state();
+        let linewise = win.vim_mode() == VimMode::VisualLine;
+        let (Some(anchor), Some(buf), Some(rows)) = (
+            state.selection_anchor,
+            self.tui.ui.buf(win.buf),
+            win.materialized_rows(),
+        ) else {
+            return;
+        };
+        let shown = rows.contains_abs_row(anchor.row) && rows.contains_abs_row(state.cursor.row);
+        if !checks::applies("the screen highlights the selection", shown) {
+            return;
+        }
+        let highlighted = win.row_selection_anchor_range(buf);
+        let selected = self.transcript_read(|document| state.selected_range(document, linewise));
+        assert_eq!(
+            highlighted, selected,
+            "the screen highlights another range than the transcript selects"
+        );
     }
 
     /// The text the last copy wrote to the clipboard.
@@ -113,6 +184,18 @@ impl TestApp {
             .kill_ring
             .last_clipboard_write()
             .map(str::to_owned)
+    }
+
+    /// What [`Self::transcript_last_copy`] is once `text` is copied: an empty
+    /// copy leaves the clipboard alone. `None` when the text is not known.
+    fn transcript_clipboard_after(&self, text: Option<String>) -> Option<Option<String>> {
+        text.map(|text| {
+            if text.is_empty() {
+                self.transcript_last_copy()
+            } else {
+                Some(text)
+            }
+        })
     }
 
     fn transcript_selection_state(&self) -> crate::smelt_edit::DocumentViewState {
@@ -152,6 +235,7 @@ impl TestApp {
                 _ => false,
             };
         let before = checked.then(|| self.transcript_selection_copy()).flatten();
+        checks::applies("a neutral op keeps the selection", before.is_some());
         op(self);
         self.transcript_scroll_probe_render();
         if let Some(before) = before {
@@ -161,10 +245,13 @@ impl TestApp {
                 "a selection-neutral op left Visual mode"
             );
             let after = self.transcript_selection_copy();
-            assert_eq!(
-                after.as_deref(),
-                Some(before.as_str()),
-                "a selection-neutral op changed the text of the {mode:?} selection"
+            assert!(
+                after.as_ref().is_some_and(|after| if resize {
+                    same_text_across_widths(after, &before)
+                } else {
+                    *after == before
+                }),
+                "a selection-neutral op changed the text of the {mode:?} selection\n before: {before:?}\n  after: {after:?}"
             );
         }
         self.assert_transcript_pointer_unit();
@@ -176,10 +263,11 @@ impl TestApp {
         self.transcript_scroll_probe.selection.yanked = None;
     }
 
-    /// Another pointer gesture or a key ends what the selection ops hold:
-    /// the press, its unit, and the text `gv` brings back.
+    /// Another pointer gesture ends what the selection ops hold: the press,
+    /// its unit, and the text `gv` brings back.
     pub fn transcript_selection_interrupt(&mut self) {
-        self.transcript_scroll_probe.selection = Default::default();
+        self.transcript_selection_release();
+        self.transcript_selection_forget_yank();
     }
 
     /// Checks after every op: marks lie on their rows, and a held
@@ -223,7 +311,29 @@ impl TestApp {
         ))
     }
 
-    fn transcript_selection_mouse(&mut self, kind: MouseEventKind, (row, column): (u16, u16)) {
+    /// Feeds a left button event as a terminal reports it: a press while the
+    /// button is down comes after its release, and a drag or release only
+    /// while it is down.
+    fn transcript_selection_mouse(&mut self, kind: MouseEventKind, cell: (u16, u16)) {
+        let button = &mut self.transcript_scroll_probe.selection.button;
+        let held = match kind {
+            MouseEventKind::Up(_) => button.take(),
+            _ => button.replace(cell),
+        };
+        match (kind, held) {
+            (MouseEventKind::Down(_), Some(held)) => {
+                self.transcript_selection_feed(MouseEventKind::Up(MouseButton::Left), held);
+            }
+            (MouseEventKind::Drag(_) | MouseEventKind::Up(_), None) => {
+                self.transcript_scroll_probe.selection.button = None;
+                return;
+            }
+            _ => {}
+        }
+        self.transcript_selection_feed(kind, cell);
+    }
+
+    fn transcript_selection_feed(&mut self, kind: MouseEventKind, (row, column): (u16, u16)) {
         self.feed_one(crate::app::test_harness::SourceEvent::Term(
             crossterm::event::Event::Mouse(MouseEvent {
                 kind,
@@ -232,6 +342,28 @@ impl TestApp {
                 modifiers: KeyModifiers::NONE,
             }),
         ));
+    }
+
+    /// Sends a left button event from another gesture. The mouse has one
+    /// button, so this ends or moves a press the selection ops hold.
+    pub(super) fn transcript_selection_mouse_at(&mut self, kind: MouseEventKind, cell: (u16, u16)) {
+        if self
+            .transcript_scroll_probe
+            .selection
+            .pointer
+            .cell
+            .is_some()
+        {
+            match kind {
+                MouseEventKind::Drag(_) => return self.transcript_selection_drag_cell(cell),
+                MouseEventKind::Up(_) => {
+                    self.transcript_selection_drag_cell(cell);
+                    return self.transcript_selection_release();
+                }
+                _ => self.transcript_selection_release(),
+            }
+        }
+        self.transcript_selection_mouse(kind, cell);
     }
 
     /// Clicks `clicks - 1` times at a content cell, then presses there and
@@ -322,12 +454,14 @@ impl TestApp {
         self.transcript_scroll_probe.selection.pointer.unit_text = None;
         let pressed = self.transcript_selection_state().pointer_drag_active();
         let highlighted = pressed.then(|| self.transcript_selection_copy()).flatten();
+        let expected = self.transcript_clipboard_after(highlighted);
+        checks::applies("a released drag copies its highlight", expected.is_some());
         self.transcript_selection_mouse(MouseEventKind::Up(MouseButton::Left), cell);
         self.transcript_scroll_probe_render();
-        if let Some(highlighted) = highlighted {
+        if let Some(expected) = expected {
             assert_eq!(
-                self.transcript_last_copy().as_deref(),
-                Some(highlighted.as_str()),
+                self.transcript_last_copy(),
+                expected,
                 "releasing a drag copied other text than it highlighted"
             );
         }
@@ -374,7 +508,8 @@ impl TestApp {
             return;
         };
         let at = |p: DocPosition| (p.row, p.byte_col);
-        if at(unit.start) <= at(pointer) && at(pointer) < at(unit.end) {
+        let inside = at(unit.start) <= at(pointer) && at(pointer) < at(unit.end);
+        if checks::applies("a pointer inside a clicked unit selects it", inside) {
             assert_eq!(
                 self.transcript_selection_copy().as_deref(),
                 Some(unit_text.as_str()),
@@ -465,27 +600,15 @@ impl TestApp {
         }
         self.transcript_selection_focus();
         let mode = self.transcript_vim_mode();
-        let Some(highlighted) = self.transcript_highlighted_range() else {
+        let Some(text) = self.transcript_selection_copy() else {
             return;
         };
-        let text = self.transcript_copy_of(highlighted);
+        let expected = self.transcript_clipboard_after(Some(text.clone()));
         self.type_char('y');
         self.transcript_scroll_probe_render();
-        let flash = self
-            .transcript_selection_state()
-            .yank_flash
-            .map(|flash| flash.range);
         assert_eq!(
-            flash,
-            Some(highlighted),
-            "`y` copied another range than the {mode:?} selection highlighted"
-        );
-        let Some(text) = text else {
-            return;
-        };
-        assert_eq!(
-            self.transcript_last_copy().as_deref(),
-            Some(text.as_str()),
+            Some(self.transcript_last_copy()),
+            expected,
             "`y` copied other text than the {mode:?} selection highlighted"
         );
         self.transcript_scroll_probe.selection.yanked = Some(YankedVisual {
@@ -498,12 +621,7 @@ impl TestApp {
     fn ready_for_transcript_motion(&self) -> bool {
         self.transcript_vim_mode() == VimMode::Normal
             && !self.tui.transcript_win().vim_has_pending_input()
-            && self
-                .transcript_scroll_probe
-                .selection
-                .pointer
-                .cell
-                .is_none()
+            && !self.transcript_selection_state().pointer_drag_active()
     }
 
     /// Return whether `gv` restored a selection. If the previous Visual `y`
@@ -517,21 +635,26 @@ impl TestApp {
         self.transcript_selection_type("gv");
         self.transcript_scroll_probe_render();
         let restored = self.transcript_visual();
+        let yanked =
+            yanked.filter(|yanked| !(yanked.resized && yanked.mode == VimMode::VisualLine));
+        checks::applies("`gv` brings back the yanked text", yanked.is_some());
         let Some(yanked) = yanked else {
             return restored;
         };
-        if yanked.resized && yanked.mode == VimMode::VisualLine {
-            return restored;
-        }
         assert_eq!(
             self.transcript_vim_mode(),
             yanked.mode,
             "`gv` did not restore the mode of the last Visual selection"
         );
-        assert_eq!(
-            self.transcript_selection_copy().as_deref(),
-            Some(yanked.text.as_str()),
-            "`gv` reselected other text than the last Visual `y` copied"
+        let reselected = self.transcript_selection_copy();
+        assert!(
+            reselected.as_ref().is_some_and(|reselected| if yanked.resized {
+                same_text_across_widths(reselected, &yanked.text)
+            } else {
+                *reselected == yanked.text
+            }),
+            "`gv` reselected other text than the last Visual `y` copied\n     copied: {:?}\n reselected: {reselected:?}",
+            yanked.text
         );
         self.transcript_selection_yank_visual();
         restored
@@ -554,39 +677,39 @@ impl TestApp {
         } else {
             crate::smelt_edit::BlockMarkdown::default()
         };
-        let state = self.transcript_selection_state();
-        let cursor = self.transcript_mark(state.cursor);
+        // Start on a character, as the return does. A wheel can leave the
+        // cursor inside one until the next command.
+        let cursor = self.transcript_mark(self.transcript_selection_state().cursor);
+        self.transcript_cursor_jump(cursor);
+        let cursor = self.transcript_mark(self.transcript_selection_state().cursor);
         let (mode, keys) = visual.split_at(1);
         self.transcript_selection_type(&format!("{mode}{count}{keys}"));
         self.render_silent();
         self.assert_transcript_selection_marks(visual);
-        let selected = self
-            .transcript_highlighted_range()
-            .and_then(|range| self.transcript_copy_with(range, markdown));
+        let selected = self.transcript_selection_copy_with(markdown);
         self.transcript_selection_type("<Esc>");
         self.render_silent();
 
-        let mut state = self.transcript_selection_state();
-        state.cursor = self.transcript_position_of(cursor);
-        state.yank_flash = None;
-        state.selection_anchor = None;
-        self.tui.transcript_win_mut().set_document_view_state(state);
+        let returned = self.transcript_cursor_return(cursor);
+        if !checks::applies("the cursor returns to where Visual mode began", returned) {
+            return None;
+        }
+        let expected = self.transcript_clipboard_after(selected);
         self.transcript_selection_type(&format!("y{count}{operator}"));
-        let yanked = self
-            .transcript_selection_state()
-            .yank_flash
-            .and_then(|_| self.transcript_last_copy());
+        let yanked = self.transcript_selection_state().yank_flash.is_some();
         self.transcript_scroll_probe_render();
-        let yanked = yanked?;
+        if !checks::applies("an operator takes what Visual mode selects", yanked) {
+            return None;
+        }
         assert_eq!(
-            selected.as_deref(),
-            Some(yanked.as_str()),
+            Some(self.transcript_last_copy()),
+            expected,
             "`y{count}{operator}` took other text than `{mode}{count}{keys}`"
         );
         Some(operator)
     }
 
-    fn transcript_mark(&mut self, position: DocPosition) -> crate::app::transcript::PositionMark {
+    fn transcript_mark(&mut self, position: DocPosition) -> PositionMark {
         let width = self.tui.transcript_width() as u16;
         self.tui
             .conversation
@@ -594,10 +717,34 @@ impl TestApp {
             .mark_position(&self.tui.lua, width, position)
     }
 
-    fn transcript_position_of(
-        &mut self,
-        mark: crate::app::transcript::PositionMark,
-    ) -> DocPosition {
+    /// Takes the cursor back to `mark`. Returns whether it got there: rows
+    /// that load on the way can leave it a few rows off.
+    fn transcript_cursor_return(&mut self, mark: PositionMark) -> bool {
+        self.transcript_cursor_jump(mark);
+        self.transcript_position_of(mark) == self.transcript_selection_state().cursor
+    }
+
+    /// Jumps the cursor to `mark` and ends the yank flash.
+    fn transcript_cursor_jump(&mut self, mark: PositionMark) {
+        let position = self.transcript_position_of(mark);
+        let viewport_rows = self
+            .tui
+            .transcript_win()
+            .viewport
+            .map_or(1, |viewport| viewport.rect.height);
+        self.tui.execute_document_view_command_for_win(
+            crate::app::TRANSCRIPT_WIN,
+            DocumentCommand::GotoPosition(position),
+            viewport_rows,
+            self.clock.instant_now(),
+        );
+        self.render_silent();
+        let mut state = self.transcript_selection_state();
+        state.yank_flash = None;
+        self.tui.transcript_win_mut().set_document_view_state(state);
+    }
+
+    fn transcript_position_of(&mut self, mark: PositionMark) -> DocPosition {
         let width = self.tui.transcript_width() as u16;
         self.tui
             .conversation

@@ -5,28 +5,29 @@ this repository in-process with generated inputs and checks it against an
 oracle, not just "does not panic". Targets never touch the network or other
 software. Failures become readable regression seeds that are fixed here.
 
-| target              | what it fuzzes                                                          | oracle                                                                                                          |
-| ------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `smelt_loop`        | TUI event loop: keys, mouse, resize, engine events, tools, Lua reloads  | per-op state oracles (prompt model, permissions, tool ids, costs) and leak checks                               |
-| `lua_loop`          | Lua `smelt.*` API, keymaps and reloads                                  | recipes must succeed, registered handles resolve and run, runtime released                                      |
-| `transcript_render` | transcript-producing engine events and their rendering                  | structured markdown, ANSI and diff payloads + render invariants                                                 |
-| `transcript_ops`    | transcript scrolling, cursor motion, mouse and Vim selection, copy      | semantic scroll trace oracles; selection keeps its text, copies what it highlights, `gv` and operator agreement |
-| `engine_events`     | the TUI applying engine lifecycle events and canonical history          | independent active-turn and canonical-history model                                                             |
-| `edit_ops`          | editor core: buffer edits, vim keys, mouse, resize                      | text content model, undo round trip, grapheme-aligned cursor and selection                                      |
-| `engine_turns`      | the real engine turn loop on scripted transport and virtual time        | tool pairing, turn lifecycle, steering, request-prefix stability                                                |
-| `provider_body`     | request bodies of all three wire formats and their configuration        | schema invariants + cache-prefix stability across history changes                                               |
-| `provider_stream`   | the production streaming parser of all three wire formats               | logical response round trip, chunk-split invariance, cross-format equivalence                                   |
-| `claude_code`       | native agent sessions over simulated stream-json pipes and virtual time | turn lifecycle, prompt and note delivery, history, control replies and background tasks                         |
-| `store_state`       | two store handles, retained snapshots, batches and foreign SQLite locks | durable history, catalog, ownership, contention, forks and integrity                                            |
-| `parsers`           | Markdown, inline spans, diffs, file refs, prompt display                | chunking invariance, width bounds, diff regeneration, boundary-aligned ranges                                   |
-| `mermaid`           | diagram layout and rendering                                            | terminal widths and grapheme boundaries match the canvas                                                        |
-| `html`              | page text, Markdown conversion, search results and links                | whitespace normalization, link resolution and uniqueness                                                        |
-| `notebook`          | notebook edits and previews                                             | file round trip, target cell isolation and unchanged files on error                                             |
-| `ansi_parser`       | ANSI parser, state scan, wrapping and emission                          | span invariants, state-scan differential, wrap bounds, `vt100` differential                                     |
-| `term_input`        | terminal input decoder: keys, mouse, paste, probe replies               | read-split invariance, encoded events decode back to themselves                                                 |
-| `grid_invariants`   | terminal grid painting, snapshots, compositor and diff output           | wide-cell invariants, snapshot round trip, terminal output replayed in `vt100` equals the grid                  |
-| `text_ops`          | `smelt_text` char, grapheme and cell helpers                            | exact reference model                                                                                           |
-| `attached_ops`      | `AttachedTextMut` text with attachment markers                          | per-char reference model                                                                                        |
+| target              | what it fuzzes                                                          | oracle                                                                                                            |
+| ------------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `smelt_loop`        | TUI event loop: keys, mouse, resize, engine events, tools, Lua reloads  | per-op state oracles (prompt model, permissions, tool ids, costs) and leak checks                                 |
+| `lua_loop`          | Lua `smelt.*` API, keymaps and reloads                                  | recipes must succeed, frames and due timers run, registered handles resolve and run, runtime released             |
+| `transcript_render` | transcript-producing engine events and their rendering                  | structured markdown, ANSI and diff payloads + render invariants                                                   |
+| `transcript_ops`    | transcript scrolling, cursor motion, mouse and Vim selection, copy      | semantic scroll trace oracles; selection keeps its text, copies what it highlights, `gv` and operator agreement   |
+| `engine_events`     | the TUI applying engine lifecycle events and canonical history          | independent active-turn and canonical-history model                                                               |
+| `edit_ops`          | editor core: buffer edits, vim keys, mouse, resize                      | text content model, undo round trip, grapheme-aligned cursor and selection                                        |
+| `engine_turns`      | the real engine turn loop on scripted transport and virtual time        | tool pairing, only permitted tools run, turn lifecycle, cancelling, steering, request-prefix stability            |
+| `provider_body`     | request bodies of all three wire formats and their configuration        | schema invariants + cache-prefix stability across history changes                                                 |
+| `provider_stream`   | the production streaming parser of all three wire formats               | logical response round trip, chunk-split invariance, cross-format equivalence                                     |
+| `claude_code`       | native agent sessions over simulated stream-json pipes and virtual time | turn lifecycle, only permitted tools run, prompt and note delivery, history, control replies and background tasks |
+| `path_rules`        | path permissions and the sandbox built from them                        | a sandboxed command can read and write exactly what the rules and approvals grant                                 |
+| `store_state`       | two store handles, retained snapshots, batches and foreign SQLite locks | durable history, catalog, ownership, contention, forks and integrity                                              |
+| `parsers`           | Markdown, inline spans, diffs, file refs, prompt display                | chunking invariance, width bounds, diff regeneration, boundary-aligned ranges                                     |
+| `mermaid`           | diagram layout and rendering                                            | terminal widths and grapheme boundaries match the canvas                                                          |
+| `html`              | page text, Markdown conversion, search results and links                | whitespace normalization, link resolution and uniqueness                                                          |
+| `notebook`          | notebook edits and previews                                             | file round trip, target cell isolation and unchanged files on error                                               |
+| `ansi_parser`       | ANSI parser, state scan, wrapping and emission                          | span invariants, state-scan differential, wrap bounds, `vt100` differential                                       |
+| `term_input`        | terminal input decoder: keys, mouse, paste, probe replies               | read-split invariance, encoded events decode back to themselves                                                   |
+| `grid_invariants`   | terminal grid painting, snapshots, compositor and diff output           | wide-cell invariants, snapshot round trip, terminal output replayed in `vt100` equals the grid                    |
+| `text_ops`          | `smelt_text` char, grapheme and cell helpers                            | exact reference model                                                                                             |
+| `attached_ops`      | `AttachedTextMut` text with attachment markers                          | per-char reference model                                                                                          |
 
 ## How a target is built
 
@@ -53,7 +54,7 @@ rustup component add llvm-tools-preview --toolchain nightly   # for coverage
 
 ```sh
 cargo xtask fuzz status                     # sessions, corpora, seeds, artifacts, coverage growth
-cargo xtask fuzz session                  # rotate all targets until stopped
+cargo xtask fuzz session                    # rotate all targets until stopped
 cargo xtask fuzz session --cpus 4 --duration 43200  # 12 hours after the build
 cargo xtask fuzz session transcript_ops lua_loop   # selected targets only
 cargo xtask fuzz run smelt_loop --fork 8    # fuzz until the first failure or Ctrl-C
@@ -64,27 +65,45 @@ cargo xtask fuzz verify [target...]         # build targets, then replay their s
 
 ### Sessions
 
-`session` builds the selected targets once (all by default). It uses half
-of the available CPUs rounded up unless `--cpus N` sets a different total
-fork budget. This limits fuzz workers, not build jobs or memory usage.
-`--duration SECONDS` starts after the build and includes corpus replay.
-Without a duration the command runs until interrupted or all targets fail.
+`session` rotates the selected targets (all by default) and runs them two ways:
 
-Each target replays its corpus before its first turn. libFuzzer replays it
-again at the start of every turn, so a turn lasts five minutes or ten times
-that replay, whichever is longer. Slow targets with large corpora still spend
-most of a turn fuzzing. Short sessions use shorter turns. Healthy targets
-then return to the end of the queue. Spare forks are shared among the
-remaining targets. A preflight or fuzz failure parks that target for the
-rest of this invocation. Other targets keep running. The session exits
-nonzero if any target failed. A short budget may expire before all targets
-run. Ctrl-C or SIGTERM stops the supervisor and its worker processes.
+- Targets that drive the whole app (`scenario-targets` in `fuzz/Cargo.toml`)
+  explore random scenarios with `fuzz_tool explore`, without libFuzzer or a
+  sanitizer. A random byte string decodes to a full list of operations, so this
+  finds their bugs, and it runs many more scenarios than an instrumented build.
+- The other targets run under libFuzzer with AddressSanitizer, which keeps the
+  inputs that reach new code in the corpus.
+
+A failure never stops a session. Exploring saves one input per distinct failure
+and steps over the failures that a saved input still shows. libFuzzer stops at
+its first failure, so the target it fails on explores scenarios for the rest of
+the session. An explorer that crashes its process or hangs retires its target;
+the input it ran is kept. The end of the session lists each new failure with its
+input, and the failures that inputs saved earlier still show. The session exits
+nonzero for a new failure, and whenever libFuzzer failed.
+
+Some checks compare only when the state allows it, such as `gv` after a yank.
+Those count themselves with `smelt_test_support::checks::applies`, and the
+session ends with how often each one compared something. `NEVER CHECKED` marks a
+check that did not compare anything at all: after a long session, its condition
+is broken or the generator no longer reaches it.
+
+It uses half of the available CPUs rounded up unless `--cpus N` sets a
+different total worker budget. This limits fuzz workers, not build jobs or
+memory usage. `--duration SECONDS` starts after the build and includes corpus
+replay. Without a duration the command runs until interrupted.
+
+libFuzzer replays a target's corpus before its first turn and again at the
+start of every turn, so such a turn lasts five minutes or ten times that
+replay, whichever is longer. Short sessions use shorter turns. Targets then
+return to the end of the queue, and spare workers are shared among the
+remaining ones. A short budget may expire before all targets run. Ctrl-C or
+SIGTERM stops the supervisor and its worker processes.
 
 Use `status` to check active jobs and pending artifacts.
-The data root contains `sessions/<run>/session.txt` with the starting HEAD
-and configuration, failure logs in that directory, and raw inputs in
-`artifacts/<target>/`. Review failures during the run or after it ends. A new
-invocation reuses the corpus and retries previously failed targets.
+The data root contains `sessions/<run>/session.txt` with the starting HEAD, the
+configuration and the final report, libFuzzer failure logs in that directory,
+and raw inputs in `artifacts/<target>/`. Review failures during the run or after it ends.
 
 For overnight runs start the command in `tmux` or a job manager so it
 survives logout. Keep the checkout and build directory stable while the
@@ -95,14 +114,15 @@ session runs, and use a separate checkout for fixes.
 `run` builds the target with AddressSanitizer, replays the whole corpus once
 without forking (fork mode would silently skip inputs that now crash), then
 fuzzes with `-fork=N` and stops at the first crash, timeout or OOM. An input
-that runs longer than 30 seconds fails as a timeout and is saved. It passes
+that runs longer than 75 seconds fails as a timeout and is saved. It passes
 `fuzz/dicts/<target>.dict` when present. `--cmin` minimizes the corpus first,
 `--sanitizer none` trades checks for speed, and trailing `-flag=value` options
 accept numeric tuning options (for example `-max_total_time=3600`, `-seed=42`
 and `-use_value_profile=1`). The wrapper controls modes, exit codes and paths.
 
 `triage` decodes the artifact to `<artifact>.json`, replays it in-process to get
-its failure fingerprint (panic location plus message with numbers normalized),
+its failure fingerprint (panic location plus the first line of its message, with
+numbers and quoted text left out),
 then shrinks it structurally. It publishes `<artifact>.min.json` only after a
 fresh process confirms the same fingerprint. If in-process replay cannot
 reproduce a failure (for example, one that needs a sanitizer), triage keeps the
@@ -139,17 +159,18 @@ operation or a different motion fails the expectation.
 ## `fuzz_tool`
 
 ```sh
-cargo run --profile release-fast -p smelt-fuzz --features scenario-tools --bin fuzz_tool -- <command>
+cargo run --profile test -p smelt-fuzz --features scenario-tools --bin fuzz_tool -- <command>
 ```
 
-| command                                 | what                                                           |
-| --------------------------------------- | -------------------------------------------------------------- |
-| `list`                                  | every target name                                              |
-| `decode <target> <artifact>`            | raw libFuzzer bytes to pretty JSON                             |
-| `replay <target> <case.json>`           | run in-process; on failure the last line is `fingerprint: ...` |
-| `replay smelt_loop <case.json> --trace` | also print prompt and transcript state after each op           |
-| `shrink <target> <in.json> <out.json>`  | structural shrink that keeps the fingerprint                   |
-| `play <case.json>`                      | step through a `smelt_loop` scenario visually                  |
+| command                                                   | what                                                           |
+| --------------------------------------------------------- | -------------------------------------------------------------- |
+| `list`                                                    | every target name                                              |
+| `decode <target> <artifact>`                              | raw libFuzzer bytes to pretty JSON                             |
+| `replay <target> <case.json>`                             | run in-process; on failure the last line is `fingerprint: ...` |
+| `replay smelt_loop <case.json> --trace`                   | also print prompt and transcript state after each op           |
+| `shrink <target> <in.json> <out.json>`                    | structural shrink that keeps the fingerprint                   |
+| `explore <target> <seed> <seconds> <artifacts> <current>` | random scenarios, as `session` runs them                       |
+| `play <case.json>`                                        | step through a `smelt_loop` scenario visually                  |
 
 ## Where data lives
 
@@ -166,4 +187,6 @@ sanitizer and one for coverage.
 ## CI
 
 - Every change: the seed replay, with the workspace formatting, clippy and tests.
-- Nightly: build every target under AddressSanitizer, then fuzz each for a minute.
+- Nightly: a 30 minute session over every target. Corpora and saved failures carry
+  over to the next night, so a scenario failure fails only the first one. The
+  job summary lists those still there.

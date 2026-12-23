@@ -1,0 +1,39 @@
+{
+  "_about": "Reveal a far record, widen the terminal and copy the Visual Line selection: `y` copied other text than was selected.",
+  "_fix": "Follow the marks while rows get measured, and copy from settled rows.",
+  "records": 11995,
+  "fixture": 1,
+  "width": 7,
+  "height": 0,
+  "ops": [
+    {
+      "Agreement": {
+        "pair": 0,
+        "count": 0
+      }
+    },
+    "ReselectYank",
+    {
+      "Search": {
+        "record": 55244
+      }
+    },
+    {
+      "VimKeys": [
+        101
+      ]
+    },
+    {
+      "Reveal": {
+        "record": 6206
+      }
+    },
+    {
+      "Resize": {
+        "width": 107,
+        "height": 0
+      }
+    },
+    "YankVisual"
+  ]
+}

@@ -756,7 +756,7 @@ impl Sim {
         let task = &mut peer.tasks[index];
         let status = ["completed", "failed", "killed", "stopped"][usize::from(status) % 4];
         let waiting = if status == "completed" {
-            waiting % 4
+            waiting % 3
         } else {
             0
         };

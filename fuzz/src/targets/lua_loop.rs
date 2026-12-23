@@ -22,6 +22,10 @@ use crate::swarm::SwarmWeights;
 use arbitrary::{Arbitrary, Unstructured};
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde::{Deserialize, Serialize};
+use tui::app::test_harness::SourceEvent;
+
+/// Virtual time between two steps, long enough for the timers scenarios start.
+const FRAME_MILLIS: u64 = 1_000;
 
 /// Bounded JSON-ish value for `state.<key> = value`. Mirrors `ArgsBag`
 /// but flatter - Lua-side state assignment doesn't need deep tables to
@@ -1159,11 +1163,13 @@ pub fn run(scenario: Scenario) {
                     app.assert_lua_handles_alive();
                 }
                 app.assert_invariants();
+                frame(&mut app);
             }
             match action {
                 Some(HostAction::Reload) => {
                     app.reload_lua();
                     app.assert_invariants();
+                    frame(&mut app);
                     app.assert_lua_handles_alive();
                 }
                 Some(HostAction::FailedReload) => {
@@ -1172,6 +1178,7 @@ pub fn run(scenario: Scenario) {
                 Some(HostAction::Press(index)) => {
                     press(&mut app, index);
                     app.assert_invariants();
+                    frame(&mut app);
                     app.assert_lua_handles_alive();
                 }
                 None => {}
@@ -1184,6 +1191,14 @@ pub fn run(scenario: Scenario) {
         app.assert_no_handle_leak_across_reload();
         app.assert_lua_runtime_released();
     });
+}
+
+/// Lets the timers and tasks the scenario started run, then paints, which runs
+/// its paint callbacks.
+fn frame(app: &mut tui::app::test_harness::TestApp) {
+    app.advance_animation(FRAME_MILLIS);
+    app.feed_one(SourceEvent::LuaWakeup);
+    app.assert_invariants();
 }
 
 fn press(app: &mut tui::app::test_harness::TestApp, chord: usize) {

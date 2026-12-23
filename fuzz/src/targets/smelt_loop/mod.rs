@@ -184,10 +184,14 @@ pub fn apply_n(app: &mut TestApp, scenario: &Scenario, n: usize) {
     }
 }
 
+/// The state after each step, without the app's private directory.
 #[cfg(test)]
-pub(crate) fn trace(input: Input) -> Vec<Snapshot> {
+pub(crate) fn trace(input: Input) -> Vec<String> {
     let mut steps = Vec::new();
-    run_observed(input, |_, app| steps.push(Snapshot::capture(app)));
+    run_observed(input, |_, app| {
+        let state = format!("{:?}", Snapshot::capture(app));
+        steps.push(state.replace(app.cwd_str(), "<cwd>"));
+    });
     steps
 }
 

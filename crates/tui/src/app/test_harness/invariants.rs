@@ -54,6 +54,12 @@ impl TestApp {
             let Some(viewport) = win.viewport else {
                 continue;
             };
+            // Both wrap to their width, so a frame drawn panned would clip
+            // text. Motions may pan between frames in a very narrow terminal.
+            assert_eq!(
+                win.scroll_left, 0,
+                "well-known window {win_id:?} is drawn panned sideways"
+            );
             if win_id == crate::app::TRANSCRIPT_WIN {
                 if let Some(materialized) = win.materialized_rows() {
                     assert!(
@@ -261,22 +267,6 @@ impl TestApp {
                 "window {wid:?} buf {:?} points at non-existent buffer",
                 win.buf,
             );
-        }
-
-        // Prompt and transcript are projected/wrapped surfaces; they should
-        // never require horizontal panning. Generic plugin-created windows may
-        // still use `scroll_left`, but these two well-known panes must remain
-        // pinned so vim `zh`/`zl` or viewport resync cannot silently clip text.
-        // Width-vs-layout checks live in `assert_render_layout_invariants`,
-        // after render has rebuilt layouts for the current viewport.
-        for win_id in [crate::app::PROMPT_WIN, crate::app::TRANSCRIPT_WIN] {
-            if let Some(win) = self.tui.ui.win(win_id) {
-                assert_eq!(
-                    win.scroll_left, 0,
-                    "well-known window {win_id:?} has horizontal scroll_left {}",
-                    win.scroll_left,
-                );
-            }
         }
 
         if let Some(win) = self.notification_win() {

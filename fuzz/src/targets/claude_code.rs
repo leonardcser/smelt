@@ -317,6 +317,8 @@ struct Message {
 /// A control request Claude Code sent smelt.
 struct Own {
     id: String,
+    /// It asks whether a native tool may run, which smelt's policy decides.
+    gate: bool,
     answers: u32,
     cancelled: bool,
 }
@@ -442,7 +444,10 @@ impl Peer {
 enum Pending {
     NativeEval(oneshot::Sender<ToolEvaluation>),
     SmeltEval(u64),
-    Permission(u64),
+    Permission {
+        request_id: u64,
+        native: bool,
+    },
     Dispatch {
         request_id: u64,
         invocation_id: InvocationId,
@@ -522,6 +527,9 @@ struct Sim {
     steers: Vec<SteerRecord>,
     /// Steers Claude Code echoed while smelt held them, in echo order.
     echoed: Vec<SteerId>,
+    /// Native tool calls the policy or the user allowed and smelt has not
+    /// reported to Claude Code as allowed.
+    grants: u32,
     /// Steers committed, in commit order.
     committed: Vec<SteerId>,
     /// Markers of follow-ups smelt wrote, in order.
@@ -581,6 +589,7 @@ impl Sim {
             active: None,
             steers: Vec::new(),
             echoed: Vec::new(),
+            grants: 0,
             committed: Vec::new(),
             followups_written: Vec::new(),
             written: HashMap::new(),
@@ -890,17 +899,23 @@ impl Sim {
     fn resolve(&mut self, pending: Pending, outcome: u8) {
         match pending {
             Pending::NativeEval(reply) => {
-                let _ = reply.send(evaluation(outcome));
+                let evaluation = evaluation(outcome);
+                self.grants += u32::from(evaluation.decision == Decision::Allow);
+                let _ = reply.send(evaluation);
             }
             Pending::SmeltEval(request_id) => self.handle.send(UiCommand::ToolEvaluationResponse {
                 request_id,
                 evaluation: evaluation(outcome),
             }),
-            Pending::Permission(request_id) => self.handle.send(UiCommand::PermissionDecision {
-                request_id,
-                approved: outcome.is_multiple_of(2),
-                message: None,
-            }),
+            Pending::Permission { request_id, native } => {
+                let approved = outcome.is_multiple_of(2);
+                self.grants += u32::from(approved && native);
+                self.handle.send(UiCommand::PermissionDecision {
+                    request_id,
+                    approved,
+                    message: None,
+                });
+            }
             Pending::Dispatch {
                 request_id,
                 invocation_id,
@@ -925,7 +940,7 @@ impl Sim {
             let answer = match &pending {
                 Pending::NativeEval(_) => self.policy.native,
                 Pending::SmeltEval(_) => self.policy.smelt,
-                Pending::Permission(_) => self.policy.permission,
+                Pending::Permission { .. } => self.policy.permission,
                 Pending::Dispatch { .. } => self.policy.dispatch,
             };
             let outcome = match answer {
@@ -1042,6 +1057,16 @@ impl Sim {
                     });
                 own.answers += 1;
                 assert_eq!(own.answers, 1, "smelt answered control request {id} twice");
+                let answer = &message["response"]["response"];
+                let allowed = answer["behavior"] == "allow"
+                    || answer["hookSpecificOutput"]["permissionDecision"] == "allow";
+                if own.gate && allowed {
+                    assert!(
+                        self.grants > 0,
+                        "smelt let a native tool run that nobody allowed\n{message}"
+                    );
+                    self.grants -= 1;
+                }
             }
             Some("user") => {
                 let content = &message["message"]["content"];

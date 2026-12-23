@@ -1,0 +1,43 @@
+{
+  "_about": "Rows appended, revealed and measured between a scrollbar press and a click left a transcript mark in the middle of a character.",
+  "_fix": "Run each input on settled rows, so its positions belong to the text on screen.",
+  "records": 0,
+  "fixture": 1,
+  "width": 0,
+  "height": 0,
+  "ops": [
+    {
+      "Append": {
+        "variant": 0
+      }
+    },
+    {
+      "DragSelect": {
+        "from_row": 0,
+        "to_row": 0,
+        "col": 0
+      }
+    },
+    {
+      "Append": {
+        "variant": 0
+      }
+    },
+    {
+      "Reveal": {
+        "record": 2567
+      }
+    },
+    {
+      "StartScrollbarDrag": {
+        "row": 4
+      }
+    },
+    {
+      "Click": {
+        "row": 1,
+        "col": 1
+      }
+    }
+  ]
+}

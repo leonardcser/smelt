@@ -1,6 +1,7 @@
 use super::*;
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use smelt_test_support::checks;
 use smelt_transcript::transcript_model::{Block, TranscriptBlockRecord};
 
 use crate::app::search::SearchDirection;
@@ -551,14 +552,7 @@ impl TestApp {
 
     pub fn transcript_scroll_probe_content_click(&mut self, rel_row: u16, rel_col: u16) {
         let (row, col) = self.transcript_scroll_probe_content_point(rel_row, rel_col);
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
+        self.transcript_selection_mouse_at(MouseEventKind::Down(MouseButton::Left), (row, col));
     }
 
     pub fn transcript_scroll_probe_drag_select(
@@ -569,22 +563,11 @@ impl TestApp {
     ) {
         let (start_row, col) = self.transcript_scroll_probe_content_point(from_row, rel_col);
         let (end_row, _) = self.transcript_scroll_probe_content_point(to_row, rel_col);
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                row: start_row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                row: end_row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
+        self.transcript_selection_mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            (start_row, col),
+        );
+        self.transcript_selection_mouse_at(MouseEventKind::Drag(MouseButton::Left), (end_row, col));
     }
 
     pub fn transcript_scroll_probe_start_edge_drag(&mut self, edge: TranscriptScrollProbeEdge) {
@@ -600,22 +583,14 @@ impl TestApp {
             TranscriptScrollProbeEdge::Top => vp.rect.y.saturating_sub(1),
             TranscriptScrollProbeEdge::Bottom => vp.rect.bottom(),
         };
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                row: down_row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                row: edge_row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
+        self.transcript_selection_mouse_at(
+            MouseEventKind::Down(MouseButton::Left),
+            (down_row, col),
+        );
+        self.transcript_selection_mouse_at(
+            MouseEventKind::Drag(MouseButton::Left),
+            (edge_row, col),
+        );
         self.transcript_scroll_probe.drag_edge = Some(edge);
     }
 
@@ -625,14 +600,7 @@ impl TestApp {
 
     pub fn transcript_scroll_probe_finish_drag(&mut self) {
         let (row, col) = self.transcript_scroll_probe_content_point(1, 1);
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind: MouseEventKind::Up(MouseButton::Left),
-                row,
-                column: col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
+        self.transcript_selection_mouse_at(MouseEventKind::Up(MouseButton::Left), (row, col));
         self.transcript_scroll_probe.drag_edge = None;
     }
 
@@ -673,14 +641,7 @@ impl TestApp {
             .rect
             .y
             .saturating_add(rel_row.min(vp.rect.height.saturating_sub(1)));
-        self.feed_one(SourceEvent::Term(crossterm::event::Event::Mouse(
-            MouseEvent {
-                kind,
-                row,
-                column: scrollbar.col,
-                modifiers: KeyModifiers::empty(),
-            },
-        )));
+        self.transcript_selection_mouse_at(kind, (row, scrollbar.col));
     }
 
     pub fn transcript_scroll_probe_command(&mut self, command: TranscriptScrollProbeCommand) {
@@ -827,7 +788,8 @@ impl TestApp {
             .expect("transcript search buffer");
         let row = buffer.get_line(local_row).unwrap_or_default();
         let matched_text = smelt_buffer::text::slice(row, range.start.byte_col..range.end.byte_col);
-        if matched_text != query {
+        let shows = matched_text == query;
+        if !checks::applies("the cursor is on the current search match", shows) {
             return;
         }
         assert_eq!(
@@ -926,7 +888,8 @@ fn assert_wheel_movement_visible(
     let max_rows = effective_rows
         .unsigned_abs()
         .saturating_add(max_leading_rows_before_content(frames));
-    if effective_rows.unsigned_abs() >= viewport_after.len() {
+    let overlaps = effective_rows.unsigned_abs() < viewport_after.len();
+    if !checks::applies("a wheel moves the text by its rows", overlaps) {
         return;
     }
     let max_rows = max_rows.min(viewport_after.len().saturating_sub(1));

@@ -501,15 +501,26 @@ enum ToolPhase {
 enum Pending {
     Evaluation {
         request_id: u64,
+        invocation_id: InvocationId,
     },
     Permission {
         request_id: u64,
+        invocation_id: InvocationId,
     },
     Dispatch {
         request_id: u64,
         invocation_id: InvocationId,
         call_id: String,
     },
+}
+
+/// What the frontend last said about a tool call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Verdict {
+    Allowed,
+    /// The call needs the user's permission.
+    Asked,
+    Refused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -528,6 +539,7 @@ struct Sim {
     history: Vec<HistoryItem>,
     /// Each tool invocation's phase, in the order they started.
     tools: Vec<(InvocationId, ToolPhase)>,
+    verdicts: HashMap<InvocationId, Verdict>,
     active_turn: Option<u64>,
     next_turn: u64,
     /// Every steer sent, with the marker its text starts with.
@@ -571,6 +583,7 @@ impl Sim {
             pending: Vec::new(),
             history: Vec::new(),
             tools: Vec::new(),
+            verdicts: HashMap::new(),
             active_turn: None,
             next_turn: 1,
             steers: Vec::new(),
@@ -627,7 +640,14 @@ impl Sim {
                     self.handle.send(UiCommand::Withdraw { ids: vec![id] });
                 }
             }
-            Op::Cancel => self.handle.send(UiCommand::Cancel),
+            Op::Cancel => {
+                self.handle.send(UiCommand::Cancel);
+                self.quiesce().await;
+                assert_eq!(
+                    self.active_turn, None,
+                    "a cancelled turn waits for something before it ends"
+                );
+            }
             Op::Pump { chunks } => self.wire.lock().unwrap().pump(usize::from(chunks) + 1),
             Op::Resolve { slot, outcome } => {
                 if !self.pending.is_empty() {
@@ -831,13 +851,20 @@ impl Sim {
 
     fn resolve(&mut self, pending: Pending, outcome: u8) {
         match pending {
-            Pending::Evaluation { request_id } => {
-                let decision = match outcome % 4 {
-                    0 => Decision::Allow,
-                    1 => Decision::Ask,
-                    2 => Decision::Deny,
-                    _ => Decision::Error("rejected by simulated preflight".into()),
+            Pending::Evaluation {
+                request_id,
+                invocation_id,
+            } => {
+                let (decision, verdict) = match outcome % 4 {
+                    0 => (Decision::Allow, Verdict::Allowed),
+                    1 => (Decision::Ask, Verdict::Asked),
+                    2 => (Decision::Deny, Verdict::Refused),
+                    _ => (
+                        Decision::Error("rejected by simulated preflight".into()),
+                        Verdict::Refused,
+                    ),
                 };
+                self.verdicts.insert(invocation_id, verdict);
                 self.handle.send(UiCommand::ToolEvaluationResponse {
                     request_id,
                     evaluation: ToolEvaluation {
@@ -846,10 +873,20 @@ impl Sim {
                     },
                 });
             }
-            Pending::Permission { request_id } => {
+            Pending::Permission {
+                request_id,
+                invocation_id,
+            } => {
+                let approved = outcome.is_multiple_of(2);
+                let verdict = if approved {
+                    Verdict::Allowed
+                } else {
+                    Verdict::Refused
+                };
+                self.verdicts.insert(invocation_id, verdict);
                 self.handle.send(UiCommand::PermissionDecision {
                     request_id,
-                    approved: outcome.is_multiple_of(2),
+                    approved,
                     message: None,
                 });
             }
@@ -883,11 +920,30 @@ impl Sim {
             self.trace.push(line);
         }
         match event {
-            EngineEvent::ToolEvaluationRequest { request_id, .. } => {
-                self.pending.push(Pending::Evaluation { request_id });
+            EngineEvent::ToolEvaluationRequest {
+                request_id,
+                invocation_id,
+                ..
+            } => {
+                self.pending.push(Pending::Evaluation {
+                    request_id,
+                    invocation_id,
+                });
             }
-            EngineEvent::RequestPermission { request_id, .. } => {
-                self.pending.push(Pending::Permission { request_id });
+            EngineEvent::RequestPermission {
+                request_id,
+                invocation_id,
+                ..
+            } => {
+                assert_eq!(
+                    self.verdicts.get(&invocation_id),
+                    Some(&Verdict::Asked),
+                    "the user is asked about a call that needs no permission"
+                );
+                self.pending.push(Pending::Permission {
+                    request_id,
+                    invocation_id,
+                });
             }
             EngineEvent::ToolDispatch {
                 request_id,
@@ -895,6 +951,11 @@ impl Sim {
                 call_id,
                 ..
             } => {
+                assert_eq!(
+                    self.verdicts.get(&invocation_id),
+                    Some(&Verdict::Allowed),
+                    "a tool ran without being allowed to"
+                );
                 self.pending.push(Pending::Dispatch {
                     request_id,
                     invocation_id,
@@ -1040,7 +1101,7 @@ fn sim_tools() -> Vec<ToolDef> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regression::lcg_bytes;
+    use crate::explore::SplitMix;
     use arbitrary::Unstructured;
 
     fn input(bytes: &[u8]) -> Input {
@@ -1188,7 +1249,7 @@ mod tests {
     fn generated_scenarios_replay_identically() {
         let _guard = crate::serial_test_guard();
         for seed in 0..120 {
-            let bytes = lcg_bytes(seed, 256);
+            let bytes = SplitMix(seed).bytes(256);
             let first = trace(input(&bytes));
             let second = trace(input(&bytes));
             assert_eq!(first, second, "seed {seed} produced different traces");
@@ -1200,7 +1261,7 @@ mod tests {
         let _guard = crate::serial_test_guard();
         let mut failures = Vec::new();
         for seed in 0..400 {
-            let bytes = lcg_bytes(seed, 256);
+            let bytes = SplitMix(seed).bytes(256);
             let scenario = input(&bytes);
             let outcome = std::panic::catch_unwind(|| run(scenario.clone()));
             if let Err(payload) = outcome {

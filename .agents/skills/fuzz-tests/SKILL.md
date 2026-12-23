@@ -19,7 +19,7 @@ scope: running, reporting, fixing and committing are separate permissions.
 - Use the current checkout at the intended revision. Never overwrite
   uncommitted changes.
 - Check `cargo xtask fuzz status` first so sessions don't overlap.
-  Report pending failures, but do not block unrelated targets on them.
+  Report pending failures. Sessions step over them, so they block nothing.
 - Start `cargo xtask fuzz session [--cpus N] [--duration SECONDS] [targets...]`
   with the user's limits. Let the runner allocate workers and rotate targets.
   Use `tmux` or a job manager so long sessions survive logout. Report the
@@ -28,10 +28,14 @@ scope: running, reporting, fixing and committing are separate permissions.
 
 ## Review
 
-Check status and the session logs when asked or when the job finishes.
-Healthy workers can continue while failures are reviewed. Distinguish setup
-failures from failing inputs. Run `cargo xtask fuzz triage <target> <artifact>`
-on the matching revision. Group related failures by fingerprint; keep failing
+Check status and the session's output when asked or when the job finishes. It
+ends with the new failures and the input that shows each, the known ones, and
+how often each check compared something. Report a check marked `NEVER CHECKED`
+after a long run: it finds nothing until its condition is fixed. Distinguish
+setup failures from failing inputs. Run `cargo xtask fuzz triage <target> <artifact>`
+on the matching revision. Sessions save one input per fingerprint; still group
+failures that share a cause. Many scenario failures are a check that models the
+app wrongly, so read the app's code before calling one an app bug. Keep failing
 inputs and diagnostic JSON when replay is inconclusive. Report findings before
 editing unless fixes were requested.
 

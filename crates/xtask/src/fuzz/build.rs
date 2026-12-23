@@ -14,6 +14,8 @@ pub(super) struct Project {
     pub root: PathBuf,
     /// Sorted fuzz target names: the `fuzz/fuzz_targets/*.rs` binaries.
     pub targets: Vec<String>,
+    /// The targets sessions explore with random scenarios.
+    scenario_targets: Vec<String>,
     target_dir: PathBuf,
     host: OnceLock<String>,
     pub runner: process::Runner,
@@ -77,6 +79,14 @@ impl Project {
         if names.is_empty() {
             bail!("fuzz/Cargo.toml declares no fuzz targets");
         }
+        let scenario_targets: Vec<String> = match &package["metadata"]["scenario-targets"] {
+            Value::Null => Vec::new(),
+            declared => serde_json::from_value(declared.clone())
+                .context("parse scenario-targets in fuzz/Cargo.toml")?,
+        };
+        if let Some(unknown) = scenario_targets.iter().find(|name| !names.contains(name)) {
+            bail!("scenario-targets in fuzz/Cargo.toml names unknown target `{unknown}`");
+        }
         let target_dir = PathBuf::from(
             metadata["target_directory"]
                 .as_str()
@@ -94,6 +104,7 @@ impl Project {
         Ok(Self {
             root,
             targets: names,
+            scenario_targets,
             target_dir,
             host: OnceLock::new(),
             runner,
@@ -119,6 +130,10 @@ impl Project {
             }
         }
         Ok(selected)
+    }
+
+    pub fn runs_scenarios(&self, target: &str) -> bool {
+        self.scenario_targets.iter().any(|name| name == target)
     }
 
     pub fn host(&self) -> Result<&str> {
@@ -152,18 +167,21 @@ impl Project {
             .join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
     }
 
-    /// `fuzz_tool`, which decodes, replays and shrinks inputs of every target.
+    /// `fuzz_tool`, which decodes, replays, shrinks and explores inputs of
+    /// every target.
     pub fn tool(&self) -> Result<PathBuf> {
         self.binary("tools", "release", "fuzz_tool")
     }
 
     /// Cargo building optimized fuzz code. cargo-fuzz only offers the `release`
-    /// profile, whose stripping and LTO would hide symbols and slow rebuilds.
+    /// profile, whose stripping and LTO would hide symbols and slow rebuilds. It
+    /// also turns debug assertions on; replays need them to fail the same way.
     fn release_cargo(&self) -> Command {
         let mut command = Command::new("cargo");
         command
             .current_dir(&self.root)
             .env("CARGO_PROFILE_RELEASE_DEBUG", "1")
+            .env("CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS", "true")
             .env("CARGO_PROFILE_RELEASE_STRIP", "none")
             .env("CARGO_PROFILE_RELEASE_LTO", "false");
         command

@@ -187,7 +187,10 @@ impl TestApp {
     }
 
     fn lua_work_runnable(&self) -> bool {
-        self.lua_work_ready() || self.tui.lua.shared().has_work_in_flight()
+        // In-flight work is read first: a job queues its payload before it ends.
+        self.tui.lua.shared().has_work_in_flight()
+            || self.tui.lua.shared().has_pending_task_events()
+            || self.lua_work_ready()
     }
 
     /// Lua work that can run now. Results from other threads are not ready

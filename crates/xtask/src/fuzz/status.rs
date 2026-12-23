@@ -50,6 +50,7 @@ pub fn run(project: &Project) -> Result<()> {
 
 /// Failure artifacts and their triage outputs (`<artifact>.json`,
 /// `<artifact>.min.json`). An artifact is triaged once it has a minimized seed.
+/// libFuzzer also saves slow inputs there, which passed.
 struct Artifacts {
     total: usize,
     untriaged: usize,
@@ -61,6 +62,10 @@ impl Artifacts {
         let artifacts: Vec<_> = files
             .iter()
             .filter(|path| path.extension().is_none_or(|ext| ext != "json"))
+            .filter(|path| {
+                path.file_name()
+                    .is_none_or(|name| !name.as_encoded_bytes().starts_with(b"slow-unit-"))
+            })
             .collect();
         let untriaged = artifacts
             .iter()
@@ -232,6 +237,7 @@ mod tests {
             "crash-a.min.json",
             "crash-b",
             "crash-b.json",
+            "slow-unit-c",
         ] {
             std::fs::write(dir.path().join(name), "x").unwrap();
         }

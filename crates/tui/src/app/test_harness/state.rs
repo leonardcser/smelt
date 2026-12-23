@@ -172,6 +172,11 @@ impl TestApp {
         self.tui.agent_is_running()
     }
 
+    /// The turn that is running, which a queued one can follow at once.
+    pub fn active_turn(&self) -> Option<u64> {
+        self.tui.conversation.runtime.turns.active_id()
+    }
+
     /// Snapshot the pending invocation identities on the active turn. Returns
     /// an empty vector when no turn is active.
     pub fn pending_tool_invocation_ids(&self) -> Vec<protocol::InvocationId> {
@@ -277,38 +282,15 @@ impl TestApp {
             .is_some_and(|text| !text.is_empty())
     }
 
-    /// Whether the follow-up started after TurnComplete will append a fresh
-    /// context note. Without a checkpoint, the incoming model-history snapshot
-    /// replaces local history and drops any current context note; with a
-    /// checkpoint, only notes before `first_live_index` survive the merge.
-    pub fn next_follow_up_appends_context_note(&self) -> bool {
-        self.follow_up_appends_context_note(self.has_pending_history_follow_up())
+    /// What each input that waits behind the running work shows as, first in
+    /// line first.
+    pub fn queued_texts(&self) -> Vec<String> {
+        self.tui.queued_texts()
     }
 
-    /// Like [`Self::next_follow_up_appends_context_note`] for a turn whose final
-    /// history drops the submitted item, so a note identical to it still starts
-    /// the follow-up.
-    pub fn next_follow_up_appends_context_note_unfiltered(&self) -> bool {
-        self.follow_up_appends_context_note(self.has_pending_history_follow_up_unfiltered())
-    }
-
-    fn follow_up_appends_context_note(&self, pending_follow_up: bool) -> bool {
-        if !self.next_queued_input_starts_turn() && !pending_follow_up {
-            return false;
-        }
-        let context = self.tui.current_context_note_text();
-        if let Some(first_live_index) = self.checkpoint_first_live_index() {
-            return !self
-                .session_history()
-                .iter()
-                .take(first_live_index)
-                .filter_map(protocol::HistoryItem::as_note)
-                .any(|note| {
-                    note.kind() == protocol::HistoryNoteKind::Context
-                        && note.text() == context.as_str()
-                });
-        }
-        true
+    /// The context note that describes the session now.
+    pub fn context_note(&self) -> String {
+        self.tui.current_context_note_text()
     }
 
     /// Side-channel: push a synthetic queued message. In production
@@ -371,24 +353,10 @@ impl TestApp {
             .map(|checkpoint| checkpoint.first_live_index)
     }
 
-    /// Number of deferred model-history notes that will be committed when the
-    /// active turn finishes successfully.
-    pub fn pending_history_append_count(&self) -> usize {
-        self.tui.conversation.runtime.pending.appends().len()
-    }
-
-    /// Whether an unconsumed deferred note will start a follow-up turn after
-    /// the active turn finishes successfully. A note identical to the item the
-    /// active turn submitted is already delivered by that turn's own history.
-    pub fn has_pending_history_follow_up(&self) -> bool {
-        self.pending_follow_up_appends(true)
-    }
-
-    /// Like [`Self::has_pending_history_follow_up`], but counts a note identical
-    /// to the submitted item as well: the turn's final history can drop that
-    /// item, leaving the note undelivered.
-    pub fn has_pending_history_follow_up_unfiltered(&self) -> bool {
-        self.pending_follow_up_appends(false)
+    /// What joins the model history at the next request or at the end of the
+    /// active turn.
+    pub fn deferred_history_appends(&self) -> Vec<protocol::HistoryAppend> {
+        self.tui.conversation.runtime.pending.appends().to_vec()
     }
 
     /// Session history index of the item the active turn submitted.
@@ -397,34 +365,6 @@ impl TestApp {
             .conversation
             .active()
             .map(|turn| turn.submitted_history_idx)
-    }
-
-    fn pending_follow_up_appends(&self, skip_submitted: bool) -> bool {
-        let submitted = self
-            .tui
-            .conversation
-            .active()
-            .filter(|_| skip_submitted)
-            .and_then(|turn| {
-                let idx = turn.submitted_history_idx;
-                self.tui
-                    .session_history_range(idx..idx + 1)
-                    .ok()?
-                    .into_iter()
-                    .next()
-            });
-        self.tui
-            .conversation
-            .runtime
-            .pending
-            .appends()
-            .iter()
-            .any(|append| {
-                append.is_delivery()
-                    && !submitted
-                        .as_ref()
-                        .is_some_and(|item| append.matches_history_item(item))
-            })
     }
 
     /// Set the configured context window size used by the prompt bar's
@@ -799,6 +739,10 @@ impl TestApp {
     }
 
     fn prompt_input_ready_base(&self, allow_pending_chord: bool) -> bool {
+        if self.tui.lua.shared().has_pending_callbacks() {
+            // They run before the next input, and can edit the prompt.
+            return false;
+        }
         let state = self.state();
         if !matches!(state.app_focus, AppFocus::Prompt)
             || state.agent_running

@@ -68,6 +68,17 @@ impl Peer {
             }
             Some("control_request") => self.own.push(Own {
                 id: frame["request_id"].as_str().unwrap_or_default().to_owned(),
+                gate: {
+                    let request = &frame["request"];
+                    let name = request["tool_name"]
+                        .as_str()
+                        .or(request["input"]["tool_name"].as_str())
+                        .unwrap_or_default();
+                    // smelt asks about its own tools when they are called, and
+                    // answers these two from its dialogs.
+                    !name.starts_with("mcp__smelt__")
+                        && !matches!(name, "AskUserQuestion" | "ExitPlanMode")
+                },
                 answers: 0,
                 cancelled: false,
             }),
