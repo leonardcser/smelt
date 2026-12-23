@@ -278,6 +278,10 @@ impl ConversationRuntime {
         self.bind_transcript_store();
     }
 
+    pub(super) fn finish_loading(&mut self) {
+        self.document_mut().finish_loading();
+    }
+
     pub(crate) fn install_rewind_prefix(
         &mut self,
         transcript: super::transcript::LoadedTranscript,

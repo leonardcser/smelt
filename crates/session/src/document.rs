@@ -19,6 +19,8 @@ pub trait RecordLog {
     /// Changes when the records are replaced whole; acknowledgements for
     /// captures of an earlier epoch no longer apply.
     fn epoch(&self) -> u64;
+    /// Advances with every change to the records of one epoch.
+    fn revision(&self) -> u64;
     fn is_empty(&self) -> bool;
     fn record_count(&self) -> usize;
     /// Whether some change is not captured into a save yet.
@@ -103,6 +105,9 @@ impl NoRecords {
 impl RecordLog for NoRecords {
     fn epoch(&self) -> u64 {
         0
+    }
+    fn revision(&self) -> u64 {
+        self.generation
     }
     fn is_empty(&self) -> bool {
         self.stored == 0
@@ -193,11 +198,21 @@ struct DocumentChanges {
     /// A save failed: the next capture rewrites everything after the durable head.
     resync: bool,
     in_flight: VecDeque<InFlightSave>,
+    /// The state that loading the stored session produced.
+    loaded: Option<LoadedState>,
     /// Last captured values, so unchanged ones are not written again.
     first_user_message: Option<Option<std::sync::Arc<str>>>,
     checkpoint: Option<Option<serde_json::Value>>,
     turns: Option<std::sync::Arc<super::turns::TurnLog>>,
     projects: Option<Vec<String>>,
+}
+
+/// Identifies a document state by its last change and its records.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct LoadedState {
+    change: u64,
+    record_epoch: u64,
+    record_revision: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -617,9 +632,12 @@ impl<R: RecordLog> SessionDocument<R> {
             || !self.records.is_empty()
     }
 
-    /// Whether some change is not durable yet.
+    /// Whether closing now would lose a change. Changes made by loading the
+    /// session, such as records built from its history, are not lost: loading
+    /// it again makes them again.
     pub fn has_unsaved_work(&self) -> bool {
         self.needs_persistence()
+            && (self.changes.resync || self.changes.loaded != Some(self.current_state()))
             && (self.changes.current > self.changes.durable
                 || self.changes.resync
                 || !self.records.durable())
@@ -654,6 +672,19 @@ impl<R: RecordLog> SessionDocument<R> {
     pub fn mark_session_unpersisted(&mut self) {
         self.changes.rewrite_all(smelt_store::StoreHead::default());
         self.records.require_full_rewrite();
+    }
+
+    fn current_state(&self) -> LoadedState {
+        LoadedState {
+            change: self.changes.current,
+            record_epoch: self.records.epoch(),
+            record_revision: self.records.revision(),
+        }
+    }
+
+    /// Loading the stored session is complete: every change so far came from it.
+    pub fn finish_loading(&mut self) {
+        self.changes.loaded = Some(self.current_state());
     }
 
     /// Installs the history of a session the store holds at `head`.

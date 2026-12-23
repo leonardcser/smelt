@@ -655,6 +655,9 @@ impl TuiApp {
             self.conversation
                 .replace_transcript_from_history(transcript);
         }
+        self.finish_transcript_turn();
+        self.conversation.finish_loading();
+        self.transcript_win_mut().follow_tail();
         if let Err(cause) = self.conversation.open_mut().claim_writer_access(writer) {
             self.notify_writer_startup_failure(&cause);
         }
@@ -751,7 +754,7 @@ impl TuiApp {
             return;
         }
         self.pending_session_save = false;
-        if self.session_document_has_unflushed_work() {
+        if self.conversation.document().has_uncaptured_work() {
             self.save_session();
         }
     }

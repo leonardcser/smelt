@@ -3244,6 +3244,112 @@ fn read_only_session_becomes_writable_after_owner_closes() {
     ));
 }
 
+#[test]
+fn reader_that_built_its_transcript_takes_over_after_owner_closes() {
+    let guard = test_home_guard();
+    let mut owner = TestApp::builder().build_with_test_home_guard(&guard);
+    // Like a headless owner, this one saves history without transcript records.
+    owner.session_append_history(HistoryItem::user(Content::text("shared history")));
+    owner.save_session_and_flush();
+    let session_id = owner.session_snapshot().id.clone();
+    let stored = session_reader(&session_id).state().unwrap();
+    assert_eq!(stored.head.transcript_record_count.get(), 0);
+    let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
+    assert!(reader.load_session_by_id(&session_id));
+    assert!(reader.session_is_read_only());
+    reader.type_text("draft survives takeover");
+
+    owner.session_append_history(HistoryItem::user(Content::text("owner's last message")));
+    owner.save_session_and_flush();
+    drop(owner);
+
+    wait_for_ownership_recovery(&mut reader);
+    assert_eq!(reader.session_message_count(), 2);
+    assert!(reader
+        .render_unsettled_silent()
+        .text()
+        .contains("owner's last message"));
+    assert_eq!(reader.prompt_source(), "draft survives takeover");
+    assert!(reader.toast().is_none());
+}
+
+#[test]
+fn reader_leaves_background_jobs_running_until_it_takes_over() {
+    let guard = test_home_guard();
+    let mut owner = TestApp::builder().build_with_test_home_guard(&guard);
+    owner.start_submitted_turn("run a job");
+    let job = owner.tool_started("job", "bash", Default::default());
+    owner.tool_finished(
+        job,
+        "job",
+        protocol::ToolOutcome::new(
+            String::new(),
+            false,
+            Some(serde_json::json!({"background": true, "background_id": "job"})),
+        ),
+        None,
+    );
+    owner.save_session_and_flush();
+    let session_id = owner.session_snapshot().id.clone();
+    let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
+    let running_jobs = |app: &mut TestApp| {
+        app.tui.sync_background_calls();
+        let history = app.tui.conversation.transcript().history();
+        history.running_background_jobs().len()
+    };
+    assert!(reader.tui.load_session_by_id(&session_id));
+    assert!(reader.tui.conversation.open().writer_is_opening());
+    assert_eq!(running_jobs(&mut reader), 1);
+    reader.wait_for_session_lifecycle();
+    assert!(reader.session_is_read_only());
+    assert_eq!(running_jobs(&mut reader), 1);
+
+    drop(owner);
+
+    wait_for_ownership_recovery(&mut reader);
+    assert_eq!(running_jobs(&mut reader), 0);
+}
+
+#[test]
+fn reader_with_unsaved_changes_can_fork_them_after_owner_closes() {
+    let guard = test_home_guard();
+    let mut owner = TestApp::builder().build_with_test_home_guard(&guard);
+    owner.session_append_history(HistoryItem::user(Content::text("shared history")));
+    owner.save_session_and_flush();
+    let session_id = owner.session_snapshot().id.clone();
+    let mut reader = TestApp::builder().build_without_test_home_reset(&guard);
+    assert!(reader.tui.load_session_by_id(&session_id));
+    assert!(reader.tui.conversation.open().writer_is_opening());
+    reader.session_append_history(HistoryItem::user(Content::text("not saved yet")));
+    reader.wait_for_session_lifecycle();
+    assert!(reader.session_is_read_only());
+    let observer = reader.tui.conversation.take_ownership_observer();
+
+    owner.session_append_history(HistoryItem::user(Content::text("owner's last message")));
+    owner.save_session_and_flush();
+    drop(owner);
+
+    wait_for_ownership_event(&observer, OwnershipRecoveryEvent::Ready);
+    reader.tui.poll_ownership_recovery();
+    assert!(reader.session_is_read_only());
+    assert_eq!(reader.session_message_count(), 2);
+    assert!(reader
+        .toast()
+        .is_some_and(|toast| toast.sticky && toast.summary.contains("/fork")));
+
+    reader.fork_session();
+    let fork_id = reader.session_snapshot().id.clone();
+    assert_ne!(fork_id, session_id);
+    assert!(!reader.session_is_read_only());
+    assert_eq!(
+        session_reader(&fork_id).history_range(0, 2).unwrap(),
+        vec![
+            HistoryItem::user(Content::text("shared history")),
+            HistoryItem::user(Content::text("not saved yet")),
+        ]
+    );
+}
+
 fn wait_for_ownership_recovery(app: &mut TestApp) {
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     while app.session_is_read_only() {

@@ -153,6 +153,14 @@ impl<R: RecordLog> OpenSession<R> {
         self.set_access(SessionAccess::WaitingForOwnership);
     }
 
+    /// Whether another process may own the session.
+    pub fn may_have_other_owner(&self) -> bool {
+        matches!(
+            self.access,
+            SessionAccess::Opening | SessionAccess::WaitingForOwnership
+        )
+    }
+
     /// Whether the session waits for ownership and its writer has stopped,
     /// so another writer may take over.
     pub fn ownership_wait_settled(&self) -> bool {

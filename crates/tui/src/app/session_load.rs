@@ -547,13 +547,18 @@ impl super::TuiApp {
             return;
         };
         match outcome {
+            Ok(_) if self.session_document_has_unflushed_work() => {
+                let reason = "it has changes this window could not save";
+                self.conversation.mark_read_only(reason.into());
+                self.notify_session_error_sticky(format!(
+                    "session stays read-only: {reason}; /fork keeps them in a new session"
+                ));
+            }
             Ok(recovered) => {
                 if !self.replace_session(recovered.prepared, Some(recovered.writer)) {
                     self.conversation
                         .mark_read_only("failed to restore session writer".into());
-                    return;
                 }
-                self.finish_loaded_transcript();
             }
             Err(error) => {
                 self.conversation.mark_read_only(error.clone());
@@ -654,16 +659,7 @@ impl super::TuiApp {
     }
 
     pub(super) fn install_prepared_session_load(&mut self, prepared: PreparedSessionLoad) -> bool {
-        if !self.replace_session(prepared, None) {
-            return false;
-        }
-        self.finish_loaded_transcript();
-        true
-    }
-
-    fn finish_loaded_transcript(&mut self) {
-        self.finish_transcript_turn();
-        self.transcript_win_mut().follow_tail();
+        self.replace_session(prepared, None)
     }
 
     pub(super) fn handle_session_load_worker_result(&mut self, result: SessionLoadWorkerResult) {
@@ -700,7 +696,6 @@ impl super::TuiApp {
                         self.lua.cancel_session_tasks();
                         self.finish_session_replacement();
                         self.adopt_session(prepared, None);
-                        self.finish_loaded_transcript();
                         if let Some(source) = forked_from {
                             self.publish_history_delta(super::history::HistoryDeltaKind::Forked);
                             self.notify(format!("forked from {}", source.id));

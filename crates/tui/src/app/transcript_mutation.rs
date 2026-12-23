@@ -23,6 +23,10 @@ impl smelt_session::RecordLog for TranscriptDocument {
         self.record_epoch()
     }
 
+    fn revision(&self) -> u64 {
+        self.history().record_change_generation()
+    }
+
     fn is_empty(&self) -> bool {
         TranscriptDocument::is_empty(self)
     }

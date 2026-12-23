@@ -1498,7 +1498,8 @@ impl TuiApp {
     }
 
     /// Ends the calls whose background work no longer runs. Work that ended
-    /// unseen, such as before this process started, gets no end time.
+    /// unseen, such as before this process started, gets no end time. Work
+    /// unknown here may still run in another process that owns the session.
     pub(crate) fn sync_background_calls(&mut self) {
         use smelt_tools::process::BackgroundJobState;
 
@@ -1511,10 +1512,12 @@ impl TuiApp {
             return;
         }
         let session = self.conversation.session().id.clone();
+        let other_owner = self.conversation.open().may_have_other_owner();
         for job in jobs {
             let (outcome, ended_at) = match self.core.background_job_state(&session, &job.job_id) {
                 BackgroundJobState::Running => continue,
                 BackgroundJobState::Ended(outcome, ended_at) => (outcome, ended_at),
+                BackgroundJobState::Gone if other_owner => continue,
                 BackgroundJobState::Gone => (protocol::BackgroundOutcome::Stopped, None),
             };
             let ended_at_ms = ended_at.map(|at| self.core.unix_ms_at(at));
