@@ -101,7 +101,8 @@ async fn program_starts_at_the_first_size_and_leaves_its_output() {
 
 #[tokio::test]
 async fn keys_and_new_sizes_reach_the_program() {
-    let mut session = Session::sh("trap 'stty size' WINCH; read a; echo got $a; read b; read b");
+    let mut session =
+        Session::sh("trap 'stty size' WINCH; read a; echo got $a; while :; do read b; done");
     for c in "hi".chars() {
         session.terminal.key(KeyCode::Char(c).into());
     }
@@ -109,7 +110,7 @@ async fn keys_and_new_sizes_reach_the_program() {
     session.shows("got hi").await;
     session.size = (20, 4);
     session.paint();
-    // The shell runs its trap once it read a line.
+    // Some shells run a trap at once, others when they have read a line.
     session.terminal.key(KeyCode::Enter.into());
     session.shows("4 20").await;
     session
