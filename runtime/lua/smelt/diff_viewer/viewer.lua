@@ -344,7 +344,7 @@ function Viewer:hints()
     actions = { { "enter", "files" }, { action = v.name == "branch" and "base" or "revision" } }
   end
   if #self.workspace.repositories > 1 then
-    actions[#actions + 1] = { action = "next_repo", label = "project" }
+    actions[#actions + 1] = { action = "next_project", label = "project" }
   else
     actions[#actions + 1] = { action = "next_view", label = "view" }
   end
@@ -409,8 +409,8 @@ function Workspace:render()
   for name in pairs(viewer.actions) do
     actions[name] = function() self.current.actions[name]() end
   end
-  actions.next_repo = function() self:cycle(1) end
-  actions.prev_repo = function() self:cycle(-1) end
+  actions.next_project = function() self:cycle(1) end
+  actions.prev_project = function() self:cycle(-1) end
   self.overlay = self.surface:overlay({ name = "smelt.diff", layout = layout, scope = "diff", actions = actions })
 end
 

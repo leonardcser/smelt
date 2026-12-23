@@ -38,7 +38,7 @@ In your shell, `smelt diff` opens the same viewer without an agent and takes the
 | `Enter`                   | Open a file, fold a folder or show the unchanged code |
 | `v` / `V`, then `y`       | Select and copy                                       |
 | `Alt+B` / `Alt+R`         | Choose the base / a revision                          |
-| `Alt+J` / `Alt+K`         | Next / previous repository, with several projects     |
+| `Alt+J` / `Alt+K`         | Next / previous project, with several attached        |
 | `r`                       | Refresh                                               |
 | `q` / `Esc` / `Ctrl+C`    | Close                                                 |
 

@@ -363,12 +363,12 @@ A scope is a part of the UI with its own keys and actions, such as `diff`. Use t
     | `]` | normal | `next_file` | Show the next file |
     | `ctrl+j` | normal | `next_file` | Show the next file |
     | `}` | normal | `next_hunk` | Jump to the next hunk |
-    | `alt+j` | normal | `next_repo` | Show the next repository |
+    | `alt+j` | normal | `next_project` | Show the next project |
     | `tab` | normal | `next_view` | Show the next view |
     | `[` | normal | `prev_file` | Show the previous file |
     | `ctrl+k` | normal | `prev_file` | Show the previous file |
     | `{` | normal | `prev_hunk` | Jump to the previous hunk |
-    | `alt+k` | normal | `prev_repo` | Show the previous repository |
+    | `alt+k` | normal | `prev_project` | Show the previous project |
     | `shift+tab` | normal | `prev_view` | Show the previous view |
     | `P` | normal | `pull` | Pull with rebase |
     | `p` | normal | `push` | Push the branch |
