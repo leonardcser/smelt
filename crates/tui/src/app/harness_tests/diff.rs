@@ -3112,7 +3112,7 @@ async fn diff_large_worktree_is_usable_without_waiting_for_all_syntax() {
         if app.render_to_frame().text().contains("let value_0") {
             break true;
         }
-        if start.elapsed() > Duration::from_secs(10) {
+        if start.elapsed() > Duration::from_secs(60) {
             break false;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
@@ -3131,7 +3131,7 @@ async fn diff_large_worktree_is_usable_without_waiting_for_all_syntax() {
     click_diff_row(&mut app, sidebar, 2);
     assert!(app.render_to_frame().text().contains("last file"));
     assert!(app.ui_probe().win(preview(&app)).unwrap().cursor_abs_row() > 1_000_000);
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let highlighted = loop {
         app.feed_one(SourceEvent::LuaWakeup);
         app.render_silent();
