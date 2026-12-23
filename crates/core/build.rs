@@ -27,7 +27,7 @@ fn main() {
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
     let root = manifest_dir.join("../../runtime/lua/smelt");
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build");
+    println!("cargo:rerun-if-changed=build_support");
     for (_, path) in BUILTINS {
         println!("cargo:rerun-if-changed=../../{path}");
     }
