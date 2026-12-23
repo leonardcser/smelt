@@ -9,6 +9,7 @@
 mod editor;
 mod headless;
 mod model;
+mod program;
 mod pty;
 mod screen;
 
@@ -129,6 +130,46 @@ const SCENARIOS: &[Scenario] = &[
         name: "flood",
         about: "a shell command that prints 200,000 lines",
         run: flood,
+    },
+    Scenario {
+        name: "program-plain",
+        about: "a program that prints 64 MiB of short lines on its own page",
+        run: |lab| program::flood(lab, "program-plain", program::plain),
+    },
+    Scenario {
+        name: "program-color",
+        about: "a program that prints 64 MiB with a color for every word",
+        run: |lab| program::flood(lab, "program-color", program::color),
+    },
+    Scenario {
+        name: "program-unicode",
+        about: "a program that prints 32 MiB of wide and joined characters",
+        run: |lab| program::flood(lab, "program-unicode", program::unicode),
+    },
+    Scenario {
+        name: "program-one-line",
+        about: "a program that prints 32 MiB without a line break",
+        run: |lab| program::flood(lab, "program-one-line", program::one_line),
+    },
+    Scenario {
+        name: "program-bells",
+        about: "a program that rings the bell for every line",
+        run: |lab| program::flood(lab, "program-bells", program::bells),
+    },
+    Scenario {
+        name: "program-titles",
+        about: "a program that sets a title for every line",
+        run: |lab| program::flood(lab, "program-titles", program::titles),
+    },
+    Scenario {
+        name: "program-endless",
+        about: "a program that never stops printing, and leaving it",
+        run: program::endless,
+    },
+    Scenario {
+        name: "program-browse",
+        about: "browsing the colored output of a program and going back to it",
+        run: program::browse_color,
     },
     Scenario {
         name: "turns",

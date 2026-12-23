@@ -143,18 +143,31 @@ impl Session {
 
     /// Wait until the screen shows `marker` and return when it did.
     pub fn wait_for(&mut self, marker: &str, timeout: Duration) -> Result<Instant, String> {
-        self.wait_until(marker, timeout, |session| session.shows(marker))
+        self.wait_until(&format!("`{marker}` on the screen"), timeout, |session| {
+            session.shows(marker)
+        })
+    }
+
+    /// Wait until the screen no longer shows `marker` and return when.
+    pub fn wait_for_gone(&mut self, marker: &str, timeout: Duration) -> Result<Instant, String> {
+        self.wait_until(&format!("screen without `{marker}`"), timeout, |session| {
+            !session.shows(marker)
+        })
     }
 
     /// Wait until `marker` is on the screen in more than one color, as
     /// highlighted source is.
     pub fn wait_for_color(&mut self, marker: &str, timeout: Duration) -> Result<Instant, String> {
-        self.wait_until(marker, timeout, |session| session.shows_colored(marker))
+        self.wait_until(
+            &format!("colored `{marker}` on the screen"),
+            timeout,
+            |session| session.shows_colored(marker),
+        )
     }
 
     fn wait_until(
         &mut self,
-        marker: &str,
+        what: &str,
         timeout: Duration,
         reached: impl Fn(&Self) -> bool,
     ) -> Result<Instant, String> {
@@ -176,7 +189,7 @@ impl Session {
             }
             if Instant::now() >= deadline {
                 return Err(format!(
-                    "no `{marker}` on the screen within {timeout:?}:\n{}",
+                    "no {what} within {timeout:?}:\n{}",
                     self.screen.screen().contents()
                 ));
             }

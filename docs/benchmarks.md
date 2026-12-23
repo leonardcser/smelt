@@ -108,6 +108,12 @@ The `editor-*` and `viewer-scroll` scenarios open generated Rust files with
 `/open` and `/edit`: a small one of 500 lines, and one of 80,000 lines just below
 the 2 MiB editing limit.
 
+The `program-*` scenarios run programs on a page of their own with `/shell`. Most
+print a file as fast as smelt reads it, which `run` and `run_per_mib` time to the
+exit status on screen, and then scroll the output that is left. `program-endless`
+and `program-browse` also time `browse`, from the key to the output as text, and
+`resume`, from the key back to the program.
+
 ## Transcript suites
 
 `cargo xtask bench transcript` runs one suite with `--suite NAME`. The default
