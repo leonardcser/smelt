@@ -434,7 +434,7 @@ mod tests {
     use crate::client::{context_window_from_models_entry, models_entry_matches};
     use crate::error::{
         backoff_delay, format_epoch_local, format_rate_limit, json_as_u64, parse_resets_at,
-        parse_retry_from_body,
+        parse_retry_after, parse_retry_from_body,
     };
     use crate::{
         api_key_auth, quota_exceeded_message, retry_delay_for, sanitize_tool_call_arguments,
@@ -839,6 +839,28 @@ mod tests {
             retry_delay_for(&missing, 0, None, now),
             Some(backoff_delay(0))
         );
+    }
+
+    #[test]
+    fn delays_the_server_asks_for_are_bounded() {
+        let huge = "99999999999999999999";
+        assert_eq!(
+            parse_retry_from_body(&format!("try again in {huge}s")),
+            None
+        );
+        for value in ["inf", "NaN", "-1", huge] {
+            let headers = [("retry-after", value)]
+                .into_iter()
+                .map(|(name, value)| (name.parse().unwrap(), value.parse().unwrap()))
+                .collect();
+            assert_eq!(parse_retry_after(&headers), None, "{value}");
+        }
+
+        let forever = Some(Duration::from_secs(u64::MAX));
+        for code in [429, 503] {
+            let err = ProviderError::from_http_at(code, "later".into(), forever, 1);
+            assert_eq!(retry_delay_for(&err, 0, forever, 1), None, "{code}");
+        }
     }
 
     #[test]

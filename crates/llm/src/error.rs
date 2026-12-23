@@ -134,7 +134,7 @@ fn classify_openai_error(
             body: error.message.to_string(),
             resets_at: error
                 .resets_at
-                .or_else(|| retry_after.map(|delay| now_secs + delay.as_secs())),
+                .or_else(|| retry_after.map(|delay| reset_time(now_secs, delay))),
         })
     } else if error.code == "context_length_exceeded" {
         Some(ProviderError::InvalidResponse(error.message.to_string()))
@@ -235,7 +235,13 @@ fn classify_openai_error_body(
     )
 }
 
-const MAX_AUTO_RATE_LIMIT_DELAY: Duration = Duration::from_secs(10 * 60);
+/// Longest wait for an automatic retry. A server that asks for more fails the
+/// request, so the user sees why instead of a turn that looks stuck.
+const MAX_AUTO_RETRY_DELAY: Duration = Duration::from_secs(10 * 60);
+
+fn reset_time(now_secs: u64, delay: Duration) -> u64 {
+    now_secs.saturating_add(delay.as_secs())
+}
 
 pub fn rate_limit_error(
     resets_at: Option<u64>,
@@ -243,7 +249,7 @@ pub fn rate_limit_error(
     now_secs: u64,
 ) -> ProviderError {
     ProviderError::RateLimited {
-        resets_at: resets_at.or_else(|| retry_after.map(|d| now_secs + d.as_secs())),
+        resets_at: resets_at.or_else(|| retry_after.map(|delay| reset_time(now_secs, delay))),
     }
 }
 
@@ -253,24 +259,19 @@ pub fn retry_delay_for(
     retry_after: Option<Duration>,
     now_secs: u64,
 ) -> Option<Duration> {
-    let backoff = backoff_delay(attempt);
-    match err {
+    let requested = match err {
         ProviderError::Network(_)
         | ProviderError::CyberPolicy { .. }
         | ProviderError::Server { .. }
         | ProviderError::Stream(_)
         | ProviderError::MalformedResponse { .. }
-        | ProviderError::RateLimited { resets_at: None } => {
-            Some(retry_after.map_or(backoff, |delay| delay.max(backoff)))
-        }
+        | ProviderError::RateLimited { resets_at: None } => retry_after.unwrap_or_default(),
         ProviderError::RateLimited {
             resets_at: Some(epoch),
-        } => {
-            let delay = Duration::from_secs(epoch.saturating_sub(now_secs));
-            (delay <= MAX_AUTO_RATE_LIMIT_DELAY).then_some(delay.max(backoff))
-        }
-        _ => None,
-    }
+        } => Duration::from_secs(epoch.saturating_sub(now_secs)),
+        _ => return None,
+    };
+    (requested <= MAX_AUTO_RETRY_DELAY).then_some(requested.max(backoff_delay(attempt)))
 }
 
 pub fn format_rate_limit(resets_at: &Option<u64>) -> String {
@@ -325,7 +326,7 @@ impl ProviderError {
         match code {
             _ if is_quota => ProviderError::QuotaExceeded {
                 resets_at: parse_resets_at(&body)
-                    .or_else(|| retry_after.map(|d| now_secs + d.as_secs())),
+                    .or_else(|| retry_after.map(|delay| reset_time(now_secs, delay))),
                 body,
             },
             401 | 403 => ProviderError::Auth(body),
@@ -371,7 +372,7 @@ pub fn parse_retry_from_body(body: &str) -> Option<Duration> {
     if unit.starts_with("ms") {
         Some(Duration::from_millis(value as u64))
     } else {
-        Some(Duration::from_secs_f64(value))
+        Duration::try_from_secs_f64(value).ok()
     }
 }
 
@@ -391,12 +392,11 @@ pub fn backoff_delay(attempt: usize) -> Duration {
     Duration::from_millis(backoff_base_ms() * 2u64.pow(attempt as u32))
 }
 
-pub fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
-    let val = resp.headers().get("retry-after")?.to_str().ok()?;
-    val.parse::<f64>()
+pub fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let seconds: f64 = headers.get("retry-after")?.to_str().ok()?.parse().ok()?;
+    Duration::try_from_secs_f64(seconds)
         .ok()
-        .filter(|&s| s > 0.0)
-        .map(Duration::from_secs_f64)
+        .filter(|delay| !delay.is_zero())
 }
 
 #[cfg(test)]

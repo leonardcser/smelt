@@ -350,7 +350,7 @@ impl ProviderClient {
         let http_status = Some(resp.status().as_u16());
         if !resp.status().is_success() {
             let code = resp.status().as_u16();
-            let retry_after = crate::parse_retry_after(&resp);
+            let retry_after = crate::parse_retry_after(resp.headers());
             let text = resp.text().await.unwrap_or_default();
             let error =
                 ProviderError::from_http_at(code, text.clone(), retry_after, self.now_secs());
