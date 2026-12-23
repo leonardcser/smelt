@@ -20,7 +20,7 @@ local banner_keys = { { "f1", "help" }, { "/", "commands" }, { "@", "attach" }, 
 -- How long a tip stays up before it counts as read.
 local READ_MS = 3000
 local MAX_READS = 2
-local STATE_NAME = "tips"
+local reads = smelt.state.persistent("tips")
 
 -- The tip shown until the next turn, when it appeared (nil while hidden), and
 -- whether this showing already counted as read.
@@ -153,18 +153,12 @@ function M._random_tip()
   return next_bound_tip(visible, math.random(#visible))
 end
 
--- Sessions run side by side, so read the counts from disk each time instead of
--- keeping a copy that would overwrite what another session saved.
-local function load_reads()
-  return __smelt_internal.state.__load(STATE_NAME)
-end
-
 -- The least read tip that has not retired. Ties go to the first registered.
 local function pick_tip()
-  local reads = load_reads()
+  local counts = reads:all()
   local best, best_reads = nil, MAX_READS
   for _, tip in ipairs(prompt_tips) do
-    local count = reads[tip.id] or 0
+    local count = counts[tip.id] or 0
     if count < best_reads and tip_visible(tip) then
       local resolved = resolve_tip(tip)
       if resolved then best, best_reads = resolved, count end
@@ -199,9 +193,7 @@ function M._prompt_tip_hidden()
   shown_at = nil
   if counted or elapsed < READ_MS or not smelt.signal.get("terminal_focused") then return end
   counted = true
-  local reads = load_reads()
-  reads[current_tip_id] = (reads[current_tip_id] or 0) + 1
-  local ok, err = pcall(__smelt_internal.state.__save, STATE_NAME, reads)
+  local ok, err = pcall(reads.update, reads, current_tip_id, function(count) return (count or 0) + 1 end)
   if not ok then smelt.log.warn("tips.save_failed", { error = tostring(err) }) end
 end
 

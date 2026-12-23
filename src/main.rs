@@ -777,12 +777,8 @@ async fn async_main(
         // point so stdout is in cooked mode - plugins (e.g. the bundled
         // resume-hint banner) can `print(...)` straight to the user's
         // terminal scrollback.
-        let (shutdown_errors, flush_error) = app.shutdown_lua();
-        for error in shutdown_errors {
+        for error in app.shutdown_lua() {
             eprintln!("smelt: {error}");
-        }
-        if let Some(error) = flush_error {
-            eprintln!("smelt: flush persistent state: {error}");
         }
         if let Some(exit) = app.quit_exit() {
             if let Some(ref message) = exit.message {

@@ -7,12 +7,12 @@ local function store() return smelt.state.persistent("model_preferred") end
 
 --- The model key stored for preference `name`, or nil.
 function M.get(name)
-  return store()[name]
+  return store():get(name)
 end
 
 --- Store `key` as the model for preference `name`; nil clears it.
 function M.set(name, key)
-  store()[name] = key
+  store():set(name, key)
 end
 
 return M

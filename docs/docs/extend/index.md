@@ -236,18 +236,38 @@ table stored twice or inside itself stay behind. The reload warns with each key
 path, such as `smelt.state.get("panel").timer is a userdata`. Every slot
 carries over, whether or not the new generation reads it.
 
-`smelt.state.persistent(name)` is backed by a JSON file in the state directory
-(see [Storage and environment](../reference/storage.md)) and survives restarts.
-Top-level assignments save automatically; after changing nested values call
-`.save()`.
+`smelt.state.persistent(name)` returns a store that survives restarts and that
+every running smelt shares. It is a JSON file in the state directory (see
+[Storage and environment](../reference/storage.md)).
 
 ```lua
-local s = smelt.state.persistent("recent_files")
-s.last_opened = "/path/to/file"   -- saved automatically
-s.history = s.history or {}
-table.insert(s.history, "another")
-s.save()                          -- nested change: save explicitly
+local recent = smelt.state.persistent("recent_files")
+
+local function opened(path)
+  recent:set("last", path)
+  recent:update("history", function(history)
+    history = history or {}
+    table.insert(history, path)
+    return history
+  end)
+end
+
+smelt.cmd.register("last-file", function()
+  smelt.notify.info(recent:get("last") or "no file yet")
+end)
 ```
+
+- `get(key)` and `all()` read what any session last wrote. They return copies,
+  so changing a returned table stores nothing.
+- `set(key, value)` stores one key and leaves the others alone. `nil` removes it.
+- `update(key, fn)` changes a value based on the current one. No write from
+  another session is lost: if the key changed meanwhile, `fn` runs again on the
+  new value. Keep `fn` free of side effects.
+
+Writes are on disk when they return, and raise in a module body: make them from
+a handler, such as `ready`. Reads open the file each time, so on hot paths such
+as paints use a value you already hold. Values that must change together
+belong in one key.
 
 ## String-literal aliases
 

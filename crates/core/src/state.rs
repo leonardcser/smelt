@@ -5,18 +5,19 @@
 //! info: a fresh launch lands where you left off, while `init.lua`
 //! still owns the actual configuration.
 
+use crate::json_store::JsonStore;
 use protocol::{AgentMode, ReasoningEffort};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::io;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Recent {
     #[serde(default)]
     pub mode: String,
     #[serde(default)]
     pub selected_model: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
@@ -41,108 +42,37 @@ impl RecentStore {
     }
 
     pub fn load(&self) -> Recent {
-        read_recent(&self.state_root).unwrap_or_default()
+        let data = self.store().read().unwrap_or_default();
+        serde_json::from_value(data.into()).unwrap_or_default()
     }
 
     pub fn set_mode(&self, mode: AgentMode) -> io::Result<()> {
-        self.update(|recent| {
-            recent.mode = mode.as_str().to_string();
-        })
+        self.store().set("mode", mode.as_str().into())
     }
 
     pub fn set_selected_model(&self, key: String) -> io::Result<()> {
-        self.update(|recent| {
-            recent.selected_model = Some(key);
-        })
+        self.store().set("selected_model", key.into())
     }
 
     pub fn set_reasoning_effort(&self, effort: ReasoningEffort) -> io::Result<()> {
-        self.update(|recent| {
-            recent.reasoning_effort = Some(effort);
-        })
+        self.store()
+            .set("reasoning_effort", serde_json::to_value(effort)?)
     }
 
-    fn update(&self, f: impl FnOnce(&mut Recent)) -> io::Result<()> {
-        let _lock = RecentLock::acquire(&self.state_root)?;
-        let mut recent = read_recent(&self.state_root)?;
-        f(&mut recent);
-        recent.save_unlocked(&self.state_root)
+    fn store(&self) -> JsonStore {
+        JsonStore::new(self.state_root.join("recent.json"))
     }
-}
-
-fn recent_path(state_root: &Path) -> PathBuf {
-    state_root.join("recent.json")
-}
-
-fn recent_lock_path(state_root: &Path) -> PathBuf {
-    state_root.join("recent.lock")
-}
-
-fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!("{action} {}: {error}", path.display()),
-    )
-}
-
-fn read_recent(state_root: &Path) -> io::Result<Recent> {
-    let path = recent_path(state_root);
-    let contents = match std::fs::read_to_string(&path) {
-        Ok(contents) => contents,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Recent::default()),
-        Err(error) => return Err(path_error("read", &path, error)),
-    };
-    Ok(serde_json::from_str(&contents).unwrap_or_default())
 }
 
 impl Recent {
-    fn save_unlocked(&self, state_root: &Path) -> io::Result<()> {
-        let path = recent_path(state_root);
-        let json = serde_json::to_string_pretty(self)
-            .map_err(|error| io::Error::other(format!("serialize {}: {error}", path.display())))?;
-        write_atomic(&path, &json).map_err(|error| path_error("write", &path, error))
-    }
-
     pub fn mode(&self) -> Option<AgentMode> {
         AgentMode::parse(&self.mode)
     }
 }
 
-struct RecentLock {
-    _file: std::fs::File,
-}
-
-impl RecentLock {
-    fn acquire(state_root: &Path) -> io::Result<Self> {
-        let path = recent_lock_path(state_root);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|error| path_error("create directory", parent, error))?;
-        }
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(&path)
-            .map_err(|error| path_error("open lock", &path, error))?;
-
-        file.lock()
-            .map_err(|error| path_error("lock", &path, error))?;
-
-        Ok(Self { _file: file })
-    }
-}
-
-fn write_atomic(path: &Path, contents: &str) -> io::Result<()> {
-    smelt_tools::fs::write_atomic(path, contents.as_bytes())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Barrier};
-    use std::time::Duration;
 
     fn with_test_state_dir<T>(f: impl FnOnce(&Path) -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
@@ -159,34 +89,20 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_updates_preserve_unrelated_fields() {
+    fn recent_picks_are_restored() {
         with_test_state_dir(|state_root| {
-            let barrier = Arc::new(Barrier::new(2));
             let store = RecentStore::new(state_root);
-
-            let b1 = barrier.clone();
-            let mode_store = store.clone();
-            let mode_thread = std::thread::spawn(move || {
-                b1.wait();
-                mode_store.update(|recent| {
-                    recent.mode = AgentMode::parse("write").unwrap().as_str().to_string();
-                    std::thread::sleep(Duration::from_millis(50));
-                })
-            });
-
-            let b2 = barrier.clone();
-            let model_store = store.clone();
-            let model_thread = std::thread::spawn(move || {
-                b2.wait();
-                model_store.set_selected_model("anthropic/claude".to_string())
-            });
-
-            mode_thread.join().unwrap().unwrap();
-            model_thread.join().unwrap().unwrap();
+            let mode = AgentMode::parse("write").unwrap();
+            store.set_mode(mode.clone()).unwrap();
+            store
+                .set_selected_model("anthropic/claude".to_string())
+                .unwrap();
+            store.set_reasoning_effort(ReasoningEffort::Off).unwrap();
 
             let recent = store.load();
-            assert_eq!(recent.mode(), Some(AgentMode::parse("write").unwrap()));
+            assert_eq!(recent.mode(), Some(mode));
             assert_eq!(recent.selected_model.as_deref(), Some("anthropic/claude"));
+            assert_eq!(recent.reasoning_effort, Some(ReasoningEffort::Off));
         });
     }
 

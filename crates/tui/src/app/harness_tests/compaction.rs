@@ -1180,10 +1180,10 @@ fn compact_ahead_learns_per_profile_and_bounds_the_lead() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        local clock, store = 0, {}
+        local clock, store = 0, smelt.state.persistent('compact_prediction')
         local function predictor()
             return require('smelt.compact_prediction').new(
-                function() return clock end, {}, function() return store end)
+                function() return clock end, {}, store)
         end
         local p = predictor()
         p.duration('slow', 100000)
@@ -1207,11 +1207,11 @@ fn compact_ahead_prefers_the_summary_times_of_its_own_session() {
     let mut app = TestApp::builder().build();
     assert!(app.run_lua(
         r#"
-        local store = { ['growth:main'] = {} }
-        for i = 1, 8 do store['growth:main'][i] = 0.1 end
+        local store = smelt.state.persistent('compact_prediction')
+        store:set('growth:main', { 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1 })
         local function predictor()
             return require('smelt.compact_prediction').new(
-                function() return 0 end, {}, function() return store end)
+                function() return 0 end, {}, store)
         end
         local long, short = predictor(), predictor()
         long.duration('summary', 300000)

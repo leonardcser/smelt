@@ -60,19 +60,8 @@ end)
 local state = smelt.state.get("compact")
 state.durations = state.durations or {}
 
-local history
-local prediction = require("smelt.compact_prediction").new(smelt.time.monotonic_ms, state.durations, function()
-	history = history or __smelt_internal.state.__load("compact_prediction")
-	return history
-end, function(key, value)
-	local ok, result = pcall(__smelt_internal.state.__compact_sample, key, value)
-	if ok then
-		history = result
-	else
-		smelt.log.info("compaction-prediction", { phase = "sample-save-failed", session_id = smelt.session.id() })
-	end
-	return ok
-end)
+local prediction = require("smelt.compact_prediction").new(
+	smelt.time.monotonic_ms, state.durations, smelt.state.persistent("compact_prediction"))
 smelt.signal.on({
 	"session_epoch", "history_epoch", "model", "reasoning", "fast_mode",
 	"settings_compact_ahead",

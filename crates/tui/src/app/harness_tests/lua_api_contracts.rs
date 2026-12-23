@@ -42,10 +42,9 @@ fn exit_unload_and_state_flush_lend_the_tui_host() {
     )
     .expect("register unload handler");
 
-    let (errors, flush_error) = app.shutdown_lua();
+    let errors = app.shutdown_lua();
 
     assert!(errors.is_empty(), "shutdown errors: {errors:?}");
-    assert_eq!(flush_error, None);
     let values: (String, String) = app
         .eval_lua("return __shutdown_host_session, __shutdown_resume")
         .expect("read shutdown callback results");
@@ -67,7 +66,7 @@ fn restart_quits_into_the_session_and_tells_unload() {
     let argv = app.restart_argv().expect("restart command");
     assert_eq!(argv.len(), 1);
 
-    let (errors, _) = app.shutdown_lua();
+    let errors = app.shutdown_lua();
     assert!(errors.is_empty(), "shutdown errors: {errors:?}");
     let reason: String = app.eval_lua("return __shutdown_reason").unwrap();
     assert_eq!(reason, "exit:restart");

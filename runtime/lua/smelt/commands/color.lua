@@ -25,17 +25,18 @@ local function tint(name)
 end
 
 local function choose(name)
-  if tint(name) then chosen[smelt.session.id()] = name ~= "default" and name or nil end
+  if tint(name) then chosen:set(smelt.session.id(), name ~= "default" and name or nil) end
 end
 
 local function show(id)
-  if colors[chosen[id]] then tint(chosen[id]) end
+  local name = chosen:get(id)
+  if colors[name] then tint(name) end
 end
 
 smelt.events.on("ready", function() show(smelt.session.id()) end)
 smelt.events.on("session_started", show)
 smelt.events.on("session_ended", function(id)
-  if chosen[id] then tint("default") end
+  if chosen:get(id) then tint("default") end
 end)
 
 appearance_picker("color", {

@@ -294,8 +294,11 @@ impl TuiApp {
     }
 
     /// Publish `split_resized` for keyed splits whose size changed, so Lua can
-    /// persist what the user chose.
+    /// persist what the user chose. A drag publishes once, when it ends.
     pub(crate) fn emit_split_resizes(&mut self) {
+        if self.ui.active_resize().is_some() {
+            return;
+        }
         let resized = self.ui.take_resized_splits();
         if resized.is_empty() {
             return;

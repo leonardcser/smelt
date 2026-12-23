@@ -1591,34 +1591,72 @@ fn reload_carries_plain_state_exactly_and_names_what_stays_behind() {
 }
 
 #[test]
-fn reload_lua_flushes_pending_persistent_state_before_clearing_timers() {
+fn persistent_state_refuses_writes_in_a_module_body() {
     let tmp = tempfile::tempdir().unwrap();
-    let init = tmp.path().join("init.lua");
     std::fs::write(
-        &init,
+        tmp.path().join("init.lua"),
         r#"
-            local s = smelt.state.persistent("flush_reload", { debounce_ms = 100000 })
-            s.value = "before-reload"
-            "#,
+        local store = smelt.state.persistent("module_body")
+        assert(store:get("value") == nil)
+        _G.write_ok, _G.write_error = pcall(store.set, store, "value", 1)
+        "#,
     )
     .unwrap();
-
     let mut app = TestApp::builder().with_config_dir(tmp.path()).build();
-    let state_path = app
-        .session_storage_root()
-        .join("plugins")
-        .join("flush_reload.json");
-    assert!(
-        !state_path.exists(),
-        "debounced save should not have reached disk before reload"
-    );
-    std::fs::write(&init, "-- no persistent write on reload\n").unwrap();
-    app.reload_lua();
+    app.run_lua_result(
+        r#"
+        assert(_G.write_ok == false)
+        assert(tostring(_G.write_error):find("unavailable while loading"), tostring(_G.write_error))
+        "#,
+    )
+    .unwrap();
+}
 
-    let raw = std::fs::read_to_string(&state_path)
-        .unwrap_or_else(|e| panic!("read {}: {e}", state_path.display()));
-    let json: serde_json::Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(json["value"], "before-reload");
+#[test]
+fn persistent_state_is_shared_by_running_sessions() {
+    let home = tempfile::tempdir().unwrap();
+    let mut first = TestApp::builder().with_runtime_home(home.path()).build();
+    let mut second = TestApp::builder().with_runtime_home(home.path()).build();
+    let open = r#"store = smelt.state.persistent("shared_probe")"#;
+    first.run_lua_result(open).unwrap();
+    second.run_lua_result(open).unwrap();
+
+    first
+        .run_lua_result(r#"store:set("a", { list = { 1, 2 } })"#)
+        .unwrap();
+    second.run_lua_result(r#"store:set("b", true)"#).unwrap();
+    first
+        .run_lua_result(
+            r#"
+            assert(store:get("a").list[2] == 2 and store:get("b") == true)
+            store:get("a").list[2] = 9
+            assert(store:get("a").list[2] == 2)
+            store:set("a", nil)
+            "#,
+        )
+        .unwrap();
+    second
+        .run_lua_result(r#"local all = store:all(); assert(all.a == nil and all.b == true)"#)
+        .unwrap();
+}
+
+#[test]
+fn persistent_update_runs_again_when_the_key_changed_meanwhile() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result(
+        r#"
+        local store = smelt.state.persistent("retry_probe")
+        store:set("n", 1)
+        local runs = 0
+        local result = store:update("n", function(n)
+            runs = runs + 1
+            if runs == 1 then store:set("n", 10) end
+            return n + 1
+        end)
+        assert(runs == 2 and result == 11 and store:get("n") == 11)
+        "#,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -1874,8 +1912,8 @@ fn ready_and_unload_fire_once_per_generation_phase() {
     assert!(app.tui.lua_reload_failure().is_some());
     assert_eq!(events(), expected);
 
-    let (errors, flush_error) = app.shutdown_lua();
-    assert!(errors.is_empty() && flush_error.is_none(), "{errors:?}");
+    let errors = app.shutdown_lua();
+    assert!(errors.is_empty(), "{errors:?}");
     expected.push_str("unload:exit:quit\n");
     assert_eq!(events(), expected);
 }
@@ -2999,8 +3037,8 @@ fn unload_handlers_persist_state_for_the_next_generation() {
         &init,
         r#"
         local probe = smelt.state.persistent("unload_probe")
-        smelt.events.on("ready", function() _G.__unloads = probe.count or 0 end)
-        smelt.events.on("unload", function() probe.count = (probe.count or 0) + 1 end)
+        smelt.events.on("ready", function() _G.__unloads = probe:get("count") or 0 end)
+        smelt.events.on("unload", function() probe:update("count", function(n) return (n or 0) + 1 end) end)
         "#,
     )
     .unwrap();

@@ -3910,7 +3910,13 @@ mod tests {
                     _G.seen = {{ version = "0.6.2" }}
                     smelt.state.persistent = function(name)
                       assert(name == "last_version", name)
-                      return _G.seen
+                      return {{
+                        get = function(_, key) return _G.seen[key] end,
+                        set = function(_, key, value) _G.seen[key] = value end,
+                      }}
+                    end
+                    smelt.events.on = function(name, fn)
+                      if name == "ready" then _G.upgrade_ready = fn end
                     end
                     smelt.banner = smelt.banner or {{}}
                     smelt.banner.source = function(_, fn) _G.upgrade_banner = fn end
@@ -4705,6 +4711,7 @@ mod tests {
                 banner,
                 "{running} after {seen}"
             );
+            rt.lua.load("_G.upgrade_ready()").exec().unwrap();
             assert_eq!(lua_eval::<String>(&rt, "return _G.seen.version"), recorded);
         }
     }

@@ -2,13 +2,13 @@
 -- and growth rates survive a session; clocks and token counts are local.
 local M = {}
 
-local function observe(store, key, value, limit)
-	local samples = store[key] or {}
+local function observe(samples, value, limit)
+	samples = samples or {}
 	table.insert(samples, value)
 	if #samples > limit then
 		table.remove(samples, 1)
 	end
-	store[key] = samples
+	return samples
 end
 
 local function quantile(samples, p)
@@ -18,14 +18,16 @@ local function quantile(samples, p)
 end
 
 -- `session` holds the summary durations the current session has seen, by model.
--- `store()` returns the samples shared by every session.
-function M.new(now, session, store, persist)
+-- `store` is the `smelt.state.Store` of samples shared by every session.
+function M.new(now, session, store)
 	local last, recent
 	local function sample(key, value)
-		if persist and persist(key, value) then
-			return
+		local ok, err = pcall(store.update, store, key, function(samples)
+			return observe(samples, value, 32)
+		end)
+		if not ok then
+			smelt.log.warn("compaction-prediction", { phase = "sample-save-failed", error = tostring(err) })
 		end
-		observe(store(), key, value, 32)
 	end
 	local function reset()
 		last, recent = nil, nil
@@ -40,12 +42,12 @@ function M.new(now, session, store, persist)
 	local function duration(model, elapsed)
 		if elapsed > 0 then
 			sample("duration:" .. model, elapsed)
-			observe(session, model, elapsed, 3)
+			session[model] = observe(session[model], elapsed, 3)
 		end
 	end
 
 	local function lead(model, summary_model, tokens, limit)
-		local history = store()
+		local history = store:all()
 		-- Summary length, and so its duration, differs far more between
 		-- sessions than within one.
 		local durations = session[summary_model] or history["duration:" .. summary_model] or {}
@@ -62,7 +64,7 @@ function M.new(now, session, store, persist)
 				-- Fit the upper quantile of the residual after the contribution
 				-- of the preceding window, not the window being predicted.
 				sample(key, rate - 0.2 * recent)
-				history = store()
+				history = store:all()
 			end
 			recent = rate
 			last = nil

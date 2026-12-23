@@ -245,7 +245,7 @@ impl TestApp {
         self.tui.try_receive_lua_wakeup()
     }
 
-    pub(crate) fn shutdown_lua(&mut self) -> (Vec<String>, Option<String>) {
+    pub(crate) fn shutdown_lua(&mut self) -> Vec<String> {
         self.tui.shutdown_lua()
     }
 

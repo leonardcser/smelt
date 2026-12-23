@@ -14,10 +14,9 @@ local STATE = {
   DONE = "done",
 }
 
-local state = smelt.state.persistent("goal", { debounce_ms = 200 })
-if type(state.sessions) ~= "table" then state.sessions = {} end
-if type(state.context_notes) ~= "table" then state.context_notes = {} end
-if type(state.next_id) ~= "number" then state.next_id = 0 end
+-- `sessions` holds goals and `context_notes` the notes sent for them, both by
+-- session id.
+local store = smelt.state.persistent("goal")
 
 local observed_context_sessions = {}
 local auto_continue = require("smelt.auto_continue")
@@ -71,20 +70,23 @@ local function now_ms()
   return smelt.time.now_ms()
 end
 
-local function next_goal_id(now)
-  state.next_id = (state.next_id or 0) + 1
-  return "goal-" .. tostring(now or now_ms()) .. "-" .. tostring(state.next_id)
-end
-
 local function session_id()
   local ok, id = pcall(smelt.session.id)
   if ok and type(id) == "string" and id ~= "" then return id end
   return "default"
 end
 
-local function sessions()
-  if type(state.sessions) ~= "table" then state.sessions = {} end
-  return state.sessions
+local function read_session(field)
+  return (store:get(field) or {})[session_id()]
+end
+
+local function write_session(field, value)
+  local id = session_id()
+  store:update(field, function(by_session)
+    by_session = by_session or {}
+    by_session[id] = value
+    return by_session
+  end)
 end
 
 local function normalize_goal(goal)
@@ -100,7 +102,6 @@ local function normalize_goal(goal)
       and goal.state ~= STATE.DONE then
     goal.state = STATE.ACTIVE
   end
-  if not goal.id or goal.id == "" then goal.id = next_goal_id(now) end
   if type(goal.created_at_ms) ~= "number" then goal.created_at_ms = now end
   if type(goal.updated_at_ms) ~= "number" then goal.updated_at_ms = goal.created_at_ms end
   if goal.state == STATE.DONE or goal.state == STATE.BLOCKED then goal.auto_continue = false end
@@ -114,10 +115,7 @@ local function normalize_goal(goal)
 end
 
 local function session_goal()
-  local key = session_id()
-  local goal = normalize_goal(sessions()[key])
-  sessions()[key] = goal
-  return goal
+  return normalize_goal(read_session("sessions"))
 end
 
 -- The `goal` signal carries the current session's goal (or nil), so anything
@@ -127,8 +125,7 @@ local function publish_goal()
 end
 
 local function store_goal(goal)
-  sessions()[session_id()] = normalize_goal(goal)
-  state.save()
+  write_session("sessions", normalize_goal(goal))
   auto_continue.refresh()
   publish_goal()
 end
@@ -178,17 +175,14 @@ end
 local function sync_context_note()
   local key = session_id()
   local text = context_text(session_goal())
-  if not observed_context_sessions[key] and state.context_notes[key] == text then
+  if not observed_context_sessions[key] and read_session("context_notes") == text then
     observed_context_sessions[key] = true
     return
   end
   observed_context_sessions[key] = true
   if smelt.session and smelt.session.context_note then
     local ok = pcall(smelt.session.context_note, CONTEXT_NOTE, text)
-    if ok then
-      state.context_notes[key] = text
-      state.save()
-    end
+    if ok then write_session("context_notes", text) end
   end
 end
 
@@ -245,7 +239,7 @@ local function apply(action, opts)
     local objective = smelt.text.trim(opts.objective or "")
     if objective == "" then return nil, "goal objective is required" end
     return store_and_sync({
-      id = next_goal_id(now),
+      id = "goal-" .. tostring(now),
       objective = objective,
       summary = present(opts.summary),
       state = STATE.ACTIVE,
@@ -353,7 +347,7 @@ local function register_headerline()
   headerline:add_builtin("goal", {
     signals = { "goal" },
     render = function()
-      local goal = session_goal()
+      local goal = smelt.signal.get("goal")
       if is_visible(goal) then return banner_items(goal) end
     end,
   })

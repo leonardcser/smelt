@@ -61,18 +61,18 @@ end
 
 -- ── first launch after an update ──────────────────────────────────────
 
--- Record the version this launch runs. Returns the previous one when it
--- differs, which happens on the first launch after an update or downgrade.
--- Source builds return nil.
-local function previous_version()
-  if not smelt.build.release then return nil end
-  local seen = smelt.state.persistent("last_version")
-  local previous = seen.version
-  seen.version = smelt.build.version
-  if previous ~= smelt.build.version then return previous end
+-- The version that ran last. It differs from this one on the first launch after
+-- an update or downgrade. Source builds neither read nor record it.
+local seen = smelt.state.persistent("last_version")
+
+if session.updated_from == nil then
+  local previous = smelt.build.release and seen:get("version")
+  session.updated_from = previous ~= smelt.build.version and previous or false
 end
 
-if session.updated_from == nil then session.updated_from = previous_version() or false end
+smelt.events.on("ready", function()
+  if smelt.build.release then seen:set("version", smelt.build.version) end
+end)
 
 -- ── checks and installs ───────────────────────────────────────────────
 

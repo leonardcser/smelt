@@ -711,7 +711,7 @@ fn screen_split_drag_keeps_right_width_and_panel_constraints() {
     app.run_lua_result(
         r#"
         assert(list:rect().width == 29 and list:rect().x == 111)
-        assert(smelt.state.persistent('splits')['screen.right'] == 29)
+        assert(smelt.state.persistent('splits'):get('screen.right') == 29)
     "#,
     )
     .unwrap();
@@ -760,6 +760,8 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
         col + 12,
         row,
     );
+    app.run_lua_result("assert(smelt.state.persistent('splits'):get('test_view') == nil)")
+        .unwrap();
     mouse(
         &mut app,
         MouseEventKind::Up(MouseButton::Left),
@@ -771,7 +773,7 @@ fn keyed_split_remembers_dragged_size_and_follows_configured_default() {
     app.run_lua_result(
         r#"
         local saved = smelt.state.persistent('splits')
-        assert(saved.test_view == 42, tostring(saved.test_view))
+        assert(saved:get('test_view') == 42, tostring(saved:get('test_view')))
         smelt.settings.splits.test_view = 25
         local reopened = smelt.ui.split('horizontal', {key = 'test_view', size = 40})
         assert(reopened:size() == 42, 'dragged size wins over the configured default')

@@ -1001,20 +1001,6 @@ impl LuaRuntime {
         self.lua.load(&code).set_name(name).exec()
     }
 
-    /// Flush dirty `smelt.state.persistent` entries before reload clears the
-    /// timers that would otherwise perform debounced saves.
-    pub fn flush_persistent_state(&self) -> Option<String> {
-        let result: LuaResult<()> = (|| {
-            let flush = crate::lua::module::internal_api_function(
-                &self.lua,
-                "smelt",
-                "__flush_persistent_state",
-            )?;
-            flush.call(())
-        })();
-        result.err().map(|e| e.to_string())
-    }
-
     /// Stage external effects and refuse live-only operations until activation.
     /// A settings-only evaluation never activates its VM.
     pub fn prepare_candidate(&mut self) {
@@ -1203,20 +1189,6 @@ impl LuaRuntime {
     pub fn activate(&self) {
         self.shared.go_live();
         self.mark_running();
-    }
-
-    /// Read every `smelt.state.persistent` entry this generation has not
-    /// written again: the generation it replaces saved after this one loaded.
-    pub fn reload_persistent_state(&self) -> Option<String> {
-        let result: LuaResult<()> = (|| {
-            let reload = crate::lua::module::internal_api_function(
-                &self.lua,
-                "smelt",
-                "__reload_persistent_state",
-            )?;
-            reload.call(())
-        })();
-        result.err().map(|e| e.to_string())
     }
 
     /// Retire this generation after its replacement activated. External
@@ -4683,25 +4655,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn bootstrap_keeps_persistent_state_flush_hook_private() {
-        let rt = LuaRuntime::new();
-
-        let publicly_visible: bool = rt
-            .lua
-            .load("return smelt.__flush_persistent_state ~= nil")
-            .eval()
-            .unwrap();
-        assert!(!publicly_visible);
-        assert!(crate::lua::module::internal_api_function(
-            &rt.lua,
-            "smelt",
-            "__flush_persistent_state"
-        )
-        .is_ok());
-        assert!(rt.flush_persistent_state().is_none());
     }
 
     fn runtime_without_builtin_groups() -> LuaRuntime {

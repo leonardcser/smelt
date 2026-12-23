@@ -1,7 +1,7 @@
 -- Remembered split sizes. A split created with `key` starts at the size the
 -- user last dragged it to, else `smelt.settings.splits[key]`, else its `size`
--- option. Every later resize is saved, debounced, to the persistent "splits"
--- state, so the size outlives the view and the process.
+-- option. Every later resize is saved to the persistent "splits" state, so the
+-- size outlives the view and the process.
 
 local ui = smelt.ui
 local create = ui.split
@@ -18,7 +18,7 @@ function ui.split(axis, opts)
   local key = opts and opts.key
   if key == nil then return create(axis, opts) end
 
-  local remembered = saved[key]
+  local remembered = saved:get(key)
   if remembered ~= nil then
     local ok, split = pcall(create, axis, with_size(opts, remembered))
     if ok then return split end
@@ -33,5 +33,5 @@ function ui.split(axis, opts)
 end
 
 smelt.events.on("split_resized", function(event)
-  saved[event.key] = event.size
+  saved:set(event.key, event.size)
 end)

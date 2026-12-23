@@ -26,6 +26,7 @@ pub mod host;
 pub mod instructions;
 #[cfg(unix)]
 pub mod ipc;
+mod json_store;
 pub mod keymap;
 pub mod lsp;
 pub mod lua;

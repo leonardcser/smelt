@@ -1030,6 +1030,18 @@
 ---@field transaction fun(self: smelt.sqlite.Database, statements: table[]) Atomically execute an array of `{sql, params?}` pairs. Rolls back on error.
 ---@field close fun(self: smelt.sqlite.Database) Release the connection.
 
+--- Named values on disk, shared by every running smelt. Each key is stored on
+--- its own, so writing one never touches a key another process wrote. Values
+--- are JSON data: booleans, numbers, strings and tables of them. Reads return
+--- a copy of what was last written, by any process; changing it stores nothing.
+--- Every read opens the file, so keep the value in a local on hot paths such
+--- as paints. Writes are on disk when they return, and raise in a module body.
+---@class smelt.state.Store
+---@field get fun(self: smelt.state.Store, key: string): any Return the value of `key`, or nil.
+---@field all fun(self: smelt.state.Store): table<string, any> Return every key and value.
+---@field set fun(self: smelt.state.Store, key: string, value: any) Store `value` under `key`; nil removes the key.
+---@field update fun(self: smelt.state.Store, key: string, fn: fun(current: any): any): any Replace the value of `key` with what `fn` returns for the current one, and return it. Atomic across processes: when another one writes `key` meanwhile, `fn` runs again on the new value, so keep it free of side effects.
+
 --- Terminal size in cells.
 ---@class smelt.terminal.Size
 ---@field width integer Terminal width in cells.

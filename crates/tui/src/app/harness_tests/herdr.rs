@@ -123,7 +123,7 @@ async fn herdr_plugin_reports_status_and_resume_then_releases_the_pane() {
     load_session(&mut app);
     assert_eq!(wait_for_calls(&mut app, &log, 3).await[2], idle);
 
-    let (errors, _) = app.shutdown_lua();
+    let errors = app.shutdown_lua();
     assert!(errors.is_empty(), "shutdown errors: {errors:?}");
     let (calls, seqs) = calls_and_seqs(&log);
     assert_eq!(calls[3..], [format!("pane release-agent {identity}")]);

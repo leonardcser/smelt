@@ -9,7 +9,7 @@ description: "Per-plugin state. Lua API reference for smelt.state in smelt, the 
 
 **Availability:** Everywhere, including headless mode.
 
-Per-plugin state. `smelt.state.get(name)` returns a table of plain data that survives `/reload` but not restart; `smelt.state.persistent(name)` returns a JSON-backed wrapper that survives restarts too.
+Per-plugin state. `smelt.state.get(name)` returns a table of plain data private to this process, which survives `/reload` but not restart. `smelt.state.persistent(name)` returns a store on disk that survives restarts and that every running smelt shares.
 
 ## `smelt.state.get`
 
@@ -26,11 +26,12 @@ warns with their key paths.
 ## `smelt.state.persistent`
 
 ```lua
-fun(name: string, opts: { debounce_ms: integer? }?): table
+fun(name: string): smelt.state.Store
 ```
 
-Return the JSON-backed state wrapper for `name`. Top-level assignments are
-saved after `opts.debounce_ms` (100 ms by default). Call `state.save()` after
-mutating nested values; `state.all` exposes the underlying table. Pending
-top-level writes are also flushed during runtime teardown and reload.
+Types: [`smelt.state.Store`](types.md#smeltstatestore)
+
+Return the store called `name`, kept in `plugins/<name>.json` in the state
+directory. Use it for what must outlive the process or reach other running
+sessions.
 

@@ -736,7 +736,7 @@ impl TuiApp {
         prepared: PreparedLuaInputs,
     ) -> Result<Option<LuaBringUpError>, LuaBringUpError> {
         if plan.replaces_running {
-            self.settle_retiring_lua(plan.kind)?;
+            self.settle_retiring_lua(plan.kind);
         }
 
         let state = plan
@@ -813,9 +813,6 @@ impl TuiApp {
             let changed_theme = generation.shared().appearance().set_session(session);
             if let Some(theme) = changed_theme {
                 staged_tui.ui.set_theme(theme);
-            }
-            if let Some(error) = generation.reload_persistent_state() {
-                errors.push(format!("reload persistent state: {error}"));
             }
         }
         self.commit_lua_generation(generation);
@@ -906,9 +903,8 @@ impl TuiApp {
     }
 
     /// Let the retiring generation finish what it owns before a candidate
-    /// loads: its queued callbacks, commands and close handlers run and its
-    /// persistent state is flushed.
-    fn settle_retiring_lua(&mut self, kind: BringUpKind) -> Result<(), LuaBringUpError> {
+    /// loads: its queued callbacks, commands and close handlers run.
+    fn settle_retiring_lua(&mut self, kind: BringUpKind) {
         // Every Lua callback retires with the generation, so a modal left
         // open could never close. The safe point waits for modals; close any
         // that a forced reload finds.
@@ -929,33 +925,19 @@ impl TuiApp {
             }
             self.pump_lua();
         }
-        let lua = self.lua.execution();
-        match crate::lua::scope_app(self, move || lua.flush_persistent_state()) {
-            Some(error) => Err(bring_up_error(
-                "state_flush",
-                None,
-                format!("flush persistent state: {error}"),
-            )),
-            None => Ok(()),
-        }
     }
 
     /// End the committed generation once its replacement validated: its
-    /// `unload` event fires against its own state, then its persistent state
-    /// is saved. Returns one message per failure.
+    /// `unload` event fires against its own state. Returns one message per
+    /// failure.
     fn unload_committed_lua(&mut self, kind: BringUpKind) -> Vec<String> {
-        let mut errors = self.emit_generation_event(
+        self.emit_generation_event(
             "unload",
             GenerationEvent {
                 kind: kind.name(),
                 reason: None,
             },
-        );
-        let lua = self.lua.execution();
-        if let Some(error) = crate::lua::scope_app(self, move || lua.flush_persistent_state()) {
-            errors.push(format!("flush persistent state: {error}"));
-        }
-        errors
+        )
     }
 
     /// Make `generation` the committed one, live, and retire the one it
@@ -1047,9 +1029,8 @@ impl TuiApp {
     }
 
     /// End the committed generation at process exit: its `unload` event
-    /// fires, then its persistent state is flushed and its child processes
-    /// are killed. Returns the handler errors and the flush error.
-    pub fn shutdown_lua(&mut self) -> (Vec<String>, Option<String>) {
+    /// fires, then its child processes are killed. Returns the handler errors.
+    pub fn shutdown_lua(&mut self) -> Vec<String> {
         let errors = self.emit_generation_event(
             "unload",
             GenerationEvent {
@@ -1057,10 +1038,8 @@ impl TuiApp {
                 reason: Some(self.exit_kind.reason()),
             },
         );
-        let lua = self.lua.execution();
-        let flush_error = crate::lua::scope_app(self, move || lua.flush_persistent_state());
         self.lua.shared().kill_children();
-        (errors, flush_error)
+        errors
     }
 
     /// Resolve `desired` into a runtime. At launch the startup selections

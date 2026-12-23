@@ -1,94 +1,54 @@
 local internal = __smelt_internal
 
--- Per-name state. Two flavours:
---   smelt.state.get(name)         → plain-data table; survives /reload only.
---   smelt.state.persistent(name)  → JSON-backed wrapper; survives restart.
---
--- Ephemeral storage lives in the VM-private capability tree, where Rust
+-- Process-local state lives in the VM-private capability tree, where Rust
 -- installs the slots carried from the previous generation before bootstrap
 -- runs. Every slot carries over, whether or not this generation reads it.
 internal.__state = internal.__state or {}
-internal.__persistent_state = internal.__persistent_state or {}
 local state = internal.__state
-local persistent_state = internal.__persistent_state
 
--- Persistent wrapper: backed by JSON under
--- `$XDG_STATE_HOME/smelt/plugins/<name>.json`. Top-level writes are
--- debounced and auto-saved; nested mutations require an explicit
--- `s.save()` call. Reads pass through to the loaded table.
-local function persistent_entry(name)
-  local entry = persistent_state[name]
-  if not entry then
-    entry = { data = internal.state.__load(name), pending = nil, dirty = false }
-    persistent_state[name] = entry
-  end
-  return entry
-end
-
-function __smelt_internal.__flush_persistent_state()
-  local errors = {}
-  for name, entry in pairs(persistent_state) do
-    if entry.pending then entry.pending:remove(); entry.pending = nil end
-    if entry.dirty then
-      local ok, err = pcall(internal.state.__save, name, entry.data or {})
-      if ok then
-        entry.dirty = false
-      else
-        errors[#errors + 1] = tostring(err)
-      end
-    end
-  end
-  if #errors > 0 then error(table.concat(errors, "\n"), 2) end
-end
-
--- Read every entry this generation has not written again, in place: the
--- generation it replaces saved after this one loaded.
-function __smelt_internal.__reload_persistent_state()
-  for name, entry in pairs(persistent_state) do
-    if not entry.dirty then
-      local data = entry.data
-      for key in pairs(data) do data[key] = nil end
-      for key, value in pairs(internal.state.__load(name)) do data[key] = value end
-    end
+local function check_name(name, api)
+  if type(name) ~= "string" or name == "" then
+    error(api .. ": name must be a non-empty string", 3)
   end
 end
 
--- Return the JSON-backed state wrapper for `name`. Top-level assignments are
--- saved after `opts.debounce_ms` (100 ms by default). Call `state.save()` after
--- mutating nested values; `state.all` exposes the underlying table. Pending
--- top-level writes are also flushed during runtime teardown and reload.
----@type fun(name: string, opts: { debounce_ms: integer? }?): table
-smelt.state.persistent = function(name, opts)
-  opts = opts or {}
-  local debounce_ms = opts.debounce_ms or 100
-  local entry = persistent_entry(name)
-  local data = entry.data
-  local function flush()
-    if entry.pending then entry.pending:remove(); entry.pending = nil end
-    internal.state.__save(name, data)
-    entry.dirty = false
+--- Named values on disk, shared by every running smelt. Each key is stored on
+--- its own, so writing one never touches a key another process wrote. Values
+--- are JSON data: booleans, numbers, strings and tables of them. Reads return
+--- a copy of what was last written, by any process; changing it stores nothing.
+--- Every read opens the file, so keep the value in a local on hot paths such
+--- as paints. Writes are on disk when they return, and raise in a module body.
+---@class smelt.state.Store
+---@field get fun(self: smelt.state.Store, key: string): any Return the value of `key`, or nil.
+---@field all fun(self: smelt.state.Store): table<string, any> Return every key and value.
+---@field set fun(self: smelt.state.Store, key: string, value: any) Store `value` under `key`; nil removes the key.
+---@field update fun(self: smelt.state.Store, key: string, fn: fun(current: any): any): any Replace the value of `key` with what `fn` returns for the current one, and return it. Atomic across processes: when another one writes `key` meanwhile, `fn` runs again on the new value, so keep it free of side effects.
+local Store = {}
+Store.__index = Store
+
+function Store:get(key) return (internal.state.__get(self.name, key)) end
+
+function Store:all() return internal.state.__all(self.name) end
+
+function Store:set(key, value)
+  self:update(key, function() return value end)
+end
+
+function Store:update(key, fn)
+  while true do
+    local current, revision = internal.state.__get(self.name, key)
+    local value = fn(current)
+    if internal.state.__replace(self.name, key, revision, value) then return value end
   end
-  local function schedule()
-    entry.dirty = true
-    if entry.pending then return end
-    entry.pending = smelt.timer.after(debounce_ms, function()
-      entry.pending = nil
-      internal.state.__save(name, data)
-      entry.dirty = false
-    end)
-  end
-  return setmetatable({}, {
-    __index = function(_, k)
-      if k == "save" then return flush end
-      if k == "all" then return data end
-      return data[k]
-    end,
-    __newindex = function(_, k, v)
-      data[k] = v
-      schedule()
-    end,
-    __pairs = function() return pairs(data) end,
-  })
+end
+
+-- Return the store called `name`, kept in `plugins/<name>.json` in the state
+-- directory. Use it for what must outlive the process or reach other running
+-- sessions.
+---@type fun(name: string): smelt.state.Store
+function smelt.state.persistent(name)
+  check_name(name, "smelt.state.persistent")
+  return setmetatable({ name = name }, Store)
 end
 
 -- Return the state table for `name`, which survives `/reload` but not
@@ -98,9 +58,7 @@ end
 -- warns with their key paths.
 ---@type fun(name: string): table
 function smelt.state.get(name)
-  if type(name) ~= "string" or name == "" then
-    error("smelt.state.get: name must be a non-empty string", 2)
-  end
+  check_name(name, "smelt.state.get")
   local s = state[name]
   if not s then
     s = {}

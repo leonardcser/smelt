@@ -1084,12 +1084,12 @@ mod runtime_path_tests {
 
         first
             .run_lua_result(&format!(
-                "local s = smelt.state.persistent({quoted_key}, {{ debounce_ms = 100000 }}); s.value = 'first'; s.save()"
+                "smelt.state.persistent({quoted_key}):set('value', 'first')"
             ))
             .expect("persist first runtime state");
         second
             .run_lua_result(&format!(
-                "local s = smelt.state.persistent({quoted_key}, {{ debounce_ms = 100000 }}); s.value = 'second'; s.save()"
+                "smelt.state.persistent({quoted_key}):set('value', 'second')"
             ))
             .expect("persist second runtime state");
 
