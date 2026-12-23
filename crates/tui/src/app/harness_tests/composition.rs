@@ -130,6 +130,39 @@ fn folded_group_keeps_highlighted_commands_on_one_row_after_resize() {
 }
 
 #[test]
+fn long_command_shows_same_hidden_line_count_grouped_and_expanded() {
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(100, 20);
+    app.run_lua_result(
+        r#"
+        execute_group = smelt.transcript.groups.register({ name = "execute", default_view = "collapsed",
+            selector = { kind = "tool", name = "bash" } })
+        "#,
+    )
+    .unwrap();
+    app.start_turn(1);
+    let script = "print('a line of the script')\n".repeat(302);
+    for (id, command) in [
+        ("first", "echo hello".to_string()),
+        ("second", format!("cat > edit.py <<'E'\n{script}E\n\n")),
+    ] {
+        app.tool_started(
+            id,
+            "bash",
+            std::collections::HashMap::from([("command".into(), serde_json::json!(command))]),
+        );
+    }
+    let grouped = app.render_to_frame().text();
+    assert!(grouped.contains("execute ×2"), "{grouped}");
+    assert!(grouped.contains("+303 lines"), "{grouped}");
+
+    app.run_lua_result("execute_group:remove()").unwrap();
+    let standalone = app.render_to_frame().text();
+    assert!(!standalone.contains("execute ×2"), "{standalone}");
+    assert!(standalone.contains("+303 lines"), "{standalone}");
+}
+
+#[test]
 fn unadorned_tool_headers_keep_semantic_names() {
     let mut app = TestApp::builder().build();
     app.set_terminal_size(72, 20);

@@ -5082,6 +5082,7 @@ mod tests {
                     status: Some("ok"),
                     background_state: None,
                     summary_text: None,
+                    summary_lines: None,
                     called_at_ms: None,
                     args: None,
                     output: Default::default(),

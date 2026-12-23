@@ -1845,6 +1845,7 @@ complete child payloads are never embedded in group renderer input.
 | `status` | `"pending"\|"confirm"\|"ok"\|"err"\|"denied"` |  | Tool status. |
 | `background_state` | `"running"\|"completed"\|"failed"\|"stopped"` |  | Current state of work running separately from the call. |
 | `summary_text` | `string` |  | Bounded plain-text summary, without title-suffix metadata such as a timeout. |
+| `summary_lines` | `integer` |  | Line count of the complete summary, without trailing blank lines. `summary_text` may hold fewer. |
 | `called_at_ms` | `integer` |  | Invocation start as Unix epoch milliseconds. |
 | `args` | `table` |  | Bounded argument previews used by collapsed labels. |
 | `output` | `{ content_lines?: integer, is_error?: boolean }` |  | Bounded output metadata. |

@@ -133,14 +133,18 @@ end
 
 local function prepare_summary(row, context, preview_label)
   local block, presentation = context.block, context.presentation
-  local summary = block.summary
+  local summary, line_count = block.summary, nil
   if preview_label then
     context.status_style = defaults.child_status_hl(block)
-    summary = preview_label(block)
-    if not presentation.fold_summary then summary = summary:gsub("[\r\n\t]+", " ") end
+    if presentation.fold_summary then
+      summary, line_count = block.summary_text, block.summary_lines
+    else
+      summary = preview_label(block):gsub("[\r\n\t]+", " ")
+    end
   end
   row.lines, row.has_text, context.hidden_lines, context.suffix = defaults.header_summary(
-    summary, block.status or "pending", presentation.fold_summary, not preview_label and context.view_state == "expanded"
+    summary, block.status or "pending", presentation.fold_summary, not preview_label and context.view_state == "expanded",
+    line_count
   )
   if row.headline then
     row.lines, row.has_text, context.hidden_lines = { row.headline }, true, 0

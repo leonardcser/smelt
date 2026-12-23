@@ -1856,15 +1856,10 @@ fn bounded_styled_text(lines: &protocol::StyledLines, max_bytes: usize) -> Strin
     text
 }
 
-fn group_child_summary(block: &Block) -> Option<String> {
+fn group_child_summary(block: &Block) -> Option<&protocol::StyledLines> {
     match block {
-        Block::ToolDraft(draft) => Some(bounded_styled_text(
-            &draft.summary,
-            GROUP_CHILD_SUMMARY_MAX_BYTES,
-        )),
-        Block::ToolCall { summary, .. } => {
-            Some(bounded_styled_text(summary, GROUP_CHILD_SUMMARY_MAX_BYTES))
-        }
+        Block::ToolDraft(draft) => Some(&draft.summary),
+        Block::ToolCall { summary, .. } => Some(summary),
         _ => None,
     }
 }
@@ -1892,6 +1887,8 @@ pub struct TranscriptGroupChildMetadata {
     pub status: Option<&'static str>,
     pub background_state: Option<&'static str>,
     pub summary_text: Option<String>,
+    /// Lines of the complete summary, which `summary_text` may cut short.
+    pub summary_lines: Option<usize>,
     pub called_at_ms: Option<u64>,
     pub args: Option<HashMap<String, serde_json::Value>>,
     pub output: TranscriptGroupChildOutputMetadata,
@@ -1941,6 +1938,7 @@ fn materialized_group_child_metadata(
             is_error: Some(output.is_error),
         })
         .unwrap_or_default();
+    let summary = group_child_summary(block);
     TranscriptGroupChildMetadata {
         id,
         kind: block.kind(),
@@ -1955,7 +1953,9 @@ fn materialized_group_child_metadata(
             _ => None,
         },
         background_state: tool_state.and_then(ToolState::display_background_state),
-        summary_text: group_child_summary(block),
+        summary_text: summary
+            .map(|summary| bounded_styled_text(summary, GROUP_CHILD_SUMMARY_MAX_BYTES)),
+        summary_lines: summary.map(protocol::StyledLines::title_line_count),
         called_at_ms: tool_state.and_then(|state| state.called_at_ms),
         args: group_child_args(block),
         output,

@@ -405,7 +405,8 @@ function M.header_label(ctx)
 end
 
 -- Normalize once, without mutating the summary used by the body or permission dialog.
-function M.header_summary(summary, status, fold, expanded)
+-- `line_count` is the length of the complete summary when `summary` is only its start.
+function M.header_summary(summary, status, fold, expanded, line_count)
   local lines = summary_lines(summary)
   local suffix = {}
   if lines[1] then
@@ -443,7 +444,7 @@ function M.header_summary(summary, status, fold, expanded)
       if not blank then break end
       lines[#lines] = nil
     end
-    if not expanded then hidden, lines = #lines - 1, { lines[1] } end
+    if not expanded then hidden, lines = math.max(0, (line_count or #lines) - 1), { lines[1] } end
   end
   return lines, has_text(lines[1]), hidden, suffix
 end

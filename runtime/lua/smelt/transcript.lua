@@ -55,6 +55,7 @@ smelt.transcript = smelt.transcript or {}
 ---@field status? "pending"|"confirm"|"ok"|"err"|"denied" Tool status.
 ---@field background_state? "running"|"completed"|"failed"|"stopped" Current state of work running separately from the call.
 ---@field summary_text? string Bounded plain-text summary, without title-suffix metadata such as a timeout.
+---@field summary_lines? integer Line count of the complete summary, without trailing blank lines. `summary_text` may hold fewer.
 ---@field called_at_ms? integer Invocation start as Unix epoch milliseconds.
 ---@field args? table Bounded argument previews used by collapsed labels.
 ---@field output? { content_lines?: integer, is_error?: boolean } Bounded output metadata.

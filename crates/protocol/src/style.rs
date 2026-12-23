@@ -293,6 +293,18 @@ impl StyledLines {
         out
     }
 
+    /// Lines of the title, without trailing blank ones.
+    pub fn title_line_count(&self) -> usize {
+        self.0
+            .iter()
+            .rposition(|line| {
+                line.iter()
+                    .filter(|span| !span.title_suffix)
+                    .any(|span| span.text.chars().any(|c| !c.is_ascii_whitespace()))
+            })
+            .map_or(0, |last| last + 1)
+    }
+
     pub fn dynamic_retained_bytes(&self) -> usize {
         self.0
             .capacity()

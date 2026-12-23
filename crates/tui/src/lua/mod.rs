@@ -2966,6 +2966,7 @@ mod tests {
             status: Some("ok"),
             background_state: None,
             summary_text: Some("probe".into()),
+            summary_lines: Some(1),
             called_at_ms: None,
             args: None,
             output: Default::default(),
