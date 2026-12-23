@@ -417,7 +417,7 @@ local function busy_reason()
 end
 
 local function away()
-  return not smelt.terminal.is_focused() or smelt.terminal.idle_ms() >= RESTART_AWAY_MS
+  return not smelt.signal.get("terminal_focused") or smelt.terminal.idle_ms() >= RESTART_AWAY_MS
 end
 
 -- Restart into the executable on disk after it loads the user's config.

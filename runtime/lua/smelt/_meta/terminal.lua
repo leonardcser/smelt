@@ -24,10 +24,6 @@ terminal.idle_ms = nil
 ---@type fun(): table
 terminal.info = nil
 
---- Return true when the smelt terminal window currently has OS focus.
----@type fun(): boolean
-terminal.is_focused = nil
-
 --- Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.
 ---@type fun(): integer?
 terminal.key_idle_ms = nil

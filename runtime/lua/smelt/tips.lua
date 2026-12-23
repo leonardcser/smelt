@@ -41,12 +41,6 @@ local function vim_enabled()
   return ok and value == true
 end
 
-local function app_focused()
-  if not smelt.terminal or not smelt.terminal.is_focused then return true end
-  local ok, value = pcall(smelt.terminal.is_focused)
-  return not ok or value ~= false
-end
-
 local function tip_visible(tip)
   if tip.when == "vim_enabled" then return vim_enabled() end
   if tip.when == "vim_disabled" then return not vim_enabled() end
@@ -203,7 +197,7 @@ function M._prompt_tip_hidden()
   if not shown_at then return end
   local elapsed = smelt.time.monotonic_ms() - shown_at
   shown_at = nil
-  if counted or elapsed < READ_MS or not app_focused() then return end
+  if counted or elapsed < READ_MS or not smelt.signal.get("terminal_focused") then return end
   counted = true
   local reads = load_reads()
   reads[current_tip_id] = (reads[current_tip_id] or 0) + 1

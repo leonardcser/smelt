@@ -810,6 +810,7 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("stream_delta"),
     event("stream_phase"),
     state("task_label"),
+    state("terminal_focused"),
     state("tokens_used"),
     event("tool_end"),
     event("tool_start"),
@@ -1181,6 +1182,8 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         None::<crate::public_status::PublicReason>,
     );
     signals.declare("docked_dialog", false);
+    // Terminals report focus changes only, not the state at launch.
+    signals.declare("terminal_focused", true);
     signals.declare("prompt_attachment", None::<AttachmentPosition>);
     signals.declare("prompt_queue_revision", 0u64);
     signals.declare("prompt_resize_active", false);

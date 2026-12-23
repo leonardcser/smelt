@@ -75,20 +75,21 @@ Use `smelt.events.on` for things that happen and `smelt.signal.on` for values
 that change. Read the current value with `smelt.signal.get(name)`. Both
 subscriptions return a handle. Call `:remove()` to unsubscribe.
 
-| Kind   | Name                  | Payload                                                         | When                                                                                                |
-| ------ | --------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| event  | `session_started`     | session id (string)                                             | A session was loaded                                                                                |
-| event  | `turn_start`          | none                                                            | The agent started a turn                                                                            |
-| event  | `turn_end`            | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                  |
-| event  | `tool_start`          | `{ tool, args }`                                                | A tool call began                                                                                   |
-| event  | `tool_end`            | `{ tool, args, is_error, elapsed_ms }`                          | A tool call finished                                                                                |
-| event  | `input_submit`        | submitted text                                                  | A non-empty input starts running                                                                    |
-| event  | `prompt_submit`       | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                 |
-| event  | `cwd_changed`         | `{ cwd, root, previous_root, cause }`                           | The session's directory changed                                                                     |
-| signal | `mode`                | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                    |
-| signal | `agent_status`        | `"idle"`, `"working"`, `"blocked"`                              | The agent starts work, stops or waits for input                                                     |
-| signal | `pending_interaction` | `"permission"`, `"question"`, `nil`                             | A dialog starts or stops waiting to open                                                            |
-| signal | `cwd_root`            | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository |
+| Kind   | Name                  | Payload                                                         | When                                                                                                       |
+| ------ | --------------------- | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| event  | `session_started`     | session id (string)                                             | A session was loaded                                                                                       |
+| event  | `turn_start`          | none                                                            | The agent started a turn                                                                                   |
+| event  | `turn_end`            | `{ cancelled, continuation_token?, error_kind?, retry_at_ms? }` | A turn finished or was interrupted                                                                         |
+| event  | `tool_start`          | `{ tool, args }`                                                | A tool call began                                                                                          |
+| event  | `tool_end`            | `{ tool, args, is_error, elapsed_ms }`                          | A tool call finished                                                                                       |
+| event  | `input_submit`        | submitted text                                                  | A non-empty input starts running                                                                           |
+| event  | `prompt_submit`       | `{ kind, empty, modal }`                                        | The prompt accepts a message, even if it runs later                                                        |
+| event  | `cwd_changed`         | `{ cwd, root, previous_root, cause }`                           | The session's directory changed                                                                            |
+| signal | `mode`                | `"read"`, `"plan"`, `"write"`, `"yolo"`                         | The mode changed                                                                                           |
+| signal | `agent_status`        | `"idle"`, `"working"`, `"blocked"`                              | The agent starts work, stops or waits for input                                                            |
+| signal | `terminal_focused`    | boolean                                                         | The terminal, or its tmux pane with `focus-events on`, gained or lost focus. `true` until the first report |
+| signal | `pending_interaction` | `"permission"`, `"question"`, `nil`                             | A dialog starts or stops waiting to open                                                                   |
+| signal | `cwd_root`            | canonical absolute path (string)                                | The workspace root changed: the Git worktree that contains the cwd, or the cwd outside a repository        |
 
 The `cause` of `cwd_changed` is `"move"` when you, the agent or a plugin moved
 the session, `"restore"` when a loaded session brought back its directory, and

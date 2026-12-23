@@ -761,10 +761,6 @@ impl PlatformLuaHost<'_> {
         self.app.clear_terminal_title(bytes)
     }
 
-    pub(crate) fn terminal_is_focused(&self) -> bool {
-        self.app.terminal_is_focused()
-    }
-
     fn idle_since(&self, time: std::time::Instant) -> u64 {
         let idle = self
             .app

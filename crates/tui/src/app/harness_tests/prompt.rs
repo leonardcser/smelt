@@ -2257,14 +2257,26 @@ fn focus_lost_cancels_stale_prompt_mouse_endpoint() {
 }
 
 #[test]
-fn lua_reports_terminal_focus_state() {
+fn terminal_focused_signal_follows_the_terminal() {
     let mut app = TestApp::builder().build();
-
-    assert!(app.run_lua(r#"assert(smelt.terminal.is_focused() == true)"#));
-    app.feed_one(SourceEvent::Term(Event::FocusLost));
-    assert!(app.run_lua(r#"assert(smelt.terminal.is_focused() == false)"#));
-    app.feed_one(SourceEvent::Term(Event::FocusGained));
-    assert!(app.run_lua(r#"assert(smelt.terminal.is_focused() == true)"#));
+    app.run_lua_result(
+        r#"
+        assert(smelt.signal.get("terminal_focused") == true)
+        changes = {}
+        smelt.signal.on("terminal_focused", function(focused) changes[#changes + 1] = tostring(focused) end)
+        "#,
+    )
+    .unwrap();
+    for event in [Event::FocusLost, Event::FocusLost, Event::FocusGained] {
+        app.feed_one(SourceEvent::Term(event));
+    }
+    app.run_lua_result(
+        r#"
+        assert(table.concat(changes, " ") == "false true", table.concat(changes, " "))
+        assert(smelt.signal.get("terminal_focused") == true)
+        "#,
+    )
+    .unwrap();
 }
 
 #[test]

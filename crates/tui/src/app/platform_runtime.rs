@@ -460,13 +460,12 @@ impl crate::app::TuiApp {
         self.platform.clear_terminal_title(bytes)
     }
 
-    pub(crate) fn terminal_is_focused(&self) -> bool {
-        self.platform.terminal_is_focused()
-    }
-
     pub(super) fn set_terminal_focus(&mut self, focused: bool) {
         self.platform.terminal_focused = focused;
         self.ui.set_terminal_focus(focused);
+        self.core
+            .signals
+            .publish_if_changed("terminal_focused", focused);
     }
 
     pub(crate) fn clear_context_window_target(&mut self) -> bool {

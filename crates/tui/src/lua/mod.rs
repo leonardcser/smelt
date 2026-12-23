@@ -3935,8 +3935,10 @@ mod tests {
                     smelt.prompt.is_modal = function() return _G.idle.modal end
                     smelt.prompt.text = function() return _G.idle.prompt end
                     smelt.prompt.queued = function() return _G.idle.queued end
-                    smelt.signal.get = function(name) return _G.idle.signals[name] end
-                    smelt.terminal.is_focused = function() return _G.idle.focused end
+                    smelt.signal.get = function(name)
+                      if name == "terminal_focused" then return _G.idle.focused end
+                      return _G.idle.signals[name]
+                    end
                     smelt.terminal.idle_ms = function() return _G.idle.idle_ms end
                     smelt.cli.config_args = function() return {{ "--config", "/home/u/work", "--lua", "x = 1" }} end
                     _G.restarts = 0

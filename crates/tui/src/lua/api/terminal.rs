@@ -230,15 +230,6 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
     )?;
 
     m.fn_(
-        "is_focused",
-        "Return true when the smelt terminal window currently has OS focus.",
-        &[],
-        |_, ()| -> LuaResult<bool> {
-            crate::lua::with_platform_host(|host| host.terminal_is_focused())
-        },
-    )?;
-
-    m.fn_(
         "key_idle_ms",
         "Milliseconds since the last key or paste outside a modal or focused overlay. Nil before the first such input. Mouse activity does not reset this clock.",
         &[],
