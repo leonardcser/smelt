@@ -19,18 +19,22 @@ pub struct DiffRun {
     pub text: String,
 }
 
+/// Texts this short together compare in well under a millisecond of work. A
+/// time limit would only make their diff depend on how busy the machine is.
+const ALWAYS_EXACT_BYTES: usize = 1024;
+
 /// The runs that turn `old` into `new`, in reading order, a deletion before
 /// the insertion that replaces it. Keeping the kept and deleted runs gives
 /// `old`; keeping the kept and inserted runs gives `new`. Compares words,
 /// then narrows each replaced stretch to the graphemes that differ, so a
 /// fixed typo shows as its changed letters.
 pub fn inline_diff(old: &str, new: &str) -> Vec<DiffRun> {
-    // This runs on the UI thread. A coarser edit is preferable to blocking input.
-    inline_diff_within(old, new, Duration::from_millis(10))
-}
-
-fn inline_diff_within(old: &str, new: &str, timeout: Duration) -> Vec<DiffRun> {
-    let diff = TextDiff::configure().timeout(timeout).diff_words(old, new);
+    let mut config = TextDiff::configure();
+    if old.len() + new.len() > ALWAYS_EXACT_BYTES {
+        // This runs on the UI thread. A coarser edit is preferable to blocking input.
+        config.timeout(Duration::from_millis(10));
+    }
+    let diff = config.diff_words(old, new);
     let old_words: Vec<&str> = diff.iter_old_slices().collect();
     let new_words: Vec<&str> = diff.iter_new_slices().collect();
     let mut runs = Vec::new();
@@ -102,11 +106,6 @@ fn common_ends(a: &str, b: &str) -> (usize, usize) {
 mod tests {
     use super::*;
 
-    /// The diff of texts far too short to reach the time limit on a busy machine.
-    fn exact_diff(old: &str, new: &str) -> Vec<DiffRun> {
-        inline_diff_within(old, new, Duration::from_secs(60))
-    }
-
     fn show(runs: &[DiffRun]) -> String {
         runs.iter()
             .map(|run| match run.kind {
@@ -119,13 +118,13 @@ mod tests {
 
     #[test]
     fn replaced_words_narrow_to_the_graphemes_that_differ() {
-        let runs = exact_diff("pleas updaet the tets", "please update the tests");
+        let runs = inline_diff("pleas updaet the tets", "please update the tests");
         assert_eq!(show(&runs), "pleas{+e+} upda[-et-]{+te+} the te{+s+}ts");
     }
 
     #[test]
     fn an_addition_is_one_inserted_run() {
-        let runs = exact_diff(
+        let runs = inline_diff(
             "rename getOrder to",
             "rename getOrder to fetchOrder in order.go",
         );
@@ -135,7 +134,7 @@ mod tests {
     #[test]
     fn runs_rebuild_both_texts() {
         let (old, new) = ("e\u{301}tait la 中文 ok", "était le 中国 ok!");
-        let runs = exact_diff(old, new);
+        let runs = inline_diff(old, new);
         let side = |skip: RunKind| -> String {
             runs.iter()
                 .filter(|run| run.kind != skip)
