@@ -18,7 +18,8 @@ You don't have to wait for a response to finish. Keep typing:
 - A second empty `Enter` sends the message now. If the agent waits for commands or
   subagents, they keep running in the background. Otherwise it interrupts and
   starts that message as a fresh turn.
-- `Esc` pulls queued messages back into the prompt so you can edit them.
+- `Esc` pulls queued messages back into the prompt so you can edit them. While
+  scrolled up, press `Esc Esc` first to jump to the latest output.
 - `Esc Esc` cancels active work.
 - `Enter` on an empty prompt after an interrupt continues the turn where it
   stopped. When idle, it continues from the last response.

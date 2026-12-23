@@ -1,4 +1,4 @@
--- Esc returns to the prompt or unqueues messages; Esc Esc jumps to the latest output, then cancels or rewinds.
+-- Esc returns to the prompt, or unqueues messages at the latest output; Esc Esc jumps to the latest output, then cancels or rewinds.
 
 local bottom_pill = smelt.transcript.pills.bottom
 
@@ -18,6 +18,8 @@ smelt.keymap.set("", "<Esc>", function()
     return false
   end
   if not smelt.prompt.win:focused() then return false end
+  -- Esc Esc jumps to the latest output before anything touches the queue.
+  if scrolled_up() then return false end
   -- Consume the key: the next Esc must not cancel the turn.
   return smelt.prompt.unqueue()
 end, { description = "leave transcript / unqueue" })
@@ -28,13 +30,13 @@ smelt.keymap.set("", "<Esc><Esc>", function(ctx)
     if restore_insert then smelt.vim.set_mode("insert") end
   end
 
-  if smelt.prompt.unqueue() then return done() end
-
-  -- Reading older output: come back to the latest before cancelling anything.
+  -- Reading older output: come back to the latest before changing anything.
   if scrolled_up() then
     smelt.transcript.follow_tail()
     return done()
   end
+
+  if smelt.prompt.unqueue() then return done() end
 
   local engine = smelt.engine.state()
   local paused = engine.paused and engine.continuation_token ~= nil
@@ -52,7 +54,7 @@ smelt.keymap.set("", "<Esc><Esc>", function(ctx)
   else
     smelt.cmd.run("rewind", { "quiet" })
   end
-end, { description = "unqueue / jump to latest / cancel work / rewind" })
+end, { description = "jump to latest / unqueue / cancel work / rewind" })
 
 -- ── pill hint ───────────────────────────────────────────────────────
 
@@ -74,18 +76,14 @@ bottom_pill:add_builtin("escape", function()
   return hinted and { text = " esc esc ", style = hint_style() } or nil
 end)
 
--- Show the hint only while Esc Esc jumps. A notice or queued message goes
--- first.
+-- Show the hint only while Esc Esc jumps. A notice goes first.
 local function sync_hint()
   local jumps = scrolled_up()
     and not smelt.signal.get("notification_visible")
-    and #smelt.prompt.queued() == 0
   if jumps == hinted then return end
   hinted = jumps
   bottom_pill:invalidate()
 end
 
 smelt.transcript.watch_view(sync_hint)
-for _, signal in ipairs({ "prompt_queue_revision", "notification_visible" }) do
-  smelt.signal.on(signal, sync_hint)
-end
+smelt.signal.on("notification_visible", sync_hint)

@@ -592,14 +592,25 @@ fn vim_double_escape_dismisses_a_notice_before_anything_else() {
 }
 
 #[test]
-fn escape_restores_queued_messages_without_jumping_or_cancelling() {
-    let mut app = scrolled_up(false);
-    app.start_turn(1);
-    app.push_queued_message("queued".into());
-    assert_eq!(pill(&mut app), (true, false));
-    double_escape(&mut app);
-    assert!(app.state().queued_inputs.is_empty());
-    assert_eq!(app.state().prompt_text, "queued");
-    assert!(app.agent_running());
-    assert!(!app.transcript_window().following_tail);
+fn escape_unqueues_only_at_the_latest_output() {
+    for vim in [false, true] {
+        let mut app = scrolled_up(vim);
+        app.start_turn(1);
+        app.push_queued_message("queued".into());
+        assert_eq!(pill(&mut app), (true, true));
+
+        app.press(KeyCode::Esc);
+        end_chord_window(&mut app);
+        assert!(!app.transcript_window().following_tail);
+        assert_eq!(app.state().queued_inputs, vec!["queued".to_string()]);
+
+        double_escape(&mut app);
+        assert!(app.transcript_window().following_tail);
+        assert_eq!(app.state().queued_inputs, vec!["queued".to_string()]);
+
+        app.press(KeyCode::Esc);
+        assert!(app.state().queued_inputs.is_empty());
+        assert_eq!(app.state().prompt_text, "queued");
+        assert!(app.agent_running());
+    }
 }
