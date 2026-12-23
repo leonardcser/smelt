@@ -231,7 +231,9 @@ pub fn dispatch<F: SessionFrontend>(frontend: &mut F, call: HostCall) {
                 let lua = frontend.lua();
                 frontend.lend(|| smelt_core::native_policy::evaluate(&lua, mode, &call))
             } else {
-                protocol::ToolEvaluation::deny()
+                protocol::ToolEvaluation::error(
+                    "smelt cannot run tools for this session: it is read-only or no longer open",
+                )
             };
             let _ = reply.send(evaluation);
         }

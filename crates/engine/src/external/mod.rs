@@ -78,7 +78,7 @@ pub struct NativeToolCall {
 }
 
 /// Asks the host to judge `call` with smelt's policy in `mode`. A host that
-/// is gone denies it.
+/// drops the request leaves the call unjudged, so it does not run.
 pub(crate) fn evaluate(
     host: &HostCallSender,
     payload: &StartTurnPayload,
@@ -93,7 +93,11 @@ pub(crate) fn evaluate(
         mode,
         reply,
     });
-    async move { rx.await.unwrap_or_else(|_| ToolEvaluation::deny()) }
+    async move {
+        rx.await.unwrap_or_else(|_| {
+            ToolEvaluation::error("smelt dropped the permission request; retry the tool")
+        })
+    }
 }
 
 /// Sleeps until `deadline`, or forever without one.

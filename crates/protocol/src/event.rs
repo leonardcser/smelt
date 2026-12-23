@@ -406,6 +406,14 @@ impl ToolEvaluation {
             metadata: ToolMetadata::default(),
         }
     }
+
+    /// The policy could not judge the call, for the reason `message` gives.
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            decision: Decision::Error(message.into()),
+            metadata: ToolMetadata::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
