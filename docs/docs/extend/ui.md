@@ -585,7 +585,7 @@ log entry. The bundled `widgets/toasts.lua` also uses `kind`, `sticky`, `scope`,
 `operation` and `session_id` to style notices and retire errors when the
 matching operation recovers. See `notice_invalidated` in `smelt.notify`.
 
-## Attachment and shell views
+## Attachment views
 
 To replace the picture above the prompt, call
 `smelt.prompt.attachment_preview:remove()` and observe the `prompt_attachment`
@@ -597,34 +597,27 @@ returns its width and height. Show `picture:buffer()` in a window with the
 `inert` surface. Use `image:prewarm` with the same arguments to prepare the
 picture in the background.
 
-`smelt.cmd.shell_panel:remove()` removes the viewer for `:!command`, not the
-shell supervisor. Subscribe to the `shell` event before running a command.
-Track its `id` from `start` through `output` batches to `exit`. Replace the
-live preview with the final `text` on exit. `smelt.cmd.cancel_shell(id)`
-only stops that execution, so closing an old viewer cannot stop a later job.
-Prompt `!command` output belongs to the transcript instead.
-
 ## Programs in windows
 
 `smelt.program.open` runs a program over the session, such as an editor, a
 file manager or a shell. The session keeps working behind it, and the page
-closes when the program ends. A program that leaves text on the screen keeps
-the page open to read it, unless you pass `keep = false`. Two slash commands,
-`/sh` for a shell and `/lazygit`:
+closes when the program ends. It stays open to read when the program failed or
+left text on the screen; `keep = "failed"` keeps it for failures only, and
+`keep = "never"` always closes it. A `/lazygit` command:
 
 ```lua
-smelt.cmd.register("sh", function()
-  smelt.program.open({ os.getenv("SHELL") or "sh" }, { keep = false })
-end, { desc = "open a shell" })
-
 smelt.cmd.register("lazygit", function()
   smelt.program.open({ "lazygit" }, {
-    on_exit = function(status)
-      if status.code ~= 0 then smelt.notify.warn("lazygit failed") end
+    keep = "never",
+    on_close = function(status)
+      if status and status.code ~= 0 then smelt.notify.warn("lazygit failed") end
     end,
   })
 end, { desc = "open lazygit" })
 ```
+
+The bundled `/shell`, `:!command` and commits in `/diff` open their pages this
+way.
 
 The first item is the program and the rest are its arguments, with no shell in
 between. For shell syntax, run `{ "sh", "-c", "make 2>&1 | less" }`.

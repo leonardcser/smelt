@@ -507,26 +507,6 @@ pub struct PromptSubmit {
     pub modal: bool,
 }
 
-/// One supervised command-line shell execution. Live output is a preview;
-/// the terminal event carries the supervisor's bounded final document.
-#[derive(Debug)]
-pub enum ShellEvent {
-    Start {
-        id: u64,
-        command: String,
-    },
-    Output {
-        id: u64,
-        text: String,
-    },
-    Exit {
-        id: u64,
-        text: String,
-        exit_code: Option<i32>,
-        termination: Option<protocol::JobTermination>,
-    },
-}
-
 /// The same identity accompanies both a failure and its recovery.
 #[derive(Debug)]
 pub enum NotificationOperation {
@@ -805,7 +785,6 @@ pub const BUILTIN_SIGNALS: &[BuiltinSignal] = &[
     event("session_started"),
     state("session_slug"),
     state("session_title"),
-    event("shell"),
     event("split_resized"),
     event("stream_delta"),
     event("stream_phase"),
@@ -1066,35 +1045,6 @@ pub(crate) fn build_with_builtins(seeds: SignalSeeds) -> Signals {
         let _ = t.set("body", event.notice.body.as_str());
         let _ = t.set("sticky", event.sticky);
         event.scope.project(&t);
-        mlua::Value::Table(t)
-    });
-    signals.register_lua_projector::<ShellEvent, _>(|event, lua| {
-        let Ok(t) = lua.create_table() else {
-            return mlua::Value::Nil;
-        };
-        let (id, kind) = match event {
-            ShellEvent::Start { id, command } => {
-                let _ = t.set("command", command.as_str());
-                (id, "start")
-            }
-            ShellEvent::Output { id, text } => {
-                let _ = t.set("text", text.as_str());
-                (id, "output")
-            }
-            ShellEvent::Exit {
-                id,
-                text,
-                exit_code,
-                termination,
-            } => {
-                let _ = t.set("text", text.as_str());
-                let _ = t.set("exit_code", *exit_code);
-                let _ = t.set("termination", termination.map(|end| end.as_str()));
-                (id, "exit")
-            }
-        };
-        let _ = t.set("kind", kind);
-        let _ = t.set("id", *id);
         mlua::Value::Table(t)
     });
     signals.register_lua_projector::<SplitResized, _>(|s, lua| {

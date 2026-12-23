@@ -1,12 +1,9 @@
-use super::ShellSink;
-
 /// Parsed shape of a raw command line typed into the prompt or cmdline.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ParsedCommand<'a> {
     Empty,
     Shell {
         script: &'a str,
-        sink: ShellSink,
     },
     Slash {
         name: &'a str,
@@ -34,7 +31,8 @@ fn split_name_arg(body: &str) -> (&str, Option<&str>) {
 
 /// Classify a raw command line without dispatching it. Prompt `/name` runs the
 /// prompt-local command surface, `:name` runs the statusline command surface,
-/// and shell escapes choose their output sink from the sigil that launched them.
+/// and `!script` puts the output of a shell script in the transcript. As in
+/// Vim, `!` is itself the name of a `:` command, with the script right after it.
 /// Statusline `/` and `?` search inputs are handled by the cmdline UI before
 /// command parsing.
 pub(crate) fn parse_command_line(line: &str) -> ParsedCommand<'_> {
@@ -45,14 +43,15 @@ pub(crate) fn parse_command_line(line: &str) -> ParsedCommand<'_> {
     if let Some(rest) = line.strip_prefix('!') {
         return ParsedCommand::Shell {
             script: smelt_buffer::text::trim_start_whitespace(rest),
-            sink: ShellSink::Transcript,
         };
     }
     if let Some(body) = line.strip_prefix(':') {
         if let Some(rest) = body.strip_prefix('!') {
-            return ParsedCommand::Shell {
-                script: smelt_buffer::text::trim_start_whitespace(rest),
-                sink: ShellSink::Command,
+            let script = smelt_buffer::text::trim_start_whitespace(rest);
+            return ParsedCommand::Ex {
+                name: "!",
+                bang: false,
+                arg: (!script.is_empty()).then_some(script),
             };
         }
         let (name, arg) = split_name_arg(body);

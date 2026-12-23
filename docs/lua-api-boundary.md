@@ -35,7 +35,7 @@ teardown work that user code must not invoke.
 
 The bundled controllers use the same primitives as plugins. A replacement
 can remove `smelt.notify.toasts`, `smelt.prompt.attachment_preview`,
-`smelt.cmd.shell_panel`, `smelt.cmd.command_line` or `smelt.win.navigation`
+`smelt.cmd.command_line` or `smelt.win.navigation`
 with `:remove()`. Lists and pickers use ordinary buffers, windows and scopes.
 The renderer materializes only visible rows and overscan. Session appearance
 uses `smelt.theme.set_layer`; Lua chooses which groups a tint patches.

@@ -47,6 +47,9 @@ fn diff_closed(app: &TestApp) -> bool {
 async fn wait_for_diff(app: &mut TestApp, done: impl Fn(&mut TestApp) -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
+        while let Some(event) = app.try_recv_app_event() {
+            app.handle_app_event(event);
+        }
         app.feed_one(SourceEvent::LuaWakeup);
         app.tick_signals();
         paint_diff(app);
@@ -5042,45 +5045,46 @@ async fn diff_q_closes_the_viewer_and_quits_a_standalone_run() {
     }
 }
 
-/// `c` and `C` run `git commit` and `git commit --amend` on the terminal, in
-/// the repository, so Git's own editor and hooks run. The header reports the
-/// new commit or Git's error.
+/// `c` and `C` run `git commit` and `git commit --amend` over the viewer, with
+/// Git's own editor and hooks. The page goes away with a commit and stays with
+/// a failure, and the header reports either.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diff_commit_runs_git_commit_on_the_terminal() {
+async fn diff_commit_opens_the_git_editor_and_stays_open_to_show_a_failed_hook() {
     let (dir, git) = two_hunk_repo();
     git(&["add", "."]);
+    let editor = "f() { printf 'subject: '; read -r subject; echo \"$subject\" > \"$1\"; }; f";
     let mut app = TestApp::builder().with_cwd(dir.path()).build();
     app.set_terminal_size(110, 20);
-    assert!(app.run_lua(
-        r#"
-        smelt.terminal.run = function(argv, opts)
-          ran = { table.concat(argv, " "), opts.cwd }
-          if argv[3] == "--amend" then return false, "error: commit-msg hook failed" end
-          smelt.process.run("git", { "commit", "-qm", "from editor" }, { cwd = opts.cwd })
-          return true
-        end
-        smelt.cmd.run("diff")
-        "#
-    ));
+    assert!(app.run_lua(&format!(
+        "smelt.os.setenv('GIT_EDITOR', [[{editor}]]); smelt.cmd.run('diff')"
+    )));
     wait_for_diff_section(&mut app, "staged 1").await;
+    let shows = |app: &mut TestApp, text: &str| app.render_to_frame().text().contains(text);
 
     app.type_char('c');
-    wait_for_diff(&mut app, |app| {
-        app.render_to_frame().text().contains("from editor")
-    })
-    .await;
-    assert!(app.run_lua("assert(ran[1] == 'git commit' and ran[2] == smelt.os.cwd())"));
+    wait_for_diff(&mut app, |app| shows(app, "subject:")).await;
+    app.type_text("from editor");
+    app.press(KeyCode::Enter);
     wait_for_diff_section(&mut app, "staged none").await;
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("subject:"), "{frame}");
+    assert!(frame.contains("from editor"), "{frame}");
     assert_eq!(git(&["log", "-1", "--format=%s"]), "from editor\n");
 
+    let hook = dir.path().join(".git/hooks/commit-msg");
+    std::fs::write(&hook, "#!/bin/sh\necho 'the hook says no' >&2\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     app.type_char('C');
-    wait_for_diff(&mut app, |app| {
-        app.render_to_frame()
-            .text()
-            .contains("commit-msg hook failed")
-    })
-    .await;
-    assert!(app.run_lua("assert(ran[1] == 'git commit --amend')"));
+    wait_for_diff(&mut app, |app| shows(app, "subject:")).await;
+    app.type_text("amended");
+    app.press(KeyCode::Enter);
+    wait_for_diff(&mut app, |app| shows(app, "exit 1")).await;
+    assert!(shows(&mut app, "the hook says no"));
+    app.press(KeyCode::Esc);
+    wait_for_diff(&mut app, |app| shows(app, "amend failed")).await;
+    assert!(!diff_closed(&app));
+    assert_eq!(git(&["log", "-1", "--format=%s"]), "from editor\n");
 }
 
 #[test]

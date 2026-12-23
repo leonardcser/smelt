@@ -211,3 +211,10 @@ Copying it copies its Mermaid source.
 Start a line with `!` to run a shell command without the agent: `!git status`.
 The output appears in the conversation, which is cheaper than asking the agent
 to run it.
+
+To keep the output out of the conversation, run `/shell git log`, or `:!git log`
+from Vim Normal mode. The command gets a page of its own with a real terminal, so
+programs such as `vim`, `less` or `sudo` work, and the agent keeps working behind
+it. The command gets every key while it runs, `Ctrl+C` included. Once it ended,
+`Esc` closes the page. `/shell` alone opens your `$SHELL`. This needs Linux or
+macOS.

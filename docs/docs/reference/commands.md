@@ -37,6 +37,7 @@ Type `/` to open the command picker with fuzzy search. Add your own with
 | `/thinking [mode]`                                                     | Set thinking block presentation: `open`, `close`, `peek`, `toggle`                                           |
 | `/reasoning [level]`                                                   | Pick a model-supported reasoning effort, or set one explicitly                                               |
 | `/ps`                                                                  | Show running and finished background commands, read their output, stop them                                  |
+| `/shell [command]`                                                     | Open a shell, or [run a command in one](../guide/prompts.md#run-a-shell-command-yourself) (also `:!command`) |
 | `/subagents`                                                           | Watch live transcripts of running agents and stop them                                                       |
 | `/notify [once|on|off|clear|status]`                                   | Override turn-end terminal notifications for this session                                                    |
 | `/history`                                                             | Fuzzy-search prompt history (also `Ctrl+R`)                                                                  |
@@ -166,6 +167,9 @@ update it automatically; press `r` to load the current repository state. Staging
 and unstaging in the viewer refresh the snapshot after the operation. Staging uses
 the selected files' current contents, not the displayed patch; refresh first if
 files may have changed. Folder and section actions use the paths in the snapshot.
+`c` commits what is staged and `C` amends the last commit. Git's own editor opens
+over the viewer, which shows again once the commit is made. When Git or a hook
+rejects it, the page stays open to read why; `Esc` goes back to the viewer.
 Refreshes preserve collapsed folders and restore selection and scroll position
 when possible.
 If a refresh fails, the previous view stays with a `stale - r refresh` marker.
@@ -177,6 +181,7 @@ If a refresh fails, the previous view stays with a `stale - r refresh` marker.
 | `[` / `]`                    | Previous/next file                                                          |
 | `{` / `}`                    | Previous/next hunk                                                          |
 | `s` / `u`, `-`               | Stage/unstage the selected file, folder, or section; `-` toggles by section |
+| `c` / `C`                    | Commit what is staged, or amend the last commit                             |
 | `Enter`                      | Expand/collapse unchanged context, or open a file or folder from the tree   |
 | `v` / `V`, `y`               | Visual selection and copy                                                   |
 | `r`                          | Refresh                                                                     |

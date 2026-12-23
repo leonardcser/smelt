@@ -14,7 +14,7 @@ fn wait_for_screen(app: &mut TestApp, text: &str) -> String {
 fn wait_until(app: &mut TestApp, what: &str, mut done: impl FnMut(&mut TestApp) -> bool) -> String {
     let deadline = wait_deadline();
     while !done(app) {
-        while let Some(event) = app.tui.platform.try_recv_app_event() {
+        while let Some(event) = app.try_recv_app_event() {
             app.handle_app_event(event);
         }
         app.settle_lua();
@@ -162,21 +162,37 @@ async fn reload_keeps_the_program_of_a_named_window_the_config_declares() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn view_stays_open_after_the_program_only_for_its_output() {
+async fn view_stays_open_after_the_program_for_its_output_or_failure() {
     let mut app = TestApp::builder().build();
-    let on_exit = "on_exit = function(status) code = status.code end";
+    let closes = |app: &mut TestApp, script: &str, keep: &str, code: i64| {
+        let on_close = "on_close = function(status) code = status.code end";
+        open(app, script, &format!("{keep} {on_close}"));
+        wait_until(app, "the page to close", |app| {
+            app.lua_int_global("code") == Some(code)
+        });
+        assert!(app.state().app_focus == AppFocus::Prompt);
+    };
+    let full_screen = "printf '\\033[?1049h full screen \\033[?1049l'";
+    closes(&mut app, full_screen, "", 0);
+    closes(&mut app, "echo done; exit 3", "keep = 'never',", 3);
+    closes(&mut app, "echo done", "keep = 'failed',", 0);
+
+    app.run_lua_result("code = nil").unwrap();
     open(
         &mut app,
-        "printf '\\033[?1049h full screen \\033[?1049l'; exit 3",
-        on_exit,
+        "exit 4",
+        "keep = 'failed', on_close = function(status) code = status.code end",
     );
-    wait_until(&mut app, "exit", |app| {
-        app.lua_int_global("code") == Some(3)
+    wait_for_screen(&mut app, "exit 4");
+    assert_eq!(app.lua_int_global("code"), None);
+    app.press(KeyCode::Esc);
+    wait_until(&mut app, "the page to close", |app| {
+        app.lua_int_global("code") == Some(4)
     });
     assert!(app.state().app_focus == AppFocus::Prompt);
 
-    open(&mut app, "echo some output; exit 4", on_exit);
-    let screen = wait_for_screen(&mut app, "exit 4");
+    open(&mut app, "echo some output", "");
+    let screen = wait_for_screen(&mut app, "exit 0");
     assert!(screen.contains("some output"), "{screen}");
     assert!(holds(&mut app, "program:text() == 'some output'"));
     app.press(KeyCode::Esc);
@@ -258,4 +274,15 @@ async fn running_program_holds_back_quitting() {
     wait_until(&mut app, "the end of the program", |app| {
         holds(app, "(program:status() or {}).signal == 1")
     });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ex_bang_runs_a_shell_command_on_a_page_that_esc_closes() {
+    let mut app = TestApp::builder().build();
+    app.run_lua_result("smelt.cmd.run(':!printf \"%s-\" a b; test -t 0 && echo tty')")
+        .unwrap();
+    wait_for_screen(&mut app, "a-b-tty");
+    wait_for_screen(&mut app, "exit 0");
+    app.press(KeyCode::Esc);
+    assert!(app.state().app_focus == AppFocus::Prompt);
 }

@@ -95,6 +95,17 @@ impl TuiApp {
         self.request_urgent_render();
     }
 
+    /// Show what the running shell job reported.
+    pub(crate) fn dispatch_exec_event(&mut self, event: crate::commands::ExecEvent) {
+        match event {
+            crate::commands::ExecEvent::Output(line) => self.append_exec_output(line),
+            crate::commands::ExecEvent::Done(output) => {
+                self.overlays.finish_execution();
+                self.finish_exec(Some(output));
+            }
+        }
+    }
+
     pub(crate) fn append_active_output_line(
         &mut self,
         invocation_id: protocol::InvocationId,

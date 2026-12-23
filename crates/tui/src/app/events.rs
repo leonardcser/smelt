@@ -114,9 +114,7 @@ impl TuiApp {
             // Mouse events fall through so wheel + scrollbar drag work on overlays.
         }
 
-        // Command views own their bindings. Only transcript jobs use the
-        // prompt's interrupt route.
-        if self.overlays.execution_sink() == Some(crate::commands::ShellSink::Transcript)
+        if self.overlays.execution_is_running()
             && matches!(
                 ev,
                 Event::Key(KeyEvent {

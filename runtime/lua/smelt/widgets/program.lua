@@ -13,8 +13,8 @@ smelt.keymap.scope(SCOPE, {
 ---@field cwd? string Directory to run in, relative to the session cwd. Defaults to it.
 ---@field env? table<string, string> Environment variables to add.
 ---@field title? string Shown above the program. Defaults to the title the program sets, else to the command.
----@field keep? boolean Whether the output stays open once the program ended. By default it does when the program leaves text on the screen, as full-screen programs do not.
----@field on_exit? fun(status: smelt.program.Status) Called when the program ended while its window is open.
+---@field keep? "output"|"failed"|"never" When the page stays open once the program ended: when it failed or left text on the screen, as full-screen programs do not (`"output"`, the default), only when it failed, or never.
+---@field on_close? fun(status: smelt.program.Status?) Called once the page closed. Without a `status`, the program still ran.
 
 local function ending(status)
   if status.error then return status.error end
@@ -32,9 +32,9 @@ function View:title()
 end
 
 function View:context()
+  if not self.program:browsing() then return "" end
   local status = self.program:status()
-  if status then return ending(status) end
-  return self.program:browsing() and "output so far" or ""
+  return status and ending(status) or "output so far"
 end
 
 function View:hints()
@@ -51,14 +51,16 @@ function View:back()
 end
 
 function View:ended()
-  local status, keep = self.program:status(), self.opts.keep
+  local status, when = self.program:status(), self.opts.keep or "output"
   if status.error then
-    keep = false
+    when = "never"
     smelt.notify.error(status.error)
-  elseif keep == nil then
-    keep = self.program:text():find("%S") ~= nil
   end
-  if keep then self.surface:invalidate() else self.overlay:close() end
+  if (when ~= "never" and status.code ~= 0) or (when == "output" and self.program:text():find("%S")) then
+    self.surface:invalidate()
+  else
+    self.overlay:close()
+  end
 end
 
 --- Run `argv`, such as `{ "nvim", "notes.md" }`, in a terminal over the
@@ -78,7 +80,12 @@ function smelt.program.open(argv, opts)
     hints = function() return self:hints() end,
   })
   local win = program:win()
-  self.overlay = self.surface:overlay({ layout = smelt.ui.leaf(win) })
+  self.overlay = self.surface:overlay({
+    layout = smelt.ui.leaf(win),
+    on_close = function()
+      if opts.on_close then opts.on_close(program:status()) end
+    end,
+  })
   win:scope(SCOPE, {
     close = function() self:back() end,
     stop = function() program:stop() end,
@@ -86,10 +93,7 @@ function smelt.program.open(argv, opts)
   win:on("dismiss", function() self:back(); return true end)
   program:on("title", function() self.surface:invalidate() end)
   program:on("mode", function() self.surface:invalidate() end)
-  program:on("exit", function()
-    self:ended()
-    if opts.on_exit then opts.on_exit(program:status()) end
-  end)
+  program:on("exit", function() self:ended() end)
   win:focus()
   return program
 end

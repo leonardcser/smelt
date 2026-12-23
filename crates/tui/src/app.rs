@@ -42,7 +42,6 @@ mod session_frontend;
 pub(crate) mod session_info;
 pub(crate) mod session_load;
 pub(crate) mod session_preview;
-mod shell;
 pub(crate) mod stream_reveal;
 #[cfg(any(test, feature = "harness"))]
 pub mod test_harness;
@@ -2883,7 +2882,7 @@ impl TuiApp {
         if let Some(msg) = initial_message {
             let trimmed = smelt_buffer::text::trim_whitespace(&msg);
             if let Some(cmd) = trimmed.strip_prefix('!') {
-                self.start_shell_escape(cmd, crate::commands::ShellSink::Transcript);
+                self.start_shell_escape(cmd);
             } else if let Some(name) = smelt_core::commands::command_name(trimmed)
                 .filter(|name| self.lua.has_command(name))
             {
@@ -3113,7 +3112,7 @@ impl TuiApp {
                 }
 
                 Some(ev) = self.overlays.next_execution_event() => {
-                    self.dispatch_shell_event(ev);
+                    self.dispatch_exec_event(ev);
                 }
 
                 _ = tokio::time::sleep(next_scheduled_frame_delay.unwrap_or(Duration::MAX)), if next_scheduled_frame_delay.is_some() => {

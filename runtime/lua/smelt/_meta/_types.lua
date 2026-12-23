@@ -901,8 +901,8 @@
 ---@field cwd? string Directory to run in, relative to the session cwd. Defaults to it.
 ---@field env? table<string, string> Environment variables to add.
 ---@field title? string Shown above the program. Defaults to the title the program sets, else to the command.
----@field keep? boolean Whether the output stays open once the program ended. By default it does when the program leaves text on the screen, as full-screen programs do not.
----@field on_exit? fun(status: smelt.program.Status) Called when the program ended while its window is open.
+---@field keep? "output"|"failed"|"never" When the page stays open once the program ended: when it failed or left text on the screen, as full-screen programs do not (`"output"`, the default), only when it failed, or never.
+---@field on_close? fun(status: smelt.program.Status?) Called once the page closed. Without a `status`, the program still ran.
 
 --- A program and its window, returned by `smelt.program.new`. The window either types into the program or, to scroll, search and copy, browses its output.
 ---@class smelt.program.Program
@@ -1640,7 +1640,7 @@
 ---@alias smelt.cli.FlagKind "boolean"|"string"|"integer"
 
 --- Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
----@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"cwd_changed"|"history"|"input_activity"|"input_submit"|"notice"|"notice_invalidated"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"shell"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
+---@alias smelt.events.Name string|"block_done"|"cmd_post"|"cmd_pre"|"confirm_resolved"|"cwd_changed"|"history"|"input_activity"|"input_submit"|"notice"|"notice_invalidated"|"prompt_submit"|"ready"|"session_ended"|"session_started"|"split_resized"|"stream_delta"|"stream_phase"|"tool_end"|"tool_start"|"turn_complete"|"turn_end"|"turn_error"|"turn_start"|"unload"
 
 --- What a file rule does: `"skip"` leaves a path out with everything beneath it, `"show"` looks at it even where Git ignores it.
 ---@alias smelt.files.Rule "skip"|"show"

@@ -43,8 +43,22 @@ function M.fetch(viewer)
   return command(viewer, "fetching", "fetch", "fetched", { "fetch", "--prune" })
 end
 
--- Commit with `git commit` on the terminal, so Git's editor, template and
--- hooks work as they do outside smelt.
+-- Run `git commit` where it can open an editor: on a page that stays open
+-- only when it fails, or on the terminal where windows cannot run programs.
+-- Git's editor, template and hooks work as they do outside smelt.
+local function run_commit(cwd, args)
+  local argv = { "git", "commit", table.unpack(args) }
+  if smelt.os.platform() == "windows" then return smelt.terminal.run(argv, { cwd = cwd }) end
+  local program
+  local status = smelt.task.external(function(id)
+    program = smelt.program.open(argv, { cwd = cwd, keep = "failed", on_close = function(status)
+      smelt.task.resume(id, status or {})
+    end })
+  end, { interactive = true })
+  if status.code == 0 then return true end
+  return nil, status.error or program:text()
+end
+
 function M.commit(viewer, amend)
   local cwd = viewer.cwd
   return { label = amend and "amending" or "committing", verb = amend and "amend" or "commit", refs = true,
@@ -54,7 +68,7 @@ function M.commit(viewer, amend)
       elseif git(cwd, { "diff", "--cached", "--quiet" }) then
         return nil, "nothing staged"
       end
-      local ok, err = smelt.terminal.run({ "git", "commit", amend and "--amend" or nil }, { cwd = cwd })
+      local ok, err = run_commit(cwd, { amend and "--amend" or nil })
       if not ok then return nil, err end
       local head = git(cwd, { "log", "-1", "--format=%h %s" })
       viewer:flash(head and util.summary(head.stdout) or "committed", "success")

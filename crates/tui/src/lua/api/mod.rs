@@ -242,14 +242,8 @@ impl LuaRuntime {
         let command_shared = Arc::clone(shared);
         let cmd = LuaMod::extend(lua, cmd_tbl, "smelt.cmd", Tier::UiHost);
         cmd.live_only_fn(
-            "cancel_shell",
-            "Cancel the supervised `:!` job identified by a `shell` event. Returns false if the job already ended or a different command is running.",
-            &["id"],
-            |_, id: u64| crate::lua::with_app(|app| app.overlays.cancel_shell(id)),
-        )?;
-        cmd.live_only_fn(
             "run",
-            "Schedule a slash command (with or without `/`), Ex command (`:`), or supervised shell command. `!command` appends to the transcript. `:!command` emits `shell` events with an `id` and a `kind`: `start` includes `command`, `output` includes live `text`, and `exit` includes bounded final `text`, optional `exit_code` and `termination` (exited, signaled, oom, stopped or failed). The app executes the command after the current Lua callback returns.",
+            "Schedule a slash command (with or without `/`), Ex command (`:`), or shell command: the output of `!command` goes to the transcript, and `:!command` runs on a page of its own, as `/shell command` does. The app executes the command after the current Lua callback returns.",
             &["line"],
             move |_, line: String| -> LuaResult<()> {
                 command_shared

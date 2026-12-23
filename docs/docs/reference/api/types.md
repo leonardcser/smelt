@@ -1292,8 +1292,8 @@ Options accepted by `smelt.program.new(argv, opts?)`.
 | `cwd` | `string` |  | Directory to run in, relative to the session cwd. Defaults to it. |
 | `env` | `table<string, string>` |  | Environment variables to add. |
 | `title` | `string` |  | Shown above the program. Defaults to the title the program sets, else to the command. |
-| `keep` | `boolean` |  | Whether the output stays open once the program ended. By default it does when the program leaves text on the screen, as full-screen programs do not. |
-| `on_exit` | `fun(status: smelt.program.Status)` |  | Called when the program ended while its window is open. |
+| `keep` | `"output"\|"failed"\|"never"` |  | When the page stays open once the program ended: when it failed or left text on the screen, as full-screen programs do not (`"output"`, the default), only when it failed, or never. |
+| `on_close` | `fun(status: smelt.program.Status?)` |  | Called once the page closed. Without a `status`, the program still ran. |
 
 ### `smelt.program.Program`
 
@@ -2327,7 +2327,7 @@ Variants: `"boolean"` \| `"string"` \| `"integer"`
 
 Name of an event. Open alias - plugin-defined event names are accepted alongside the built-in events listed here.
 
-Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"cwd_changed"` \| `"history"` \| `"input_activity"` \| `"input_submit"` \| `"notice"` \| `"notice_invalidated"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"shell"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
+Open alias - accepts any `string`. Well-known names: `"block_done"` \| `"cmd_post"` \| `"cmd_pre"` \| `"confirm_resolved"` \| `"cwd_changed"` \| `"history"` \| `"input_activity"` \| `"input_submit"` \| `"notice"` \| `"notice_invalidated"` \| `"prompt_submit"` \| `"ready"` \| `"session_ended"` \| `"session_started"` \| `"split_resized"` \| `"stream_delta"` \| `"stream_phase"` \| `"tool_end"` \| `"tool_start"` \| `"turn_complete"` \| `"turn_end"` \| `"turn_error"` \| `"turn_start"` \| `"unload"`.
 
 ### `smelt.files.Rule`
 

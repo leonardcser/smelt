@@ -18,12 +18,6 @@ pub(crate) enum CommandSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ShellSink {
-    Transcript,
-    Command,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CommandContext {
     pub(crate) source: CommandSource,
     pub(crate) queue_target: QueueStage,
@@ -68,11 +62,7 @@ impl CommandContext {
 
 pub(crate) enum ExecEvent {
     Output(String),
-    Done {
-        output: String,
-        exit_code: Option<i32>,
-        termination: Option<protocol::JobTermination>,
-    },
+    Done(String),
 }
 
 /// Live view of a supervisor-owned shell job. Output is bounded before it
@@ -80,7 +70,6 @@ pub(crate) enum ExecEvent {
 pub(crate) struct ExecHandle {
     pub rx: tokio::sync::mpsc::UnboundedReceiver<ExecEvent>,
     pub kill: tokio_util::sync::CancellationToken,
-    pub sink: ShellSink,
 }
 
 pub(crate) fn prompt_quit_alias(line: &str) -> bool {
@@ -113,13 +102,9 @@ impl TuiApp {
         let _perf = smelt_perf::perf::begin("cmd:dispatch");
         match parse_for_context(line, ctx) {
             ParsedCommand::Empty | ParsedCommand::Bare { .. } => {}
-            ParsedCommand::Shell { script, sink } => {
-                let sink = match ctx.source {
-                    CommandSource::Prompt => ShellSink::Transcript,
-                    CommandSource::Cmdline | CommandSource::Lua => sink,
-                };
+            ParsedCommand::Shell { script } => {
                 if !self.prompt.input.skip_shell_escape() {
-                    self.start_shell_escape(script, sink);
+                    self.start_shell_escape(script);
                 }
             }
             ParsedCommand::Slash { name, arg } => self.run_command_by_name(name, arg, ctx),
@@ -146,6 +131,7 @@ impl TuiApp {
                 }
             }
             "e" => self.run_command_by_name("edit", arg, ctx),
+            "!" => self.run_command_by_name("shell", arg, ctx),
             name => self.run_command_by_name(name, arg, ctx),
         }
     }
@@ -270,9 +256,9 @@ impl TuiApp {
         Some(EventOutcome::Noop)
     }
 
-    /// Spawn a supervised shell job. Its bounded output streams to `sink`, and
-    /// Ctrl+C terminates its containment boundary.
-    pub(crate) fn start_shell_escape(&mut self, raw: &str, sink: ShellSink) {
+    /// Spawn a supervised shell job. Its bounded output streams to the
+    /// transcript, and Ctrl+C terminates its containment boundary.
+    pub(crate) fn start_shell_escape(&mut self, raw: &str) {
         let cmd = smelt_buffer::text::trim_whitespace(raw);
         if cmd.is_empty() {
             return;
@@ -281,13 +267,8 @@ impl TuiApp {
             self.notify_error("a shell command is already running".into());
             return;
         }
-        match sink {
-            ShellSink::Transcript => {
-                self.start_exec(cmd.to_string());
-                self.publish_input_submit(format!("!{cmd}"));
-            }
-            ShellSink::Command => self.publish_shell_start(cmd),
-        }
+        self.start_exec(cmd.to_string());
+        self.publish_input_submit(format!("!{cmd}"));
 
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let kill = tokio_util::sync::CancellationToken::new();
@@ -319,15 +300,10 @@ impl TuiApp {
             } else {
                 out.content
             };
-            let _ = tx.send(ExecEvent::Done {
-                output,
-                exit_code: out.exit_code,
-                termination: out.termination,
-            });
+            let _ = tx.send(ExecEvent::Done(output));
         });
 
-        self.overlays
-            .install_execution(ExecHandle { rx, kill, sink });
+        self.overlays.install_execution(ExecHandle { rx, kill });
     }
 
     fn warn_if_recent_write_failed(&mut self, choice: &str, result: std::io::Result<()>) {
@@ -697,6 +673,8 @@ impl TuiApp {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     use smelt_transcript::transcript_model::Block;
@@ -709,8 +687,8 @@ mod tests {
         ParsedCommand::Ex { name, bang, arg }
     }
 
-    fn shell(script: &str, sink: ShellSink) -> ParsedCommand<'_> {
-        ParsedCommand::Shell { script, sink }
+    fn shell(script: &str) -> ParsedCommand<'_> {
+        ParsedCommand::Shell { script }
     }
 
     fn mode_blocks(app: &crate::app::TuiApp) -> Vec<&str> {
@@ -1684,7 +1662,7 @@ mod tests {
         let mut app = crate::app::test_harness::TestApp::builder()
             .with_cwd(&shell_cwd)
             .build_with_test_environment_guard(&environment_guard);
-        app.tui.start_shell_escape("pwd", ShellSink::Transcript);
+        app.tui.start_shell_escape("pwd");
         environment_guard
             .set_current_dir(&later_cwd)
             .expect("move process cwd after submission");
@@ -1693,13 +1671,7 @@ mod tests {
         while let Some(event) = app.tui.overlays.next_execution_event().await {
             match event {
                 ExecEvent::Output(line) => output.push(line),
-                ExecEvent::Done {
-                    output: final_output,
-                    exit_code,
-                    termination,
-                } => {
-                    assert_eq!(exit_code, Some(0));
-                    assert_eq!(termination, Some(protocol::JobTermination::Exited));
+                ExecEvent::Done(final_output) => {
                     assert_eq!(final_output, shell_cwd.to_string_lossy());
                     break;
                 }
@@ -1711,28 +1683,76 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shell_escape_preserves_unicode_and_replaces_invalid_utf8() {
         let mut app = crate::app::test_harness::TestApp::builder().build();
-        app.tui.start_shell_escape(
-            "printf 'besta\\314\\210tigt\\n\\377x\\n'",
-            ShellSink::Transcript,
-        );
+        app.tui
+            .start_shell_escape("printf 'besta\\314\\210tigt\\n\\377x\\n'");
 
         let mut output = Vec::new();
         while let Some(event) = app.tui.overlays.next_execution_event().await {
             match event {
                 ExecEvent::Output(line) => output.push(line),
-                ExecEvent::Done {
-                    output: final_output,
-                    exit_code,
-                    termination,
-                } => {
-                    assert_eq!(exit_code, Some(0));
-                    assert_eq!(termination, Some(protocol::JobTermination::Exited));
+                ExecEvent::Done(final_output) => {
                     assert_eq!(final_output, "besta\u{308}tigt\n\u{fffd}x");
                     break;
                 }
             }
         }
         assert_eq!(output, vec!["besta\u{308}tigt", "\u{fffd}x"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn finished_shell_escape_replaces_its_live_preview_with_the_final_output() {
+        let mut test_app = crate::app::test_harness::TestApp::builder().build();
+        let app = &mut test_app.tui;
+        app.start_shell_escape(
+            "i=1; while [ $i -le 300 ]; do printf 'line-%03d\\n' $i; i=$((i + 1)); done",
+        );
+        while app.overlays.execution_is_running() {
+            let event =
+                tokio::time::timeout(Duration::from_secs(5), app.overlays.next_execution_event())
+                    .await
+                    .expect("shell escape completes")
+                    .expect("terminal event");
+            app.dispatch_exec_event(event);
+            app.drain_signals_pending();
+        }
+
+        assert!(app.render_pending_transient_frame_to(&mut std::io::sink()));
+        let history = app.conversation.transcript().history();
+        let block = history
+            .last_transcript_block_id()
+            .and_then(|id| history.block(id))
+            .expect("completed exec block");
+        let Block::Exec { output, .. } = block else {
+            panic!("last block is exec output");
+        };
+        let output = output.snapshot();
+        assert!(output.contains("line-001"));
+        assert!(output.contains("line-300"));
+        assert!(!output.contains("live process output truncated"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_shell_escape_kills_and_reaps_its_process_group() {
+        let mut app = crate::app::test_harness::TestApp::builder().build();
+        app.tui.start_shell_escape("echo $$; sleep 30 & wait");
+        async fn next(app: &mut TuiApp) -> ExecEvent {
+            tokio::time::timeout(Duration::from_secs(5), app.overlays.next_execution_event())
+                .await
+                .expect("shell escape reports in time")
+                .expect("shell escape reports its end")
+        }
+        let ExecEvent::Output(pid) = next(&mut app.tui).await else {
+            panic!("shell escape ended before printing its pid");
+        };
+        let pid: i32 = pid.trim().parse().unwrap();
+        app.tui.overlays.cancel_execution();
+        while !matches!(next(&mut app.tui).await, ExecEvent::Done(_)) {}
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
     }
 
     #[test]
@@ -1753,11 +1773,7 @@ mod tests {
             ("!/foo bar", "/foo bar"),
         ];
         for (line, script) in cases {
-            assert_eq!(
-                parse_command_line(line),
-                shell(script, ShellSink::Transcript),
-                "{line:?}"
-            );
+            assert_eq!(parse_command_line(line), shell(script), "{line:?}");
         }
     }
 
@@ -1831,11 +1847,12 @@ mod tests {
     }
 
     #[test]
-    fn ex_bang_parses_as_command_shell() {
+    fn ex_bang_takes_the_rest_of_the_line() {
         assert_eq!(
-            parse_command_line(":!echo hi"),
-            shell("echo hi", ShellSink::Command)
+            parse_command_line(":! ls  -a | wc"),
+            ex("!", false, Some("ls  -a | wc"))
         );
+        assert_eq!(parse_command_line(":!"), ex("!", false, None));
     }
 
     #[test]

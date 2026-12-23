@@ -1,7 +1,7 @@
 use super::search::{SearchBackend, SearchSession, SearchState};
 use super::transcript::TranscriptSearchMatch;
 use super::{DeferredDialog, DeferredDialogs};
-use crate::commands::{ExecEvent, ExecHandle, ShellSink};
+use crate::commands::{ExecEvent, ExecHandle};
 use crate::smelt_edit::DocRange;
 
 /// Owns transient overlay state and process execution associated with overlays.
@@ -12,7 +12,6 @@ use crate::smelt_edit::DocRange;
 #[derive(Default)]
 pub(crate) struct OverlayRuntime {
     execution: Option<ExecHandle>,
-    shell_id: u64,
     search: SearchState,
     deferred_dialogs: DeferredDialogs,
     /// Each approval is actionable only from the modal that opened for it.
@@ -28,58 +27,18 @@ impl OverlayRuntime {
         self.execution.is_some()
     }
 
-    pub(crate) fn execution_sink(&self) -> Option<ShellSink> {
-        self.execution.as_ref().map(|handle| handle.sink)
-    }
-
-    pub(crate) fn next_shell_id(&mut self) -> u64 {
-        self.shell_id += 1;
-        self.shell_id
-    }
-
-    pub(crate) fn shell_id(&self) -> u64 {
-        self.shell_id
-    }
-
-    pub(crate) fn cancel_execution(&mut self) -> bool {
-        // Keep receiving through the terminal event, including the final
-        // bounded output and the supervisor's actual termination reason.
-        let Some(handle) = self.execution.as_ref() else {
-            return false;
-        };
-        if handle.kill.is_cancelled() {
-            return false;
+    /// Stop the running job, which still delivers its final output.
+    pub(crate) fn cancel_execution(&self) {
+        if let Some(handle) = &self.execution {
+            handle.kill.cancel();
         }
-        handle.kill.cancel();
-        true
-    }
-
-    pub(crate) fn cancel_shell(&mut self, id: u64) -> bool {
-        self.shell_id == id
-            && self.execution_sink() == Some(ShellSink::Command)
-            && self.cancel_execution()
     }
 
     pub(crate) async fn next_execution_event(&mut self) -> Option<ExecEvent> {
-        let Some(handle) = self.execution.as_mut() else {
-            return std::future::pending().await;
-        };
-        let mut event = handle.rx.recv().await?;
-        // Cross into Lua once per burst, not per line. The final document
-        // supersedes any preview still queued when the process ends.
-        if let (ShellSink::Command, ExecEvent::Output(batch)) = (handle.sink, &mut event) {
-            while batch.len() < 64 * 1024 {
-                match handle.rx.try_recv() {
-                    Ok(ExecEvent::Output(line)) => {
-                        batch.push('\n');
-                        batch.push_str(&line);
-                    }
-                    Ok(done) => return Some(done),
-                    Err(_) => break,
-                }
-            }
+        match self.execution.as_mut() {
+            Some(handle) => handle.rx.recv().await,
+            None => std::future::pending().await,
         }
-        Some(event)
     }
 
     pub(crate) fn finish_execution(&mut self) {
