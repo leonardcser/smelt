@@ -3737,20 +3737,19 @@ impl TranscriptDocument {
     /// Keeps `marks` on their content, and returns where they are now: rows
     /// measured above a mark move it. Windows keep the record of the
     /// selection start while the cursor stays within two windows of it, so
-    /// its text stays exact.
+    /// its text stays exact. Without `keep_cursor` the cursor stays where it is.
     pub(crate) fn keep_marks(
         &mut self,
         lua: &LuaRuntime,
         width: u16,
         marks: crate::smelt_edit::DocMarks,
+        keep_cursor: bool,
     ) -> crate::smelt_edit::DocMarks {
         if self.begin_width_change(width) {
             return marks;
         }
         let mut shown = Marks::of(marks);
-        // The cursor is kept while it ends a selection; else it keeps its
-        // screen row.
-        if marks.selection_anchor.is_none() {
+        if !keep_cursor {
             shown.clear_cursor();
         }
         let kept = self.records.marks;
@@ -10354,7 +10353,7 @@ mod tests {
                 },
             }),
         };
-        assert_eq!(document.keep_marks(&lua, width, shown), shown);
+        assert_eq!(document.keep_marks(&lua, width, shown, true), shown);
 
         assert!(document.fold_node_at_row(
             &lua,
@@ -10370,7 +10369,7 @@ mod tests {
         );
 
         assert_eq!(
-            document.keep_marks(&lua, width, shown),
+            document.keep_marks(&lua, width, shown, true),
             crate::smelt_edit::DocMarks {
                 last_visual: last_visual(after),
                 cursor: DocPosition {

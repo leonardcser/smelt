@@ -252,6 +252,7 @@ fn sync_retained_transcript_window(
 /// measured. Run it before the projection, so windows keep the selection
 /// start's record, and after it, so the marks match the rows the projection
 /// measured. After a width change, the projection places them by their text.
+/// A cursor that ends no selection keeps its screen row instead.
 fn keep_transcript_marks(
     transcript: &mut crate::app::transcript::TranscriptDocument,
     lua: &smelt_core::lua::runtime::LuaRuntime,
@@ -262,7 +263,8 @@ fn keep_transcript_marks(
     let Some(shown) = ui.win(win).map(|win| win.document_view_state().marks()) else {
         return;
     };
-    let kept = transcript.keep_marks(lua, width, shown);
+    let keep_cursor = shown.selection_anchor.is_some();
+    let kept = transcript.keep_marks(lua, width, shown, keep_cursor);
     if kept == shown {
         return;
     }

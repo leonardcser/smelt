@@ -1,0 +1,7 @@
+{
+  "_about": "Compare viw and yiw where reading the rows above the cursor measures them.",
+  "_fix": "Run a document command again from its moved marks when it measured rows.",
+  "records": 0, "fixture": 0, "width": 90, "height": 115,
+  "ops": [{"Agreement": {"pair": 0, "count": 0}}],
+  "expect": {"Agreement": "iw"}
+}

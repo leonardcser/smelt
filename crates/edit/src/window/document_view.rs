@@ -1218,11 +1218,16 @@ impl Window {
     }
 }
 
+/// Runs a command gets to settle on measured rows. Each one measures more of
+/// the rows it reads, so the second nearly always holds.
+const MAX_COMMAND_RUNS: usize = 8;
+
 pub struct DocumentViewExecutor;
 
 impl DocumentViewExecutor {
-    /// Runs `command`. The marks follow their content while the command
-    /// measures rows.
+    /// Runs `command`. Reading rows can measure them, which moves the text
+    /// below: the rows the command has seen are then stale, so it runs again
+    /// from where its marks are now.
     #[allow(clippy::too_many_arguments)]
     pub fn execute<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
@@ -1236,21 +1241,40 @@ impl DocumentViewExecutor {
         scroll: ScrollPolicy,
         now: Instant,
     ) -> Option<RowsCopy> {
-        state.set_marks(document.keep_marks(state.marks()));
-        let copy = Self::execute_command(
-            state,
-            document,
-            command,
-            vim_mode,
-            scroll_top,
-            scroll_left,
-            viewport_rows,
-            viewport_cols,
-            scroll,
-            now,
-        );
-        state.set_marks(document.keep_marks(state.marks()));
-        copy
+        let mut runs = 0;
+        loop {
+            runs += 1;
+            let marks = document.keep_marks(state.marks());
+            state.set_marks(marks);
+            let rows = document.snapshot();
+            let mut run = (*state, *vim_mode, *scroll_top, *scroll_left);
+            let copy = Self::execute_command(
+                &mut run.0,
+                document,
+                command,
+                &mut run.1,
+                &mut run.2,
+                &mut run.3,
+                viewport_rows,
+                viewport_cols,
+                scroll,
+                now,
+            );
+            let moved = document.keep_marks(marks);
+            if document.snapshot() == rows || runs == MAX_COMMAND_RUNS {
+                (*state, *vim_mode, *scroll_top, *scroll_left) = run;
+                state.set_marks(document.keep_marks(state.marks()));
+                return copy;
+            }
+            // The text and the view moved together, the cursor's cell with them.
+            let cell = state.preferred_cell_col;
+            state.set_marks(moved);
+            state.preferred_cell_col = cell;
+            *scroll_top = add_signed_row(
+                *scroll_top,
+                moved.cursor.row as isize - marks.cursor.row as isize,
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2200,7 +2224,7 @@ mod tests {
     }
 
     fn execute(
-        doc: &mut StaticRowsDocument,
+        doc: &mut dyn DisplayDocument,
         state: &mut DocumentViewState,
         command: DocumentCommand,
         viewport_rows: u16,
@@ -2220,6 +2244,139 @@ mod tests {
             ScrollPolicy::default(),
             Instant::now(),
         )
+    }
+
+    /// Rows of which one stands in for `measured` until the first read.
+    struct EstimatedRows {
+        rows: Vec<String>,
+        estimate: Option<(usize, Vec<String>)>,
+        given: DocMarks,
+        kept: DocMarks,
+    }
+
+    impl EstimatedRows {
+        fn new(rows: &[&str], estimate: usize, measured: &[&str]) -> Self {
+            let owned = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect();
+            Self {
+                rows: owned(rows),
+                estimate: Some((estimate, owned(measured))),
+                given: DocMarks::default(),
+                kept: DocMarks::default(),
+            }
+        }
+    }
+
+    impl DisplayDocument for EstimatedRows {
+        fn snapshot(&mut self) -> crate::DisplaySnapshot {
+            crate::DisplaySnapshot {
+                generation: u64::from(self.estimate.is_none()),
+                total_rows: self.rows.len() as RowIndex,
+            }
+        }
+
+        fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
+            if let Some((at, measured)) = self.estimate.take() {
+                let grown = measured.len() as RowIndex - 1;
+                self.rows.splice(at..=at, measured);
+                let kept = &mut self.kept;
+                for mark in std::iter::once(&mut kept.cursor).chain(&mut kept.selection_anchor) {
+                    if mark.row > at as RowIndex {
+                        mark.row += grown;
+                    }
+                }
+            }
+            StaticRowsDocument::from_text_rows(self.rows.clone()).materialize(range)
+        }
+
+        fn copy_range(
+            &mut self,
+            range: TextRange,
+            markdown: BlockMarkdown,
+        ) -> Option<crate::CopyOutput> {
+            StaticRowsDocument::from_text_rows(self.rows.clone()).copy_range(range, markdown)
+        }
+
+        fn keep_marks(&mut self, mut marks: DocMarks) -> DocMarks {
+            if marks.cursor == self.given.cursor {
+                marks.cursor = self.kept.cursor;
+            }
+            if marks.selection_anchor == self.given.selection_anchor {
+                marks.selection_anchor = self.kept.selection_anchor;
+            }
+            self.given = marks;
+            self.kept = marks;
+            marks
+        }
+    }
+
+    /// The state and scroll after `command` in Visual mode from `cursor` in a
+    /// two-row viewport that starts at `scroll_top`.
+    fn visual_command(
+        doc: &mut EstimatedRows,
+        cursor: DocPosition,
+        preferred_cell_col: Option<usize>,
+        mut scroll_top: RowIndex,
+        command: DocumentCommand,
+    ) -> (DocumentViewState, RowIndex) {
+        let mut state = DocumentViewState {
+            cursor,
+            selection_anchor: Some(cursor),
+            preferred_cell_col,
+            ..state_for_rows(doc.rows.len() as RowIndex)
+        };
+        DocumentViewExecutor::execute(
+            &mut state,
+            doc,
+            command,
+            &mut VimMode::Visual,
+            &mut scroll_top,
+            &mut 0,
+            2,
+            80,
+            ScrollPolicy::default(),
+            Instant::now(),
+        );
+        (state, scroll_top)
+    }
+
+    #[test]
+    fn text_object_selects_the_word_under_the_cursor_when_rows_above_grow() {
+        let mut doc = EstimatedRows::new(&["?", "one two", "end"], 0, &["a", "b", "c"]);
+        let cursor = DocPosition {
+            row: 1,
+            byte_col: 5,
+        };
+        let command = DocumentCommand::TextObject(DocumentTextObject::new(true, 'w').unwrap());
+        let (state, scroll_top) = visual_command(&mut doc, cursor, None, 1, command);
+        let at = |byte_col| DocPosition { row: 3, byte_col };
+        assert_eq!((state.selection_anchor, state.cursor), (Some(at(4)), at(6)));
+        assert_eq!(scroll_top, 3);
+    }
+
+    #[test]
+    fn row_move_keeps_the_wanted_column_when_rows_above_grow() {
+        let mut doc = EstimatedRows::new(&["?", "a long row", "x"], 0, &["a", "b", "c"]);
+        let cursor = DocPosition {
+            row: 2,
+            byte_col: 0,
+        };
+        let (state, _) =
+            visual_command(&mut doc, cursor, Some(7), 1, DocumentCommand::MoveRows(-1));
+        let landed = DocPosition {
+            row: 3,
+            byte_col: 7,
+        };
+        assert_eq!(state.cursor, landed);
+    }
+
+    #[test]
+    fn buffer_end_reaches_the_last_row_when_rows_below_grow() {
+        let mut doc = EstimatedRows::new(&["top", "?"], 1, &["a", "b", "c"]);
+        let start = DocPosition::default();
+        let command = DocumentCommand::moving(Motion::BufferEnd);
+        let (state, scroll_top) = visual_command(&mut doc, start, None, 0, command);
+        assert_eq!(state.selection_anchor, Some(start));
+        assert_eq!((state.cursor.row, scroll_top), (3, 2));
     }
 
     fn mouse_event(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {

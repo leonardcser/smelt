@@ -56,7 +56,7 @@ impl DisplayDocument for TranscriptDisplayDocument<'_> {
     }
 
     fn keep_marks(&mut self, marks: crate::smelt_edit::DocMarks) -> crate::smelt_edit::DocMarks {
-        self.document.keep_marks(self.lua, self.width, marks)
+        self.document.keep_marks(self.lua, self.width, marks, true)
     }
 
     fn block_landing(
