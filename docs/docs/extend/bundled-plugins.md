@@ -60,6 +60,7 @@ Loaded on every launch unless opted out via `smelt.builtins.disable({ plugins = 
 | `smelt.plugins.plan_mode` | The `present_plan` tool and its approval UI. |
 | `smelt.plugins.predict` | Input prediction plugin. |
 | `smelt.plugins.process_control` | Ctrl-G: stop waiting for the running commands and agents while they keep running. |
+| `smelt.plugins.restart` | Restart plugin: replaces smelt with the version installed on disk and resumes the session. |
 | `smelt.plugins.scroll_pills` | Clickable scroll-pill overlays navigate the transcript. |
 | `smelt.plugins.snake` | /snake (or F11) - snake in a floating window. hjkl or the arrows steer, space starts over, q, Esc or Ctrl-C closes. |
 | `smelt.plugins.subagents` | /subagents: watch live transcripts and stop running agents. |

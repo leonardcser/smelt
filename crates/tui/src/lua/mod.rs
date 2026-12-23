@@ -3869,8 +3869,7 @@ mod tests {
     /// (`_G.progress_armed`), the `autoupgrade` listener `_G.settings_changed`,
     /// the `autoupgrade_channel` listener `_G.channel_changed`,
     /// the status-file watcher `_G.upgrade_watch`, the executable's
-    /// `_G.exe_watch`, the watcher of `/restart all` requests `_G.all_watch`,
-    /// the banner source `_G.upgrade_banner` (rebuilt `_G.banner_refreshes`
+    /// `_G.exe_watch`, the banner source `_G.upgrade_banner` (rebuilt `_G.banner_refreshes`
     /// times), and the persistent stores `_G.stores`. `_G.upgrade_ready()`
     /// runs the `ready` handlers. The restart poll is
     /// `_G.upgrade_restart_tick`, every `_G.restart_poll_ms` (nil while off);
@@ -3890,9 +3889,14 @@ mod tests {
                     _G.stores = {{ last_version = {{ version = "0.6.2" }}, restart = {{}} }}
                     smelt.state.persistent = function(name)
                       assert(_G.stores[name], name)
+                      local listeners = {{}}
                       return {{
                         get = function(_, key) return _G.stores[name][key] end,
-                        set = function(_, key, value) _G.stores[name][key] = value end,
+                        set = function(_, key, value)
+                          _G.stores[name][key] = value
+                          if listeners[key] then listeners[key](value) end
+                        end,
+                        on_change = function(_, key, fn) listeners[key] = fn end,
                       }}
                     end
                     local ready = {{}}
@@ -3900,8 +3904,6 @@ mod tests {
                       if name == "ready" then ready[#ready + 1] = fn end
                     end
                     function _G.upgrade_ready() for _, fn in ipairs(ready) do fn() end end
-                    smelt.path.state_dir = function() return "/state" end
-                    smelt.fs.mkdir = function(dir) return dir == "/state/plugins" or nil end
                     smelt.banner = smelt.banner or {{}}
                     smelt.banner.source = function(_, fn) _G.upgrade_banner = fn end
                     _G.banner_refreshes = 0
@@ -3946,11 +3948,6 @@ mod tests {
                     end
                     smelt.fs.watch = function(path, fn, opts)
                       assert(opts.recursive == false, path)
-                      if path == "/state/plugins" then
-                        assert(opts.name == "restart.json", opts.name)
-                        _G.all_watch = fn
-                        return
-                      end
                       assert(path == "/opt/smelt/bin", path)
                       if opts.name == "smelt" then
                         _G.exe_watch = fn
@@ -4169,7 +4166,7 @@ mod tests {
         assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 0);
         assert_eq!(
             drain_warnings(&rt),
-            ["v0.6.3 installed, but this session cannot restart into it: the installed version cannot load your config: init.lua:3: boom"]
+            ["v0.6.3 installed, but this session cannot restart into it: checking your config with the installed version failed: init.lua:3: boom"]
         );
         assert_eq!(restart_poll_ms(&rt), None);
         assert_eq!(upgrade_banner(&rt).as_deref(), Some("→ v0.6.3  /restart"));
@@ -4244,20 +4241,15 @@ mod tests {
     }
 
     #[test]
-    fn restart_all_reaches_sessions_started_before_the_request() {
-        for (requested_after_ms, restarts) in [(-1, 0), (5, 1)] {
-            let rt = LuaRuntime::new();
-            load_upgrade_plugin(&rt, "smelt.settings.autoupgrade = 'off'");
-            rt.lua
-                .load(format!(
-                    "_G.upgrade_ready()
-                     _G.stores.restart.requested_at_ms = 1700000000000 + {requested_after_ms}
-                     _G.all_watch(); _G.all_watch()"
-                ))
-                .exec()
-                .unwrap();
-            assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), restarts);
-        }
+    fn restart_all_restarts_the_session_that_asks_too() {
+        let rt = LuaRuntime::new();
+        load_upgrade_plugin(&rt, "smelt.settings.autoupgrade = 'off'");
+        assert!(rt.run_command("restart", Some("all".into())));
+        assert_eq!(
+            lua_eval::<i64>(&rt, "return _G.stores.restart.requested_at_ms"),
+            1_700_000_000_000
+        );
+        assert_eq!(lua_eval::<i64>(&rt, "return _G.restarts"), 1);
     }
 
     #[test]
