@@ -11,8 +11,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
-use smelt_transcript::diff::{Diff, DiffView};
+use smelt_transcript::diff::DiffView;
 
+mod parallel;
 pub mod repo;
 pub mod review;
 
@@ -81,6 +82,16 @@ pub(crate) struct FileStatus {
     pub worktree: char,
 }
 
+impl FileStatus {
+    /// Whether a merge left the file in conflict.
+    fn unmerged(&self) -> bool {
+        matches!(
+            (self.index, self.worktree),
+            ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D')
+        )
+    }
+}
+
 pub(crate) type Status = HashMap<Vec<u8>, FileStatus>;
 
 #[cfg(test)]
@@ -120,7 +131,7 @@ async fn read_status(
         "--ignore-submodules=none",
         "--",
     ]);
-    argv.extend(paths.args_or(&[]));
+    argv.extend(paths.args());
     let output = checked(git(root, &argv, cancel).await?)?;
     parse_status(&output)
 }
@@ -298,7 +309,7 @@ pub(crate) async fn update_index(
         argv.extend(args(&["--pathspec-from-file=-", "--pathspec-file-nul"]));
         argv
     };
-    checked(git_input(&root, &argv, Some(&input), None, &cancel).await?)?;
+    checked(git_input(&root, &argv, &input, &cancel).await?)?;
     Ok(())
 }
 
@@ -343,11 +354,11 @@ pub(crate) async fn discard(
             "--pathspec-from-file=-",
             "--pathspec-file-nul",
         ]);
-        checked(git_input(&root, &argv, Some(&nul_list(&tracked)), None, &cancel).await?)?;
+        checked(git_input(&root, &argv, &nul_list(&tracked), &cancel).await?)?;
     }
     if !intended.is_empty() {
         let argv = args(&["update-index", "--force-remove", "-z", "--stdin"]);
-        checked(git_input(&root, &argv, Some(&nul_list(&intended)), None, &cancel).await?)?;
+        checked(git_input(&root, &argv, &nul_list(&intended), &cancel).await?)?;
     }
     // Git holds no copy of these files, so only they are removed.
     for path in untracked {
@@ -433,7 +444,7 @@ pub(crate) async fn change_hunks(
         }
         argv.push("-".into());
         let patch = diff.patch(&parts, reverse);
-        checked(git_input(&root, &argv, Some(patch.as_bytes()), None, &cancel).await?)?;
+        checked(git_input(&root, &argv, patch.as_bytes(), &cancel).await?)?;
     }
     let whole: Vec<_> = whole.into_iter().map(|file| files[file].clone()).collect();
     if whole.is_empty() {
@@ -466,70 +477,102 @@ async fn empty_tree(root: &Path, cancel: &CancellationToken) -> Result<String, S
     Ok(String::from_utf8_lossy(&id).trim().to_string())
 }
 
+/// One `git` process.
+struct Call {
+    args: Vec<OsString>,
+    /// Its paths name files. Otherwise they are pathspecs.
+    literal: bool,
+    input: Option<Vec<u8>>,
+    /// The index to use instead of the repository's own.
+    index: Option<PathBuf>,
+}
+
+impl Call {
+    fn new(args: Vec<OsString>) -> Self {
+        Self {
+            args,
+            literal: false,
+            input: None,
+            index: None,
+        }
+    }
+
+    async fn run(
+        &self,
+        root: &Path,
+        cancel: &CancellationToken,
+    ) -> Result<std::process::Output, String> {
+        if cancel.is_cancelled() {
+            return Err("cancelled".into());
+        }
+        let mut command = Command::new("git");
+        command.current_dir(root).args([
+            "--no-pager",
+            "-c",
+            "core.quotePath=true",
+            "-c",
+            "diff.suppressBlankEmpty=false",
+        ]);
+        if self.literal {
+            command.arg("--literal-pathspecs");
+        }
+        if let Some(index) = &self.index {
+            command
+                .args(["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"])
+                .env("GIT_INDEX_FILE", index);
+        }
+        command
+            .args(&self.args)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(if self.input.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let output = async {
+            let mut child = command.spawn()?;
+            let stdin = child.stdin.take();
+            let write = async {
+                if let (Some(mut stdin), Some(input)) = (stdin, &self.input) {
+                    stdin.write_all(input).await?;
+                }
+                Ok::<_, std::io::Error>(())
+            };
+            let (_, output) = tokio::try_join!(write, child.wait_with_output())?;
+            Ok::<_, std::io::Error>(output)
+        };
+        tokio::select! {
+            _ = cancel.cancelled() => Err("cancelled".into()),
+            result = output => result.map_err(|error| format!("git: {error}")),
+        }
+    }
+}
+
+/// Run a Git command that reads. Its paths are pathspecs.
 async fn git(
     root: &Path,
     args: &[OsString],
     cancel: &CancellationToken,
 ) -> Result<std::process::Output, String> {
-    git_input(root, args, None, None, cancel).await
+    Call::new(args.to_vec()).run(root, cancel).await
 }
 
+/// Run a Git command on what it reads from `input`. Its paths are literal.
 async fn git_input(
     root: &Path,
     args: &[OsString],
-    input: Option<&[u8]>,
-    index: Option<&PrivateIndex>,
+    input: &[u8],
     cancel: &CancellationToken,
 ) -> Result<std::process::Output, String> {
-    if cancel.is_cancelled() {
-        return Err("cancelled".into());
-    }
-    let mut command = Command::new("git");
-    command.current_dir(root).args([
-        "--no-pager",
-        "--literal-pathspecs",
-        "-c",
-        "core.quotePath=true",
-        "-c",
-        "diff.suppressBlankEmpty=false",
-    ]);
-    if let Some(index) = index {
-        command
-            .args(["-c", "core.splitIndex=false", "-c", "core.fsmonitor=false"])
-            .env("GIT_INDEX_FILE", index.directory.path().join("index"))
-            .env(
-                "GIT_OBJECT_DIRECTORY",
-                index.directory.path().join("objects"),
-            )
-            .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &index.alternates);
-    }
-    command
-        .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let output = async {
-        let mut child = command.spawn()?;
-        let stdin = child.stdin.take();
-        let write = async {
-            if let (Some(mut stdin), Some(input)) = (stdin, input) {
-                stdin.write_all(input).await?;
-            }
-            Ok::<_, std::io::Error>(())
-        };
-        let (_, output) = tokio::try_join!(write, child.wait_with_output())?;
-        Ok::<_, std::io::Error>(output)
+    let call = Call {
+        literal: true,
+        input: Some(input.to_vec()),
+        ..Call::new(args.to_vec())
     };
-    tokio::select! {
-        _ = cancel.cancelled() => Err("cancelled".into()),
-        result = output => result.map_err(|error| format!("git: {error}")),
-    }
+    call.run(root, cancel).await
 }
 
 fn operation(git_dir: &Path) -> Option<&'static str> {
@@ -545,28 +588,6 @@ fn operation(git_dir: &Path) -> Option<&'static str> {
     .find(|(marker, _)| git_dir.join(marker).exists())
     .map(|(_, name)| name)
 }
-
-/// Options that decide which lines a diff counts as changed. Every patch and
-/// every line total passes them, so a commit's totals match its patch.
-const LINE_OPTIONS: &[&str] = &[
-    "--no-color",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--diff-algorithm=histogram",
-];
-
-/// Options of a patch that is indexed once with full context, then folded
-/// without loading source blobs or running Git again. Scrolling and
-/// expanding never shell out or reparse it.
-const PATCH_OPTIONS: &[&str] = &[
-    "--patch",
-    "--no-relative",
-    "--src-prefix=a/",
-    "--dst-prefix=b/",
-    "--unified=2147483647",
-    "--submodule=short",
-    "--ignore-submodules=none",
-];
 
 fn args(values: &[&str]) -> Vec<OsString> {
     values.iter().map(OsString::from).collect()
@@ -586,11 +607,8 @@ impl Pathspec {
         Self(paths.iter().map(|path| base.join(path)).collect())
     }
 
-    /// The arguments after `--`: these paths, or `fallback` when there are none.
-    fn args_or(&self, fallback: &[&str]) -> Vec<OsString> {
-        if self.0.is_empty() {
-            return args(fallback);
-        }
+    /// The arguments after `--`.
+    fn args(&self) -> Vec<OsString> {
         self.0
             .iter()
             .map(|path| path.as_os_str().to_owned())
@@ -618,80 +636,35 @@ fn path_bytes(bytes: Vec<u8>) -> OsString {
     }
 }
 
-/// Intent-to-add entries let one Git diff include every untracked file, with
-/// Git's own attributes, filters, encodings and binary handling. Both index and
-/// object writes are isolated; the repository's index and objects are read-only.
-struct PrivateIndex {
-    directory: tempfile::TempDir,
-    alternates: OsString,
+/// Run `work` off the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| format!("diff: {error}"))
 }
 
-impl PrivateIndex {
-    async fn new(root: &Path, cancel: &CancellationToken) -> Result<Self, String> {
-        async fn git_path(
-            root: &Path,
-            name: &str,
-            cancel: &CancellationToken,
-        ) -> Result<PathBuf, String> {
-            let mut bytes = checked(
-                git(
-                    root,
-                    &args(&["rev-parse", "--path-format=absolute", "--git-path", name]),
-                    cancel,
-                )
-                .await?,
-            )?;
-            if bytes.last() == Some(&b'\n') {
-                bytes.pop();
-            }
-            Ok(PathBuf::from(path_bytes(bytes)))
-        }
-        let (index, objects) = tokio::try_join!(
-            git_path(root, "index", cancel),
-            git_path(root, "objects", cancel),
-        )?;
-        tokio::task::spawn_blocking(move || -> std::io::Result<Self> {
-            use std::fmt::Write;
-            let directory = tempfile::tempdir()?;
-            std::fs::create_dir(directory.path().join("objects"))?;
-            match std::fs::copy(index, directory.path().join("index")) {
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-            // Git accepts C-quoted alternate paths. Octal quoting also handles
-            // path-list separators, newlines and non-UTF-8 Unix directory names.
-            let mut quoted = String::from("\"");
-            for byte in objects.as_os_str().as_encoded_bytes() {
-                write!(quoted, "\\{byte:03o}").unwrap();
-            }
-            quoted.push('"');
-            let mut alternates = OsString::from(quoted);
-            if let Some(existing) = std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES") {
-                alternates.push(if cfg!(windows) { ";" } else { ":" });
-                alternates.push(existing);
-            }
-            Ok(Self {
-                directory,
-                alternates,
-            })
-        })
-        .await
-        .map_err(|error| format!("diff temporary index: {error}"))?
-        .map_err(|error| format!("diff temporary index: {error}"))
-    }
+/// How much of the working tree's changes to load.
+#[derive(Clone, Copy)]
+pub enum Detail {
+    /// The changed files and the branch, all from one `git status`.
+    Files,
+    /// Every changed line as well, with `context` lines around each change,
+    /// and the commits to push and pull.
+    Patches { context: usize },
 }
 
 /// Unstaged and staged changes of the repository at `cwd`, limited to `paths`.
 pub async fn working_diff(
     cwd: PathBuf,
     paths: Pathspec,
-    context: usize,
+    detail: Detail,
     cancel: CancellationToken,
 ) -> Result<DiffSnapshot, String> {
     tokio::time::timeout(
         Duration::from_secs(120),
-        load_working_diff(cwd, paths, context, cancel),
+        load_working_diff(cwd, paths, detail, cancel),
     )
     .await
     .map_err(|_| "git diff timed out after 120 seconds".to_string())?
@@ -700,17 +673,16 @@ pub async fn working_diff(
 async fn load_working_diff(
     cwd: PathBuf,
     paths: Pathspec,
-    context: usize,
+    detail: Detail,
     cancel: CancellationToken,
 ) -> Result<DiffSnapshot, String> {
-    let mut dirs = checked(
-        git(
-            &cwd,
-            &args(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]),
-            &cancel,
-        )
-        .await?,
-    )?;
+    let dirs_args = args(&["rev-parse", "--show-toplevel", "--absolute-git-dir"]);
+    let (dirs, status, empty_tree) = tokio::join!(
+        git(&cwd, &dirs_args, &cancel),
+        read_status(&cwd, &paths, &cancel),
+        empty_tree(&cwd, &cancel),
+    );
+    let mut dirs = checked(dirs?)?;
     if dirs.last() == Some(&b'\n') {
         dirs.pop();
     }
@@ -721,68 +693,18 @@ async fn load_working_diff(
     let git_dir = PathBuf::from(path_bytes(dirs.split_off(split + 1)));
     dirs.pop();
     let root = PathBuf::from(path_bytes(dirs));
-    let (status, mut tracking) = read_status(&root, &paths, &cancel).await?;
+    let (status, mut tracking) = status?;
+    let empty_tree = empty_tree?;
     tracking.operation = operation(&git_dir);
-    let base = if tracking.head.is_some() {
-        "HEAD".to_string()
-    } else {
-        empty_tree(&root, &cancel).await?
+    let Detail::Patches { context } = detail else {
+        let view =
+            blocking(move || Arc::new(DiffView::new(Arc::new(parallel::listed(&status)), 0)));
+        return Ok(DiffSnapshot {
+            root,
+            view: view.await?,
+            tracking: Some(tracking),
+        });
     };
-
-    let options = [LINE_OPTIONS, PATCH_OPTIONS].concat();
-    let mut diff_args = args(&["diff", "--ours"]);
-    diff_args.extend(args(&options));
-    diff_args.push("--".into());
-    diff_args.extend(paths.args_or(&[]));
-    let mut staged_args = args(&["diff", "--cached"]);
-    staged_args.extend(args(&options));
-    staged_args.extend(args(&[&base, "--"]));
-    staged_args.extend(paths.args_or(&[]));
-    let index = if status.values().any(|state| state.worktree == '?') {
-        let index = PrivateIndex::new(&root, &cancel).await?;
-        // One root pathspec avoids all-pairs matching between untracked paths
-        // and directory entries. Intent-to-add honors ignore rules without
-        // hashing tracked contents; all writes stay inside the private index.
-        let mut argv = args(&["add", "--intent-to-add", "--ignore-removal", "--"]);
-        argv.extend(paths.args_or(&["."]));
-        checked(git_input(&root, &argv, None, Some(&index), &cancel).await?)?;
-        // With every untracked file listed, only embedded repositories show
-        // as directories. Their contents are not this repository's, and one
-        // without a commit has nothing to diff, so drop them again.
-        let embedded: Vec<Vec<u8>> = status
-            .iter()
-            .filter(|(path, state)| state.worktree == '?' && path.ends_with(b"/"))
-            .map(|(path, _)| path[..path.len() - 1].to_vec())
-            .collect();
-        if !embedded.is_empty() {
-            let argv = args(&["update-index", "--force-remove", "-z", "--stdin"]);
-            checked(
-                git_input(
-                    &root,
-                    &argv,
-                    Some(&nul_list(&embedded)),
-                    Some(&index),
-                    &cancel,
-                )
-                .await?,
-            )?;
-        }
-        Some(index)
-    } else {
-        None
-    };
-    let untracked = async {
-        let Some(index) = &index else {
-            return Ok(Vec::new());
-        };
-        let mut argv = args(&["diff", "--diff-filter=A", "--no-renames"]);
-        argv.extend(args(&options));
-        argv.push("--".into());
-        argv.extend(paths.args_or(&[]));
-        checked(git_input(&root, &argv, None, Some(index), &cancel).await?)
-    };
-    // Tracked changes always use the real index. Adding an untracked directory
-    // to a private index can displace its deleted tracked ancestor.
     // Commit lists exist only when the counts say there is something to list.
     let commits = |count: usize, range: &'static str| {
         let (root, cancel) = (&root, &cancel);
@@ -796,78 +718,24 @@ async fn load_working_diff(
                 .0)
         }
     };
-    let (unstaged, untracked, staged, unpushed, unpulled) = tokio::try_join!(
-        git(&root, &diff_args, &cancel),
-        untracked,
-        git(&root, &staged_args, &cancel),
+    let (diff, unpushed, unpulled) = tokio::try_join!(
+        parallel::working(
+            &root,
+            &status,
+            &paths,
+            tracking.head.is_some(),
+            &empty_tree,
+            &cancel,
+        ),
         commits(tracking.ahead, "@{upstream}..HEAD"),
         commits(tracking.behind, "HEAD..@{upstream}"),
     )?;
     tracking.unpushed = unpushed;
     tracking.unpulled = unpulled;
     let commits = tracking.commit_sections();
-    let (unstaged, staged) = (checked(unstaged)?, checked(staged)?);
-    let index_cancel = cancel.child_token();
-    let _index_guard = index_cancel.clone().drop_guard();
-    let index_status = status;
-    let view = tokio::task::spawn_blocking(move || {
-        let mut patch = String::from_utf8_lossy(&unstaged).into_owned();
-        let untracked_start = patch.len();
-        patch.push_str(&String::from_utf8_lossy(&untracked));
-        let staged_start = patch.len();
-        patch.push_str(&String::from_utf8_lossy(&staged));
-        let mut diff = Diff::parse_sections(
-            patch,
-            staged_start,
-            || index_cancel.is_cancelled(),
-            |path, offset| {
-                offset < untracked_start
-                    || offset >= staged_start
-                    || index_status
-                        .get(path)
-                        .is_some_and(|status| status.worktree == '?')
-            },
-        )
-        .ok_or_else(|| "cancelled".to_string())?;
-        let mut unmerged: std::collections::HashSet<_> = index_status
-            .iter()
-            .filter(|(_, state)| {
-                state.index == 'U'
-                    || state.worktree == 'U'
-                    || matches!((state.index, state.worktree), ('A', 'A') | ('D', 'D'))
-            })
-            .map(|(path, _)| path.clone())
-            .collect();
-        for file in &mut diff.files {
-            if file.section == smelt_transcript::diff::Section::Unstaged {
-                if unmerged.remove(&file.raw_path) {
-                    file.status = "U";
-                } else if file.status == "A"
-                    && index_status
-                        .get(&file.raw_path)
-                        .is_some_and(|status| status.worktree == '?')
-                {
-                    file.status = "?";
-                }
-            }
-        }
-        if !unmerged.is_empty() {
-            for path in unmerged {
-                diff.add_unmerged_file(path);
-            }
-            diff.sort_files(&|| index_cancel.is_cancelled())
-                .ok_or("cancelled")?;
-        }
-        Ok::<_, String>(Arc::new(DiffView::with_commits(
-            Arc::new(diff),
-            context,
-            &commits,
-        )))
-    });
-    let view = tokio::select! {
-        _ = cancel.cancelled() => return Err("cancelled".into()),
-        view = view => view.map_err(|error| format!("diff index: {error}"))??,
-    };
+    let view =
+        blocking(move || Arc::new(DiffView::with_commits(Arc::new(diff), context, &commits)))
+            .await?;
     Ok(DiffSnapshot {
         root,
         view,
@@ -879,7 +747,7 @@ async fn load_working_diff(
 mod tests {
     use super::*;
     use smelt_buffer::document::RowSource;
-    use smelt_transcript::diff::Section;
+    use smelt_transcript::diff::{Diff, Section};
 
     fn run(root: &Path, argv: &[&str]) {
         let output = std::process::Command::new("git")
@@ -913,11 +781,16 @@ mod tests {
     }
 
     async fn tracking(root: PathBuf) -> Tracking {
-        working_diff(root, Pathspec::default(), 3, CancellationToken::new())
-            .await
-            .unwrap()
-            .tracking
-            .unwrap()
+        working_diff(
+            root,
+            Pathspec::default(),
+            Detail::Patches { context: 3 },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+        .tracking
+        .unwrap()
     }
 
     #[tokio::test]
@@ -1056,7 +929,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1120,7 +993,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1152,7 +1025,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1217,7 +1090,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1332,7 +1205,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1346,6 +1219,481 @@ mod tests {
         let rows = snapshot.view.rows(0..200, &crate::theme::Theme::default());
         assert!(rows.iter().any(|row| row.text == "+ NORMALIZED"));
         assert!(rows.iter().any(|row| row.text == "+ ab"));
+    }
+
+    /// Every row of `diff`, with nothing folded.
+    fn all_rows(diff: Arc<Diff>) -> Vec<(String, Option<smelt_buffer::buffer::SourceLine>)> {
+        DiffView::new(diff, usize::MAX)
+            .rows(0..u64::MAX, &crate::theme::Theme::default())
+            .into_iter()
+            .map(|row| (row.text, row.decoration.source_line))
+            .collect()
+    }
+
+    /// What `git diff` prints for `argv`, with every line as context.
+    fn git_diff(root: &Path, section: Section, argv: &[&str]) -> Diff {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["diff", "--unified=2147483647", "--diff-algorithm=histogram"])
+            .args([
+                "--ignore-submodules=none",
+                "--no-textconv",
+                "--find-renames",
+            ])
+            .args(argv)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        Diff::part(
+            section,
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn changes_match_git_diff_in_every_section_and_comparison() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = repo();
+        let root = &std::fs::canonicalize(dir.path()).unwrap();
+        let write = |path: &str, data: &[u8]| std::fs::write(root.join(path), data).unwrap();
+        let mode = |path: &str, mode| {
+            std::fs::set_permissions(root.join(path), std::fs::Permissions::from_mode(mode))
+                .unwrap()
+        };
+        let remove = |path: &str| std::fs::remove_file(root.join(path)).unwrap();
+        let body = |name: &str| -> String { (0..60).map(|n| format!("{name} {n}\n")).collect() };
+        run(root, &["config", "core.autocrlf", "input"]);
+        run(root, &["config", "filter.canonical.clean", "tr a-z A-Z"]);
+        run(root, &["config", "diff.forced.binary", "true"]);
+        run(root, &["config", "diff.words.textconv", "wc"]);
+        write(
+            ".gitattributes",
+            b"*.force -diff\n*.text diff\n*.clean filter=canonical\n*.driver diff=forced\n*.words diff=words\n",
+        );
+        std::fs::create_dir(root.join("module")).unwrap();
+        run(&root.join("module"), &["init", "-q"]);
+        let commit_module = || {
+            run(
+                &root.join("module"),
+                &[
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "module",
+                ],
+            )
+        };
+        commit_module();
+        let texts = [
+            "edited",
+            "moved",
+            "moved edited",
+            "moved mode",
+            "to link",
+            "dir file",
+            "mode",
+            "gone",
+            "crlf",
+            "end",
+            "a \"b\"\t界",
+            "one.words",
+            "x.clean",
+        ];
+        for path in texts {
+            write(path, body(path).as_bytes());
+        }
+        // Enough edited files for several processes to share.
+        let many: Vec<_> = (0..40).map(|n| format!("many/{n}")).collect();
+        std::fs::create_dir(root.join("many")).unwrap();
+        for path in &many {
+            write(path, body(path).as_bytes());
+        }
+        let binaries = ["bin", "bin mode", "x.force", "x.driver", "gone bin"];
+        for path in binaries {
+            write(path, b"a\0b\n");
+        }
+        write("nul.text", b"a\0b\n");
+        write("emptied", b"x\n");
+        write("filled", b"");
+        write("moved empty", b"");
+        let invalid = std::ffi::OsStr::from_bytes(b"invalid \xff");
+        std::fs::write(root.join(invalid), "x\n").unwrap();
+        symlink("target", root.join("link")).unwrap();
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "base"]);
+
+        let change = |round: &str| {
+            for path in ["edited", "one.words", "a \"b\"\t界", "x.clean"] {
+                let text = body(path)
+                    .replace(&format!("{path} 7\n"), &format!("{round}\n"))
+                    .replace(&format!("{path} 40\n"), "")
+                    + round;
+                write(path, text.as_bytes());
+            }
+            for path in &many {
+                write(path, (body(path) + round).as_bytes());
+            }
+            write("crlf", body(round).replace('\n', "\r\n").as_bytes());
+            write("end", body("end").trim_end().as_bytes());
+            for path in ["bin", "x.force", "x.driver", "nul.text"] {
+                write(path, format!("{round}\0\n").as_bytes());
+            }
+            std::fs::write(root.join(invalid), round).unwrap();
+            remove("link");
+            symlink(round, root.join("link")).unwrap();
+            commit_module();
+        };
+        change("staged");
+        for (from, to) in [
+            ("moved", "sub/moved"),
+            ("moved edited", "moved elsewhere"),
+            ("moved mode", "moved executable"),
+            ("moved empty", "moved nothing"),
+        ] {
+            let _ = std::fs::create_dir(root.join("sub"));
+            std::fs::rename(root.join(from), root.join(to)).unwrap();
+        }
+        write(
+            "moved elsewhere",
+            (body("moved edited") + "more\n").as_bytes(),
+        );
+        for path in ["mode", "bin mode", "moved executable"] {
+            mode(path, 0o755);
+        }
+        remove("to link");
+        symlink("edited", root.join("to link")).unwrap();
+        remove("dir file");
+        std::fs::create_dir(root.join("dir file")).unwrap();
+        write("dir file/new", b"inside\n");
+        remove("gone");
+        remove("gone bin");
+        write("emptied", b"");
+        write("filled", b"x");
+        write("added empty", b"");
+        run(root, &["add", "."]);
+        change("unstaged");
+        mode("mode", 0o644);
+        remove("sub/moved");
+        remove("filled");
+        remove("to link");
+        write("to link", b"a file again\n");
+        write("module/dirty", b"untracked\n");
+        write("intended", b"intent\n");
+        write("moved again", (body("moved edited") + "again\n").as_bytes());
+        remove("moved elsewhere");
+        run(root, &["add", "-N", "intended", "moved again"]);
+        run(root, &["config", "core.safecrlf", "true"]);
+
+        let working = || {
+            Arc::new(Diff::working(vec![
+                git_diff(root, Section::Unstaged, &[]),
+                git_diff(root, Section::Staged, &["--cached"]),
+            ]))
+        };
+        let before = repository_files(&root.join(".git"));
+        let snapshot = working_diff(
+            root.clone(),
+            Pathspec::default(),
+            Detail::Patches { context: 3 },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(before, repository_files(&root.join(".git")));
+        let diff = Arc::clone(&snapshot.view.diff);
+        let statuses = |diff: &Diff| -> Vec<_> {
+            diff.files
+                .iter()
+                .map(|file| {
+                    (
+                        file.section,
+                        file.raw_path.clone(),
+                        file.status,
+                        file.binary,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(statuses(&diff), statuses(&working()));
+        assert_eq!(all_rows(diff), all_rows(working()));
+
+        run(root, &["commit", "-qm", "changed"]);
+        let comparison = review::comparison(
+            root.clone(),
+            "HEAD".into(),
+            None,
+            Pathspec::default(),
+            3,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let diff = Arc::clone(&comparison.view.diff);
+        let expected = Arc::new(Diff::comparison(vec![git_diff(
+            root,
+            Section::Changes,
+            &["HEAD~", "HEAD"],
+        )]));
+        let totals = |diff: &Diff| {
+            diff.files.iter().fold((0, 0), |(added, deleted), file| {
+                (added + file.additions, deleted + file.deletions)
+            })
+        };
+        let shown = totals(&diff);
+        assert_eq!(shown, totals(&expected));
+        assert_eq!(all_rows(diff), all_rows(expected));
+        let added = review::comparison(
+            root.clone(),
+            "HEAD~".into(),
+            None,
+            Pathspec::default(),
+            3,
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let empty = empty_tree(root, &CancellationToken::new()).await.unwrap();
+        assert_eq!(
+            all_rows(Arc::clone(&added.view.diff)),
+            all_rows(Arc::new(Diff::comparison(vec![git_diff(
+                root,
+                Section::Changes,
+                &[&empty, "HEAD~"]
+            )])))
+        );
+        let head = head_commit(root);
+        let stats = review::stats(
+            root.clone(),
+            vec![head[..12].to_string()],
+            Pathspec::default(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let stats = &stats[&head];
+        assert_eq!((stats.additions, stats.deletions), shown);
+        assert!(stats.binary);
+    }
+
+    #[tokio::test]
+    async fn conflicts_compare_with_our_side_and_stay_listed_without_a_patch() {
+        let dir = repo();
+        let root = &std::fs::canonicalize(dir.path()).unwrap();
+        let write = |path: &str, data: &str| std::fs::write(root.join(path), data).unwrap();
+        for path in ["both", "deleted here", "deleted there"] {
+            write(path, "base\n");
+        }
+        // Enough edited files for several processes to share.
+        let many: Vec<_> = (0..40).map(|n| format!("many {n}")).collect();
+        for path in &many {
+            write(path, "base\n");
+        }
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "base"]);
+        run(root, &["checkout", "-qb", "theirs"]);
+        write("both", "theirs\n");
+        write("deleted here", "theirs\n");
+        write("added", "theirs\n");
+        run(root, &["rm", "-q", "deleted there"]);
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "theirs"]);
+        run(root, &["checkout", "-q", "main"]);
+        write("both", "ours\n");
+        write("deleted there", "ours\n");
+        write("added", "ours\n");
+        run(root, &["rm", "-q", "deleted here"]);
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "ours"]);
+        let merge = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["merge", "-q", "theirs"])
+            .output()
+            .unwrap();
+        assert!(!merge.status.success(), "the merge conflicts");
+        for path in &many {
+            write(path, "edited\n");
+        }
+
+        let snapshot = working_diff(
+            root.clone(),
+            Pathspec::default(),
+            Detail::Patches { context: 3 },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        let files: Vec<_> = snapshot
+            .view
+            .diff
+            .files
+            .iter()
+            .filter(|file| !many.contains(&file.path))
+            .map(|file| {
+                (
+                    file.path.as_str(),
+                    file.section,
+                    file.status,
+                    file.additions,
+                )
+            })
+            .collect();
+        // Conflict markers and their side come on top of our side.
+        assert_eq!(
+            files,
+            [
+                ("added", Section::Unstaged, "U", 4),
+                ("both", Section::Unstaged, "U", 4),
+                ("deleted here", Section::Unstaged, "U", 0),
+                ("deleted there", Section::Unstaged, "U", 0),
+            ]
+        );
+        let rows = snapshot
+            .view
+            .rows(0..u64::MAX, &crate::theme::Theme::default());
+        let conflicted = rows.iter().filter(|row| row.text == "conflicted").count();
+        assert_eq!(conflicted, 2, "files without a patch say why they show");
+    }
+
+    #[tokio::test]
+    async fn file_list_names_every_changed_file_without_its_lines() {
+        let dir = repo();
+        let root = dir.path();
+        let write = |path: &str, data: &str| std::fs::write(root.join(path), data).unwrap();
+        for path in ["both", "deleted", "edited", "removed", "same"] {
+            write(path, "base\n");
+        }
+        run(root, &["add", "."]);
+        run(root, &["commit", "-qm", "base"]);
+        write("both", "staged\n");
+        run(root, &["rm", "-q", "removed"]);
+        run(root, &["add", "both"]);
+        write("both", "edited\n");
+        write("edited", "edited\n");
+        std::fs::remove_file(root.join("deleted")).unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        write("dir/new", "new\n");
+        run(root, &["init", "-q", "embedded"]);
+        let load = |detail| {
+            working_diff(
+                root.into(),
+                Pathspec::default(),
+                detail,
+                CancellationToken::new(),
+            )
+        };
+        let list = load(Detail::Files).await.unwrap();
+        let full = load(Detail::Patches { context: 3 }).await.unwrap();
+        let files = |snapshot: &DiffSnapshot| -> Vec<_> {
+            let files = snapshot.view.diff.files.iter();
+            files
+                .map(|file| (file.section, file.path.clone(), file.status))
+                .collect()
+        };
+        assert_eq!(files(&list).len(), 6);
+        assert_eq!(files(&list), files(&full));
+        assert!(list.view.diff.files.iter().all(|file| file.additions == 0));
+        assert_eq!(list.tracking.unwrap().branch.as_deref(), Some("main"));
+    }
+
+    /// Reads do not depend on how a repository stores its refs and objects,
+    /// or on how much of its history a clone has.
+    #[tokio::test]
+    async fn every_repository_format_and_clone_reads_the_same_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = &std::fs::canonicalize(dir.path()).unwrap();
+        for (name, format) in [
+            ("sha1", "--object-format=sha1"),
+            ("sha256", "--object-format=sha256"),
+            ("reftable", "--ref-format=reftable"),
+        ] {
+            let root = &base.join(name);
+            let init = std::process::Command::new("git")
+                .current_dir(base)
+                .args(["init", "-qb", "main", format, name])
+                .output()
+                .unwrap();
+            // Git reads and writes reftables since 2.45.
+            if name == "reftable" && !init.status.success() {
+                continue;
+            }
+            run(root, &["config", "user.name", "test"]);
+            run(root, &["config", "user.email", "test@example.invalid"]);
+            run(root, &["config", "uploadpack.allowFilter", "true"]);
+            run(root, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+            std::fs::create_dir(root.join("dir")).unwrap();
+            for round in ["one\n", "two\nlines\n", "last\n"] {
+                std::fs::write(root.join("dir/file"), round).unwrap();
+                run(root, &["add", "."]);
+                run(root, &["commit", "-qm", "change"]);
+            }
+            std::fs::write(root.join("dir/file"), "worktree\n").unwrap();
+        }
+        let origin = format!("file://{}", base.join("sha1").display());
+        for (name, limit) in [
+            ("shallow", "--depth=1"),
+            ("blobless", "--filter=blob:none"),
+            ("treeless", "--filter=tree:0"),
+        ] {
+            run(base, &["clone", "-q", limit, &origin, name]);
+            std::fs::write(base.join(name).join("dir/file"), "worktree\n").unwrap();
+        }
+        for name in [
+            "sha1", "sha256", "reftable", "shallow", "blobless", "treeless",
+        ] {
+            let root = base.join(name);
+            if !root.exists() {
+                continue;
+            }
+            let head = head_commit(&root);
+            let cancel = CancellationToken::new;
+            let everything = Pathspec::default;
+            let counts = |snapshot: &DiffSnapshot| {
+                let file = &snapshot.view.diff.files[0];
+                (file.additions, file.deletions)
+            };
+            let working = working_diff(
+                root.clone(),
+                everything(),
+                Detail::Patches { context: 3 },
+                cancel(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!(counts(&working), (1, 1), "{name}");
+            let commit =
+                review::comparison(root.clone(), head.clone(), None, everything(), 3, cancel())
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+            // A shallow clone ends at its first commit, which then adds all.
+            let expected = if name == "shallow" { (1, 0) } else { (1, 2) };
+            assert_eq!(counts(&commit), expected, "{name}");
+            let page = review::history(root.clone(), None, false, None, 0, everything(), cancel())
+                .await
+                .unwrap();
+            let commits: Vec<_> = page.commits.into_iter().map(|commit| commit.id).collect();
+            assert_eq!(commits.len(), if name == "shallow" { 1 } else { 3 });
+            let stats = review::stats(root, commits, everything(), cancel())
+                .await
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            let stats = &stats[&head];
+            assert_eq!((stats.additions, stats.deletions), expected, "{name}");
+        }
+    }
+
+    fn head_commit(root: &Path) -> String {
+        let output = std::process::Command::new("git")
+            .current_dir(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_string()
     }
 
     #[tokio::test]
@@ -1381,7 +1729,7 @@ mod tests {
         let snapshot = working_diff(
             worktree.clone(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1426,7 +1774,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1459,7 +1807,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1497,7 +1845,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1528,7 +1876,7 @@ mod tests {
         let staged = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1571,7 +1919,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1620,7 +1968,7 @@ mod tests {
             let snapshot = working_diff(
                 root.to_owned(),
                 Pathspec::default(),
-                3,
+                Detail::Patches { context: 3 },
                 CancellationToken::new(),
             )
             .await
@@ -1658,7 +2006,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1700,7 +2048,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1776,7 +2124,7 @@ mod tests {
             let snapshot = working_diff(
                 root.to_owned(),
                 Pathspec::default(),
-                3,
+                Detail::Patches { context: 3 },
                 CancellationToken::new(),
             )
             .await
@@ -1853,7 +2201,7 @@ mod tests {
         let snapshot = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1903,7 +2251,7 @@ mod tests {
         let staged = working_diff(
             root.to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1933,7 +2281,7 @@ mod tests {
         assert!(working_diff(
             dir.path().to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new()
         )
         .await
@@ -1942,7 +2290,7 @@ mod tests {
         let snapshot = working_diff(
             dir.path().to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1952,7 +2300,7 @@ mod tests {
         let snapshot = working_diff(
             dir.path().to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1966,7 +2314,7 @@ mod tests {
         let snapshot = working_diff(
             dir.path().to_owned(),
             Pathspec::default(),
-            3,
+            Detail::Patches { context: 3 },
             CancellationToken::new(),
         )
         .await
@@ -1974,10 +2322,13 @@ mod tests {
         assert_eq!(snapshot.view.diff.files[0].status, "A");
         let cancel = CancellationToken::new();
         cancel.cancel();
-        assert!(
-            working_diff(dir.path().to_owned(), Pathspec::default(), 3, cancel)
-                .await
-                .is_err()
-        );
+        assert!(working_diff(
+            dir.path().to_owned(),
+            Pathspec::default(),
+            Detail::Patches { context: 3 },
+            cancel
+        )
+        .await
+        .is_err());
     }
 }

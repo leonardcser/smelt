@@ -28,6 +28,22 @@ pub(super) struct ChangeBlock {
     new: Range<usize>,
 }
 
+impl ChangeBlock {
+    /// Its first raw line.
+    pub(super) fn start(&self) -> usize {
+        self.old.start
+    }
+
+    /// The same block after raw line `from` became line `to`.
+    pub(super) fn moved(&self, from: usize, to: usize) -> Self {
+        let moved = |range: &Range<usize>| range.start - from + to..range.end - from + to;
+        Self {
+            old: moved(&self.old),
+            new: moved(&self.new),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct InlineRow {
     pub raw: usize,
@@ -35,14 +51,11 @@ pub(super) struct InlineRow {
 }
 
 impl Diff {
-    pub(super) fn index_changes(&mut self, cancelled: &impl Fn() -> bool) -> Option<()> {
+    pub(super) fn index_changes(&mut self) {
         self.changes.clear();
         let mut old: Option<Range<usize>> = None;
         let mut new: Option<Range<usize>> = None;
         for raw in 0..=self.lines.len() {
-            if raw.is_multiple_of(1024) && cancelled() {
-                return None;
-            }
             let kind = self.lines.get(raw).map(|line| line.kind);
             if kind == Some(Kind::Meta) && self.source(raw, false).starts_with("\\ No newline") {
                 continue;
@@ -60,7 +73,6 @@ impl Diff {
                 _ => {}
             }
         }
-        Some(())
     }
 }
 

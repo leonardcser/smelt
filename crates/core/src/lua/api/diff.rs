@@ -540,6 +540,13 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
             if base.is_some() && revision.is_none() {
                 return Err(LuaError::external("base requires revision"));
             }
+            let detail = if opts.get::<Option<bool>>("patches")?.unwrap_or(true) {
+                crate::git::Detail::Patches { context }
+            } else if revision.is_none() {
+                crate::git::Detail::Files
+            } else {
+                return Err(LuaError::external("a revision loads with its patches"));
+            };
             let cancel = task_cancel();
             let wake = s.waker().as_wake();
             Ok(s.start(async move {
@@ -547,7 +554,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                     Some(revision) => {
                         review::comparison(cwd, revision, base, paths, context, cancel).await
                     }
-                    None => crate::git::working_diff(cwd, paths, context, cancel).await,
+                    None => crate::git::working_diff(cwd, paths, detail, cancel).await,
                 }?;
                 snapshot.view.set_wake(wake);
                 Ok(Snapshot::from(snapshot))

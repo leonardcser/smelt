@@ -104,22 +104,73 @@ pub struct Diff {
 }
 
 impl Diff {
+    /// Index a unified patch, such as `git diff` prints.
     pub fn parse(patch: String) -> Self {
-        Self::parse_cancellable(patch, || false).expect("uncancelled diff index")
+        Self::working(vec![Self::part(Section::Unstaged, patch)])
     }
 
-    pub fn parse_cancellable(patch: String, cancelled: impl Fn() -> bool) -> Option<Self> {
-        let boundary = patch.len();
-        Self::parse_sections(patch, boundary, cancelled, |_, _| true)
+    /// The working tree's unstaged and staged changes, from their
+    /// [`part`](Self::part)s.
+    pub fn working(parts: Vec<Diff>) -> Self {
+        Self::join(parts, false)
     }
 
-    pub fn parse_comparison(patch: String, cancelled: impl Fn() -> bool) -> Option<Self> {
-        let mut diff = Self::parse_cancellable(patch, cancelled)?;
-        diff.comparison = true;
-        for file in &mut diff.files {
-            file.section = Section::Changes;
+    /// The changes between two revisions, from [`part`](Self::part)s.
+    pub fn comparison(parts: Vec<Diff>) -> Self {
+        Self::join(parts, true)
+    }
+
+    /// Order the files of all `parts` for the preview and the Lua tree. Only
+    /// compact row indexes move; each patch and the lines of each file keep
+    /// their order.
+    fn join(parts: Vec<Diff>, comparison: bool) -> Self {
+        let total = |len: fn(&Diff) -> usize| parts.iter().map(len).sum();
+        let mut diff = Self {
+            comparison,
+            patch: String::with_capacity(total(|part| part.patch.len())),
+            lines: Vec::with_capacity(total(|part| part.lines.len())),
+            files: Vec::with_capacity(total(|part| part.files.len())),
+            hunks: Vec::with_capacity(total(|part| part.hunks.len())),
+            changes: Vec::with_capacity(total(|part| part.changes.len())),
+            max_old: 0,
+            max_new: 0,
+        };
+        let mut files = Vec::with_capacity(diff.files.capacity());
+        for part in &parts {
+            let bytes = diff.patch.len();
+            diff.patch.push_str(&part.patch);
+            diff.max_old = diff.max_old.max(part.max_old);
+            diff.max_new = diff.max_new.max(part.max_new);
+            files.extend((0..part.files.len()).map(|index| (part, index, bytes)));
         }
-        Some(diff)
+        files.sort_by(|(a, i, _), (b, j, _)| file_order(&a.files[*i], &b.files[*j]));
+        for (part, index, bytes) in files {
+            let from = part.file_lines(index);
+            let start = diff.lines.len();
+            diff.lines
+                .extend(part.lines[from.clone()].iter().map(|line| Line {
+                    start: line.start + bytes,
+                    end: line.end + bytes,
+                    ..*line
+                }));
+            let hunk = |row| part.hunks.partition_point(|hunk| *hunk < row);
+            diff.hunks.extend(
+                part.hunks[hunk(from.start)..hunk(from.end)]
+                    .iter()
+                    .map(|row| row - from.start + start),
+            );
+            let change = |row| part.changes.partition_point(|block| block.start() < row);
+            diff.changes.extend(
+                part.changes[change(from.start)..change(from.end)]
+                    .iter()
+                    .map(|block| block.moved(from.start, start)),
+            );
+            diff.files.push(File {
+                start,
+                ..part.files[index].clone()
+            });
+        }
+        diff
     }
 
     /// A read-only comparison between two revisions, with no index to stage.
@@ -135,12 +186,8 @@ impl Diff {
         }
     }
 
-    pub fn parse_sections(
-        patch: String,
-        staged_start: usize,
-        cancelled: impl Fn() -> bool,
-        include_file: impl Fn(&[u8], usize) -> bool,
-    ) -> Option<Self> {
+    /// Index some files of `section` of a larger diff, in the order of `patch`.
+    pub fn part(section: Section, patch: String) -> Self {
         let mut lines = Vec::new();
         let mut files: Vec<File> = Vec::new();
         let mut hunks = Vec::new();
@@ -149,10 +196,7 @@ impl Diff {
         let (mut old_left, mut new_left) = (0u32, 0u32);
         let mut offset = 0;
         let mut included = false;
-        for (index, raw) in patch.split_inclusive('\n').enumerate() {
-            if index.is_multiple_of(1024) && cancelled() {
-                return None;
-            }
+        for raw in patch.split_inclusive('\n') {
             let text = raw.strip_suffix('\n').unwrap_or(raw);
             let start = offset;
             offset += raw.len();
@@ -162,20 +206,13 @@ impl Diff {
             }
             if let Some(header) = text.strip_prefix("diff --git ") {
                 let (old_path, path) = header_paths(header);
-                included = include_file(&path, start);
-                if !included {
-                    continue;
-                }
+                included = true;
                 files.push(File {
                     path: String::from_utf8_lossy(&path).into_owned(),
                     old_path: String::from_utf8_lossy(&old_path).into_owned(),
                     raw_path: path,
                     raw_old_path: old_path,
-                    section: if start < staged_start {
-                        Section::Unstaged
-                    } else {
-                        Section::Staged
-                    },
+                    section,
                     binary: false,
                     status: "M",
                     additions: 0,
@@ -314,102 +351,40 @@ impl Diff {
             max_old,
             max_new,
         };
-        diff.sort_files(&cancelled)?;
-        Some(diff)
+        diff.index_changes();
+        diff
     }
 
-    /// Keep unresolved paths visible even when the worktree matches the ours
-    /// stage, or that stage is missing and Git emits no unified patch.
-    pub fn add_unmerged_file(&mut self, path: Vec<u8>) {
-        self.files.push(File {
+    /// A part for a file without a patch, with `notes` on why.
+    pub fn listed(path: Vec<u8>, section: Section, status: &'static str, notes: &[&str]) -> Self {
+        let mut diff = Self::part(section, String::new());
+        diff.files.push(File {
             path: String::from_utf8_lossy(&path).into_owned(),
             old_path: String::from_utf8_lossy(&path).into_owned(),
             raw_old_path: path.clone(),
             raw_path: path,
-            section: Section::Unstaged,
-            status: "U",
+            section,
+            status,
             binary: false,
             additions: 0,
             deletions: 0,
-            start: self.lines.len(),
+            start: 0,
             source_ordered: true,
         });
-        for (kind, text) in [
-            (Kind::File, ""),
-            (Kind::Meta, "conflicted"),
-            (Kind::Meta, "resolve conflicts, then stage"),
-        ] {
-            let start = self.patch.len();
-            self.patch.push_str(text);
-            self.lines.push(Line {
+        let notes = notes.iter().map(|note| (Kind::Meta, *note));
+        for (kind, text) in std::iter::once((Kind::File, "")).chain(notes) {
+            let start = diff.patch.len();
+            diff.patch.push_str(text);
+            diff.lines.push(Line {
                 start,
-                end: self.patch.len(),
+                end: diff.patch.len(),
                 old: 0,
                 new: 0,
                 kind,
             });
-            self.patch.push('\n');
+            diff.patch.push('\n');
         }
-    }
-
-    /// Directory-first preorder shared by the preview and Lua tree. Only compact
-    /// row indexes move; patch bytes and per-file source order remain untouched.
-    pub fn sort_files(&mut self, cancelled: &impl Fn() -> bool) -> Option<()> {
-        fn compare(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
-            let (mut a, mut b) = (
-                a.split(|b| *b == b'/').peekable(),
-                b.split(|b| *b == b'/').peekable(),
-            );
-            while let (Some(left), Some(right)) = (a.next(), b.next()) {
-                let order = b
-                    .peek()
-                    .is_some()
-                    .cmp(&a.peek().is_some())
-                    .then_with(|| left.cmp(right));
-                if !order.is_eq() {
-                    return order;
-                }
-            }
-            std::cmp::Ordering::Equal
-        }
-        let mut order: Vec<_> = (0..self.files.len()).collect();
-        order.sort_by(|a, b| {
-            let (a, b) = (&self.files[*a], &self.files[*b]);
-            a.section
-                .cmp(&b.section)
-                .then_with(|| compare(&a.raw_path, &b.raw_path))
-        });
-        if order.iter().copied().eq(0..order.len()) {
-            return self.index_changes(cancelled);
-        }
-        let mut starts: Vec<_> = self.files.iter().map(|f| f.start).collect();
-        starts.push(self.lines.len());
-        let mut files: Vec<_> = std::mem::take(&mut self.files)
-            .into_iter()
-            .map(Some)
-            .collect();
-        let mut lines = Vec::with_capacity(self.lines.len());
-        let mut hunks = Vec::with_capacity(self.hunks.len());
-        for index in order {
-            if cancelled() {
-                return None;
-            }
-            let mut file = files[index].take().unwrap();
-            let range = starts[index]..starts[index + 1];
-            file.start = lines.len();
-            let first = self.hunks.partition_point(|row| *row < range.start);
-            hunks.extend(
-                self.hunks[first..]
-                    .iter()
-                    .take_while(|row| **row < range.end)
-                    .map(|row| file.start + row - range.start),
-            );
-            lines.extend_from_slice(&self.lines[range]);
-            self.files.push(file);
-        }
-        self.lines = lines;
-        self.hunks = hunks;
-        self.index_changes(cancelled)
+        diff
     }
 
     fn source(&self, raw: usize, newline: bool) -> &str {
@@ -598,6 +573,30 @@ impl Diff {
             + self.hunks.capacity() * std::mem::size_of::<usize>()
             + self.changes.capacity() * std::mem::size_of::<inline::ChangeBlock>()
     }
+}
+
+/// Files by section, then directories before the files beside them.
+fn file_order(a: &File, b: &File) -> std::cmp::Ordering {
+    fn paths(a: &[u8], b: &[u8]) -> std::cmp::Ordering {
+        let (mut a, mut b) = (
+            a.split(|b| *b == b'/').peekable(),
+            b.split(|b| *b == b'/').peekable(),
+        );
+        while let (Some(left), Some(right)) = (a.next(), b.next()) {
+            let order = b
+                .peek()
+                .is_some()
+                .cmp(&a.peek().is_some())
+                .then_with(|| left.cmp(right));
+            if !order.is_eq() {
+                return order;
+            }
+        }
+        std::cmp::Ordering::Equal
+    }
+    a.section
+        .cmp(&b.section)
+        .then_with(|| paths(&a.raw_path, &b.raw_path))
 }
 
 fn hunk_range(text: &str) -> Option<(u32, u32, u32, u32)> {
@@ -1920,7 +1919,7 @@ mod tests {
         send_sync::<DiffView>();
         let patch = "diff --git a/file.txt b/file.txt\n@@ -0,0 +1,10000 @@\n".to_string()
             + &"+plain text\n".repeat(10000);
-        let view = DiffView::new(Arc::new(Diff::parse(patch.clone())), 3);
+        let view = DiffView::new(Arc::new(Diff::parse(patch)), 3);
         assert_eq!(
             view.syntax.stats(),
             (0, 0, 0),
@@ -1933,12 +1932,6 @@ mod tests {
         assert_eq!(chunks, 4);
         assert!(bytes < 2048);
         assert!(parsed <= 256, "viewport parsed {parsed} rows");
-        let calls = std::cell::Cell::new(0);
-        assert!(Diff::parse_cancellable(patch, || {
-            calls.set(calls.get() + 1);
-            calls.get() > 1
-        })
-        .is_none());
     }
 
     #[test]

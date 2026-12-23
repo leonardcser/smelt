@@ -373,7 +373,10 @@ end
 --- compare the merge base of base/revision to revision. Revisions resolve to immutable IDs.
 --- `paths` limits the snapshot to Git pathspecs relative to `cwd`, such as
 --- `src` or `*.rs`.
----@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]? }?): smelt.git.Snapshot?, string?
+--- With `patches = false`, only list the changed files of the working tree,
+--- which is faster: no changed lines, line totals or commit lists, and a renamed
+--- file shows as a deleted and a new one.
+---@type fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]?, patches: boolean? }?): smelt.git.Snapshot?, string?
 function smelt.git.diff(opts)
   return internal.await("smelt.git.diff", internal.git.__diff, opts or {})
 end

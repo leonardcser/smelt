@@ -149,7 +149,7 @@ pub(crate) async fn log(
         range,
         "--",
     ]);
-    argv.extend(paths.args_or(&[]));
+    argv.extend(paths.args());
     let output = checked(git(root, &argv, cancel).await?)?;
     let mut commits = parse_log(&output)?;
     let more = commits.len() > PAGE_SIZE;
@@ -184,52 +184,12 @@ pub async fn stats(
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let input: String = ids.iter().map(|id| format!("{id}\n")).collect();
-    let mut argv = args(&[
-        "log",
-        "--no-walk=unsorted",
-        "--stdin",
-        "--diff-merges=first-parent",
-        "--root",
-        "--numstat",
-        "--find-renames",
-        "--format=%x01%H",
-    ]);
-    argv.extend(args(LINE_OPTIONS));
-    argv.push("--".into());
-    argv.extend(paths.args_or(&[]));
-    let output = tokio::time::timeout(
+    tokio::time::timeout(
         Duration::from_secs(120),
-        git_input(&root, &argv, Some(input.as_bytes()), None, &cancel),
+        parallel::stats(&root, ids, &paths, &cancel),
     )
     .await
-    .map_err(|_| "git stats timed out after 120 seconds".to_string())??;
-    Ok(parse_stats(&checked(output)?))
-}
-
-/// `\x01<id>` heads each commit; its `<added>\t<deleted>\t<path>` lines
-/// follow, with `-` counts for a binary file.
-fn parse_stats(output: &[u8]) -> HashMap<String, Stats> {
-    let mut stats: Vec<(String, Stats)> = Vec::new();
-    for line in String::from_utf8_lossy(output).lines() {
-        if let Some(id) = line.strip_prefix('\x01') {
-            stats.push((id.to_string(), Stats::default()));
-            continue;
-        }
-        let (Some((_, commit)), Some((added, rest))) = (stats.last_mut(), line.split_once('\t'))
-        else {
-            continue;
-        };
-        let deleted = rest.split('\t').next().unwrap_or_default();
-        match (added.parse::<u64>(), deleted.parse::<u64>()) {
-            (Ok(added), Ok(deleted)) => {
-                commit.additions += added;
-                commit.deletions += deleted;
-            }
-            _ => commit.binary = true,
-        }
-    }
-    stats.into_iter().collect()
+    .map_err(|_| "git stats timed out after 120 seconds".to_string())?
 }
 
 /// Records are NUL-terminated under `-z`; their fields are NUL-separated.
@@ -265,44 +225,32 @@ pub async fn comparison(
 ) -> Result<DiffSnapshot, String> {
     tokio::time::timeout(Duration::from_secs(120), async {
         let revision = resolve(&root, &revision, &cancel).await?;
-        let before = if let Some(base) = base {
-            let base_id = resolve(&root, &base, &cancel).await?;
-            let ancestor =
-                checked(git(&root, &args(&["merge-base", &base_id, &revision]), &cancel).await?)?;
-            String::from_utf8_lossy(&ancestor).trim().to_string()
-        } else {
-            let parents = checked(
-                git(
-                    &root,
-                    &args(&["rev-list", "--parents", "-n", "1", &revision, "--"]),
-                    &cancel,
-                )
-                .await?,
-            )?;
-            let parents = String::from_utf8_lossy(&parents);
-            match parents.split_whitespace().nth(1) {
-                Some(parent) => parent.to_string(),
-                None => empty_tree(&root, &cancel).await?,
+        let diff = match base {
+            Some(base) => {
+                let base = resolve(&root, &base, &cancel).await?;
+                let ancestor =
+                    git(&root, &args(&["merge-base", &base, &revision]), &cancel).await?;
+                // Git reports unrelated histories only through its exit code.
+                if ancestor.status.code() == Some(1) {
+                    return Err("no common history".into());
+                }
+                let ancestor = checked(ancestor)?;
+                let ancestor = String::from_utf8_lossy(&ancestor);
+                let trees = [ancestor.trim(), &revision];
+                parallel::comparison(&root, &["diff"], &trees, &paths, &cancel).await?
+            }
+            None => {
+                let command = [
+                    "diff-tree",
+                    "-r",
+                    "--root",
+                    "--no-commit-id",
+                    "--diff-merges=first-parent",
+                ];
+                parallel::comparison(&root, &command, &[&revision], &paths, &cancel).await?
             }
         };
-        let mut argv = args(&["diff", "--find-renames"]);
-        argv.extend(args(LINE_OPTIONS));
-        argv.extend(args(PATCH_OPTIONS));
-        argv.extend(args(&[&before, &revision, "--"]));
-        argv.extend(paths.args_or(&[]));
-        let patch = checked(git(&root, &argv, &cancel).await?)?;
-        let worker_cancel = cancel.clone();
-        let view = tokio::task::spawn_blocking(move || {
-            let diff = Diff::parse_comparison(String::from_utf8_lossy(&patch).into_owned(), || {
-                worker_cancel.is_cancelled()
-            })
-            .ok_or("cancelled")?;
-            Ok::<_, String>(Arc::new(DiffView::new(Arc::new(diff), context)))
-        });
-        let view = tokio::select! {
-            _ = cancel.cancelled() => return Err("cancelled".into()),
-            view = view => view.map_err(|err| err.to_string())??,
-        };
+        let view = blocking(move || Arc::new(DiffView::new(Arc::new(diff), context))).await?;
         Ok(DiffSnapshot {
             root,
             view,
@@ -368,9 +316,14 @@ mod tests {
 
         let cwd = root.join("src");
         let paths = || Pathspec::resolve(&cwd, &["kept".into(), "new".into()]);
-        let snapshot = working_diff(cwd.clone(), paths(), 3, CancellationToken::new())
-            .await
-            .unwrap();
+        let snapshot = working_diff(
+            cwd.clone(),
+            paths(),
+            Detail::Patches { context: 3 },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
         let mut files: Vec<&str> = snapshot
             .view
             .diff
@@ -422,6 +375,26 @@ mod tests {
             .map(|f| f.path.as_str())
             .collect();
         assert_eq!(files, ["src/kept"]);
+
+        let globs = Pathspec::resolve(&cwd, &["k*".into(), "n?w".into()]);
+        let cancel = CancellationToken::new;
+        let changed = working_diff(
+            cwd.clone(),
+            globs.clone(),
+            Detail::Patches { context: 3 },
+            cancel(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(changed.view.diff.files.len(), 2);
+        let page = history(cwd.clone(), None, false, None, 0, globs.clone(), cancel())
+            .await
+            .unwrap();
+        assert_eq!(page.commits.len(), 2);
+        let commit = comparison(cwd, page.commits[0].id.clone(), None, globs, 3, cancel())
+            .await
+            .unwrap();
+        assert_eq!(commit.view.diff.files.len(), 1);
     }
 
     #[tokio::test]

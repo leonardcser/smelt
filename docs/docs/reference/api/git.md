@@ -14,7 +14,7 @@ Asynchronous Git repository facts, history, read-only revision comparisons, expl
 ## `smelt.git.diff`
 
 ```lua
-fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]? }?): smelt.git.Snapshot?, string?
+fun(opts: { cwd: string?, context: integer?, revision: string?, base: string?, paths: string[]?, patches: boolean? }?): smelt.git.Snapshot?, string?
 ```
 
 Types: [`smelt.git.Snapshot`](types.md#smeltgitsnapshot)
@@ -32,6 +32,9 @@ With `revision`, load a read-only first-parent commit patch. With `base` too,
 compare the merge base of base/revision to revision. Revisions resolve to immutable IDs.
 `paths` limits the snapshot to Git pathspecs relative to `cwd`, such as
 `src` or `*.rs`.
+With `patches = false`, only list the changed files of the working tree,
+which is faster: no changed lines, line totals or commit lists, and a renamed
+file shows as a deleted and a new one.
 
 ## `smelt.git.discard`
 
