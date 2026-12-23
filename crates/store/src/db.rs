@@ -3,15 +3,19 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::config::DbConfig;
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::error::{Result, StoreError};
 use crate::Store;
 
-/// Versions only grow, so a file of another schema is refused, never misread.
+/// Versions only grow, so a file of another schema is never misread.
 pub const SCHEMA_VERSION: i32 = 4;
+/// The oldest schema whose builds can still read and write this one. Sessions
+/// that already run keep going while a newer build upgrades the database, so
+/// raise this only when their queries would fail or damage the new schema.
+const OLDEST_COMPATIBLE_SCHEMA: i32 = 4;
 /// `PRAGMA application_id` of a smelt database: "smlt".
-pub(crate) const APPLICATION_ID: i32 = 0x736d_6c74;
+const APPLICATION_ID: i32 = 0x736d_6c74;
 const SCHEMA: &str = include_str!("schema.sql");
 /// SQLite keeps a checkpointed WAL at its largest size unless this caps it.
 const WAL_SIZE_LIMIT: i64 = 1024 * 1024;
@@ -37,7 +41,7 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
     // a cached statement again.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_QPSG, true)?;
     match schema_of(&conn)? {
-        (APPLICATION_ID, SCHEMA_VERSION) => {}
+        (APPLICATION_ID, SCHEMA_VERSION..) => require_compatible(&conn)?,
         (0, 0) => {
             // Auto-vacuum must be chosen before WAL and the first table.
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL")?;
@@ -68,7 +72,7 @@ pub(crate) fn open(store: &Store) -> Result<Connection> {
 
 /// The database's `(application_id, user_version)`, read in one statement so
 /// a schema another process commits meanwhile shows whole or not at all.
-pub(crate) fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
+fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
     Ok(conn.query_row(
         "SELECT application_id, user_version FROM pragma_application_id, pragma_user_version",
         [],
@@ -76,12 +80,52 @@ pub(crate) fn schema_of(conn: &Connection) -> Result<(i32, i32)> {
     )?)
 }
 
+/// Whether the database already has this build's schema.
+pub(crate) fn is_current(conn: &Connection) -> Result<bool> {
+    Ok(schema_of(conn)? == (APPLICATION_ID, SCHEMA_VERSION))
+}
+
+/// Fails unless this build can use the database, which a newer build may have
+/// upgraded meanwhile.
+fn require_compatible(conn: &Connection) -> Result<()> {
+    let (_, found) = schema_of(conn)?;
+    if found == SCHEMA_VERSION {
+        return Ok(());
+    }
+    // The first databases of schema 4 have no such table.
+    let recorded = conn
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'compatibility'")?
+        .exists([])?;
+    let oldest = if recorded {
+        conn.query_row("SELECT oldest_schema FROM compatibility", [], |row| {
+            row.get(0)
+        })?
+    } else {
+        found
+    };
+    if oldest <= SCHEMA_VERSION {
+        return Ok(());
+    }
+    Err(StoreError::UnsupportedSchema {
+        found,
+        expected: SCHEMA_VERSION,
+    })
+}
+
+/// Starts a write once no other process writes. A connection can outlive the
+/// schema it opened, so every write starts here.
+pub(crate) fn begin_write(conn: &mut Connection) -> Result<Transaction<'_>> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    require_compatible(&tx)?;
+    Ok(tx)
+}
+
 /// Recheck the schema after taking the write lock: another process may have
 /// finished creating or upgrading the database while we waited.
 fn initialize(conn: &Connection) -> Result<()> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
     match schema_of(&tx)? {
-        (APPLICATION_ID, SCHEMA_VERSION) => return Ok(()),
+        (APPLICATION_ID, SCHEMA_VERSION..) => return require_compatible(&tx),
         (0, 0) if !tx.prepare("SELECT 1 FROM sqlite_schema")?.exists([])? => {
             tx.execute_batch(SCHEMA)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
@@ -101,6 +145,14 @@ fn initialize(conn: &Connection) -> Result<()> {
             })
         }
     }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS compatibility (oldest_schema INTEGER NOT NULL);
+         DELETE FROM compatibility;",
+    )?;
+    tx.execute(
+        "INSERT INTO compatibility (oldest_schema) VALUES (?1)",
+        [OLDEST_COMPATIBLE_SCHEMA],
+    )?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     tx.commit()?;
     Ok(())
@@ -315,6 +367,38 @@ mod tests {
             schema_of(&open(&store).unwrap()).unwrap(),
             (APPLICATION_ID, SCHEMA_VERSION)
         );
+    }
+
+    #[test]
+    fn a_newer_schema_works_until_it_drops_support_for_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let mut running = open(&store).unwrap();
+        let upgrade = |oldest: i32| {
+            let conn = Connection::open(store.database_path()).unwrap();
+            conn.execute("UPDATE compatibility SET oldest_schema = ?1", [oldest])
+                .unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        };
+
+        upgrade(SCHEMA_VERSION);
+        open(&store).unwrap();
+        store.public_reader().unwrap();
+        begin_write(&mut running).unwrap();
+
+        upgrade(SCHEMA_VERSION + 1);
+        for refused in [
+            open(&store).map(drop),
+            store.public_reader().map(drop),
+            begin_write(&mut running).map(drop),
+        ] {
+            assert!(matches!(
+                refused,
+                Err(StoreError::UnsupportedSchema { found, expected })
+                    if found == SCHEMA_VERSION + 1 && expected == SCHEMA_VERSION
+            ));
+        }
     }
 
     #[test]

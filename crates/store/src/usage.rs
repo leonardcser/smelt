@@ -30,12 +30,7 @@ impl Store {
         let flags =
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW;
         let mut db = match rusqlite::Connection::open_with_flags(&path, flags) {
-            Ok(db)
-                if crate::db::schema_of(&db)?
-                    == (crate::db::APPLICATION_ID, crate::SCHEMA_VERSION) =>
-            {
-                db
-            }
+            Ok(db) if crate::db::is_current(&db)? => db,
             _ => {
                 drop(self.connect()?);
                 rusqlite::Connection::open_with_flags(&path, flags)?
@@ -101,7 +96,7 @@ pub(crate) fn fold_pending(conn: &mut rusqlite::Connection, day: u64) -> Result<
         .prepare("SELECT 1 FROM usage WHERE folded = 0 AND timestamp_ms < ?1 LIMIT 1 OFFSET ?2")?
         .exists([cutoff, FOLD_ROWS])?
     {
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let tx = crate::db::begin_write(conn)?;
         fold_before(&tx, cutoff)?;
         tx.commit()?;
     }

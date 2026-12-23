@@ -167,7 +167,19 @@ A smelt database has `PRAGMA application_id` "smlt" and `PRAGMA user_version`
 `SCHEMA_VERSION` from `crates/store/src/db.rs`, both checked on open. An empty
 file is created with the current schema. Opening schema 3 upgrades the usage
 ledger to schema 4 in one transaction. Existing rows have NULL attribution.
-Older binaries cannot open schema 4. Other schemas are refused without writes.
+Other older schemas are refused without writes.
+
+Sessions keep running while a newer build upgrades the database, so the one row
+of `compatibility` holds the oldest schema whose builds can still use it. A build
+opens a newer schema if that row names its own version or an older one, and
+otherwise refuses it. Each write checks again in its transaction, so a session
+that opened the database before an incompatible upgrade cannot damage it. It
+keeps its unsaved work and asks for a restart. `0.11` and earlier do not read the
+row and refuse every newer schema when they open the database.
+
+Prefer changes older builds can live with, such as new tables, indexes and
+nullable columns, and leave `OLDEST_COMPATIBLE_SCHEMA` alone. Raise it when their
+queries would fail or damage the new data.
 
 A later schema change must not rewrite the whole database while every process
 waits: add columns and tables, and convert existing rows lazily, per session.

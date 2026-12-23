@@ -1,5 +1,5 @@
 use protocol::request_log::{RequestAuditPayloadMode, RequestLogEntry};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use crate::db::{self, signed, unsigned};
 use crate::document::{self, Owner, RowKey};
@@ -83,9 +83,7 @@ impl SessionWriter {
         }
         Ok(SessionBatch {
             perf: smelt_perf::perf::begin("store:commit"),
-            tx: self
-                .conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)?,
+            tx: db::begin_write(&mut self.conn)?,
             identity,
             sid: self.sid,
             head: self.head,
@@ -103,9 +101,7 @@ impl SessionWriter {
         let sid = self.sid.ok_or_else(|| StoreError::NotFound {
             session_id: self.session_id.clone(),
         })?;
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db::begin_write(&mut self.conn)?;
         let id = crate::requests::append(&tx, sid, entry, mode)?;
         tx.commit()?;
         Ok(id)
@@ -645,7 +641,7 @@ pub(crate) fn fork(
     created_at: i64,
 ) -> Result<StoreHead> {
     let _perf = smelt_perf::perf::begin("store:fork");
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = db::begin_write(conn)?;
     let source = db::require_session_key(&tx, source_id)?;
     if db::session_key(&tx, target_id)?.is_some() {
         return Err(StoreError::AlreadyExists {
@@ -694,7 +690,7 @@ pub(crate) fn fork(
 
 pub(crate) fn delete(conn: &mut Connection, session_id: &str) -> Result<()> {
     let _perf = smelt_perf::perf::begin("store:delete");
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = db::begin_write(conn)?;
     let sid = db::require_session_key(&tx, session_id)?;
     let mut released = Vec::new();
     document::release_session(&tx, sid, &mut released)?;

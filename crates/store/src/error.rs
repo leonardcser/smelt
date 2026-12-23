@@ -86,7 +86,7 @@ impl fmt::Display for StoreError {
             Self::Integrity(message) => write!(f, "integrity error: {message}"),
             Self::UnsupportedSchema { found, expected } if found > expected => write!(
                 f,
-                "the session database has schema {found}, newer than this build supports ({expected}); update smelt"
+                "a newer smelt upgraded the session database; restart or update smelt (schema {found}, this one supports {expected})"
             ),
             Self::UnsupportedSchema { .. } => f.write_str(
                 "the session database was not written by this smelt release; move it aside to start with an empty one"

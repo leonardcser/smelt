@@ -756,7 +756,15 @@ impl World {
                 }
             }
             (Foreign::NewerSchema, Lock::None) if self.initialized => {
-                let newer = conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1);
+                let mark = |version: i32| {
+                    conn.execute_batch(&format!(
+                        "BEGIN IMMEDIATE;
+                         UPDATE compatibility SET oldest_schema = {version};
+                         PRAGMA user_version = {version};
+                         COMMIT;"
+                    ))
+                };
+                let newer = mark(SCHEMA_VERSION + 1);
                 if self.batches > 0 {
                     assert!(is_busy(
                         &newer.expect_err("schema change while a save holds the lock")
@@ -781,8 +789,7 @@ impl World {
                         "read a session in a newer schema",
                     );
                 }
-                conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-                    .expect("restore the schema version");
+                mark(SCHEMA_VERSION).expect("restore the schema version");
             }
             _ => {}
         }

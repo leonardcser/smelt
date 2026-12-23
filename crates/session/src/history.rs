@@ -625,7 +625,7 @@ fn open_store(store: &SessionStoreAddress) -> Result<HistoryReader, String> {
     store
         .reader()
         .map(HistoryReader)
-        .map_err(|error| format!("open session {}: {error}", store.session_id))
+        .map_err(|error| format!("open session: {error}"))
 }
 
 /// A read captured from a session's history. Rows still in memory are
