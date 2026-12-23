@@ -26,9 +26,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 const LSP_PLUGIN_LUA: &str = include_str!("../../../runtime/lua/smelt/plugins/lsp.lua");
 
 /// Build a runtime with the trusted Host bootstrap evaluated. Tests that don't
-/// need host I/O can drive coroutines through this directly.
+/// need host I/O can drive coroutines through this directly. A drive runs every
+/// ready task, however busy the machine is.
 fn fresh() -> LuaRuntime {
-    LuaRuntime::new()
+    let rt = LuaRuntime::new();
+    rt.shared().set_pump_time(None);
+    rt
 }
 
 fn load_lsp_plugin(rt: &LuaRuntime) {
