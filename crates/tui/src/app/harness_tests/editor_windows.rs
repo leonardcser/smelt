@@ -73,6 +73,9 @@ fn file_editor_benchmark() {
             let (elapsed, peak) = paint(&mut app);
             cold.push(elapsed);
             worst.push(peak);
+            // Likely colors show first. Let the worker confirm them, so that the
+            // keys below are not timed against the end of the file opening.
+            std::thread::sleep(Duration::from_secs(1));
             for _ in 0..8 {
                 let before = smelt_perf::alloc::thread_snapshot().1;
                 let start = Instant::now();

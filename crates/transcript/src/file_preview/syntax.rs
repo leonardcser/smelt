@@ -1,7 +1,10 @@
 //! One worker per live source, with the same chunk cache for indexed files
 //! and mutable buffers. Only the worker owns the parser and its edit mirror.
 use super::{plain_span, Source};
-use crate::content::highlight::source::{stack_colors, LineSource, SourceHighlighter, Syntax};
+use crate::content::highlight::source::{
+    stack_colors, LineSource, Lookback, ScopedLines, SourceHighlighter, Syntax,
+    MAX_HIGHLIGHT_LINE_BYTES,
+};
 use crate::syntax_cache::{Chunks, CACHE_CHUNKS, CHUNK_ROWS};
 use smelt_buffer::buffer::{BufId, Buffer, Span};
 use smelt_buffer::document::{BufferSyntax, ViewId};
@@ -10,11 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
-use syntect::parsing::Scope;
 
 pub(super) struct Chunk {
-    lines: Vec<Vec<(usize, usize)>>,
-    stacks: Vec<Vec<Scope>>,
+    scoped: ScopedLines,
+    /// Parsed from nearby only. The full parse still has to confirm it.
+    rough: bool,
     colors: Mutex<(u64, Arc<[HlGroup]>)>,
 }
 
@@ -26,7 +29,7 @@ impl Chunk {
                     .map(|row| row.capacity() * size_of::<T>())
                     .sum::<usize>()
         }
-        size(&self.lines) + size(&self.stacks)
+        size(&self.scoped.lines) + size(&self.scoped.stacks)
     }
 
     pub(super) fn paint(
@@ -39,7 +42,7 @@ impl Chunk {
     ) {
         let mut cached = self.colors.lock().unwrap();
         if cached.1.is_empty() || cached.0 != theme.revision() {
-            let colors: Vec<_> = stack_colors(&self.stacks, theme)
+            let colors: Vec<_> = stack_colors(&self.scoped.stacks, theme)
                 .into_iter()
                 .map(|fg| {
                     intern_anonymous_style(crate::style::Style {
@@ -51,7 +54,7 @@ impl Chunk {
             *cached = (theme.revision(), colors.into());
         }
         let mut start = 0;
-        for &(end, id) in &self.lines[row % CHUNK_ROWS] {
+        for &(end, id) in &self.scoped.lines[row % CHUNK_ROWS] {
             let end = column(end.min(len));
             if start < end {
                 out.push(plain_span(start, end, cached.1[id]));
@@ -190,16 +193,43 @@ impl State {
         );
     }
 
+    /// What to parse next: rows in view, then their full parse, then rows
+    /// likely to come into view.
     fn next(&self) -> Option<usize> {
+        let missing = |row: &&usize| !self.chunks.contains_key(row);
+        let rough = |row: &&usize| self.chunks.get(row).is_some_and(|chunk| chunk.rough);
+        let ahead = || {
+            self.ahead
+                .iter()
+                .filter(|row| !self.attempted.contains(row))
+        };
         self.visible
             .iter()
-            .chain(
-                self.ahead
-                    .iter()
-                    .filter(|row| !self.attempted.contains(row)),
-            )
+            .find(missing)
+            .or_else(|| self.visible.iter().find(rough))
+            .or_else(|| ahead().find(missing))
             .copied()
-            .find(|row| !self.chunks.contains_key(row))
+    }
+
+    fn insert(&mut self, start: usize, scoped: ScopedLines, rough: bool) {
+        let same = self
+            .chunks
+            .get(&start)
+            .is_some_and(|chunk| chunk.scoped == scoped);
+        let chunk = Chunk {
+            scoped,
+            rough,
+            colors: Mutex::default(),
+        };
+        let bytes = chunk.bytes();
+        self.chunks.insert(start, chunk, bytes);
+        self.evict();
+        if self.visible.contains(&start) && !same {
+            self.generation += 1;
+            if let Some(wake) = &self.wake {
+                wake.wake();
+            }
+        }
     }
 }
 
@@ -318,13 +348,56 @@ impl FileSyntax {
     }
 }
 
+/// The worker's copy of an edited text: one block, plus the lines edited since.
+#[derive(Default)]
+struct Mirror {
+    text: String,
+    lines: Vec<MirrorLine>,
+}
+
+enum MirrorLine {
+    Original(Range<usize>),
+    Edited(String),
+}
+
+impl Mirror {
+    fn new(text: String) -> Self {
+        let mut start = 0;
+        let mut lines: Vec<_> = memchr::memchr_iter(b'\n', text.as_bytes())
+            .map(|end| MirrorLine::Original(std::mem::replace(&mut start, end + 1)..end))
+            .collect();
+        lines.push(MirrorLine::Original(start..text.len()));
+        Self { text, lines }
+    }
+
+    fn replace(&mut self, old: Range<usize>, new: Vec<String>) {
+        self.lines
+            .splice(old, new.into_iter().map(MirrorLine::Edited));
+    }
+}
+
+impl LineSource for Mirror {
+    fn line_count(&self) -> usize {
+        self.lines.len()
+    }
+
+    fn line(&self, index: usize) -> Option<std::borrow::Cow<'_, str>> {
+        let line = match self.lines.get(index)? {
+            MirrorLine::Original(range) => smelt_buffer::text::slice(&self.text, range.clone()),
+            MirrorLine::Edited(line) => line,
+        };
+        (line.len() <= MAX_HIGHLIGHT_LINE_BYTES).then(|| line.into())
+    }
+}
+
 fn run(source: Option<Arc<Source>>, syntax: Syntax, shared: &Shared) {
-    let mut lines = Vec::<String>::new();
+    let mut mirror = Mirror::default();
+    // The full parse around the rows in view, which edits resume.
     let mut parser = SourceHighlighter::new(syntax);
-    // A speculative seek must not displace the incremental edit checkpoints.
+    // Every other seek, so that none displaces the parse of the rows in view.
     let mut spare = SourceHighlighter::new(syntax);
     loop {
-        let (start, end, edits, checkpoints) = {
+        let (start, end, edits, visible, in_view, missing) = {
             let mut state = shared.state.lock().unwrap();
             loop {
                 if state.stopped {
@@ -345,13 +418,13 @@ fn run(source: Option<Arc<Source>>, syntax: Syntax, shared: &Shared) {
                         start,
                         end,
                         std::mem::take(&mut state.edits),
-                        // Keep checkpoints for whole visible chunks. Moving the
-                        // cursor into an already colored row skips parsing, so
-                        // it cannot add a missing checkpoint on demand.
                         state
                             .visible
-                            .contains(&start)
-                            .then(|| state.visible[0]..state.visible.last().unwrap() + CHUNK_ROWS),
+                            .first()
+                            .zip(state.visible.last())
+                            .map_or(start..start, |(first, last)| *first..last + CHUNK_ROWS),
+                        state.visible.contains(&start),
+                        !state.chunks.contains_key(&start),
                     );
                 }
                 state = shared.changed.wait(state).unwrap();
@@ -360,19 +433,15 @@ fn run(source: Option<Arc<Source>>, syntax: Syntax, shared: &Shared) {
         for edit in edits {
             match edit {
                 Update::Reset(text) => {
-                    lines = text.split('\n').map(str::to_owned).collect();
+                    mirror = Mirror::new(text);
                     parser = SourceHighlighter::new(syntax);
                     spare = SourceHighlighter::new(syntax);
                 }
                 Update::Replace(old, new) => {
-                    let dirty = old.start..if old.len() == new.len() {
-                        old.end
-                    } else {
-                        usize::MAX
-                    };
-                    lines.splice(old, new);
-                    parser.invalidate(&lines, dirty.clone());
-                    spare.invalidate(&lines, dirty);
+                    let count = new.len();
+                    mirror.replace(old.clone(), new);
+                    parser.edit(&mirror, old.clone(), count);
+                    spare.edit(&mirror, old, count);
                 }
             }
         }
@@ -380,36 +449,47 @@ fn run(source: Option<Arc<Source>>, syntax: Syntax, shared: &Shared) {
             let state = shared.state.lock().unwrap();
             state.stopped || !state.edits.is_empty() || state.next() != Some(start)
         };
-        let scoped = if let Some(source) = &source {
-            parser.scopes(source.as_ref(), start..end, &mut cancel)
-        } else if let Some(checkpoints) = checkpoints {
-            if !parser.covers(start) && spare.covers(start) {
-                std::mem::swap(&mut parser, &mut spare);
-            }
-            parser.scopes_with_checkpoints(&lines[..], start..end, checkpoints, &mut cancel)
+        let text: &dyn LineSource = match &source {
+            Some(source) => source.as_ref(),
+            None => &mirror,
+        };
+        if in_view && !parser.covers(start) && spare.covers(start) {
+            std::mem::swap(&mut parser, &mut spare);
+        }
+        // Moving the cursor into a colored row parses nothing, so keep the
+        // state of every row in view for the edit that may follow.
+        let checkpoints = if source.is_none() {
+            visible
         } else {
-            spare.scopes_with_checkpoints(&lines[..], start..end, start..end, &mut cancel)
+            start..start
         };
-        let Some(scoped) = scoped else { continue };
-        let chunk = Chunk {
-            lines: scoped.lines,
-            stacks: scoped.stacks,
-            colors: Mutex::default(),
+        // Rows in view get likely colors at once and the full parse after.
+        // Rows out of view keep likely ones until they come into view.
+        let (highlighter, lookback) = if parser.covers(start) || (in_view && !missing) {
+            (&parser, Lookback::Full)
+        } else {
+            (&spare, Lookback::Nearby)
         };
-        let bytes = chunk.bytes();
-        let mut state = shared.state.lock().unwrap();
-        if !state.edits.is_empty() || state.stopped {
-            continue;
+        let scoped = highlighter.scopes_with_checkpoints(
+            text,
+            start..end,
+            checkpoints,
+            lookback,
+            &mut cancel,
+        );
+        let rough = !highlighter.is_full();
+        if let Some(scoped) = scoped {
+            publish(shared, start, scoped, rough);
         }
-        state.chunks.insert(start, chunk, bytes);
-        state.evict();
-        if state.visible.contains(&start) {
-            state.generation += 1;
-            shared.published.notify_all();
-            if let Some(wake) = &state.wake {
-                wake.wake();
-            }
-        }
+    }
+}
+
+/// Show `scoped`, unless the text changed while it was parsed.
+fn publish(shared: &Shared, start: usize, scoped: ScopedLines, rough: bool) {
+    let mut state = shared.state.lock().unwrap();
+    if state.edits.is_empty() && !state.stopped {
+        state.insert(start, scoped, rough);
+        shared.published.notify_all();
     }
 }
 
@@ -482,8 +562,17 @@ mod tests {
             view: ViewId::allocate(),
         };
         let theme = Theme::default();
-        let paint = |buf: &Buffer, rows| {
-            editor.spans(buf, rows, &theme, Instant::now() + Duration::from_secs(5))
+        let paint = |buf: &Buffer, rows: Range<usize>| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                let spans = editor.spans(buf, rows.clone(), &theme, deadline);
+                let rough = editor.syntax.cached(rows.clone()).values().any(|c| c.rough);
+                if !rough {
+                    return spans;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
         };
         let code = paint(&buf, 0..1);
         let deadline = Instant::now() + Duration::from_secs(5);

@@ -26,6 +26,10 @@ const LOOKBACK_LINES: usize = 2048;
 const MAX_LOOKBACK_BYTES: usize = 128 * 1024;
 // Without an unindented line, a window starts this far past the lookback.
 const SYNC_LINES: usize = 1024;
+/// How far `Lookback::Nearby` seeks an unindented line.
+const NEARBY_LINES: usize = 64;
+/// Parse at most this many lines to find where an edit stops mattering.
+const MAX_EDIT_LINES: usize = 4 * CHECKPOINT_LINES;
 // Windows keep at most this many lines; older ones are dropped from the front.
 const MAX_WINDOW_LINES: usize = 16 * 1024;
 
@@ -136,9 +140,20 @@ impl SyntaxParser {
 /// Runs of one line: `(end byte, scope stack id)`, covering the line.
 pub(crate) type LineRuns = Vec<(usize, usize)>;
 
+/// How far above a request its parse starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookback {
+    /// Far enough to almost always match a parse of the whole source.
+    Full,
+    /// The closest unindented line. Several times cheaper, but wrong inside a
+    /// construct that starts further up.
+    Nearby,
+}
+
 /// A contiguous parsed range of lines and the parser state after it.
 struct Window {
     start: usize,
+    lookback: Lookback,
     lines: Vec<LineRuns>,
     parser: SyntaxParser,
     /// Sparse parser states plus the rows likely to change next.
@@ -146,9 +161,10 @@ struct Window {
 }
 
 impl Window {
-    fn new(syntax: Syntax, start: usize) -> Self {
+    fn new(syntax: Syntax, start: usize, lookback: Lookback) -> Self {
         Self {
             start,
+            lookback,
             lines: Vec::new(),
             parser: SyntaxParser::new(syntax),
             checkpoints: Vec::new(),
@@ -172,7 +188,7 @@ impl Window {
                 self.lines.truncate(at - self.start);
                 self.parser = parser;
             }
-            None => *self = Self::new(syntax, self.start),
+            None => *self = Self::new(syntax, self.start, self.lookback),
         }
     }
 
@@ -217,43 +233,82 @@ impl Cache {
         last..count
     }
 
-    fn invalidate(&mut self, syntax: Syntax, lines: &[String], dirty: Range<usize>) {
+    /// Follows an edit that replaced the lines `old` with `new` lines, which
+    /// `source` already holds. Lines below it keep their runs once the parser
+    /// is back in the state it had there before.
+    fn edit(
+        &mut self,
+        syntax: Syntax,
+        source: &(impl LineSource + ?Sized),
+        old: Range<usize>,
+        new: usize,
+    ) {
         let Some(window) = &mut self.window else {
             return;
         };
-        if dirty.start < window.start {
+        let moved = |line: usize| line - old.len() + new;
+        if old.start >= window.end() {
+            return;
+        }
+        if old.end <= window.start {
+            // The window started afresh, so it does not depend on lines above.
+            window.start = moved(window.start);
+            for (at, _) in &mut window.checkpoints {
+                *at = moved(*at);
+            }
+            return;
+        }
+        let first = window
+            .checkpoints
+            .partition_point(|(at, _)| *at <= old.start);
+        if old.start < window.start || first == 0 {
             self.window = None;
             return;
         }
-        if dirty.start >= window.end() {
+        let first = first - 1;
+        let from = window.checkpoints[first].0;
+        let next = window.checkpoints.partition_point(|(at, _)| *at < old.end);
+        let to = window
+            .checkpoints
+            .get(next)
+            .map_or(window.end(), |(at, _)| *at);
+        if to < old.end || moved(to) - from > MAX_EDIT_LINES {
+            window.truncate(syntax, old.start);
             return;
         }
-        // A local edit often leaves the parser in exactly the same state.
-        // Reuse the suffix only if its incoming state is unchanged.
-        if dirty.len() == 1 {
-            let index = window
-                .checkpoints
-                .partition_point(|(row, _)| *row < dirty.start);
-            if let Some([(start, before), (end, after)]) = window.checkpoints.get(index..index + 2)
-            {
-                if *start == dirty.start && *end == dirty.end {
-                    let mut parser = before.clone();
-                    let runs = parse_line(
-                        syntax,
-                        &mut parser,
-                        lines.line(*start),
-                        &mut self.stacks,
-                        &mut self.ids,
-                        &mut String::new(),
-                    );
-                    if parser == *after {
-                        window.lines[*start - window.start] = runs;
-                        return;
-                    }
-                }
-            }
+        let mut parser = window.checkpoints[first].1.clone();
+        let mut runs = Vec::new();
+        let mut checkpoints = Vec::new();
+        let mut text = String::new();
+        for line in from..moved(to) {
+            checkpoints.push((line, parser.clone()));
+            runs.push(parse_line(
+                syntax,
+                &mut parser,
+                source.line(line),
+                &mut self.stacks,
+                &mut self.ids,
+                &mut text,
+            ));
         }
-        window.truncate(syntax, dirty.start);
+        let before = window
+            .checkpoints
+            .get(next)
+            .map_or(&window.parser, |(_, parser)| parser);
+        let rows = from - window.start..to - window.start;
+        if parser == *before {
+            for (at, _) in &mut window.checkpoints[next..] {
+                *at = moved(*at);
+            }
+            window.checkpoints.splice(first..next, checkpoints);
+            window.lines.splice(rows, runs);
+        } else {
+            window.checkpoints.truncate(first);
+            window.checkpoints.append(&mut checkpoints);
+            window.lines.truncate(rows.start);
+            window.lines.append(&mut runs);
+            window.parser = parser;
+        }
     }
 }
 
@@ -313,13 +368,24 @@ impl SourceHighlighter {
         }
     }
 
-    /// Can resume here without seeking backwards or skipping any lines.
+    /// Can resume a full parse here without seeking or skipping any lines.
     pub(crate) fn covers(&self, row: usize) -> bool {
-        self.cache
-            .borrow()
+        self.is_full()
+            && self
+                .cache
+                .borrow()
+                .window
+                .as_ref()
+                .is_some_and(|w| w.start <= row && row <= w.end())
+    }
+
+    /// Whether the last request got the scopes of a full parse.
+    pub(crate) fn is_full(&self) -> bool {
+        let cache = self.cache.borrow();
+        cache
             .window
             .as_ref()
-            .is_some_and(|w| w.start <= row && row <= w.end())
+            .is_none_or(|window| window.lookback == Lookback::Full)
     }
 
     /// Theme-independent bytes retained by the parse cache.
@@ -370,7 +436,7 @@ impl SourceHighlighter {
         let tail = self.cache.borrow_mut().track_tail(self.syntax, source);
         if !self.syntax.is_plain() && !range.is_empty() {
             let mut cache = self.cache.borrow_mut();
-            self.parse(&mut cache, source, range, tail, |_| false);
+            self.parse(&mut cache, source, range, tail, Lookback::Full, |_| false);
             let Cache { stacks, colors, .. } = &mut *cache;
             colors.sync(stacks, theme);
         }
@@ -386,11 +452,18 @@ impl SourceHighlighter {
         cancel: &mut dyn FnMut() -> bool,
     ) -> Option<ScopedLines> {
         let tail = self.cache.borrow_mut().track_tail(self.syntax, source);
-        self.scopes_with_checkpoints(source, range, tail, cancel)
+        self.scopes_with_checkpoints(source, range, tail, Lookback::Full, cancel)
     }
 
-    pub(crate) fn invalidate(&mut self, lines: &[String], dirty: Range<usize>) {
-        self.cache.get_mut().invalidate(self.syntax, lines, dirty);
+    /// Follow an edit that replaced the lines `old` with `new` lines, which
+    /// `source` already holds.
+    pub(crate) fn edit(
+        &mut self,
+        source: &(impl LineSource + ?Sized),
+        old: Range<usize>,
+        new: usize,
+    ) {
+        self.cache.get_mut().edit(self.syntax, source, old, new);
     }
 
     pub(crate) fn scopes_with_checkpoints(
@@ -398,6 +471,7 @@ impl SourceHighlighter {
         source: &(impl LineSource + ?Sized),
         range: Range<usize>,
         checkpoints: Range<usize>,
+        lookback: Lookback,
         cancel: &mut dyn FnMut() -> bool,
     ) -> Option<ScopedLines> {
         let range = range.start.min(source.line_count())..range.end.min(source.line_count());
@@ -418,9 +492,15 @@ impl SourceHighlighter {
             });
         }
         let mut cache = self.cache.borrow_mut();
-        if !self.parse(&mut cache, source, range.clone(), checkpoints, |parsed| {
-            parsed.is_multiple_of(CANCEL_CHECK_LINES) && cancel()
-        }) {
+        let mut cancel = |parsed: usize| parsed.is_multiple_of(CANCEL_CHECK_LINES) && cancel();
+        if !self.parse(
+            &mut cache,
+            source,
+            range.clone(),
+            checkpoints,
+            lookback,
+            &mut cancel,
+        ) {
             return None;
         }
         // Renumber the cached stacks so the result holds only those it uses.
@@ -452,16 +532,28 @@ impl SourceHighlighter {
         source: &(impl LineSource + ?Sized),
         range: Range<usize>,
         checkpoints: Range<usize>,
+        lookback: Lookback,
         mut cancel: impl FnMut(usize) -> bool,
     ) -> bool {
         // A request that starts inside the window continues its parse. Only a
         // request past its end needs the sync point, which costs a scan.
-        let start = std::cell::LazyCell::new(|| sync_start(source, range.start));
+        let start = std::cell::LazyCell::new(|| full_sync_start(source, range.start));
         let reusable = cache.window.as_ref().is_some_and(|window| {
-            window.start <= range.start && (range.start <= window.end() || *start <= window.end())
+            (window.lookback == Lookback::Full || lookback == Lookback::Nearby)
+                && window.start <= range.start
+                && (range.start <= window.end() || *start <= window.end())
         });
         if !reusable {
-            cache.window = Some(Window::new(self.syntax, *start));
+            let nearby = sync_start(source, range.start, 0, NEARBY_LINES);
+            // A start this close to the full one saves next to nothing.
+            let window = if lookback == Lookback::Nearby
+                && nearby.saturating_sub(*start) >= 2 * CHECKPOINT_LINES
+            {
+                Window::new(self.syntax, nearby, Lookback::Nearby)
+            } else {
+                Window::new(self.syntax, *start, Lookback::Full)
+            };
+            cache.window = Some(window);
         }
         let Cache {
             window,
@@ -470,9 +562,15 @@ impl SourceHighlighter {
             ..
         } = cache;
         let window = window.as_mut().unwrap();
-        window
-            .checkpoints
-            .retain(|(row, _)| row.is_multiple_of(CHECKPOINT_LINES) || checkpoints.contains(row));
+        let mut last = None;
+        window.checkpoints.retain(|(row, _)| {
+            let keep = checkpoints.contains(row)
+                || last.is_none_or(|last| row - last >= CHECKPOINT_LINES / 2);
+            if keep {
+                last = Some(*row);
+            }
+            keep
+        });
         let parsed_from = window.end();
         let mut text = String::new();
         while window.end() < range.end {
@@ -481,7 +579,11 @@ impl SourceHighlighter {
                 record_parsed_lines(window.end() - parsed_from);
                 return false;
             }
-            if index.is_multiple_of(CHECKPOINT_LINES) || checkpoints.contains(&index) {
+            let due = window
+                .checkpoints
+                .last()
+                .is_none_or(|(last, _)| index - last >= CHECKPOINT_LINES);
+            if due || checkpoints.contains(&index) {
                 window.checkpoints.push((index, window.parser.clone()));
             }
             window.lines.push(parse_line(
@@ -507,12 +609,23 @@ fn record_parsed_lines(lines: usize) {
     }
 }
 
-/// Seek an unindented line above the viewport. Bound both rows and bytes:
-/// a short file with very wide lines can still cost megabytes to reparse.
-fn sync_start(source: &(impl LineSource + ?Sized), line: usize) -> usize {
+/// Where a parse of `line` starts so that it almost always matches a full one.
+fn full_sync_start(source: &(impl LineSource + ?Sized), line: usize) -> usize {
+    sync_start(source, line, LOOKBACK_LINES, SYNC_LINES)
+}
+
+/// Seek an unindented line at least `lookback` lines above `line`, and at most
+/// `reach` more. Bound both rows and bytes: a short file with very wide lines
+/// can still cost megabytes to reparse.
+fn sync_start(
+    source: &(impl LineSource + ?Sized),
+    line: usize,
+    lookback: usize,
+    reach: usize,
+) -> usize {
     let mut bytes = 0;
     let mut start = line;
-    while start > 0 && line - start < LOOKBACK_LINES + SYNC_LINES {
+    while start > 0 && line - start < lookback + reach {
         let Some(text) = source.line(start - 1) else {
             break;
         };
@@ -521,7 +634,7 @@ fn sync_start(source: &(impl LineSource + ?Sized), line: usize) -> usize {
             break;
         }
         start -= 1;
-        if line - start >= LOOKBACK_LINES && text.starts_with(|c: char| !c.is_whitespace()) {
+        if line - start >= lookback && text.starts_with(|c: char| !c.is_whitespace()) {
             break;
         }
     }
@@ -570,7 +683,7 @@ fn parse_line(
 /// Theme-independent syntax of some lines: per line, `(end byte, stack id)`
 /// runs covering it, where ids index `stacks`. Lines that are not highlighted
 /// have no runs.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct ScopedLines {
     pub(crate) lines: Vec<LineRuns>,
     pub(crate) stacks: Vec<Vec<Scope>>,
@@ -789,7 +902,7 @@ mod tests {
             byte_colors(&lines[1], &expected[1])
         );
         lines[0].clear();
-        syntax.invalidate(&lines, 0..1);
+        syntax.edit(&lines[..], 0..1, 1);
         let code = syntax.spans(&lines[..], 0..2, &theme());
         assert_ne!(
             byte_colors(&lines[1], &code[1]),
@@ -802,24 +915,116 @@ mod tests {
         let mut lines = vec!["let x = 42;".to_string(); 500];
         let mut syntax = SourceHighlighter::new(Syntax::for_ext("rs"));
         let parse = |syntax: &SourceHighlighter, lines: &[String], cancel: bool| {
-            syntax.scopes_with_checkpoints(lines, 450..480, 450..480, &mut || cancel)
+            syntax
+                .scopes_with_checkpoints(lines, 450..480, 450..480, Lookback::Full, &mut || cancel)
         };
         PARSED_LINES.with(|count| count.set(0));
         assert!(parse(&syntax, &lines, true).is_none());
         let initial = parse(&syntax, &lines, false).unwrap().spans(&theme());
         assert_eq!(PARSED_LINES.with(|count| count.replace(0)), 480);
         lines[455] = "let z = 3;".into();
-        syntax.invalidate(&lines, 455..456);
+        syntax.edit(&lines[..], 455..456, 1);
         let edited = parse(&syntax, &lines, false).unwrap().spans(&theme());
         assert_eq!(PARSED_LINES.with(|count| count.replace(0)), 1);
         assert_eq!(initial[6..], edited[6..]);
     }
 
     #[test]
+    fn edits_match_a_fresh_parse_and_reuse_the_lines_below() {
+        let syntax = Syntax::for_ext("rs");
+        let mut lines: Vec<String> = (0..800)
+            .flat_map(|i| [format!("fn f{i}() {{"), "    let x = 1;".into(), "}".into()])
+            .collect();
+        let mut highlighter = SourceHighlighter::new(syntax);
+        // An editor keeps the state of every line in view.
+        let visible = 1024..1152;
+        let end = 2100;
+        let parse = |highlighter: &SourceHighlighter, lines: &[String]| {
+            PARSED_LINES.with(|count| count.set(0));
+            let scoped = highlighter
+                .scopes_with_checkpoints(
+                    lines,
+                    1024..end,
+                    visible.clone(),
+                    Lookback::Full,
+                    &mut || false,
+                )
+                .unwrap();
+            let parsed = PARSED_LINES.with(std::cell::Cell::get);
+            (scoped.spans(&theme()), parsed)
+        };
+        parse(&highlighter, &lines);
+        for (old, new, most) in [
+            (1099..1100, vec!["    let y = \"a\";"], 1),
+            (1099..1100, vec!["    let y =", "        2;"], 2),
+            (1099..1101, vec!["    let y = 2;"], 1),
+            (1098..1101, vec![], 0),
+            // Outside the view, states are kept only every so many lines.
+            (1501..1502, vec!["    // note", "    let z = 3;"], 300),
+            (3..6, vec![], 300),
+            // These change how every line below parses.
+            (1100..1100, vec!["/*"], 1200),
+            (1100..1101, vec![], 1200),
+        ] {
+            PARSED_LINES.with(|count| count.set(0));
+            let count = new.len();
+            lines.splice(old.clone(), new.into_iter().map(String::from));
+            highlighter.edit(&lines[..], old.clone(), count);
+            let edited = PARSED_LINES.with(std::cell::Cell::get);
+            let (spans, parsed) = parse(&highlighter, &lines);
+            // Lines that moved up from below the last request are new.
+            let moved_in = old.len().saturating_sub(count);
+            assert!(
+                edited + parsed <= most + moved_in,
+                "{old:?}: {edited} + {parsed}"
+            );
+            let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
+            let fresh = full(syntax, &borrowed);
+            for (line, spans) in (1024..end).zip(&spans) {
+                assert_eq!(
+                    byte_colors(&lines[line], spans),
+                    byte_colors(&lines[line], &fresh[line]),
+                    "{old:?} line {line}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nearby_scopes_match_a_full_parse_of_ordinary_code() {
+        let lines: Vec<String> = (0..1000)
+            .flat_map(|i| [format!("fn f{i}() {{"), "    let x = 1;".into(), "}".into()])
+            .collect();
+        let highlighter = SourceHighlighter::new(Syntax::for_ext("rs"));
+        let scopes = |range: Range<usize>, lookback| {
+            PARSED_LINES.with(|count| count.set(0));
+            let scoped = highlighter
+                .scopes_with_checkpoints(&lines[..], range, 0..0, lookback, &mut || false)
+                .unwrap();
+            (scoped, PARSED_LINES.with(std::cell::Cell::get))
+        };
+        let (nearby, parsed) = scopes(2560..2688, Lookback::Nearby);
+        assert!(parsed <= 128 + NEARBY_LINES, "{parsed}");
+        assert!(!highlighter.is_full() && !highlighter.covers(2688));
+        let (full, parsed) = scopes(2560..2688, Lookback::Full);
+        assert!(parsed > LOOKBACK_LINES, "{parsed}");
+        assert!(highlighter.covers(2688));
+        assert_eq!(nearby, full);
+        // A full parse answers a nearby request for free.
+        assert_eq!(scopes(2560..2688, Lookback::Nearby), (full, 0));
+        // Close to the start of the source, both are the same parse.
+        scopes(128..256, Lookback::Nearby);
+        assert!(highlighter.is_full());
+    }
+
+    #[test]
     fn cold_seeks_bound_bytes_even_for_wide_rows() {
         let line = " ".repeat(4095);
         let lines = vec![line.as_str(); 500];
-        assert_eq!(sync_start(&lines[..], 400), 400 - MAX_LOOKBACK_BYTES / 4096);
+        assert_eq!(
+            full_sync_start(&lines[..], 400),
+            400 - MAX_LOOKBACK_BYTES / 4096
+        );
     }
 
     #[test]
