@@ -1,6 +1,6 @@
 use super::search::{SearchBackend, SearchSession, SearchState};
 use super::transcript::TranscriptSearchMatch;
-use super::{DeferredDialog, DeferredDialogs};
+use super::DeferredDialogs;
 use crate::commands::{ExecEvent, ExecHandle};
 use crate::smelt_edit::DocRange;
 
@@ -14,8 +14,11 @@ pub(crate) struct OverlayRuntime {
     execution: Option<ExecHandle>,
     search: SearchState,
     deferred_dialogs: DeferredDialogs,
-    /// Each approval is actionable only from the modal that opened for it.
-    pub(crate) approvals: std::collections::HashMap<crate::smelt_edit::ModalOwner, u64>,
+    /// The open approval, actionable only from the modal that opened for it.
+    pub(crate) open_approval: Option<(crate::smelt_edit::ModalOwner, u64)>,
+    /// Alive while a Lua request holds the agent's place on screen, even
+    /// between the dialogs it opens. A request the Lua VM drops frees it.
+    dialog_reservation: std::rc::Weak<()>,
 }
 
 impl OverlayRuntime {
@@ -110,17 +113,21 @@ impl OverlayRuntime {
         self.search.transcript_store = Some(store);
     }
 
-    /// The next dialog the agent has waiting, if any.
-    pub(crate) fn deferred_dialog(&self) -> Option<&DeferredDialog> {
-        self.deferred_dialogs.front()
+    pub(crate) fn deferred_dialogs(&self) -> &DeferredDialogs {
+        &self.deferred_dialogs
+    }
+
+    pub(crate) fn reserve_dialog(&mut self) -> std::rc::Rc<()> {
+        let reservation = std::rc::Rc::new(());
+        self.dialog_reservation = std::rc::Rc::downgrade(&reservation);
+        reservation
+    }
+
+    pub(crate) fn dialog_is_reserved(&self) -> bool {
+        self.dialog_reservation.strong_count() > 0
     }
 
     pub(crate) fn deferred_dialogs_mut(&mut self) -> &mut DeferredDialogs {
         &mut self.deferred_dialogs
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn deferred_dialog_count(&self) -> usize {
-        self.deferred_dialogs.len()
     }
 }

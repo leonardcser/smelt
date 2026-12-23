@@ -3,7 +3,7 @@
 
 mod buf;
 pub(crate) mod confirm;
-mod dialog;
+pub(crate) mod dialog;
 mod editor;
 mod engine;
 mod history;

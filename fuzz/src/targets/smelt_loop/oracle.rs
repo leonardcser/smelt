@@ -28,7 +28,7 @@ pub(crate) struct Snapshot {
     submitted_history_idx: Option<usize>,
     lua_transition_pending: bool,
     transcript_blocks: usize,
-    pending_confirms: usize,
+    open_confirms: usize,
     deferred_dialogs: usize,
     prompt_source: String,
     prompt_cpos: usize,
@@ -66,7 +66,7 @@ impl Snapshot {
             submitted_history_idx: app.submitted_history_idx(),
             lua_transition_pending: app.lua_transition_pending(),
             transcript_blocks: app.transcript_block_count(),
-            pending_confirms: app.pending_confirm_count(),
+            open_confirms: app.open_confirm_count(),
             deferred_dialogs: app.pending_deferred_dialog_count(),
             prompt_source: app.state().prompt_text,
             prompt_cpos: app.prompt_cpos(),
@@ -497,7 +497,7 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
             // `handle_idle_engine_event` - no state change. Only enforce
             // the trichotomy when a turn was running.
             if pre.agent_running {
-                let new_confirms = post.pending_confirms.saturating_sub(pre.pending_confirms);
+                let new_confirms = post.open_confirms.saturating_sub(pre.open_confirms);
                 let new_deferred = post.deferred_dialogs.saturating_sub(pre.deferred_dialogs);
                 let new_decisions = count_action(new_actions, |c| {
                     matches!(c, UiCommand::PermissionDecision { .. })
@@ -515,15 +515,15 @@ pub(crate) fn run_check(check: PostCheck, pre: &Snapshot, post: &Snapshot, new_a
         } => {
             // Side-channel returns false when no confirm was pending -
             // skip in that case.
-            if pre.pending_confirms == 0 {
+            if pre.open_confirms == 0 {
                 return;
             }
             assert_eq!(
-                post.pending_confirms,
-                pre.pending_confirms - 1,
+                post.open_confirms,
+                pre.open_confirms - 1,
                 "Resolve did not remove one confirm: pre {} -> post {}",
-                pre.pending_confirms,
-                post.pending_confirms,
+                pre.open_confirms,
+                post.open_confirms,
             );
             let new_decisions = count_action(new_actions, |c| {
                 matches!(c, UiCommand::PermissionDecision { .. })

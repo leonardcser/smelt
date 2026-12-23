@@ -519,24 +519,22 @@ impl TestApp {
         self.tui.conversation.transcript().history().window().len()
     }
 
-    /// Number of confirm dialogs currently registered with the core. Used
-    /// by `RequestPermission` invariants to assert the dispatch either
-    /// auto-approved (no confirm registered) or registered exactly one.
-    pub fn pending_confirm_count(&self) -> usize {
-        self.tui.core.confirms.len()
+    /// Number of approvals open in a dialog.
+    pub fn open_confirm_count(&self) -> usize {
+        self.tui.core.confirms.open_count()
     }
 
-    /// Lowest-numbered pending confirm handle. Used by the resolve
+    /// Handle of the oldest open approval. Used by the resolve
     /// side-channel to pick a victim deterministically.
-    pub fn first_pending_confirm(&self) -> Option<u64> {
-        self.tui.core.confirms.first_handle()
+    pub fn first_open_confirm(&self) -> Option<u64> {
+        self.tui.core.confirms.first_open()
     }
 
-    /// Number of dialogs deferred because a recent keystroke gated them.
+    /// Number of dialogs the agent has waiting.
     /// They get replayed on the next idle tick. Used to confirm the
     /// `should_queue` branch in `dispatch_control` was actually hit.
     pub fn pending_deferred_dialog_count(&self) -> usize {
-        self.tui.overlays.deferred_dialog_count()
+        self.tui.deferred_dialogs().count()
     }
 
     /// Slice of `Action`s appended since `idx`. PostChecks use this to
@@ -584,17 +582,13 @@ impl TestApp {
         choice: smelt_transcript::transcript_model::ConfirmChoice,
         message: Option<String>,
     ) -> bool {
-        let Some(handle_id) = self.first_pending_confirm() else {
+        let Some(handle_id) = self.first_open_confirm() else {
             return false;
         };
-        let Some(entry) = self.tui.core.confirms.take(handle_id) else {
-            return false;
-        };
-        if self.tui.resolve_confirm((choice, message), &entry) {
-            self.tui.discard_turn(crate::app::TurnEnd::Complete);
-        }
+        let settled = self.tui.resolve_pending_confirm(handle_id, choice, message);
+        self.tui.pump_lua();
         self.drain_cmd();
-        true
+        settled
     }
 
     /// Whether the engine ask with this id still has a response callback.
@@ -1054,8 +1048,8 @@ impl TestApp {
         self.tui.notify_session_error_sticky(message);
     }
 
-    pub(crate) fn recheck_open_confirm(&mut self, handle_id: u64) -> bool {
-        self.tui.recheck_open_confirm(handle_id)
+    pub(crate) fn recheck_confirm(&mut self, handle_id: u64) -> bool {
+        self.tui.recheck_confirm(handle_id)
     }
 
     pub(crate) fn mode_pending(&self) -> bool {

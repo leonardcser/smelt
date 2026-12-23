@@ -293,6 +293,37 @@ async fn a_call_smelt_policy_asks_about_runs_as_the_user_decides() {
 
 #[tokio::test]
 #[serial(acp)]
+async fn cancelling_the_turn_withdraws_the_approval_it_waits_for() {
+    let fixture = Fixture::new();
+    let mut handle = fixture.handle();
+    let mut history = Vec::new();
+    handle.send(UiCommand::StartTurn(Box::new(
+        fixture.turn("text", 1, &history),
+    )));
+    let (mut asked, mut withdrawn) = (None, None);
+    let interrupted = run(
+        &mut handle,
+        &mut history,
+        |_| Decision::Ask,
+        |handle, output| match output {
+            EngineOutput::Event(EngineEvent::RequestPermission { invocation_id, .. }) => {
+                asked = Some(*invocation_id);
+                handle.send(UiCommand::Cancel);
+            }
+            EngineOutput::Event(EngineEvent::ToolExecutionCancelled { invocation_id, .. }) => {
+                withdrawn = Some(*invocation_id);
+            }
+            _ => {}
+        },
+    )
+    .await;
+    assert!(interrupted);
+    assert!(asked.is_some());
+    assert_eq!(withdrawn, asked);
+}
+
+#[tokio::test]
+#[serial(acp)]
 async fn a_new_process_resumes_the_linked_session() {
     let fixture = Fixture::new();
     let mut history = Vec::new();

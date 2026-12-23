@@ -139,30 +139,6 @@ impl TuiApp {
         }
     }
 
-    /// Resolve a Confirm dialog. Cancels the active turn when the choice requires it.
-    pub(crate) fn resolve_pending_confirm(
-        &mut self,
-        handle_id: u64,
-        choice: ConfirmChoice,
-        message: Option<String>,
-    ) -> bool {
-        let Some(entry) = self.core.confirms.take(handle_id) else {
-            return false;
-        };
-        self.core.signals.emit_dyn(
-            "confirm_resolved",
-            std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
-                handle_id,
-                decision: crate::lua::api::confirm::decision_label(choice).into(),
-            }),
-        );
-        let should_cancel = self.resolve_confirm((choice, message), &entry);
-        if should_cancel {
-            self.discard_turn(crate::app::TurnEnd::Cancelled);
-        }
-        true
-    }
-
     /// Answer the open confirm dialog `handle_id`. Returns false unless that
     /// dialog can take an answer now.
     pub(crate) fn answer_confirm(
@@ -174,7 +150,7 @@ impl TuiApp {
         let Some(owner) = self.ui.active_modal_owner() else {
             return false;
         };
-        if self.overlays.approvals.get(&owner) != Some(&handle_id)
+        if self.overlays.open_approval != Some((owner, handle_id))
             || self.dialog_keys_guarded()
             || self.lua_candidate_loading()
         {
@@ -190,5 +166,23 @@ impl TuiApp {
             return false;
         }
         self.resolve_pending_confirm(handle_id, choice, message)
+    }
+
+    /// Apply the user's decision on approval `handle_id`. Returns false when
+    /// it is no longer pending.
+    pub(crate) fn resolve_pending_confirm(
+        &mut self,
+        handle_id: u64,
+        choice: ConfirmChoice,
+        message: Option<String>,
+    ) -> bool {
+        let decision = crate::lua::api::confirm::decision_label(choice);
+        let Some(entry) = self.core.settle_confirm(handle_id, decision) else {
+            return false;
+        };
+        if self.resolve_confirm((choice, message), &entry) {
+            self.discard_turn(crate::app::TurnEnd::Cancelled);
+        }
+        true
     }
 }

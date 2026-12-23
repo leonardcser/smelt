@@ -53,6 +53,30 @@ impl mlua::UserData for LuaDockedDialog {
     }
 }
 
+/// The agent's place on screen, held by one `smelt.ui.request`.
+pub(crate) struct LuaDialogReservation(Option<std::rc::Rc<()>>);
+
+impl LuaDialogReservation {
+    pub(crate) fn new(reservation: std::rc::Rc<()>) -> Self {
+        Self(Some(reservation))
+    }
+}
+
+impl smelt_core::lua::lua_type::LuaType for LuaDialogReservation {
+    fn lua_type() -> String {
+        "any".into()
+    }
+}
+
+impl mlua::UserData for LuaDialogReservation {
+    fn add_methods<M: mlua::UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_method_mut("release", |_, this, ()| {
+            this.0 = None;
+            Ok(())
+        });
+    }
+}
+
 fn optional_constraint(
     opts: &mlua::Table,
     key: &str,
@@ -96,12 +120,16 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
             )
         },
     )?;
-    // Whether the user is free for a dialog of the agent, which then opens next.
-    module.private_fn("__claim", &[], |_, ()| -> LuaResult<bool> {
-        crate::lua::with_app(|app| app.claim_agent_dialog())
-    })?;
-    // Queue `open` for when the user is free for a dialog of the agent, and
-    // return an id for `__cancel_queued`.
+    // The agent's place on screen until `release`, or nil when it is taken.
+    module.private_fn(
+        "__claim",
+        &[],
+        |_, ()| -> LuaResult<Option<LuaDialogReservation>> {
+            crate::lua::with_app(|app| app.claim_agent_dialog())
+        },
+    )?;
+    // Queue `open`, which gets the agent's place on screen once it is free,
+    // and return an id for `__cancel_queued`.
     module.private_fn(
         "__queue",
         &["open"],

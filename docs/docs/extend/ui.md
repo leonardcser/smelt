@@ -168,6 +168,10 @@ when the page hides and restarts on return.
 
 ### When an agent can interrupt
 
+The agent has one dialog open at a time. Further questions and permission
+prompts, including those of parallel calls and subagents, wait in order until
+you answer it.
+
 `smelt.dialog.defer()` postpones both questions and permission prompts. The
 bundled function waits for 1500 ms of keyboard inactivity if you have a draft.
 The host checks again while a request waits. Keep the function cheap and avoid
@@ -189,7 +193,7 @@ protects against accidental choices when control changes hands.
 Extend `confirm.open` to present tool permissions. It gets a `request`. Read
 `request:info()` for this request's `handle_id`, tool name, arguments, access,
 path and scope. Unlike the `confirm_requested` signal, this snapshot stays
-with the request even if another one opens. `request:preview(width)` renders
+with the request after the next one opens. `request:preview(width)` renders
 the tool preview into a read-only buffer or returns `nil` when unavailable.
 
 Open a new `blocks_agent = true` modal before returning. From its actions, call

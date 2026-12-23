@@ -56,6 +56,7 @@ impl TestApp {
                     // the batch, here a batch of one event.
                     if needs_frame {
                         self.tui.deliver_window_events();
+                        self.tui.open_deferred_dialogs();
                     }
                 }
                 SourceEvent::Engine { event } => {

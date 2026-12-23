@@ -109,7 +109,7 @@ impl TuiApp {
             return false;
         }
         if self.flush_runtime_sync() {
-            self.recheck_open_confirms();
+            self.recheck_confirms();
         }
         true
     }

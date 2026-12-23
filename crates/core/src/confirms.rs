@@ -1,5 +1,6 @@
-//! Pending tool-approval dialog requests.
-//! [`Confirms::is_clear`] gates engine event draining while a confirm dialog is open.
+//! Tool-approval requests the user has not settled, open in a dialog or
+//! waiting for one. [`Confirms::is_clear`] gates engine event draining while
+//! a confirm dialog is open.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,6 +13,8 @@ pub struct ConfirmEntry {
     /// The directory "allow for this session" approves, when the call
     /// names a path.
     pub scope: Option<std::path::PathBuf>,
+    /// Whether the user is being asked, rather than the request waiting.
+    open: bool,
 }
 
 pub struct Confirms {
@@ -29,13 +32,40 @@ impl Confirms {
         }
     }
 
+    /// Adds a request the user is asked about at once.
     pub fn register(&mut self, req: ConfirmRequest, scope: Option<std::path::PathBuf>) -> u64 {
+        let id = self.wait(req);
+        self.open(id, scope);
+        id
+    }
+
+    /// Adds a request that waits until [`Self::open`].
+    pub fn wait(&mut self, req: ConfirmRequest) -> u64 {
         let id = self.next_handle;
         self.next_handle = self.next_handle.wrapping_add(1);
-        self.pending.insert(id, ConfirmEntry { req, scope });
-        self.is_clear_flag
-            .store(self.pending.is_empty(), Ordering::Relaxed);
+        self.pending.insert(
+            id,
+            ConfirmEntry {
+                req,
+                scope: None,
+                open: false,
+            },
+        );
         id
+    }
+
+    /// Marks a waiting request as open, with the scope its prompt offers.
+    pub fn open(&mut self, id: u64, scope: Option<std::path::PathBuf>) {
+        if let Some(entry) = self.pending.get_mut(&id) {
+            entry.scope = scope;
+            entry.open = true;
+        }
+        self.sync_clear_flag();
+    }
+
+    fn sync_clear_flag(&self) {
+        self.is_clear_flag
+            .store(self.open_count() == 0, Ordering::Relaxed);
     }
 
     pub fn get(&self, id: u64) -> Option<&ConfirmEntry> {
@@ -44,8 +74,7 @@ impl Confirms {
 
     pub fn take(&mut self, id: u64) -> Option<ConfirmEntry> {
         let result = self.pending.remove(&id);
-        self.is_clear_flag
-            .store(self.pending.is_empty(), Ordering::Relaxed);
+        self.sync_clear_flag();
         result
     }
 
@@ -57,18 +86,14 @@ impl Confirms {
         self.take(handle)
     }
 
-    pub fn cancel_invocation(&mut self, invocation_id: protocol::InvocationId) -> Vec<u64> {
-        let handles: Vec<_> = self
-            .pending
+    /// The pending requests of call `invocation_id`.
+    pub fn handles_of(&self, invocation_id: protocol::InvocationId) -> Vec<u64> {
+        self.pending
             .iter()
             .filter_map(|(handle, entry)| {
                 (entry.req.invocation_id == invocation_id).then_some(*handle)
             })
-            .collect();
-        for handle in &handles {
-            self.take(*handle);
-        }
-        handles
+            .collect()
     }
 
     /// `true` when no confirm dialog is open.
@@ -80,20 +105,17 @@ impl Confirms {
         self.is_clear_flag.clone()
     }
 
-    /// Number of pending confirm requests. Used by the test harness to
-    /// assert dispatch effects without poking at internal state.
-    pub fn len(&self) -> usize {
-        self.pending.len()
+    /// How many requests are open.
+    pub fn open_count(&self) -> usize {
+        self.pending.values().filter(|entry| entry.open).count()
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
-    }
-
-    /// Smallest pending handle (oldest registration that hasn't been
-    /// taken). `None` when no confirms are pending.
-    pub fn first_handle(&self) -> Option<u64> {
-        self.pending.keys().min().copied()
+    /// The oldest open request.
+    pub fn first_open(&self) -> Option<u64> {
+        self.pending
+            .iter()
+            .filter_map(|(&handle, entry)| entry.open.then_some(handle))
+            .min()
     }
 
     /// Every pending handle, oldest registration first.
@@ -101,6 +123,22 @@ impl Confirms {
         let mut handles: Vec<u64> = self.pending.keys().copied().collect();
         handles.sort_unstable();
         handles
+    }
+}
+
+impl crate::Core {
+    /// Removes pending request `handle_id` and announces its `decision`, which
+    /// closes its dialog.
+    pub fn settle_confirm(&mut self, handle_id: u64, decision: &str) -> Option<ConfirmEntry> {
+        let entry = self.confirms.take(handle_id)?;
+        self.signals.emit_dyn(
+            "confirm_resolved",
+            std::rc::Rc::new(crate::signals::ConfirmResolved {
+                handle_id,
+                decision: decision.into(),
+            }),
+        );
+        Some(entry)
     }
 }
 
@@ -176,6 +214,17 @@ mod tests {
         assert!(!flag.load(Ordering::Relaxed));
         c.take(h);
         assert!(flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn waiting_requests_leave_the_flag_clear_until_they_open() {
+        let mut c = Confirms::new();
+        let h = c.wait(req(1));
+        assert!(c.is_clear());
+        assert_eq!((c.first_open(), c.handles()), (None, vec![h]));
+        c.open(h, None);
+        assert!(!c.is_clear());
+        assert_eq!(c.first_open(), Some(h));
     }
 
     #[test]

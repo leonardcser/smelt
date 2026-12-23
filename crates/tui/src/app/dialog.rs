@@ -1,7 +1,6 @@
 use std::time::Duration;
 
-use super::{DeferredDialog, SessionControl, TuiApp};
-use smelt_harness::session_host::dispatch::Origin;
+use super::{DeferredDialog, TuiApp};
 
 impl TuiApp {
     pub(crate) fn open_docked_dialog(
@@ -66,57 +65,54 @@ impl TuiApp {
                 .is_some()
     }
 
-    /// Unlike parallel approvals, a new question or a queued dialog waits
-    /// for the current agent decision to finish too.
-    pub(crate) fn can_focus_question(&mut self) -> bool {
-        !self.modal_blocks_agent() && !self.agent_dialogs_wait()
-    }
-
-    pub(crate) fn agent_dialogs_wait(&mut self) -> bool {
-        if self.user_owns_focus() {
+    /// Whether a dialog of the agent must wait: for the user to finish what
+    /// they do, or to answer the request the agent already has open.
+    fn agent_dialogs_wait(&mut self) -> bool {
+        if self.overlays.dialog_is_reserved() || self.modal_blocks_agent() || self.user_owns_focus()
+        {
             return true;
         }
         let lua = self.lua.execution();
         crate::lua::scope_app(self, || lua.defer_dialog()) || self.user_owns_focus()
     }
 
+    /// The dialogs the agent has waiting, in the order they open.
+    pub(crate) fn deferred_dialogs(&self) -> impl Iterator<Item = &DeferredDialog> {
+        self.overlays
+            .deferred_dialogs()
+            .waiting(&self.core.confirms)
+    }
+
+    /// Whether a new dialog of the agent can open now, ahead of none that wait.
+    pub(crate) fn agent_dialog_can_open(&mut self) -> bool {
+        self.deferred_dialogs().next().is_none() && !self.agent_dialogs_wait()
+    }
+
     /// Open the dialogs the agent has waiting, one at a time, once the user is
     /// free for them.
     pub(crate) fn open_deferred_dialogs(&mut self) {
-        if !self.conversation.is_active() {
-            self.overlays
-                .deferred_dialogs_mut()
-                .cancel_origin(Origin::Turn);
-        }
-        while self.overlays.deferred_dialog().is_some() && self.can_focus_question() {
+        while self.deferred_dialogs().next().is_some() && !self.agent_dialogs_wait() {
             match self.overlays.deferred_dialogs_mut().pop() {
-                Some(DeferredDialog::Confirm { request, origin }) => {
-                    let control = SessionControl::NeedsConfirm(request);
-                    match origin {
-                        Origin::Turn => {
-                            self.with_dispatched_turn(|app, turn| {
-                                app.dispatch_scoped_control(control, &mut turn.pending, None);
-                            })
-                            .expect("a deferred approval belongs to the active turn");
-                        }
-                        Origin::NativeSession => {
-                            let mut pending = std::mem::take(&mut self.native_ui.pending);
-                            self.dispatch_scoped_control(control, &mut pending, None);
-                            self.native_ui.pending = pending;
-                        }
-                    }
-                }
+                Some(DeferredDialog::Confirm { handle, .. }) => self.open_waiting_approval(handle),
                 Some(DeferredDialog::Lua { open, .. }) => {
-                    // The task opens its dialog once it resumes.
-                    self.guard_dialog_keys();
-                    if let Err(error) = crate::lua::scope_app(self, || open.call::<()>(())) {
+                    let reservation = self.reserve_agent_dialog();
+                    if let Err(error) = crate::lua::scope_app(self, || open.call::<()>(reservation))
+                    {
                         self.record_lua_error(error.to_string());
                     }
-                    return;
+                    // Resume the task now, so its dialog is in the next frame.
+                    self.flush_lua_callbacks();
+                    self.drive_lua_tasks();
                 }
                 None => return,
             }
         }
+    }
+
+    /// Hold the agent's place on screen for a Lua request.
+    fn reserve_agent_dialog(&mut self) -> crate::lua::api::dialog::LuaDialogReservation {
+        self.guard_dialog_keys();
+        crate::lua::api::dialog::LuaDialogReservation::new(self.overlays.reserve_dialog())
     }
 
     /// Ignore keys for a moment as a dialog of the agent takes the keyboard.
@@ -189,13 +185,12 @@ impl TuiApp {
         true
     }
 
-    /// Whether the user is free for a dialog of the agent, which then opens
-    /// next.
-    pub(crate) fn claim_agent_dialog(&mut self) -> bool {
-        let free = self.overlays.deferred_dialog().is_none() && self.can_focus_question();
-        if free {
-            self.guard_dialog_keys();
-        }
-        free
+    /// Reserve the agent's place on screen for a Lua request, unless the
+    /// request has to wait.
+    pub(crate) fn claim_agent_dialog(
+        &mut self,
+    ) -> Option<crate::lua::api::dialog::LuaDialogReservation> {
+        self.agent_dialog_can_open()
+            .then(|| self.reserve_agent_dialog())
     }
 }

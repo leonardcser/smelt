@@ -748,13 +748,15 @@ impl PendingChordPolicy {
 /// cannot answer it.
 pub(crate) const DIALOG_KEY_GUARD_MS: u64 = 500;
 
-/// A dialog the agent wants to open, held back while the user is busy.
+/// A dialog the agent wants to open, held back while the user is busy or
+/// answers another one.
 pub(crate) enum DeferredDialog {
+    /// An approval that waits in [`smelt_core::confirms::Confirms`].
     Confirm {
-        request: Box<ConfirmRequest>,
+        handle: u64,
         origin: smelt_harness::session_host::dispatch::Origin,
     },
-    /// A dialog of a Lua task. `open` resumes the task.
+    /// A dialog of a Lua task. `open` resumes the task with its reservation.
     Lua { id: u64, open: mlua::Function },
 }
 
@@ -777,11 +779,11 @@ pub(crate) struct DeferredDialogs {
 impl DeferredDialogs {
     pub(crate) fn push_confirm(
         &mut self,
-        request: Box<ConfirmRequest>,
+        handle: u64,
         origin: smelt_harness::session_host::dispatch::Origin,
     ) {
         self.queue
-            .push_back(DeferredDialog::Confirm { request, origin });
+            .push_back(DeferredDialog::Confirm { handle, origin });
     }
 
     /// Queue a Lua dialog and return the id that [`Self::cancel_lua`] takes.
@@ -797,31 +799,34 @@ impl DeferredDialogs {
             .retain(|dialog| !matches!(dialog, DeferredDialog::Lua { id, .. } if *id == cancelled));
     }
 
-    pub(crate) fn cancel_invocation(&mut self, invocation_id: protocol::InvocationId) {
-        self.queue.retain(|dialog| {
-            !matches!(dialog, DeferredDialog::Confirm { request, .. }
-                if request.invocation_id == invocation_id)
-        });
-    }
-
-    /// Drop the approvals that `ended` asked for.
-    pub(crate) fn cancel_origin(&mut self, ended: smelt_harness::session_host::dispatch::Origin) {
-        self.queue.retain(
-            |dialog| !matches!(dialog, DeferredDialog::Confirm { origin, .. } if *origin == ended),
-        );
+    /// The approvals that wait on behalf of `asked`.
+    pub(crate) fn confirms_of(
+        &self,
+        asked: smelt_harness::session_host::dispatch::Origin,
+    ) -> Vec<u64> {
+        self.queue
+            .iter()
+            .filter_map(|dialog| match dialog {
+                DeferredDialog::Confirm { handle, origin } => (*origin == asked).then_some(*handle),
+                DeferredDialog::Lua { .. } => None,
+            })
+            .collect()
     }
 
     pub(crate) fn pop(&mut self) -> Option<DeferredDialog> {
         self.queue.pop_front()
     }
 
-    pub(crate) fn front(&self) -> Option<&DeferredDialog> {
-        self.queue.front()
-    }
-
-    #[cfg(any(test, feature = "harness"))]
-    pub(crate) fn len(&self) -> usize {
-        self.queue.len()
+    /// The dialogs that still wait, in order. An approval can be settled while
+    /// it waits.
+    pub(crate) fn waiting<'a>(
+        &'a self,
+        confirms: &'a smelt_core::confirms::Confirms,
+    ) -> impl Iterator<Item = &'a DeferredDialog> {
+        self.queue.iter().filter(|dialog| match dialog {
+            DeferredDialog::Confirm { handle, .. } => confirms.get(*handle).is_some(),
+            DeferredDialog::Lua { .. } => true,
+        })
     }
 }
 
@@ -1760,10 +1765,10 @@ impl TuiApp {
             .signals
             .publish_if_changed("running_agents", running_agents);
 
-        self.core.signals.publish_if_changed(
-            "pending_interaction",
-            self.overlays.deferred_dialog().map(DeferredDialog::reason),
-        );
+        let pending_interaction = self.deferred_dialogs().next().map(DeferredDialog::reason);
+        self.core
+            .signals
+            .publish_if_changed("pending_interaction", pending_interaction);
 
         let prompt_resizing = self.prompt_resizing();
         self.core
@@ -2046,7 +2051,7 @@ impl TuiApp {
         } else if self.modal_blocks_agent() {
             Some(PublicReason::Question)
         } else {
-            self.overlays.deferred_dialog().map(DeferredDialog::reason)
+            self.deferred_dialogs().next().map(DeferredDialog::reason)
         }
     }
 
@@ -3002,6 +3007,8 @@ impl TuiApp {
 
                     if needs_frame {
                         self.dispatch_ui_window_events(false);
+                        // The next dialog replaces an answered one in the same frame.
+                        self.open_deferred_dialogs();
                         self.render_normal();
                     }
                 }

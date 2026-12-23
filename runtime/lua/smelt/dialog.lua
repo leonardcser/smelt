@@ -472,16 +472,25 @@ smelt.dialog.defer = __smelt_internal.extension_point("dialog.defer", function()
   return idle ~= nil and idle < 1500 and not smelt.prompt.is_empty()
 end)
 
-local function await_user()
+-- Wait for the agent's place on screen. The caller releases it.
+local function reserve()
   local internal, queued = __smelt_internal.dialog, nil
-  if internal.__claim() then return end
+  local reservation = internal.__claim()
+  if reservation then return reservation end
   local ok, err = pcall(smelt.task.external, function(id)
-    queued = internal.__queue(function() smelt.task.resume(id) end)
+    queued = internal.__queue(function(granted)
+      reservation = granted
+      smelt.task.resume(id)
+    end)
   end, { interactive = true })
-  if ok then return end
+  if ok then return reservation end
+  if reservation then reservation:release() end
   if queued then internal.__cancel_queued(queued) end
   error(err, 0)
 end
+
+-- The tasks inside a request. Requests they nest share its place on screen.
+local requesting = setmetatable({}, { __mode = "k" })
 
 local function ask(spec)
   local page = {}
@@ -492,12 +501,20 @@ end
 
 --- Wait until the user stops typing or closes their view, then return `request(ask)`.
 --- Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
---- and waits for its result. Call it once per page.
+--- and waits for its result. Call it once per page. Other questions and approvals
+--- of the agent wait until the request returns.
 ---@type fun(request: fun(ask: fun(spec: smelt.dialog.Spec): any): any): any
 function smelt.ui.request(request)
   assert(type(request) == "function", "ui.request: expected a function")
-  await_user()
-  return request(ask)
+  local task = coroutine.running()
+  if requesting[task] then return request(ask) end
+  local reservation = reserve()
+  requesting[task] = true
+  local result = table.pack(pcall(request, ask))
+  requesting[task] = nil
+  reservation:release()
+  if not result[1] then error(result[2], 0) end
+  return table.unpack(result, 2, result.n)
 end
 
 --- Open a named view using `ui.configure` preferences. Build windows in panel

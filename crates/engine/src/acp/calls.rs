@@ -42,7 +42,7 @@ impl Runtime<'_> {
         message: Option<String>,
     ) -> Result<(), Failure> {
         let revision = self.policy_revision;
-        if let Some(gate) = self.approvals.remove(&request_id) {
+        if let Some((_, gate)) = self.approvals.remove(&request_id) {
             let approved = approved && gate.policy_revision == revision;
             return self.permission_reply(gate, Some(approved)).await;
         }
@@ -136,7 +136,7 @@ impl Runtime<'_> {
                     true,
                     evaluation.metadata,
                 );
-                self.approvals.insert(id, gate);
+                self.approvals.insert(id, (invocation_id, gate));
                 Ok(())
             }
             Decision::Deny | Decision::Error(_) => self.permission_reply(gate, Some(false)).await,

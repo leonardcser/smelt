@@ -1954,7 +1954,7 @@ fn native_tool_permission_shows_its_provider_and_matches_rules_by_raw_name() {
         frame.contains("claude-code/ToolSearch"),
         "dialog and block show the provider:\n{frame}"
     );
-    let handle_id = app.first_pending_confirm().expect("permission dialog");
+    let handle_id = app.first_open_confirm().expect("permission dialog");
     let confirm = app.core_probe().confirms.get(handle_id).expect("confirm");
     assert_eq!(confirm.req.tool_name, "ToolSearch");
     app.resolve_first_confirm(false, Some("skip search".into()));
@@ -2003,7 +2003,7 @@ fn request_permission_auto_allows_when_engine_mode_allows() {
     let ctrl = dispatch_confirm_request(&mut app, confirm_req(10), &mut pending);
 
     assert!(matches!(ctrl, crate::app::SessionControl::Continue));
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
         vec![(10, true)]
@@ -2034,7 +2034,7 @@ fn request_permission_recheck_sees_the_native_origin() {
     let mut pending = Vec::new();
     dispatch_confirm_request(&mut app, req, &mut pending);
 
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 }
 
@@ -2049,7 +2049,7 @@ fn request_permission_auto_denies_when_engine_mode_denies() {
     let ctrl = dispatch_confirm_request(&mut app, confirm_req(11), &mut pending);
 
     assert!(matches!(ctrl, crate::app::SessionControl::Continue));
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert!(app.agent_running());
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
@@ -2136,7 +2136,7 @@ fn session_approval_survives_cancel_and_rewind() {
     let history_idx = app.session_message_count().saturating_sub(1);
 
     request_bash_permission(&mut app, 21, command, protocol::Access::Write);
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     let before = app.actions().len();
     assert!(app.resolve_first_confirm_for_session());
     assert_eq!(
@@ -2151,7 +2151,7 @@ fn session_approval_survives_cancel_and_rewind() {
     let before = app.actions().len();
     app.start_submitted_turn("run tests");
     request_bash_permission(&mut app, 22, command, protocol::Access::Write);
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert_eq!(
         actions_permission_decisions(app.actions_since(before)),
         vec![(22, true)]
@@ -2159,7 +2159,7 @@ fn session_approval_survives_cancel_and_rewind() {
 
     request_bash_permission(&mut app, 23, command, protocol::Access::Full);
     assert_eq!(
-        app.pending_confirm_count(),
+        app.open_confirm_count(),
         1,
         "a write approval does not cover full access"
     );
@@ -2544,10 +2544,8 @@ fn lua_tool_paths_set_the_access_the_dialog_rechecks() {
             access: evaluation.metadata.access,
         },
     ));
-    let handle_id = app
-        .first_pending_confirm()
-        .expect("permission dialog opens");
-    assert!(!app.recheck_open_confirm(handle_id));
+    let handle_id = app.first_open_confirm().expect("permission dialog opens");
+    assert!(!app.recheck_confirm(handle_id));
 }
 
 #[test]
@@ -2701,30 +2699,35 @@ fn custom_permission_dialog_owns_one_guarded_decision() {
     for id in [41, 42] {
         dispatch_confirm_request(&mut app, confirm_req(id), &mut Vec::new());
     }
+    app.tui.open_deferred_dialogs();
+    app.run_lua_result("assert(#requests == 1)").unwrap();
+    assert_eq!(app.open_confirm_count(), 1);
+    assert_eq!(app.pending_deferred_dialog_count(), 1);
+
+    app.pass_dialog_key_guard();
+    app.press(KeyCode::Char('y'));
+    assert_eq!(
+        permission_decisions(app.drain_engine_sends()),
+        vec![(41, true)]
+    );
     app.run_lua_result(
         r#"
         local latest = smelt.signal.get('confirm_requested')
         assert(requests[1]:info().handle_id ~= latest.handle_id)
         assert(requests[2]:info().handle_id == latest.handle_id)
+        assert(requests[1]:preview() == nil)
         assert(not requests[2]:resolve('yes'))
     "#,
     )
     .unwrap();
     app.pass_dialog_key_guard();
-    app.run_lua_result("assert(not requests[1]:resolve('yes'))")
-        .unwrap();
-    app.press(KeyCode::Char('y'));
-    assert_eq!(
-        permission_decisions(app.drain_engine_sends()),
-        vec![(42, true)]
-    );
-    app.run_lua_result("assert(requests[2]:preview() == nil); smelt.dialog.current():close()")
+    app.run_lua_result("assert(not requests[1]:resolve('yes')); smelt.dialog.current():close()")
         .unwrap();
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
-        vec![(41, false)]
+        vec![(42, false)]
     );
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
 }
 
 #[test]
@@ -2742,7 +2745,7 @@ fn missing_or_broken_permission_dialog_denies_without_stranding_the_engine() {
             permission_decisions(app.drain_engine_sends()),
             vec![(43, false)]
         );
-        assert_eq!(app.pending_confirm_count(), 0);
+        assert_eq!(app.open_confirm_count(), 0);
     }
 }
 
@@ -2758,9 +2761,9 @@ fn open_confirm_recheck_keeps_dialog_when_mode_still_asks() {
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
 
-    let handle_id = app.first_pending_confirm().unwrap();
-    assert!(!app.recheck_open_confirm(handle_id));
-    assert_eq!(app.pending_confirm_count(), 1);
+    let handle_id = app.first_open_confirm().unwrap();
+    assert!(!app.recheck_confirm(handle_id));
+    assert_eq!(app.open_confirm_count(), 1);
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 }
 
@@ -2776,7 +2779,7 @@ fn open_confirm_needs_attention_without_statusline_pending() {
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
 
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     assert!(app.state().active_modal.is_some());
 
     assert_eq!(
@@ -2847,6 +2850,54 @@ fn ui_request_builds_after_the_view_closes_and_guards_the_first_answer() {
 }
 
 #[test]
+fn approvals_wait_until_a_request_has_asked_all_its_pages() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    install_confirm_test_permissions(&mut app);
+    app.start_turn(1);
+    app.run_lua_result(
+        r#"
+        pages = 0
+        questions = smelt.spawn(function()
+            smelt.ui.request(function()
+                smelt.ui.request(function(ask)
+                    for _ = 1, 3 do
+                        pages = pages + 1
+                        local menu = smelt.dialog.menu({'next'})
+                        ask({panels = {{menu:win()}}, focus = menu:win()})
+                        smelt.sleep(0)
+                    end
+                end)
+            end)
+        end)
+    "#,
+    )
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    dispatch_confirm_request(&mut app, confirm_req(134), &mut Vec::new());
+    let waiting = |app: &TestApp| {
+        (
+            app.open_confirm_count(),
+            app.pending_deferred_dialog_count(),
+        )
+    };
+    for page in 1..=2 {
+        app.run_lua_result(&format!("assert(pages == {page})"))
+            .unwrap();
+        app.pass_dialog_key_guard();
+        app.press(KeyCode::Enter);
+        app.tui.open_deferred_dialogs();
+        assert_eq!(waiting(&app), (0, 1), "after page {page}");
+        drive_lua_tasks(&mut app);
+    }
+    app.run_lua_result("assert(pages == 3); questions:remove()")
+        .unwrap();
+    drive_lua_tasks(&mut app);
+    app.tui.open_deferred_dialogs();
+    assert_eq!(waiting(&app), (1, 0));
+    app.assert_invariants();
+}
+
+#[test]
 fn cancelling_a_queued_request_releases_its_place() {
     let mut app = TestApp::builder().build();
     app.type_text("draft");
@@ -2885,7 +2936,7 @@ fn broken_interruption_preference_does_not_block_questions_or_approvals() {
     app.run_lua_result("assert(opened)").unwrap();
     dispatch_confirm_request(&mut app, confirm_req(132), &mut Vec::new());
     assert_eq!(app.pending_deferred_dialog_count(), 0);
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     assert!(app.state().active_modal.is_some());
 }
 
@@ -2906,10 +2957,10 @@ fn plugin_can_postpone_permission_even_with_an_empty_prompt() {
     .unwrap();
     dispatch_confirm_request(&mut app, confirm_req(133), &mut Vec::new());
     assert_eq!(app.pending_deferred_dialog_count(), 1);
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     app.tui.open_deferred_dialogs();
     assert_eq!(app.pending_deferred_dialog_count(), 0);
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     assert!(app.state().active_modal.is_some());
 }
 
@@ -2926,7 +2977,7 @@ fn deferred_confirm_dialog_shows_the_agent_waiting() {
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
 
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert_eq!(app.pending_deferred_dialog_count(), 1);
     assert!(app.state().active_modal.is_none());
     let frame = app.render_to_frame().text();
@@ -3224,19 +3275,25 @@ fn shift_tab_on_open_confirm_approves_parallel_calls_once_mode_settles() {
         let ctrl = dispatch_confirm_request(&mut app, req, &mut pending);
         assert!(matches!(ctrl, crate::app::SessionControl::Continue));
     }
-    assert_eq!(app.pending_confirm_count(), 2);
+    let waiting = |app: &TestApp| {
+        (
+            app.open_confirm_count(),
+            app.pending_deferred_dialog_count(),
+        )
+    };
+    assert_eq!(waiting(&app), (1, 1));
     let _ = app.drain_engine_sends();
 
     app.pass_dialog_key_guard();
     app.press_mod(KeyCode::BackTab, KeyModifiers::SHIFT);
 
     assert_eq!(app.core_probe().config.mode.as_str(), "write");
-    assert_eq!(app.pending_confirm_count(), 2);
+    assert_eq!(waiting(&app), (1, 1));
     assert!(permission_decisions(app.drain_engine_sends()).is_empty());
 
     settle_runtime_sync(&mut app);
 
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(waiting(&app), (0, 0));
     assert!(app.state().active_modal.is_none());
     let mut decisions = permission_decisions(app.drain_engine_sends());
     decisions.sort_unstable();
@@ -3260,7 +3317,7 @@ fn native_mode_change_approves_open_confirm_it_allows() {
         mode: protocol::AgentMode::parse("write").unwrap(),
     }));
 
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
         vec![(15, true)]
@@ -3281,10 +3338,10 @@ fn settled_mode_switch_auto_denies_open_confirm_without_stopping_turn() {
     let _ = app.drain_engine_sends();
 
     app.set_mode(protocol::AgentMode::parse("deny").unwrap());
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
     settle_runtime_sync(&mut app);
 
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert!(app.agent_running());
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
@@ -3301,27 +3358,30 @@ fn session_approval_resolves_covered_parallel_calls_but_keeps_higher_access_prom
     let mut pending = Vec::new();
     let mut higher_access = confirm_req(15);
     higher_access.access = protocol::Access::Full;
-    for req in [higher_access, confirm_req(16), confirm_req(17)] {
+    for req in [confirm_req(16), higher_access, confirm_req(17)] {
         dispatch_confirm_request(&mut app, req, &mut pending);
     }
-    assert_eq!(app.pending_confirm_count(), 3);
+    assert_eq!(app.open_confirm_count(), 1);
+    assert_eq!(app.pending_deferred_dialog_count(), 2);
 
     app.render_silent();
     app.pass_dialog_key_guard();
     app.press(KeyCode::Down);
     app.press(KeyCode::Down);
     app.press(KeyCode::Enter); // Allow this tool for the session at write access.
-    assert_eq!(app.pending_confirm_count(), 1);
+    assert_eq!(app.open_confirm_count(), 1);
+    assert_eq!(app.pending_deferred_dialog_count(), 0);
     let mut decisions = permission_decisions(app.drain_engine_sends());
     decisions.sort_unstable();
     assert_eq!(decisions, vec![(16, true), (17, true)]);
 
+    app.pass_dialog_key_guard();
     app.press(KeyCode::Enter); // Allow the remaining full-access call once.
     assert_eq!(
         permission_decisions(app.drain_engine_sends()),
         vec![(15, true)]
     );
-    assert_eq!(app.pending_confirm_count(), 0);
+    assert_eq!(app.open_confirm_count(), 0);
     assert!(app.state().active_modal.is_none());
 }
 

@@ -494,6 +494,51 @@ fn rewinding_ends_the_native_session() {
 }
 
 #[test]
+fn history_a_native_session_records_as_its_turn_is_cancelled_is_kept() {
+    let mut app = TestApp::builder().build();
+    app.start_submitted_turn("first");
+    let turn_id = app.current_turn_id().unwrap();
+    let session_id = native_session(&mut app, true, true);
+    app.discard_turn(crate::app::TurnEnd::Cancelled);
+    let appended = |index, text: &str| {
+        protocol::EngineEvent::Turn(TurnEvent::HistoryAppended {
+            turn_id,
+            delta: protocol::HistoryDelta::new(
+                index,
+                vec![protocol::HistoryItem::Assistant(
+                    protocol::AssistantStep::terminal(
+                        Some(protocol::Content::text(text)),
+                        None,
+                        Vec::new(),
+                    ),
+                )],
+            ),
+        })
+    };
+    let start = app.session_history().len();
+    app.feed_one(SourceEvent::engine(appended(start, "LATE_STEP")));
+    app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
+        session_id,
+        event: Box::new(appended(start + 1, "NEXT_STEP")),
+    }));
+    let kept = format!("{:?}", &app.session_history()[start..]);
+    assert!(
+        kept.contains("LATE_STEP") && kept.contains("NEXT_STEP"),
+        "{kept}"
+    );
+
+    app.rewind_to_history_index(None, false);
+    app.wait_for_rewind();
+    native_session(&mut app, false, false);
+    native_session(&mut app, true, true);
+    assert!(app.tui.core.native_session.is_some());
+    let kept = app.session_history().len();
+    app.feed_one(SourceEvent::engine(appended(kept, "STALE_STEP")));
+    assert_eq!(app.session_history().len(), kept);
+    app.assert_invariants();
+}
+
+#[test]
 fn reports_from_a_rewound_native_session_do_not_show_work() {
     let mut app = TestApp::builder().build();
     native_background_session(&mut app);
@@ -1263,6 +1308,81 @@ fn a_permission_prompt_waits_for_the_viewer_to_close() {
     let frame = app.render_to_frame().text();
     assert!(!frame.contains("─ subagents ─"), "{frame}");
     assert!(frame.contains("claude-code/ToolSearch: x"), "{frame}");
+}
+
+#[test]
+fn background_agent_approvals_open_one_at_a_time_and_outlive_the_turn() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    let session_id = native_session(&mut app, true, true);
+    let native = |app: &mut TestApp, event| {
+        app.feed_one(SourceEvent::engine(EngineEvent::NativeSessionEvent {
+            session_id: session_id.clone(),
+            event: Box::new(event),
+        }));
+    };
+    for id in [7, 8, 9] {
+        let query = format!("query-{id}");
+        native(
+            &mut app,
+            EngineEvent::RequestPermission {
+                invocation_id: protocol::InvocationId::new(id),
+                request_id: id,
+                call_id: format!("call-{id}"),
+                tool_name: "ToolSearch".into(),
+                provider: Some("claude-code".into()),
+                native: Some(protocol::NativeTool {
+                    origin: "claude-code".into(),
+                    name: "ToolSearch".into(),
+                }),
+                args: std::collections::HashMap::from([("query".into(), query.clone().into())]),
+                called_at_ms: 0,
+                summary: protocol::StyledLines::from_plain(query),
+                access: protocol::Access::Write,
+            },
+        );
+    }
+    assert_eq!(app.open_confirm_count(), 1);
+    assert_eq!(app.pending_deferred_dialog_count(), 2);
+
+    assert!(app.finish_turn());
+    // Claude Code withdraws the second request before the user reaches it.
+    native(
+        &mut app,
+        EngineEvent::ToolExecutionCancelled {
+            turn_id: 1,
+            invocation_id: protocol::InvocationId::new(8),
+        },
+    );
+    assert_eq!(app.pending_deferred_dialog_count(), 1);
+    app.clear_actions();
+    for query in ["query-7", "query-9"] {
+        let frame = app.render_to_frame().text();
+        assert!(
+            frame.contains(&format!("claude-code/ToolSearch: {query}")),
+            "{frame}"
+        );
+        app.pass_dialog_key_guard();
+        app.press(KeyCode::Enter);
+    }
+    let decisions: Vec<_> = app
+        .actions()
+        .iter()
+        .filter_map(|action| match action {
+            Action::EngineSend(command) => match command.as_ref() {
+                protocol::UiCommand::PermissionDecision {
+                    request_id,
+                    approved,
+                    ..
+                } => Some((*request_id, *approved)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(decisions, [(7, true), (9, true)]);
+    assert!(app.state().active_modal.is_none());
+    app.assert_invariants();
 }
 
 #[test]

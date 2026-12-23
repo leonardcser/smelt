@@ -1,7 +1,6 @@
 //! What every frontend does with an engine event, before showing it.
 
 use protocol::TurnEvent;
-use std::rc::Rc;
 
 use protocol::{EngineEvent, InvocationId};
 
@@ -96,13 +95,7 @@ pub fn apply<F: SessionFrontend>(frontend: &mut F, event: &EngineEvent) -> Route
 pub fn cancel_call<F: SessionFrontend>(frontend: &mut F, invocation_id: InvocationId) {
     frontend.lua().cancel_tool_tasks(invocation_id);
     let core = frontend.core();
-    for handle_id in core.confirms.cancel_invocation(invocation_id) {
-        core.signals.emit_dyn(
-            "confirm_resolved",
-            Rc::new(smelt_core::signals::ConfirmResolved {
-                handle_id,
-                decision: "cancelled".into(),
-            }),
-        );
+    for handle_id in core.confirms.handles_of(invocation_id) {
+        core.settle_confirm(handle_id, "cancelled");
     }
 }

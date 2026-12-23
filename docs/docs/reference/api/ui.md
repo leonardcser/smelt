@@ -190,7 +190,8 @@ Types: [`smelt.dialog.Spec`](types.md#smeltdialogspec)
 
 Wait until the user stops typing or closes their view, then return `request(ask)`.
 Build windows inside the callback. Each `ask(spec)` opens a blocking dialog
-and waits for its result. Call it once per page.
+and waits for its result. Call it once per page. Other questions and approvals
+of the agent wait until the request returns.
 
 ## `smelt.ui.selection`
 

@@ -93,7 +93,7 @@ struct Runtime<'a> {
     followups: Vec<Followup>,
     gates: FuturesUnordered<BoxFuture<'static, (Gate, ToolEvaluation)>>,
     /// The agent's permission requests the user decides, by request ID.
-    approvals: HashMap<u64, Gate>,
+    approvals: HashMap<u64, (protocol::InvocationId, Gate)>,
     /// Calls of smelt tools the user decides, by request ID.
     smelt_tools: SmeltTools<'a, McpReply>,
 }
@@ -489,16 +489,26 @@ impl Runtime<'_> {
 
     /// Answers every request the agent waits on with a refusal.
     async fn refuse_pending(&mut self, message: &str) -> Result<(), Failure> {
-        let gates: Vec<Gate> = self.approvals.drain().map(|(_, gate)| gate).collect();
+        let approvals = std::mem::take(&mut self.approvals);
         // Decisions still due are dropped: their gates are answered here.
         self.gates.clear();
-        for gate in gates {
+        for (invocation_id, gate) in approvals.into_values() {
+            self.withdraw_call(invocation_id);
             self.permission_reply(gate, None).await?;
         }
         for call in self.smelt_tools.drain() {
+            self.withdraw_call(call.invocation_id);
             self.tool_reply(call, protocol::ToolOutcome::new(message.into(), true, None));
         }
         Ok(())
+    }
+
+    /// Tells the host to stop asking about, or running, call `invocation_id`.
+    fn withdraw_call(&self, invocation_id: protocol::InvocationId) {
+        let _ = self.session_tx().send(EngineEvent::ToolExecutionCancelled {
+            turn_id: self.payload.turn_id,
+            invocation_id,
+        });
     }
 
     async fn retire(&mut self, error: Option<&str>) {

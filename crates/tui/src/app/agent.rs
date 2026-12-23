@@ -11,6 +11,7 @@ use smelt_core::*;
 use smelt_harness::session_host::dispatch::Origin;
 use smelt_harness::session_host::input::{PreparedRequestInput, RequestInput};
 use smelt_harness::session_host::schedule;
+use std::ops::ControlFlow;
 
 /// The command a turn runs for and the request settings it scopes to the turn.
 /// A resumed turn keeps the scope of the turn it continues.
@@ -1306,6 +1307,7 @@ impl TuiApp {
 
     pub(crate) fn finish_turn(&mut self, end: crate::app::TurnEnd) -> bool {
         self.cancel_request_hook();
+        self.cancel_waiting_approvals(Origin::Turn);
         let _perf = smelt_perf::perf::begin("tui:finish_turn");
         use crate::app::TurnEnd;
         // Choices still settling queue with the turn's other appends, which
@@ -1550,7 +1552,7 @@ impl TuiApp {
                     message,
                 );
                 if matches!(choice, ConfirmChoice::Session | ConfirmChoice::SessionPath) {
-                    self.recheck_open_confirms();
+                    self.recheck_confirms();
                 }
                 false
             }
@@ -1599,13 +1601,8 @@ impl TuiApp {
         }
     }
 
-    /// Run the permission policy again on a pending request: the mode or the
-    /// session approvals may have changed since the engine asked.
-    fn permission_decision_for_confirm(&mut self, req: &ConfirmRequest) -> Decision {
-        self.permission_check_for_confirm(req).0
-    }
-
-    /// The decision for a pending request, and the path the prompt names.
+    /// The decision for a pending request, and the path the prompt names. The
+    /// mode or the session approvals may have changed since the engine asked.
     fn permission_check_for_confirm(
         &mut self,
         req: &ConfirmRequest,
@@ -1645,14 +1642,8 @@ impl TuiApp {
         dispatched: Option<&mut Vec<PendingTool>>,
     ) {
         if let Some(handle_id) = handle_id {
-            self.core.confirms.take(handle_id);
-            self.core.signals.emit_dyn(
-                "confirm_resolved",
-                std::rc::Rc::new(smelt_core::signals::ConfirmResolved {
-                    handle_id,
-                    decision: if approved { "auto_allow" } else { "auto_deny" }.into(),
-                }),
-            );
+            let decision = if approved { "auto_allow" } else { "auto_deny" };
+            self.core.settle_confirm(handle_id, decision);
         }
 
         if approved {
@@ -1676,43 +1667,64 @@ impl TuiApp {
         if self.lua_candidate_loading() {
             return;
         }
-        if let Some(id) = self.overlays.approvals.remove(&owner) {
+        if let Some((_, id)) = self
+            .overlays
+            .open_approval
+            .take_if(|(open, _)| *open == owner)
+        {
             self.deny_unanswered(id, None);
         }
     }
 
-    /// Run the permission policy again on every open confirm, resolving the
-    /// ones it now allows or denies.
-    pub(crate) fn recheck_open_confirms(&mut self) {
+    /// Run the permission policy again on every confirm, open or waiting,
+    /// resolving the ones it now allows or denies.
+    pub(crate) fn recheck_confirms(&mut self) {
         for handle_id in self.core.confirms.handles() {
-            self.recheck_open_confirm(handle_id);
+            self.recheck_confirm(handle_id);
         }
     }
 
-    pub(crate) fn recheck_open_confirm(&mut self, handle_id: u64) -> bool {
-        let Some(req) = self
-            .core
+    /// Returns whether the policy settled the confirm.
+    pub(crate) fn recheck_confirm(&mut self, handle_id: u64) -> bool {
+        self.confirm_request(handle_id).is_some_and(|req| {
+            self.settle_by_policy(&req, Some(handle_id), None)
+                .is_break()
+        })
+    }
+
+    fn confirm_request(&self, handle_id: u64) -> Option<ConfirmRequest> {
+        self.core
             .confirms
             .get(handle_id)
             .map(|entry| entry.req.clone())
-        else {
-            return false;
-        };
+    }
 
-        match self.permission_decision_for_confirm(&req) {
-            Decision::Allow => {
-                self.resolve_confirm_by_policy(&req, true, Some(handle_id), None);
-                true
-            }
-            Decision::Deny => {
-                self.resolve_confirm_by_policy(&req, false, Some(handle_id), None);
-                true
-            }
+    /// Settle `req` if the policy allows or denies it. Otherwise the user
+    /// decides, about the target it continues with.
+    fn settle_by_policy(
+        &mut self,
+        req: &ConfirmRequest,
+        handle_id: Option<u64>,
+        dispatched: Option<&mut Vec<PendingTool>>,
+    ) -> ControlFlow<(), Option<smelt_core::lua::PermissionTarget>> {
+        let (decision, target) = self.permission_check_for_confirm(req);
+        let approved = match decision {
+            Decision::Allow => true,
+            Decision::Deny => false,
             Decision::Error(error) => {
                 self.notify_workspace_error_sticky(error);
-                false
+                return ControlFlow::Continue(target);
             }
-            Decision::Ask => false,
+            Decision::Ask => return ControlFlow::Continue(target),
+        };
+        self.resolve_confirm_by_policy(req, approved, handle_id, dispatched);
+        ControlFlow::Break(())
+    }
+
+    /// Drop the approvals that wait on behalf of `ended`.
+    pub(super) fn cancel_waiting_approvals(&mut self, ended: Origin) {
+        for handle in self.overlays.deferred_dialogs().confirms_of(ended) {
+            self.core.confirms.take(handle);
         }
     }
 
@@ -1724,16 +1736,16 @@ impl TuiApp {
         ctrl: SessionControl,
         turn: &mut TurnState,
     ) -> SessionControl {
-        self.dispatch_scoped_control(ctrl, &mut turn.pending, Some(Origin::Turn))
+        self.dispatch_scoped_control(ctrl, &mut turn.pending, Origin::Turn)
     }
 
-    /// A queued request has already won focus. Recheck permissions, but don't
-    /// consult a stateful interruption preference twice or requeue it.
+    /// `origin` is what the event belongs to. An approval that has to wait is
+    /// dropped when its origin ends.
     pub(super) fn dispatch_scoped_control(
         &mut self,
         ctrl: SessionControl,
         pending: &mut Vec<PendingTool>,
-        defer_origin: Option<Origin>,
+        origin: Origin,
     ) -> SessionControl {
         match ctrl {
             SessionControl::Continue | SessionControl::End(_) => ctrl,
@@ -1741,72 +1753,89 @@ impl TuiApp {
                 if req.tool_name.is_empty() {
                     req.tool_name = pending.last().map(|p| p.name.clone()).unwrap_or_default();
                 }
-
-                let (decision, target) = self.permission_check_for_confirm(&req);
-                match decision {
-                    Decision::Allow => {
-                        self.resolve_confirm_by_policy(&req, true, None, Some(pending));
-                        return SessionControl::Continue;
-                    }
-                    Decision::Deny => {
-                        self.resolve_confirm_by_policy(&req, false, None, Some(pending));
-                        return SessionControl::Continue;
-                    }
-                    Decision::Error(ref error) => {
-                        self.notify_workspace_error_sticky(error.clone());
-                    }
-                    Decision::Ask => {}
-                }
-
-                self.set_active_status(req.invocation_id, ToolStatus::Confirm);
-                if let Some(origin) = defer_origin.filter(|_| self.agent_dialogs_wait()) {
-                    self.overlays
-                        .deferred_dialogs_mut()
-                        .push_confirm(req, origin);
-                    return SessionControl::Continue;
-                }
-
-                let mut snapshot = smelt_core::signals::ConfirmRequested {
-                    handle_id: 0,
-                    tool_name: protocol::displayed_tool_name(
-                        req.provider.as_deref(),
-                        &req.tool_name,
-                    ),
-                    summary: req.summary.clone(),
-                    args: req.args.clone(),
-                    access: req.access,
-                    path: target.as_ref().map(|target| self.prompt_path(&target.path)),
-                    intent: target.as_ref().map(|target| target.intent.as_str()),
-                    protected: target.as_ref().is_some_and(|target| target.protected),
-                    scope: target
-                        .as_ref()
-                        .and_then(|target| target.scope.as_deref())
-                        .map(|scope| self.prompt_path(scope)),
-                };
-                let scope = target.and_then(|target| target.scope);
-                let handle_id = self.core.confirms.register(*req, scope);
-                snapshot.handle_id = handle_id;
-                let snapshot = std::rc::Rc::new(snapshot);
-                self.core
-                    .signals
-                    .set_dyn("confirm_requested", snapshot.clone());
-                self.guard_dialog_keys();
-                let lua = self.lua.execution();
-                let previous = self.ui.active_modal_owner();
-                let opened = crate::lua::scope_app(self, move || lua.fire_confirm_open(snapshot));
-                let owner = self.ui.active_modal_owner().filter(|owner| {
-                    Some(*owner) != previous && !self.overlays.approvals.contains_key(owner)
-                });
-                if let Some(owner) = owner.filter(|_| opened && self.modal_blocks_agent()) {
-                    self.overlays.approvals.insert(owner, handle_id);
-                } else {
-                    // Never leave the engine waiting for an absent or broken approval UI.
-                    self.deny_unanswered(handle_id, Some(pending));
-                    if owner.is_some() {
-                        self.close_active_modal();
-                    }
-                }
+                self.request_approval(*req, pending, origin);
                 SessionControl::Continue
+            }
+        }
+    }
+
+    /// Settle `req` by policy, or ask the user once they are free for it.
+    /// `pending` holds the tools of the event dispatch under way.
+    fn request_approval(
+        &mut self,
+        req: ConfirmRequest,
+        pending: &mut Vec<PendingTool>,
+        origin: Origin,
+    ) {
+        let ControlFlow::Continue(target) = self.settle_by_policy(&req, None, Some(pending)) else {
+            return;
+        };
+        self.set_active_status(req.invocation_id, ToolStatus::Confirm);
+        let handle_id = self.core.confirms.wait(req);
+        if self.agent_dialog_can_open() {
+            self.open_approval(handle_id, target, Some(pending));
+        } else {
+            self.overlays
+                .deferred_dialogs_mut()
+                .push_confirm(handle_id, origin);
+        }
+    }
+
+    /// Open the dialog of an approval whose turn has come, unless the policy
+    /// settles it by now.
+    pub(super) fn open_waiting_approval(&mut self, handle_id: u64) {
+        let Some(req) = self.confirm_request(handle_id) else {
+            return;
+        };
+        if let ControlFlow::Continue(target) = self.settle_by_policy(&req, Some(handle_id), None) {
+            self.open_approval(handle_id, target, None);
+        }
+    }
+
+    fn open_approval(
+        &mut self,
+        handle_id: u64,
+        target: Option<smelt_core::lua::PermissionTarget>,
+        dispatched: Option<&mut Vec<PendingTool>>,
+    ) {
+        let Some(req) = self.confirm_request(handle_id) else {
+            return;
+        };
+        let snapshot = std::rc::Rc::new(smelt_core::signals::ConfirmRequested {
+            handle_id,
+            tool_name: protocol::displayed_tool_name(req.provider.as_deref(), &req.tool_name),
+            summary: req.summary,
+            args: req.args,
+            access: req.access,
+            path: target.as_ref().map(|target| self.prompt_path(&target.path)),
+            intent: target.as_ref().map(|target| target.intent.as_str()),
+            protected: target.as_ref().is_some_and(|target| target.protected),
+            scope: target
+                .as_ref()
+                .and_then(|target| target.scope.as_deref())
+                .map(|scope| self.prompt_path(scope)),
+        });
+        self.core
+            .confirms
+            .open(handle_id, target.and_then(|target| target.scope));
+        self.guard_dialog_keys();
+        self.core
+            .signals
+            .set_dyn("confirm_requested", snapshot.clone());
+        let lua = self.lua.execution();
+        let previous = self.ui.active_modal_owner();
+        let opened = crate::lua::scope_app(self, move || lua.fire_confirm_open(snapshot));
+        let owner = self
+            .ui
+            .active_modal_owner()
+            .filter(|owner| Some(*owner) != previous);
+        if let Some(owner) = owner.filter(|_| opened && self.modal_blocks_agent()) {
+            self.overlays.open_approval = Some((owner, handle_id));
+        } else {
+            // Never leave the engine waiting for an absent or broken approval UI.
+            self.deny_unanswered(handle_id, dispatched);
+            if owner.is_some() {
+                self.close_active_modal();
             }
         }
     }

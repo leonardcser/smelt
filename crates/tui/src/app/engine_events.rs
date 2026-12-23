@@ -604,10 +604,16 @@ impl TuiApp {
             busy.release();
         }
         self.native_ui.pending.clear();
-        self.overlays
-            .deferred_dialogs_mut()
-            .cancel_origin(Origin::NativeSession);
+        self.cancel_waiting_approvals(Origin::NativeSession);
         self.lua.cancel_native_session_tasks();
+    }
+
+    /// Appends what the native session recorded outside the open turn.
+    fn append_native_history(&mut self, delta: protocol::HistoryDelta) {
+        self.flush_streaming_thinking();
+        self.flush_streaming_text();
+        self.append_engine_history_items(delta.first_index, delta.items);
+        self.save_session();
     }
 
     fn dispatch_native_session_event(
@@ -624,16 +630,29 @@ impl TuiApp {
                 EngineEvent::RequestPermission { .. } | EngineEvent::ToolExecutionCancelled { .. }
             )
         {
-            self.dispatch_engine_event_now_at(event, arrived_at);
+            // The turn shows the call, but the call can outlive the turn, as a
+            // background agent's does.
+            self.with_dispatched_turn(|app, turn| {
+                let result = app.handle_engine_event(
+                    event,
+                    Origin::NativeSession,
+                    turn.submitted_history_idx,
+                    &mut turn.pending,
+                    arrived_at,
+                );
+                turn.assistant_output_started |= result.assistant_output_started;
+                app.dispatch_scoped_control(
+                    result.control,
+                    &mut turn.pending,
+                    Origin::NativeSession,
+                );
+            });
             return;
         }
         match event {
             EngineEvent::Turn(TurnEvent::HistoryAppended { delta, .. })
             | EngineEvent::Turn(TurnEvent::Steered { delta, .. }) => {
-                self.flush_streaming_thinking();
-                self.flush_streaming_text();
-                self.append_engine_history_items(delta.first_index, delta.items);
-                self.save_session();
+                self.append_native_history(delta);
             }
             EngineEvent::NativeModeChanged { mode, .. } => self.sync_native_mode(mode),
             // The session's error does not pause a turn that started after it.
@@ -659,11 +678,7 @@ impl TuiApp {
                     &mut pending,
                     arrived_at,
                 );
-                self.dispatch_scoped_control(
-                    result.control,
-                    &mut pending,
-                    Some(Origin::NativeSession),
-                );
+                self.dispatch_scoped_control(result.control, &mut pending, Origin::NativeSession);
                 self.native_ui.pending = pending;
             }
         }
@@ -1143,15 +1158,9 @@ impl TuiApp {
             )
             | EngineEvent::TurnPreparationError { .. }
             | EngineEvent::Shutdown { .. } => unreachable!("handled by the session driver"),
-            EngineEvent::ToolExecutionCancelled { invocation_id, .. } => {
-                self.overlays
-                    .deferred_dialogs_mut()
-                    .cancel_invocation(invocation_id);
-                SessionControl::Continue
-            }
-            EngineEvent::ToolDispatch { .. } | EngineEvent::ToolEvaluationRequest { .. } => {
-                SessionControl::Continue
-            }
+            EngineEvent::ToolExecutionCancelled { .. }
+            | EngineEvent::ToolDispatch { .. }
+            | EngineEvent::ToolEvaluationRequest { .. } => SessionControl::Continue,
         };
         if let Some(first) = draft_boundary {
             self.conversation.track_response_draft_from(first);
@@ -1168,6 +1177,21 @@ impl TuiApp {
         arrived_at: std::time::Instant,
     ) {
         match ev {
+            // A native session keeps what it records before it learns that the
+            // host ended the turn, and numbers what follows from there.
+            EngineEvent::Turn(
+                TurnEvent::HistoryAppended { turn_id, delta }
+                | TurnEvent::Steered { turn_id, delta, .. },
+            ) if self.core.native_session.is_some()
+                && !self.session_is_read_only()
+                && !self
+                    .conversation
+                    .runtime
+                    .turns
+                    .history_replaced_since(turn_id) =>
+            {
+                self.append_native_history(delta);
+            }
             // Stale history snapshots from cancelled/completed turns would overwrite a freshly cleared history.
             EngineEvent::Turn(TurnEvent::HistoryUpdated { .. }) => {}
             EngineEvent::Turn(TurnEvent::TurnComplete {

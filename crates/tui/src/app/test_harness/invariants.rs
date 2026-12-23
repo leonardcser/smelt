@@ -380,9 +380,9 @@ impl TestApp {
             crate::app::MAX_QUEUED_MESSAGES,
         );
         assert!(
-            self.tui.overlays.deferred_dialog_count() <= PENDING_DIALOGS_CAP,
+            self.tui.deferred_dialogs().count() <= PENDING_DIALOGS_CAP,
             "deferred dialogs {} > cap {}",
-            self.tui.overlays.deferred_dialog_count(),
+            self.tui.deferred_dialogs().count(),
             PENDING_DIALOGS_CAP,
         );
 
