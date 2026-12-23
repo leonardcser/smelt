@@ -37,7 +37,7 @@ Search the open and closed issues first. If yours is new, open an issue.
   `cargo xtask gen-lua-docs` and commit the result.
 - Write `smelt` in lowercase everywhere.
 
-Before you push, run every command `python3 scripts/ci.py --local` prints.
+Before you push, run the checks in [TESTING.md](TESTING.md). CI runs the rest.
 [AGENTS.md](AGENTS.md) lists the build and format commands and the code
 conventions.
 

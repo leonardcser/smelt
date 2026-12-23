@@ -321,6 +321,24 @@ mod tests {
     }
 
     #[test]
+    fn only_independent_crates_can_be_published() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let workspace = Workspace::load(&root).unwrap();
+        let publishable: HashSet<String> = workspace
+            .manifests
+            .iter()
+            .filter(|manifest| {
+                manifest.document["package"]
+                    .get("publish")
+                    .and_then(Item::as_bool)
+                    != Some(false)
+            })
+            .filter_map(|manifest| manifest.package_name.clone())
+            .collect();
+        assert_eq!(publishable, workspace.independent);
+    }
+
+    #[test]
     fn materializes_managed_packages_and_internal_path_requirements() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();

@@ -1,0 +1,125 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+        with:
+          nextest: 'true'
+
+      - name: Install coverage compiler tools
+        run: rustup component add llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Install ripgrep and bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
+
+      # A test process killed while it writes its profile leaves a truncated
+      # file. --failure-mode all skips such files with a warning instead of
+      # failing the merge.
+      - name: Run tests with coverage floor
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo llvm-cov nextest --locked --workspace --features smelt-tui/harness --failure-mode all --fail-under-lines 80
+
+  latest-stable:
+    name: Latest stable compatibility
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Check all targets
+        run: cargo +stable check --locked --workspace --all-targets --features smelt-tui/harness
+
+  windows-install:
+    name: Windows install smoke test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+      - name: Build and run release archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $artifact = Join-Path $env:RUNNER_TEMP "smelt-x86_64-pc-windows-msvc.tar.gz"
+          $extractRoot = Join-Path $env:RUNNER_TEMP "smelt release"
+          cargo build --locked --bin smelt --target x86_64-pc-windows-msvc
+          tar czf $artifact -C "target/x86_64-pc-windows-msvc/debug" smelt.exe
+          New-Item -ItemType Directory -Force $extractRoot | Out-Null
+          tar xzf $artifact -C $extractRoot
+          & (Join-Path $extractRoot "smelt.exe") --version
+
+      - name: Install from source
+        shell: pwsh
+        run: |
+          $installRoot = Join-Path $env:RUNNER_TEMP "smelt install"
+          $binDir = Join-Path $installRoot "bin"
+          $env:PATH = "$binDir;$env:PATH"
+          cargo install --path . --locked --debug --root $installRoot
+          & (Join-Path $binDir "smelt.exe") --version
+
+  fuzz-smoke:
+    name: Fuzz smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/rust
+        with:
+          workspaces: |
+            .
+            fuzz
+      - name: Set up Rust (nightly for cargo-fuzz)
+        uses: dtolnay/rust-toolchain@nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Build every target under AddressSanitizer
+        run: cargo run --locked -p xtask -- fuzz build
+
+      - name: Fuzz each target briefly
+        env:
+          SMELT_FUZZ_HOME: ${{ runner.temp }}/smelt-fuzz
+        run: |
+          targets=$(cargo run --locked -p xtask -- fuzz list)
+          test -n "$targets"
+          failed=()
+          for target in $targets; do
+            cargo run --locked -p xtask -- fuzz run "$target" --fork 2 -max_total_time=60 || failed+=("$target")
+          done
+          if (( ${#failed[@]} )); then
+            echo "::error::Failed fuzz targets: ${failed[*]}"
+            exit 1
+          fi
+
+      - name: Preserve failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: ${{ runner.temp }}/smelt-fuzz/artifacts

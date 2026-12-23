@@ -72,7 +72,7 @@ jobs:
         run: cargo fmt --all --check
 
       - name: Run lints
-        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/harness -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
 
       - name: Build
         run: cargo build --locked --workspace

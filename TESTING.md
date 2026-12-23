@@ -27,14 +27,24 @@ cargo nextest run -p smelt-tui -p smelt-agent \
   --lib -E 'test(/<pattern>/)'
 ```
 
-Before you land, run every command this prints. It selects the checks CI runs
-for your changes since `main`, including uncommitted files.
+Before you land, run these and the tests for the behavior you changed, including
+tests in crates that depend on it. Say which tests you ran.
 
 ```bash
-python3 scripts/ci.py --local
+rumdl fmt --check
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
 ```
 
-Nightly CI also requires 80% line coverage.
+`fuzz/` is a separate workspace. If you changed it, also run:
+
+```bash
+cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
+cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib
+```
+
+CI runs every check on each pull request and push to `main`. After you land,
+watch that run and fix what it finds. Nightly CI also requires 80% line coverage.
 
 Each run writes per-test durations to `target/nextest/default/junit.xml`.
 `.config/nextest.toml` starts the slowest tests first; update its list when a

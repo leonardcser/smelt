@@ -5,34 +5,15 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: "0 3 * * *"
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  changes:
-    name: Select checks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    outputs:
-      plan: ${{ steps.select.outputs.plan }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 2
-      - run: rustup toolchain install
-      - id: select
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: python3 scripts/ci.py
-
   markdown:
     name: Markdown formatting
     runs-on: ubuntu-latest
@@ -44,34 +25,18 @@ jobs:
 
   lint:
     name: Lint
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).args != '' || fromJSON(needs.changes.outputs.plan).lua_docs
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
-      - name: Test check selection
-        if: fromJSON(needs.changes.outputs.plan).full
-        run: python3 scripts/test_ci.py
       - name: Lint workflows
-        if: fromJSON(needs.changes.outputs.plan).full
         uses: docker://rhysd/actionlint:1.7.12
       - name: Check formatting
-        if: fromJSON(needs.changes.outputs.plan).args != ''
         run: cargo fmt --all --check
       - name: Run lints
-        if: fromJSON(needs.changes.outputs.plan).args != ''
-        env:
-          ARGS: ${{ fromJSON(needs.changes.outputs.plan).args }}
-        run: |
-          read -ra packages <<< "$ARGS"
-          cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
-      - name: Check transcript benchmark target
-        if: fromJSON(needs.changes.outputs.plan).benchmark
-        run: cargo clippy --locked -p smelt-tui --tests --features "harness transcript-bench" -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --features smelt-tui/transcript-bench -- -D warnings
       - name: Check Lua API docs are in sync
-        if: fromJSON(needs.changes.outputs.plan).lua_docs
         run: |
           cargo run --locked -p xtask -- gen-lua-docs
           git diff --exit-code -- \
@@ -85,36 +50,22 @@ jobs:
 
   test:
     name: Test
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).args != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    env:
-      ARGS: ${{ fromJSON(needs.changes.outputs.plan).args }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
         with:
-          nextest: ${{ github.event_name != 'schedule' }}
+          nextest: 'true'
       - name: Install ripgrep and bubblewrap
-        if: github.event_name != 'schedule' && fromJSON(needs.changes.outputs.plan).test_tools
         run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
-      # Scheduled coverage runs the same nextest suite, but not doctests.
       - name: Run tests
-        if: github.event_name != 'schedule'
-        run: |
-          read -ra packages <<< "$ARGS"
-          cargo nextest run --locked "${packages[@]}"
+        run: cargo nextest run --locked --workspace --features smelt-tui/harness
       - name: Test documentation examples
-        if: fromJSON(needs.changes.outputs.plan).doctests
-        run: |
-          read -ra packages <<< "$ARGS"
-          cargo test --locked --doc "${packages[@]}"
+        run: cargo test --locked --doc --workspace --features smelt-tui/harness
 
   sdk:
     name: SDK feature combinations
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).sdk
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -129,38 +80,8 @@ jobs:
       - name: Lint SDK with optional integrations
         run: cargo clippy --locked -p smelt-sdk --all-targets --all-features -- -D warnings
 
-  coverage:
-    name: Coverage
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/rust
-        with:
-          nextest: 'true'
-
-      - name: Install coverage compiler tools
-        run: rustup component add llvm-tools-preview
-
-      - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@cargo-llvm-cov
-
-      - name: Install ripgrep and bubblewrap
-        run: sudo apt-get update && sudo apt-get install -y ripgrep bubblewrap
-
-      # A test process killed while it writes its profile leaves a truncated
-      # file. --failure-mode all skips such files with a warning instead of
-      # failing the merge.
-      - name: Run tests with coverage floor
-        env:
-          CARGO_INCREMENTAL: "0"
-        run: cargo llvm-cov nextest --locked --workspace --features smelt-tui/harness --failure-mode all --fail-under-lines 80
-
   linux-static:
     name: Linux static build
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).linux
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -188,74 +109,18 @@ jobs:
           fi
           docker run --rm -v "$BINARY:/smelt:ro" alpine:3 /smelt --version
 
-  latest-stable:
-    name: Latest stable compatibility
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Check all targets
-        run: cargo +stable check --locked --workspace --all-targets --features smelt-tui/harness
-
   library-msrv:
-    name: MSRV (${{ matrix.crate }})
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).msrv[0] != null
+    name: Library MSRV
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      matrix:
-        include: ${{ fromJSON(needs.changes.outputs.plan).msrv }}
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/rust
-        with:
-          key: msrv-${{ matrix.crate }}-${{ matrix.rust }}
-
-      - name: Package crate
-        env:
-          CRATE: ${{ matrix.crate }}
-          LOCAL_DEPS: ${{ matrix.local_deps }}
-        run: |
-          packages=(-p "$CRATE")
-          for dep in $LOCAL_DEPS; do
-            packages+=(-p "$dep")
-          done
-          cargo package --locked "${packages[@]}" --no-verify --target-dir /tmp/msrv-artifacts
-
-          for dep in $LOCAL_DEPS; do
-            archive="$(find /tmp/msrv-artifacts/package -maxdepth 1 -type f -name "$dep-*.crate" -print -quit)"
-            test -n "$archive"
-            mkdir -p "/tmp/msrv-deps/$dep"
-            tar -xzf "$archive" -C "/tmp/msrv-deps/$dep" --strip-components=1
-          done
-
-          archive="$(find /tmp/msrv-artifacts/package -maxdepth 1 -type f -name "$CRATE-*.crate" -print -quit)"
-          test -n "$archive"
-          mkdir /tmp/msrv-package
-          tar -xzf "$archive" -C /tmp/msrv-package --strip-components=1
-          rm -f /tmp/msrv-package/Cargo.lock
-
-          if test -n "$LOCAL_DEPS"; then
-            printf '\n[patch.crates-io]\n' >> /tmp/msrv-package/Cargo.toml
-            for dep in $LOCAL_DEPS; do
-              printf '%s = { path = "/tmp/msrv-deps/%s" }\n' "$dep" "$dep" >> /tmp/msrv-package/Cargo.toml
-            done
-          fi
-
-      - name: Install MSRV
-        run: rustup toolchain install ${{ matrix.rust }} --profile minimal
-
-      - name: Check packaged crate
-        run: cargo +${{ matrix.rust }} check --manifest-path /tmp/msrv-package/Cargo.toml ${{ matrix.targets }}
+      - name: Check packaged crates on their minimum Rust version
+        run: scripts/check_msrv.sh
 
   macos-sandbox:
     name: macOS sandbox
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).macos
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -265,9 +130,8 @@ jobs:
       - name: Test the Seatbelt sandbox
         run: cargo test --locked -p smelt-sandbox
 
-  windows-install:
-    name: Windows install smoke test
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+  windows:
+    name: Windows
     runs-on: windows-latest
     timeout-minutes: 60
     env:
@@ -278,32 +142,8 @@ jobs:
       - name: Check Windows targets
         run: cargo check --locked --workspace --all-targets --features smelt-tui/harness
 
-      - name: Build and run release archive
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          $artifact = Join-Path $env:RUNNER_TEMP "smelt-x86_64-pc-windows-msvc.tar.gz"
-          $extractRoot = Join-Path $env:RUNNER_TEMP "smelt release"
-          cargo build --locked --bin smelt --target x86_64-pc-windows-msvc
-          tar czf $artifact -C "target/x86_64-pc-windows-msvc/debug" smelt.exe
-          New-Item -ItemType Directory -Force $extractRoot | Out-Null
-          tar xzf $artifact -C $extractRoot
-          & (Join-Path $extractRoot "smelt.exe") --version
-
-      - name: Install from source
-        shell: pwsh
-        run: |
-          $installRoot = Join-Path $env:RUNNER_TEMP "smelt install"
-          $binDir = Join-Path $installRoot "bin"
-          $env:PATH = "$binDir;$env:PATH"
-          cargo install --path . --locked --debug --root $installRoot
-          & (Join-Path $binDir "smelt.exe") --version
-
   fuzz-seeds:
     name: Fuzz regression seeds
-    needs: changes
-    if: fromJSON(needs.changes.outputs.plan).fuzz
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -317,59 +157,3 @@ jobs:
         run: cargo clippy --locked --manifest-path fuzz/Cargo.toml --all-targets --features scenario-tools -- -D warnings
       - name: Replay every regression seed in-process
         run: cargo test --locked --profile seeds --manifest-path fuzz/Cargo.toml --lib
-
-  fuzz-smoke:
-    name: Fuzz smoke
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/rust
-        with:
-          workspaces: |
-            .
-            fuzz
-      - name: Set up Rust (nightly for cargo-fuzz)
-        uses: dtolnay/rust-toolchain@nightly
-
-      - name: Install cargo-fuzz
-        run: cargo install cargo-fuzz --version 0.13.2 --locked
-
-      - name: Build every target under AddressSanitizer
-        run: cargo run --locked -p xtask -- fuzz build
-
-      - name: Fuzz each target briefly
-        env:
-          SMELT_FUZZ_HOME: ${{ runner.temp }}/smelt-fuzz
-        run: |
-          targets=$(cargo run --locked -p xtask -- fuzz list)
-          test -n "$targets"
-          failed=()
-          for target in $targets; do
-            cargo run --locked -p xtask -- fuzz run "$target" --fork 2 -max_total_time=60 || failed+=("$target")
-          done
-          if (( ${#failed[@]} )); then
-            echo "::error::Failed fuzz targets: ${failed[*]}"
-            exit 1
-          fi
-
-      - name: Preserve failing inputs
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: fuzz-artifacts
-          path: ${{ runner.temp }}/smelt-fuzz/artifacts
-
-  passed:
-    name: CI passed
-    if: always()
-    needs: [changes, markdown, lint, test, sdk, coverage, linux-static, latest-stable, library-msrv, macos-sandbox, windows-install, fuzz-seeds, fuzz-smoke]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Require successful selection and no failed or cancelled checks
-        env:
-          CHECKS: ${{ toJSON(needs) }}
-        run: |
-          jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' <<< "$CHECKS"
