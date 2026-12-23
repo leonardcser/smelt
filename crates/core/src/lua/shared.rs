@@ -1313,9 +1313,28 @@ impl LuaResumeSink {
     where
         F: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
     {
+        self.queue(external_id, build);
+        self.waker.wake();
+    }
+
+    fn queue<F>(&self, external_id: u64, build: F)
+    where
+        F: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
+    {
         if let Ok(mut inbox) = self.inbox.lock() {
             inbox.push_back((external_id, Box::new(build)));
         }
+    }
+
+    /// Resume `external_id` with the value a finished `job` built. The job
+    /// ends before the wakeup, so a job still in flight always has its wakeup
+    /// to come.
+    fn finish<F>(&self, job: Job, external_id: u64, build: F)
+    where
+        F: FnOnce(&mlua::Lua) -> mlua::Result<mlua::Value> + Send + 'static,
+    {
+        self.queue(external_id, build);
+        drop(job);
         self.waker.wake();
     }
 
@@ -1341,8 +1360,8 @@ impl LuaResumeSink {
     {
         let job = Job::start(&self.jobs_in_flight);
         tokio::task::spawn_blocking(move || {
-            self.resolve_with(task_id, work());
-            drop(job);
+            let build = work();
+            self.finish(job, task_id, build);
         });
     }
 
@@ -1366,8 +1385,8 @@ impl LuaResumeSink {
     {
         let job = Job::start(&self.jobs_in_flight);
         tokio::spawn(async move {
-            self.resolve_with(task_id, work.await);
-            drop(job);
+            let build = work.await;
+            self.finish(job, task_id, build);
         });
     }
 }
