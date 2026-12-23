@@ -19,7 +19,9 @@ dim: 70 22
   1  40   2 fg=Rgb { r: 249, g: 38, b: 114 }
   1  42   5 fg=Rgb { r: 255, g: 255, b: 255 }
   1  47   1 fg=Rgb { r: 249, g: 38, b: 114 }
-  1  48   1 attrs=dim
+  1  48   1 fg=Rgb { r: 255, g: 255, b: 255 }
+  1  49   1 fg=Rgb { r: 102, g: 217, b: 239 }
+  1  50   1 attrs=dim
  10   0  70 fg=AnsiValue(208)
  11   1   6 fg=AnsiValue(244)
  11   7   2 fg=Rgb { r: 255, g: 255, b: 255 } attrs=bold

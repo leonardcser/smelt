@@ -1582,8 +1582,9 @@ struct RunsCut {
 }
 
 /// Cuts runs to their `max_rows` across lines. The last row kept holds the
-/// text, the whole tail, then the note. When the text and the note do not
-/// both fit, each keeps at least half the room and ends with an ellipsis.
+/// text that fits, even part of a word, the whole tail, then the note. When
+/// the text and the note do not both fit, each keeps at least half the room
+/// and ends with an ellipsis.
 struct RunsClamp {
     remaining: Option<usize>,
     tail: usize,
@@ -1605,7 +1606,7 @@ impl RunsClamp {
     /// Cut one line's `wrapped` rows to those the clamp keeps. Its runs from
     /// `text_runs` on are tail and note, and its rows hold `row_cells(row)`
     /// cells. Returns how the last row ends when the clamp cut here.
-    fn cut<T: Clone>(
+    fn cut<T: Clone + Default>(
         &mut self,
         line: &InlineLine<T>,
         wrapped: &mut Vec<Vec<WrappedRun<T>>>,
@@ -1618,32 +1619,37 @@ impl RunsClamp {
             *remaining -= wrapped.len();
             return None;
         }
-        let kept = (*remaining).min(wrapped.len());
-        let text_cut = more_lines
-            || wrapped[kept..]
-                .iter()
-                .flatten()
-                .any(|fragment| fragment.run_index < text_runs);
-        wrapped.truncate(kept);
+        let last = (*remaining).min(wrapped.len()).checked_sub(1)?;
         *remaining = 0;
+        let start = wrapped[last..]
+            .iter()
+            .flatten()
+            .next()
+            .filter(|start| start.run_index < text_runs)
+            .cloned();
+        let fill = |cells| {
+            start
+                .as_ref()
+                .map(|start| line.fill_row(start, text_runs, cells))
+                .unwrap_or_default()
+        };
+        wrapped.truncate(last);
         for row in wrapped.iter_mut() {
             row.retain(|fragment| fragment.run_index < text_runs);
         }
-        let last = wrapped.len().checked_sub(1)?;
-        let row = &mut wrapped[last];
-        line.shorten_row(row, usize::MAX, 0);
         let ellipsis_cells = display_width(RUNS_ELLIPSIS);
-        let text = smelt_buffer::cell_width::joined_text_width(
-            row.iter().map(|fragment| line.fragment_text(fragment)),
-        ) + if text_cut { ellipsis_cells } else { 0 };
+        let mut filled = fill(row_cells(last));
+        let text_cut = more_lines || filled.cut;
+        let text = filled.cells + if text_cut { ellipsis_cells } else { 0 };
         let bare = text == 0;
         let lead = if bare { self.lead } else { 0 };
         let room = (row_cells(last) + lead).saturating_sub(self.tail);
         let (text_cells, note_cells) = share_runs_row(room, text, self.note);
         let ellipsis = text_cut || text_cells < text;
         if ellipsis {
-            line.shorten_row(row, text_cells, ellipsis_cells);
+            filled = fill(text_cells.saturating_sub(ellipsis_cells));
         }
+        wrapped.push(filled.fragments);
         Some(RunsCut {
             ellipsis,
             note_cells,
@@ -5639,6 +5645,12 @@ mod tests {
                 vec!["abcdefghij", "klmnopqrs…"],
             ),
             (
+                "last row fills with part of a long word",
+                runs(&["alpha beta g delta/epsilon/zeta"]),
+                12,
+                vec!["alpha beta ", "g delta/eps…"],
+            ),
+            (
                 "lines",
                 runs(&["one", "two", "three"]),
                 10,
@@ -5699,6 +5711,24 @@ mod tests {
                 trailed(&["alpha beta gamma delta"], "  1s", long),
                 24,
                 "alpha bet…  1s  # a lon…",
+            ),
+            (
+                "long word fills the row",
+                trailed(&["grep -rn 'alpha|beta|gamma|delta'"], "", ""),
+                24,
+                "grep -rn 'alpha|beta|ga…",
+            ),
+            (
+                "long word and note share the row",
+                trailed(&["grep -rn 'alpha|beta|gamma|delta'"], "", "  # note"),
+                24,
+                "grep -rn 'alpha…  # note",
+            ),
+            (
+                "blanks after full text are not cut",
+                trailed(&["alpha beta          "], "", ""),
+                10,
+                "alpha beta",
             ),
             (
                 "short text stays whole",

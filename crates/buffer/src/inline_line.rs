@@ -50,6 +50,15 @@ pub struct WrappedRun<T> {
     pub break_policy: BreakPolicy,
 }
 
+/// A row that [`InlineLine::fill_row`] filled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FilledRow<T> {
+    pub fragments: Vec<WrappedRun<T>>,
+    pub cells: usize,
+    /// More than blanks did not fit.
+    pub cut: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InlineLine<T> {
     pub runs: Vec<InlineRun<T>>,
@@ -163,30 +172,63 @@ impl<T: Clone> InlineLine<T> {
         &self.runs[fragment.run_index].text[fragment.range.clone()]
     }
 
-    /// Shorten a wrapped `row` from its end, dropping trailing spaces, so its
-    /// text leaves `reserve` of `max_cells` cells free for a marker.
-    pub fn shorten_row(&self, row: &mut Vec<WrappedRun<T>>, max_cells: usize, reserve: usize) {
-        let budget = max_cells.saturating_sub(reserve);
-        while let Some(last) = row.last_mut() {
-            let text = &self.runs[last.run_index].text;
-            let kept = text[last.range.clone()].trim_end();
-            last.range.end = last.range.start + kept.len();
-            if kept.is_empty() {
-                row.pop();
-                continue;
+    /// Fill a row of `max_cells` cells with the text from the start of `start`
+    /// up to run `end_run`. It breaks between graphemes instead of words and
+    /// drops trailing blanks.
+    pub fn fill_row(
+        &self,
+        start: &WrappedRun<T>,
+        end_run: usize,
+        max_cells: usize,
+    ) -> FilledRow<T> {
+        let mut fragments = Vec::new();
+        let mut room = max_cells;
+        let mut rest = self
+            .runs
+            .iter()
+            .enumerate()
+            .take(end_run)
+            .skip(start.run_index)
+            .map(|(run_index, run)| {
+                let from = if run_index == start.run_index {
+                    start.range.start
+                } else {
+                    0
+                };
+                (run_index, run, from)
+            });
+        let mut cut = false;
+        for (run_index, run, from) in rest.by_ref() {
+            let text = smelt_text::slice(&run.text, from..run.text.len());
+            let end = from + smelt_text::cell_to_byte(text, room);
+            let kept = smelt_text::slice(&run.text, from..end);
+            room = room.saturating_sub(text_width(kept));
+            fragments.push(WrappedRun {
+                run_index,
+                range: from..end,
+                meta: run.meta.clone(),
+                break_policy: run.break_policy,
+            });
+            if end < run.text.len() {
+                cut = !smelt_text::slice(&run.text, end..run.text.len())
+                    .trim()
+                    .is_empty();
+                break;
             }
-            let width = joined_text_width(row.iter().map(|fragment| self.fragment_text(fragment)));
-            if width <= budget {
-                return;
+        }
+        cut |= rest.any(|(_, run, _)| !run.text.trim().is_empty());
+        while let Some(last) = fragments.last_mut() {
+            last.range.end = last.range.start + self.fragment_text(last).trim_end().len();
+            if !last.range.is_empty() {
+                break;
             }
-            let Some(last) = row.last_mut() else {
-                return;
-            };
-            let text = &self.runs[last.run_index].text[last.range.clone()];
-            let last_grapheme = grapheme_indices(text)
-                .next_back()
-                .map_or(0, |(byte, _)| byte);
-            last.range.end = last.range.start + last_grapheme;
+            fragments.pop();
+        }
+        let cells = joined_text_width(fragments.iter().map(|run| self.fragment_text(run)));
+        FilledRow {
+            fragments,
+            cells,
+            cut,
         }
     }
 

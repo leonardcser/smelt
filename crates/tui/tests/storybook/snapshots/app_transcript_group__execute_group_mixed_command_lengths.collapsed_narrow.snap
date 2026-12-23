@@ -11,7 +11,7 @@ expression: frame.text()
   # Push main
   bash git push origin main
   # Install release build
-  bash cargo install --locked --path . --bin smelt --profile release-fast --force && smelt…
+  bash cargo install --locked --path . --bin smelt --profile release-fast --force && smelt --versi…
   # Check config overrides in the docs and sources, then every flag that can replace one
   bash git status --short --branch; rg -n 'check config|config check|--lua|--headless' docs src
 

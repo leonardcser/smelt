@@ -49,7 +49,8 @@ dim: 100 20
   9  81   1 fg=Rgb { r: 255, g: 255, b: 255 }
   9  82   2 fg=Rgb { r: 249, g: 38, b: 114 }
   9  84   6 fg=Rgb { r: 255, g: 255, b: 255 }
-  9  90   1 attrs=dim
+  9  90   8 fg=Rgb { r: 253, g: 151, b: 31 }
+  9  98   1 attrs=dim
  10   2  86 attrs=dim|italic
  11   2   4 attrs=dim
  11   7  10 fg=Rgb { r: 255, g: 255, b: 255 }

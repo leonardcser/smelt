@@ -20,7 +20,9 @@ dim: 120 16
   3  14  14 fg=Rgb { r: 230, g: 219, b: 116 }
   3  28  21 fg=Rgb { r: 255, g: 255, b: 255 }
   3  49   7 fg=Rgb { r: 253, g: 151, b: 31 }
-  3  56   1 attrs=dim
+  3  56   2 fg=Rgb { r: 255, g: 255, b: 255 }
+  3  58   2 fg=Rgb { r: 230, g: 219, b: 116 }
+  3  60   1 attrs=dim
   3  63  37 attrs=dim|italic
   4   2   4 attrs=dim
   4   7  20 fg=Rgb { r: 255, g: 255, b: 255 }
@@ -41,8 +43,8 @@ dim: 120 16
   6  35   3 fg=Rgb { r: 255, g: 255, b: 255 }
   6  38   3 fg=Rgb { r: 253, g: 151, b: 31 }
   6  41   2 fg=Rgb { r: 255, g: 255, b: 255 }
-  6  43   5 fg=Rgb { r: 230, g: 219, b: 116 }
-  6  48   1 attrs=dim
+  6  43  17 fg=Rgb { r: 230, g: 219, b: 116 }
+  6  60   1 attrs=dim
   6  63  54 attrs=dim|italic
   6 117   1 attrs=dim
  12   0   1 fg=AnsiValue(237)
