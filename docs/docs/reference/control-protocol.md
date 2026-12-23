@@ -20,6 +20,11 @@ order. Requests run side by side.
 `initialize` returns the protocol `version` (1), the `smelt` version and the
 `methods` that take a session, as names after `sessions/`.
 
+`sessions/list` returns `{sessions, incompatible}`. `incompatible` has the
+`pid`, `version` and `session` ID of each running smelt whose status this
+version can't read, with or without control. Requests to it fail with
+`unsupported`. Restart it to run the installed version.
+
 `session` is always the full session ID from `sessions/list`. It names the
 conversation, not the process: it still works after the session restarts, and
 fails with `unknown_session` while no controllable process has it open.
@@ -39,8 +44,8 @@ opened it. A connection can hold several. Each notification carries its
 
 | Parameters                 | Notification       | Content                                                                    |
 | -------------------------- | ------------------ | -------------------------------------------------------------------------- |
-| None                       | `sessions/changed` | `sessions`: every controllable session, first now, then after each change  |
-| `session`                  | `sessions/changed` | The same for one session. The list is empty while it isn't running         |
+| None                       | `sessions/changed` | The result of `sessions/list`, first now, then after each change           |
+| `session`                  | `sessions/changed` | Only that session. `sessions` is empty while it isn't running              |
 | `session`, `events: true`  | `sessions/event`   | `session`, `turn`, `event` and its fields                                  |
 
 `sessions/unsubscribe` takes `subscription`. `sessions/closed` reports that a
@@ -145,7 +150,7 @@ saw. Never send a private key over RPC.
 | `error.data.kind`     | Meaning                                                             |
 | --------------------- | ------------------------------------------------------------------- |
 | `unknown_session`     | No controllable process has this session open                       |
-| `unsupported`         | The session runs another version of smelt that lacks the operation  |
+| `unsupported`         | The session runs a smelt version that can't take the request        |
 | `stale_turn`          | The turn to steer or cancel no longer runs                          |
 | `turn_running`        | The turn hasn't finished                                            |
 | `turn_expired`        | The turn is older than the latest 128                               |

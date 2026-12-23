@@ -4,7 +4,7 @@ use super::{
     wire::METHODS, Event, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo,
     Snapshot, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, Usage,
 };
-use crate::public_status::{read_all_statuses, PublicStatus};
+use crate::public_status::{read_all_statuses, Inventory, PublicStatus};
 use crate::{ControlError, SessionChange, SessionError};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::{Deserialize, Serialize};
@@ -15,40 +15,61 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-pub fn list() -> Result<Vec<PublicStatus>, String> {
-    let mut statuses = reachable()?;
-    statuses.retain(|s| s.report.control.is_some());
-    Ok(statuses)
+/// The sessions that accept control. Whether an incompatible process does is
+/// unknown.
+pub fn list() -> Result<Inventory, String> {
+    let mut inventory = messageable()?;
+    inventory.sessions.retain(|s| s.report.control.is_some());
+    Ok(inventory)
 }
 
 /// The sessions other agents can send messages, whether or not they accept
 /// control.
 pub fn reachable() -> Result<Vec<PublicStatus>, String> {
-    let mut statuses = read_all_statuses().map_err(|e| e.to_string())?;
-    statuses.retain(|s| s.report.messages);
-    Ok(statuses)
+    Ok(messageable()?.sessions)
+}
+
+fn messageable() -> Result<Inventory, String> {
+    let mut inventory = read_all_statuses().map_err(|e| e.to_string())?;
+    inventory.sessions.retain(|s| s.report.messages);
+    Ok(inventory)
 }
 
 /// The process that owns the session named by `id`. The session's writer lock
 /// allows only one.
 fn owner(id: &str) -> Result<PublicStatus, SessionError> {
-    reachable()?
-        .into_iter()
-        .find(|status| status.report.session.id == id)
-        .ok_or_else(|| ControlError::UnknownSession.into())
+    let Inventory {
+        sessions,
+        incompatible,
+    } = messageable()?;
+    if let Some(status) = sessions.into_iter().find(|s| s.report.session.id == id) {
+        return Ok(status);
+    }
+    Err(if incompatible.iter().any(|other| other.session == id) {
+        ControlError::Unsupported.into()
+    } else {
+        ControlError::UnknownSession.into()
+    })
 }
 
-fn resolve(selector: &str) -> Result<PublicStatus, SessionError> {
-    let mut matches = list()?
+/// The ID that starts with `selector`.
+fn resolve(selector: &str) -> Result<String, SessionError> {
+    let Inventory {
+        sessions,
+        incompatible,
+    } = list()?;
+    let mut matches = sessions
         .into_iter()
-        .filter(|s| selector.len() >= 8 && s.report.session.id.starts_with(selector));
-    let status = matches
+        .map(|s| s.report.session.id)
+        .chain(incompatible.into_iter().map(|other| other.session))
+        .filter(|id| selector.len() >= 8 && id.starts_with(selector));
+    let id = matches
         .next()
         .ok_or("no matching controlled session (use at least 8 characters of its ID)")?;
     if matches.next().is_some() {
         return Err("ambiguous session; use more of its ID".into());
     }
-    Ok(status)
+    Ok(id)
 }
 
 /// A session by its ID, whichever local process has it open. Requests find it
@@ -140,7 +161,7 @@ pub struct Submission {
 impl Client {
     pub fn connect(selector: &str) -> Result<Self, SessionError> {
         Ok(Self {
-            session: resolve(selector)?.report.session.id,
+            session: resolve(selector)?,
         })
     }
 
@@ -460,7 +481,7 @@ impl EventStream {
 pub struct Watch {
     session: Option<String>,
     tick: tokio::time::Interval,
-    last: Option<Vec<PublicStatus>>,
+    last: Option<Inventory>,
 }
 
 pub fn watch() -> Watch {
@@ -474,12 +495,13 @@ pub fn watch() -> Watch {
 }
 
 impl Watch {
-    pub async fn changed(&mut self) -> Result<&[PublicStatus], String> {
+    pub async fn changed(&mut self) -> Result<&Inventory, String> {
         loop {
             self.tick.tick().await;
             let mut current = list()?;
             if let Some(session) = &self.session {
-                current.retain(|status| status.report.session.id == *session);
+                current.sessions.retain(|s| s.report.session.id == *session);
+                current.incompatible.retain(|s| s.session == *session);
             }
             if self.last.as_ref() != Some(&current) {
                 return Ok(self.last.insert(current));
@@ -528,7 +550,7 @@ impl Subscription {
         let closed = |error: Option<String>| ("sessions/closed", json!({"error": error}), true);
         match self {
             Self::Inventory(watch) => match watch.changed().await {
-                Ok(statuses) => ("sessions/changed", json!({"sessions": statuses}), false),
+                Ok(inventory) => ("sessions/changed", json!(inventory), false),
                 Err(error) => closed(Some(error)),
             },
             Self::Events(stream) => match stream.next().await {

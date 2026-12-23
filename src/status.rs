@@ -79,7 +79,10 @@ pub(crate) fn run_status_command(args: StatusArgs) {
         return;
     }
     let result = if args.all {
-        public_status::read_all_statuses().map(|statuses| print(&statuses, args.json, table))
+        public_status::read_all_statuses().map(|inventory| {
+            warn(&inventory.incompatible);
+            print(&inventory.sessions, args.json, table)
+        })
     } else {
         let Some(pid) = args.pid else {
             eprintln!("error: status requires --pid <PID> or --all");
@@ -94,6 +97,13 @@ pub(crate) fn run_status_command(args: StatusArgs) {
     if let Err(err) = result {
         eprintln!("error: {err}");
         std::process::exit(1);
+    }
+}
+
+/// Names the running processes a listing on stdout leaves out.
+pub(crate) fn warn(incompatible: &[public_status::Incompatible]) {
+    for process in incompatible {
+        eprintln!("warning: {process}");
     }
 }
 

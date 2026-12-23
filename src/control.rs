@@ -220,17 +220,18 @@ async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
         }
         "control" => return Err("specify --stdio or --public-key".into()),
         "list" => {
-            let sessions = control::list()?;
+            let inventory = control::list()?;
             if json {
-                return json_line(&sessions);
+                return json_line(&inventory);
             }
-            if sessions.is_empty() {
+            crate::status::warn(&inventory.incompatible);
+            if inventory.sessions.is_empty() {
                 if std::io::stdout().is_terminal() {
                     line("no controlled sessions found")?;
                 }
             } else {
                 output(&crate::status::format_table(
-                    &serde_json::json!(sessions),
+                    &serde_json::json!(inventory.sessions),
                     [
                         ("SESSION", "/session/id"),
                         ("STATE", "/state"),
@@ -255,9 +256,9 @@ async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
             }
             let mut inventory = client.as_ref().map_or_else(control::watch, Client::watch);
             loop {
-                let statuses = inventory.changed().await?;
-                json_line(&statuses)?;
-                if client.is_some() && statuses.is_empty() {
+                let current = inventory.changed().await?;
+                json_line(current)?;
+                if client.is_some() && current.sessions.is_empty() {
                     return Ok(());
                 }
             }

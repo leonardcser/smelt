@@ -39,6 +39,47 @@ pub struct PublicStatus {
     pub report: StatusReport,
 }
 
+/// The fields every version of smelt since 0.11.0 can read. They must never
+/// change.
+#[derive(Deserialize)]
+struct Header {
+    schema: u32,
+    app: String,
+    version: String,
+    pid: u32,
+    session: HeaderSession,
+}
+
+#[derive(Deserialize)]
+struct HeaderSession {
+    id: String,
+}
+
+/// The running smelt processes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inventory {
+    pub sessions: Vec<PublicStatus>,
+    pub incompatible: Vec<Incompatible>,
+}
+
+/// A session of another smelt version, whose status this one can't read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Incompatible {
+    pub pid: u32,
+    pub version: String,
+    pub session: String,
+}
+
+impl std::fmt::Display for Incompatible {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { pid, version, .. } = self;
+        write!(
+            f,
+            "process {pid} runs smelt {version}, whose status this version can't read"
+        )
+    }
+}
+
 /// What a process reports about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusReport {
@@ -243,44 +284,47 @@ fn not_running(pid: u32) -> io::Error {
 
 pub fn read_status_for_pid(pid: u32) -> io::Result<PublicStatus> {
     match probe(pid)? {
-        Liveness::Running => read_status_file(pid),
+        Liveness::Running => read_status_file(pid)?
+            .map_err(|other| io::Error::new(io::ErrorKind::InvalidData, other.to_string())),
         Liveness::Exited { .. } => Err(not_running(pid)),
     }
 }
 
-fn read_status_file(pid: u32) -> io::Result<PublicStatus> {
+fn read_status_file(pid: u32) -> io::Result<Result<PublicStatus, Incompatible>> {
     let data = fs::read_to_string(status_path_for_pid(pid))?;
-    let status: PublicStatus = serde_json::from_str(&data).map_err(io::Error::other)?;
-    if status.schema != SCHEMA_VERSION {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unsupported smelt status schema {}", status.schema),
-        ));
-    }
-    if status.app != "smelt" {
+    let header: Header = serde_json::from_str(&data).map_err(io::Error::other)?;
+    if header.app != "smelt" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "status file is not for smelt",
         ));
     }
-    if status.pid != pid {
+    if header.pid != pid {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "status pid {} does not match requested pid {pid}",
-                status.pid
+                header.pid
             ),
         ));
     }
-    Ok(status)
+    let status = match header.schema {
+        SCHEMA_VERSION => serde_json::from_str(&data).ok(),
+        _ => None,
+    };
+    Ok(status.ok_or(Incompatible {
+        pid,
+        version: header.version,
+        session: header.session.id,
+    }))
 }
 
-pub fn read_all_statuses() -> io::Result<Vec<PublicStatus>> {
-    let mut statuses = Vec::new();
+pub fn read_all_statuses() -> io::Result<Inventory> {
+    let mut inventory = Inventory::default();
     let dir = status_dir();
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(statuses),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(inventory),
         Err(err) => return Err(err),
     };
     for entry in entries {
@@ -297,11 +341,11 @@ pub fn read_all_statuses() -> io::Result<Vec<PublicStatus>> {
             continue;
         };
         match probe(pid) {
-            Ok(Liveness::Running) => {
-                if let Ok(status) = read_status_file(pid) {
-                    statuses.push(status);
-                }
-            }
+            Ok(Liveness::Running) => match read_status_file(pid) {
+                Ok(Ok(status)) => inventory.sessions.push(status),
+                Ok(Err(other)) => inventory.incompatible.push(other),
+                Err(_) => {}
+            },
             Ok(Liveness::Exited { .. }) => {
                 let _ = fs::remove_file(&path);
                 let _ = fs::remove_file(staging_path(&path));
@@ -313,8 +357,9 @@ pub fn read_all_statuses() -> io::Result<Vec<PublicStatus>> {
             Err(_) => {}
         }
     }
-    statuses.sort_by_key(|status| status.pid);
-    Ok(statuses)
+    inventory.sessions.sort_by_key(|status| status.pid);
+    inventory.incompatible.sort_by_key(|other| other.pid);
+    Ok(inventory)
 }
 
 pub fn status_path_for_pid(pid: u32) -> PathBuf {
@@ -492,7 +537,7 @@ mod tests {
         assert_eq!(replaced.report.state, PublicState::Idle);
         assert!(replaced.report.focused);
         assert_eq!(replaced.report.workspace.cwd, "/other");
-        assert_eq!(read_all_statuses().unwrap(), vec![replaced]);
+        assert_eq!(read_all_statuses().unwrap().sessions, vec![replaced]);
 
         drop(publisher);
         assert!(!status_path_for_pid(std::process::id()).exists());
@@ -573,9 +618,38 @@ mod tests {
         drop(lock);
         let err = read_status_for_pid(pid).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::NotFound);
-        assert!(read_all_statuses().unwrap().is_empty());
+        assert_eq!(read_all_statuses().unwrap(), Inventory::default());
         assert!(!status_path_for_pid(pid).exists());
         assert!(!lock_path_for_pid(pid).exists());
+    }
+
+    #[test]
+    fn a_live_process_of_another_version_is_reported_by_version() {
+        let environment = smelt_test_support::ProcessEnvironmentGuard::capture();
+        let dir = tempfile::tempdir().unwrap();
+        environment.set_var("XDG_RUNTIME_DIR", dir.path());
+        let pid = 424_244;
+        fs::create_dir_all(status_dir()).unwrap();
+        let _lock = acquire_lifetime_lock(&lock_path_for_pid(pid)).unwrap();
+        // Development builds can change the format without a new schema.
+        for schema in [SCHEMA_VERSION, SCHEMA_VERSION + 1] {
+            let record = serde_json::json!({
+                "schema": schema, "app": "smelt", "version": "9.0.0", "pid": pid,
+                "session": {"id": "abc"}, "state": "new",
+            });
+            fs::write(status_path_for_pid(pid), record.to_string()).unwrap();
+            let inventory = read_all_statuses().unwrap();
+            assert!(inventory.sessions.is_empty());
+            let other = Incompatible {
+                pid,
+                version: "9.0.0".into(),
+                session: "abc".into(),
+            };
+            assert_eq!(inventory.incompatible, [other]);
+            let err = read_status_for_pid(pid).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert!(err.to_string().contains("smelt 9.0.0"), "{err}");
+        }
     }
 
     #[test]
@@ -594,7 +668,7 @@ mod tests {
         let pid = 424_243;
         write_record(pid);
 
-        assert!(read_all_statuses().unwrap().is_empty());
+        assert_eq!(read_all_statuses().unwrap(), Inventory::default());
         assert!(!status_path_for_pid(pid).exists());
     }
 }

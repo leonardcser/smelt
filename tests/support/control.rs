@@ -722,7 +722,10 @@ fn control_queues_the_waited_prompt_and_asks_outside_history() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert!(owner.child.wait().unwrap().success());
-    assert_eq!(rpc.call("sessions/list", json!({})).0, json!([]));
+    assert_eq!(
+        rpc.call("sessions/list", json!({})).0,
+        json!({"sessions":[], "incompatible":[]})
+    );
     let mut resume = command(home);
     resume.args(["--model", "test/test-model", "--resume", session]);
     let _resumed = worker(resume);
@@ -1209,7 +1212,7 @@ async fn rust_receipts_survive_reconnection_and_cancel_only_their_submission() {
     let mut inventory = smelt_control::watch();
     let client = tokio::time::timeout(Duration::from_secs(15), async {
         loop {
-            if let Some(status) = inventory.changed().await.unwrap().first() {
+            if let Some(status) = inventory.changed().await.unwrap().sessions.first() {
                 return Client::connect(&status.report.session.id).unwrap();
             }
         }

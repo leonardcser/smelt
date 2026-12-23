@@ -190,6 +190,8 @@ For status bars, window managers and scripts. It holds no credentials.
 | `--dir`       | Print the directory of the status files         |
 
 The files change only when the status does, so you can watch the directory.
+`--all` warns on stderr about each smelt of another version whose status it
+can't read.
 
 | JSON field                               | Description                                                                                  |
 | ---------------------------------------- | -------------------------------------------------------------------------------------------- |

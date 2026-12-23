@@ -92,15 +92,17 @@ latest assistant message to infer how an earlier turn ended.
 ## Inspect and observe
 
 ```bash
-smelt session list --json | jq -r '.[] | .session.id'
+smelt session list --json | jq -r '.sessions[].session.id'
 smelt session get <id> --json | jq '{model: .model.key, context, cost_usd}'
 smelt session get <id> models --json | jq 'map(select(.pricing.input != null)) | sort_by(.pricing.input)'
 git diff | smelt session send <id> --wait -
 ```
 
-`list` reads the local inventory. `get` asks the session for a fresh snapshot.
-`get <id> <resource>` returns the same JSON as the method in the
-[protocol reference](../reference/control-protocol.md#methods).
+`list` reads the local inventory. It warns about running processes of another
+smelt version whose status it can't read. Restart them to run the installed
+version. With `--json`, they are in `incompatible`. `get` asks the session for
+a fresh snapshot. `get <id> <resource>` returns the same JSON as the method in
+the [protocol reference](../reference/control-protocol.md#methods).
 
 - **Messages:** `get <id> messages` shows user and assistant text, not hidden notes, reasoning or raw tool results. `--last N` accepts 1-200 (default 20). Pass the `before` value from `--json` to `--before` for older rows. Stop at `null`, not at an empty page. `skipped` marks an oversized item.
 - **Prices:** USD per million tokens. Unknown rates are `null`, not zero, and recorded cost excludes them.
