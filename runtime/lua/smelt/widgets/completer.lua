@@ -17,7 +17,7 @@ local inline_groups = {}       -- each registration reserves one position
 local inline = {}              -- immutable provider order for in-flight searches
 local extensions = {}          -- named matches providers, in registration order
 local current = nil            -- active picker and its completion query
-local accepted                -- don't reopen the same provider on its own edit
+local settled = nil           -- provider closed by the user, kept closed until the text changes
 local pending_open = nil       -- delayed initial open while an async provider is searching
 local lock_count = 0
 local manual_tab_reg = nil     -- Tab binding while a manual completer is available and closed
@@ -183,19 +183,29 @@ local function close_current()
   current = nil
 end
 
+-- Recomputing the same text must not reopen a picker the user is done with.
+local function settle(spec)
+  if spec.auto ~= false then settled = { spec = spec, text = smelt.prompt.text() } end
+end
+
+local function dismiss_current()
+  if current then settle(current.spec) end
+  close_current()
+end
+
 local function accept_item(match, item, action)
   if not item or item._synthetic then return end
   close_current()
   local spec = match.spec
   local ok, err = pcall(spec.accept, item, match.anchor, action, match.context)
   if not ok then return smelt.notify.error("completer accept: " .. tostring(err)) end
-  if spec.auto ~= false then accepted = { spec = spec, text = smelt.prompt.text() } end
+  settle(spec)
 end
 
 local function activate_current(match, rows, filter, result, query_key)
   local spec = match.spec
   cancel_pending_open()
-  local controller = __smelt_internal.picker.controller({ on_dismiss = close_current, on_select = spec.on_select })
+  local controller = __smelt_internal.picker.controller({ on_dismiss = dismiss_current, on_select = spec.on_select })
   local view = provider.open(controller, spec, rows, result, refilter)
   local self = {
     spec = spec, controller = controller, view = view,
@@ -279,32 +289,36 @@ end
 
 -- ── Orchestrator API ────────────────────────────────────────────────────
 
--- Run detect across registered completers and open one if any matches.
--- Called by `text_changed`, by `acquire` release, and by manual reload paths.
-local function recompute_body()
+-- Refresh the open picker or the Tab binding. Never opens a picker, so
+-- background updates can call it at any time.
+local function refresh()
   if current then
     clear_manual_tab_binding()
     refilter()
     return
   end
-  if lock_count > 0 then
-    clear_manual_tab_binding()
-    return
-  end
-  local cpos = smelt.prompt.cursor()
-  if accepted and accepted.text ~= smelt.prompt.text() then accepted = nil end
-  local match = detect_any(cpos, "auto")
-  if match and not (accepted and accepted.spec == match.spec) then
-    clear_manual_tab_binding()
-    open_for(match, false)
-    return
-  end
   -- A shown suggestion takes Tab before a manual completion.
-  if not smelt.signal.get("prompt_suggestion") and detect_any(cpos, "manual") then
+  if lock_count == 0 and not smelt.signal.get("prompt_suggestion")
+    and detect_any(smelt.prompt.cursor(), "manual") then
     bind_manual_tab()
   else
     clear_manual_tab_binding()
   end
+end
+
+-- Open the first registered completer that matches, or refresh when none does.
+-- Called by `text_changed` and by `acquire` release.
+local function recompute_body()
+  if not current and lock_count == 0 then
+    if settled and settled.text ~= smelt.prompt.text() then settled = nil end
+    local match = detect_any(smelt.prompt.cursor(), "auto")
+    if match and not (settled and settled.spec == match.spec) then
+      clear_manual_tab_binding()
+      open_for(match, false)
+      return
+    end
+  end
+  refresh()
 end
 
 function M._recompute()
@@ -333,7 +347,7 @@ if __smelt_internal.__ui_host_available() then
       __smelt_internal.prompt.search_inline(inline)
     end
   end)
-  smelt.signal.on("prompt_suggestion", function() M._recompute() end)
+  smelt.signal.on("prompt_suggestion", refresh)
 end
 
 --- A completer whose candidates open as a picker. Give `items` for a full set
@@ -379,7 +393,7 @@ local function attach(spec)
     provider.reg = spec.attach(function()
       if not provider.inline then return end
       __smelt_internal.prompt.clear_inline(provider, "dismiss")
-      M._recompute()
+      refresh()
     end)
   end
   return provider

@@ -14,6 +14,73 @@ fn slash_completion_tab_accepts_command_name() {
     assert_eq!(app.state().prompt_text, "/tab-accept-regression ");
 }
 
+/// Finish a streamed text block by starting a tool call, which refreshes the autocomplete sources.
+fn stream_text_then_tool_call(app: &mut TestApp) {
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TextDelta {
+            delta: "Listing files.".into(),
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            tool_name: "bash".into(),
+            invocation_id: protocol::InvocationId::new(1),
+            call_id: "call".into(),
+            args: std::collections::HashMap::from([("command".into(), "ls".into())]),
+            called_at_ms: 0,
+        },
+    )));
+    app.tui.tick_runtime();
+    app.drive_lua_tasks();
+}
+
+#[test]
+fn dismissed_slash_completion_stays_closed_until_the_text_changes() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result("require('smelt.plugins.autocomplete')")
+        .unwrap();
+    app.drive_lua_tasks();
+    app.start_turn(1);
+    app.type_text("/mod");
+    assert!(app.has_pickers());
+    app.press(KeyCode::Esc);
+    assert!(!app.has_pickers());
+
+    stream_text_then_tool_call(&mut app);
+    assert!(!app.has_pickers());
+    assert_eq!(app.state().prompt_text, "/mod");
+
+    app.type_text("e");
+    assert!(app.has_pickers());
+}
+
+#[test]
+fn agent_output_does_not_open_a_completer_under_a_moved_cursor() {
+    let mut app = TestApp::builder().with_vim(false).build();
+    app.run_lua_result(
+        r#"
+        require('smelt.plugins.autocomplete')
+        smelt.prompt.register_completer({
+          detect = function(_, cpos) if cpos == 1 then return 0 end end,
+          matches = function() return { { label = 'candidate' } } end,
+          accept = function() end,
+        })
+    "#,
+    )
+    .unwrap();
+    app.drive_lua_tasks();
+    app.start_turn(1);
+    app.type_text("a");
+    assert!(app.has_pickers());
+    app.type_text("b");
+    assert!(!app.has_pickers());
+    app.press(KeyCode::Left);
+    assert!(!app.has_pickers());
+
+    stream_text_then_tool_call(&mut app);
+    assert!(!app.has_pickers());
+}
+
 #[test]
 fn slash_completion_prefers_a_name_to_a_description() {
     let mut app = TestApp::builder().with_vim(false).build();
