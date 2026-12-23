@@ -315,7 +315,9 @@ fn apply(app: &mut TestApp, op: Op) {
             app.wait_for_turn_dispatch();
         }
         Op::Complete { count } => {
-            let turn_id = app.current_turn_id().unwrap_or(0);
+            // An idle completion is a cancelled turn's, whose history still
+            // applies.
+            let turn_id = app.current_turn_id().unwrap_or_else(|| app.next_turn_id());
             feed(
                 app,
                 protocol::TurnEvent::TurnComplete {

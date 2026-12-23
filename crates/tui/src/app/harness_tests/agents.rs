@@ -565,6 +565,26 @@ fn rewinding_applies_queued_reports_that_outlive_the_history() {
 }
 
 #[test]
+fn a_turn_completing_after_a_rewind_does_not_restore_its_history() {
+    let mut app = TestApp::builder().build();
+    app.start_turn(1);
+    app.rewind_to_history_index(None, false);
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::TurnComplete {
+            turn_id: 1,
+            history: Some(protocol::HistoryDelta::new(
+                0,
+                vec![protocol::HistoryItem::user(protocol::Content::text(
+                    "rewound prompt",
+                ))],
+            )),
+            meta: None,
+        },
+    )));
+    assert!(app.session_history().is_empty());
+}
+
+#[test]
 fn native_background_work_keeps_the_working_dot_breathing() {
     let mut app = TestApp::builder().build();
     app.animate_with_virtual_clock();

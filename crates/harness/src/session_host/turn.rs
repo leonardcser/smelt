@@ -18,6 +18,8 @@ pub struct SessionTurns {
     active: Option<u64>,
     running: Option<RunningTurn>,
     last_issued: u64,
+    /// The last turn issued before the history was replaced.
+    replaced_through: u64,
     last_terminal: Option<u64>,
     /// Includes an input that failed before it became a turn.
     last_outcome: Option<TurnOutcome>,
@@ -122,6 +124,16 @@ impl SessionTurns {
         self.continuation = None;
     }
 
+    /// The history no longer holds what the turns issued so far were given.
+    pub fn history_replaced(&mut self) {
+        self.replaced_through = self.last_issued;
+    }
+
+    /// Whether what turn `id` reports about the history no longer applies.
+    pub fn history_replaced_since(&self, id: u64) -> bool {
+        id <= self.replaced_through
+    }
+
     pub(super) fn restore(&mut self, last_turn_id: u64) {
         *self = Self {
             last_token: self.last_token,
@@ -130,6 +142,7 @@ impl SessionTurns {
             last_terminal: (last_turn_id > 0).then_some(last_turn_id),
             ..Self::default()
         };
+        self.history_replaced();
     }
 
     pub fn active_id(&self) -> Option<u64> {

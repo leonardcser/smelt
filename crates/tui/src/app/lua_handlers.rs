@@ -103,6 +103,7 @@ impl TuiApp {
 
     fn finish_rewind(&mut self, restore_vim_insert: bool) {
         self.conversation.runtime.turns.invalidate_callbacks();
+        self.conversation.runtime.turns.history_replaced();
         // Existing queued work needs explicit submission against the rewound history.
         self.conversation.runtime.turns.pause =
             self.queue()

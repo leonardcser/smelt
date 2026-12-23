@@ -1171,9 +1171,16 @@ impl TuiApp {
             // Stale history snapshots from cancelled/completed turns would overwrite a freshly cleared history.
             EngineEvent::Turn(TurnEvent::HistoryUpdated { .. }) => {}
             EngineEvent::Turn(TurnEvent::TurnComplete {
+                turn_id,
                 history: Some(history),
                 ..
-            }) if !history.items.is_empty() => {
+            }) if !history.items.is_empty()
+                && !self
+                    .conversation
+                    .runtime
+                    .turns
+                    .history_replaced_since(turn_id) =>
+            {
                 // Persist final messages from a cancelled turn without rebuilding the screen.
                 self.set_history_from(history.first_index, history.items);
                 self.save_session();

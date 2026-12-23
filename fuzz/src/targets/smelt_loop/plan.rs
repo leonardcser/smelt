@@ -650,7 +650,9 @@ pub fn apply(app: &mut TestApp, op: FuzzOp) {
     let (ev, check) = match op {
         FuzzOp::EngineTurnComplete { msg_count } => {
             let count = usize::from(msg_count);
-            let id = app.current_turn_id().unwrap_or(0);
+            // An idle completion is a cancelled turn's, whose history still
+            // applies.
+            let id = app.current_turn_id().unwrap_or_else(|| app.next_turn_id());
             let first_index = pre.checkpoint_first_live_index.unwrap_or(0);
             let ev = SourceEvent::engine(protocol::EngineEvent::Turn(
                 protocol::TurnEvent::TurnComplete {
