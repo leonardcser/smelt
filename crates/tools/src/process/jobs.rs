@@ -12,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::io::BufReader;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -202,9 +202,12 @@ struct Job {
     visibility: JobVisibility,
     waiting_call: Option<String>,
     command: String,
+    cwd: PathBuf,
     /// How to run the job again, if it is unattended.
     unattended: Option<UnattendedJob>,
     started_at: Instant,
+    /// The wall time of `started_at`, in Unix milliseconds.
+    started_at_ms: u64,
     /// The session position when the job started. See
     /// [`JobSupervisor::set_position`].
     position: usize,
@@ -255,6 +258,10 @@ pub struct JobInfo {
     pub id: String,
     pub pid: Option<u32>,
     pub command: String,
+    /// Where the command started, when known.
+    pub cwd: Option<PathBuf>,
+    /// Unix milliseconds.
+    pub started_at_ms: u64,
     pub elapsed_ms: u64,
     pub running: bool,
     /// Whether the agent still gets the result.
@@ -482,6 +489,8 @@ impl Job {
             id: id.to_owned(),
             pid: self.pid,
             command: self.command.clone(),
+            cwd: Some(self.cwd.clone()),
+            started_at_ms: self.started_at_ms,
             elapsed_ms: self.elapsed_ms(),
             running: !self.is_finished(),
             awaited: self.awaited(),
@@ -1075,8 +1084,10 @@ impl JobSupervisor {
             visibility,
             waiting_call,
             command: limit_text_tail_with_max_bytes(command, DEFAULT_MAX_BYTES),
+            cwd: cwd.to_path_buf(),
             unattended,
             started_at,
+            started_at_ms: protocol::clock::unix_ms(SystemTime::now()),
             position: self.0.position.load(Ordering::Relaxed),
             finished_rx,
             terminator,
@@ -1619,8 +1630,10 @@ mod tests {
             },
             waiting_call: None,
             command: "cmd".into(),
+            cwd: test_cwd(),
             unattended: None,
             started_at,
+            started_at_ms: 0,
             position: 0,
             finished_rx: finished_rx(),
             terminator: Terminator::new(|| {}),

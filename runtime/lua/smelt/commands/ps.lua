@@ -1,10 +1,15 @@
 -- Built-in /ps command. Lists the session's background shell commands, running
--- and finished, with a live preview of the selected one, and opens its full
--- output.
+-- and finished, with the latest output of the selected one. Enter opens its full
+-- command, details and output.
 
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
 local duration = require("smelt.widgets.panes").duration
+local spans = require("smelt.widgets.spans")
+local MUTED = { fg = "Comment" }
+local SEP = " " .. glyphs.sep .. " "
+-- Long lists and commands leave the output at least this much room.
+local OUTPUT_HEIGHT = "min:8"
 local declare = smelt.ui.declare
 local LIST = declare("ps", { panels = { "preview" } })
 local LOGS = declare("ps.logs")
@@ -32,24 +37,80 @@ smelt.keymap.scope("ps.logs", {
   keys = { { "", "x", "kill" }, { "", "<C-r>", "refresh" } },
 })
 
--- List rows and output snapshots carry the same lifecycle fields.
+-- The status kind of a job and the word for it.
 local function state(job)
   if job.stopping then return "stopped", "stopping" end
-  if job.running then return "running", duration(job.elapsed_ms) end
+  if job.running then return "running", "running" end
   if job.exit_code == 0 then return "ok", "done" end
   if job.termination == "stopped" or job.termination == "signaled" then return "stopped", "stopped" end
-  return "failed", "exit " .. tostring(job.exit_code or "?")
+  if job.exit_code then return "failed", "exit " .. job.exit_code end
+  if job.termination then return "failed", job.termination end
+  return "stopped", "ended"
 end
 
 local function render(job, width)
-  local kind, time = state(job)
+  local kind, status = state(job)
   local glyph, gstyle = glyphs.status(kind)
+  local command = smelt.text.trim((job.command or ""):gsub("%s+", " "))
   return { cells = {
     { name = "icon", text = glyph, style = gstyle },
     { name = "id", text = job.id or "", w = 14, flex = width < 60, style = { fg = false, bold = kind == "running" } },
-    { name = "command", text = job.command or "", flex = true, min = 60, style = { fg = "Comment" } },
-    { name = "status", text = time, w = 7, align = "right", style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
+    { name = "command", text = command, flex = true, min = 60, style = MUTED },
+    { name = "status", text = kind == "running" and "" or status, w = 8, align = "right", min = 60,
+      style = { fg = kind == "failed" and "ErrorMsg" or "Comment" } },
+    { name = "time", text = job.elapsed_ms and duration(job.elapsed_ms) or "", w = 7, align = "right", style = MUTED },
   } }
+end
+
+-- A wall time, with its date unless that is today.
+local function clock(ms)
+  local today = smelt.time.format("%F") == smelt.time.format("%F", { at = ms })
+  return smelt.time.format(today and "%H:%M:%S" or "%b %d %H:%M", { at = ms })
+end
+
+local function split(text)
+  local lines = {}
+  for line in (text .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
+  return lines
+end
+
+-- How long a job ran, when and as which process, on one line.
+local function status_line(job)
+  local kind, status = state(job)
+  local glyph, style = glyphs.status(kind)
+  local facts = {}
+  if job.elapsed_ms then
+    facts[1] = (job.running and "" or "after ") .. smelt.text.format_duration(job.elapsed_ms)
+  end
+  if job.started_at_ms then
+    facts[#facts + 1] = "started " .. clock(job.started_at_ms)
+    if not job.running and job.elapsed_ms then
+      facts[#facts + 1] = "ended " .. clock(job.started_at_ms + job.elapsed_ms)
+    end
+  end
+  if job.pid then facts[#facts + 1] = "pid " .. job.pid end
+  return {
+    { text = glyph .. " " .. status, style = style },
+    { text = (#facts > 0 and " " or "") .. table.concat(facts, SEP), style = MUTED },
+  }
+end
+
+-- A node showing the whole command of a job above its facts, and a function
+-- that sets the job. A command too long for the node scrolls on its own.
+local function job_details()
+  local command, facts = smelt.buf.new({ readonly = true }), smelt.buf.new({ readonly = true })
+  local node = smelt.ui.vbox({
+    { smelt.ui.leaf(smelt.ui.text({ buf = command })), height = "fit" },
+    { smelt.ui.leaf(smelt.ui.text({ buf = facts })), height = "fit" },
+  })
+  return node, function(job)
+    local lines = split(smelt.text.trim(job.command or ""))
+    for i, line in ipairs(lines) do lines[i] = { { text = line, syntax = "bash" } } end
+    command:set_lines(lines)
+    lines = { "", status_line(job) }
+    if job.cwd then lines[3] = { { text = "in " .. spans.path(job.cwd), style = MUTED } } end
+    facts:set_lines(lines)
+  end
 end
 
 local function summary(rows)
@@ -62,26 +123,20 @@ local function summary(rows)
   if running > 0 then parts[#parts + 1] = running .. " running" end
   if failed > 0 then parts[#parts + 1] = failed .. " failed" end
   if #parts == 0 and #rows > 0 then parts[1] = #rows .. " finished" end
-  return table.concat(parts, " " .. glyphs.sep .. " ")
+  return table.concat(parts, SEP)
 end
 
-local function output_lines(out, limit)
-  local text = out and out.text
-  if not text then return { "no longer available" } end
-  local lines = {}
-  for line in (text .. "\n"):gmatch("([^\n]*)\n") do lines[#lines + 1] = line end
-  while #lines > 0 and lines[#lines] == "" do lines[#lines] = nil end
-  if #lines == 0 then return { "no output yet" } end
-  if limit and #lines > limit then
-    local tail = {}
-    for i = #lines - limit + 1, #lines do tail[#tail + 1] = lines[i] end
-    return tail
-  end
-  return lines
+-- The text of an output snapshot, or its last `limit` lines.
+local function output_text(out, limit)
+  if not (out and out.text) then return "no longer available" end
+  local text = out.text:gsub("\n+$", "")
+  if text == "" then return "no output yet" end
+  local lines = split(text)
+  return table.concat(lines, "\n", limit and math.max(1, #lines - limit + 1) or 1)
 end
 
-local function stop(job, id)
-  if job.running and not job.stopping then smelt.process.stop(id or job.id) end
+local function stop(job)
+  if job.running and not job.stopping then smelt.process.stop(job.id) end
 end
 
 -- `first`, then stopping `job` while it runs, then the keys help.
@@ -92,35 +147,37 @@ local function hints(job, first)
   return out
 end
 
-local function output(id)
-  local job
+local function output(selected)
+  local job = {}
+  for key, value in pairs(selected) do job[key] = value end
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
   local win = smelt.ui.text({ buf = buf, interactive = true })
+  local details, show_details = job_details()
   local function refresh()
-    job = smelt.process.output(id) or { running = false }
-    buf:set_source(table.concat(output_lines(job), "\n"))
+    local out = smelt.process.output(job.id)
+    for key, value in pairs(out or {}) do job[key] = value end
+    if not out then job.running, job.stopping = false, false end
+    buf:set_source(output_text(out))
+    show_details(job)
   end
   refresh()
   win:set_scroll("tail")
-  local function context()
-    local kind, time = state(job)
-    local parts = { kind == "running" and ("running " .. time) or time }
-    if job.pid then parts[#parts + 1] = "pid " .. job.pid end
-    return table.concat(parts, " " .. glyphs.sep .. " ")
-  end
   return {
     name = LOGS,
     kind = "view",
-    title = "processes " .. glyphs.crumb .. " " .. tostring(id),
-    context = context,
+    title = "processes " .. glyphs.crumb .. " " .. job.id,
     hints = function() return hints(job, { "esc", "back" }) end,
-    panels = { { win, height = "fill" } },
+    panels = {
+      { details, height = "fit" },
+      { frame.section("output"), height = 1 },
+      { win, height = OUTPUT_HEIGHT },
+    },
     focus = win,
     scope = "ps.logs",
     on_show = function() return smelt.timer.every(1000, refresh) end,
     actions = {
       refresh = refresh,
-      kill = function() stop(job, id); refresh() end,
+      kill = function() stop(job); refresh() end,
     },
   }
 end
@@ -129,7 +186,7 @@ local function preview(ctx)
   local buf = smelt.buf.new({ readonly = true, mode = "ansi" })
   local win = smelt.ui.text({ buf = buf, wrap = false })
   ctx.on_select(function(job)
-    buf:set_source(job and table.concat(output_lines(smelt.process.output(job.id), 40), "\n") or "")
+    buf:set_source(job and output_text(smelt.process.output(job.id), 40) or "")
     win:set_scroll("tail")
   end)
   return smelt.ui.vbox({ { frame.divider(), height = 1 }, { smelt.ui.leaf(win), height = "fill" } })
@@ -150,9 +207,7 @@ local function open_ps()
   end
   local function kill_selected()
     local job = list:selected()
-    if not job then return end
-    stop(job)
-    refresh_list()
+    if job then stop(job); refresh_list() end
   end
 
   smelt.dialog.new({
@@ -160,12 +215,12 @@ local function open_ps()
     context = function() return summary(rows) end,
     hints = function()
       if #rows == 0 then return { { "esc", "close" } } end
-      return hints(list:selected(), { "enter", "output" })
+      return hints(list:selected(), { "enter", "details" })
     end,
     on_select = subscribe,
     panels = {
       { list:win(), height = "fit" },
-      { preview, name = "preview", height = "fill" },
+      { preview, name = "preview", height = OUTPUT_HEIGHT },
     },
     focus = list:win(), scope = "ps",
     actions = { kill = kill_selected, refresh = refresh_list },
@@ -175,7 +230,7 @@ local function open_ps()
     end,
     on_submit = function(dialog)
       local job = list:selected()
-      if job then dialog:detail(output(job.id)) end
+      if job then dialog:detail(output(job)) end
     end,
   }):wait()
 end

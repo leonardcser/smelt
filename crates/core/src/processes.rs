@@ -60,6 +60,8 @@ impl Core {
             id: process.id.clone(),
             pid: None,
             command: process.command.clone(),
+            cwd: None,
+            started_at_ms: process.started_at_ms,
             elapsed_ms: self.native_elapsed_ms(process),
             running: true,
             awaited: true,

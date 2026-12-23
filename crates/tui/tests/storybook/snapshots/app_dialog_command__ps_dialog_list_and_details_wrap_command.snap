@@ -3,7 +3,7 @@ source: crates/tui/tests/storybook/app_ctx.rs
 expression: frame.text()
 ---
 ─ processes ────────────────────────────────────────────── 1 running ─
- ●  proc_123        ls -ld /Users/leo/.dotfiles; realpath /…       2m
+ ●  proc_123        ls -ld /Users/leo/.dotfiles; …                 2m
 ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
  running tests...
 
@@ -23,4 +23,4 @@ expression: frame.text()
 
 
 
- ○ read                                  enter output  x stop  f1 keys
+ ○ read                                 enter details  x stop  f1 keys
