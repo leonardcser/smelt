@@ -29,7 +29,7 @@ pub(crate) struct RewindPage {
 }
 
 impl RewindPage {
-    /// The page as `smelt.session.turns` returns it, with positions from 1.
+    /// The page as `smelt.session.rewind_points` returns it, with positions from 1.
     pub(crate) fn to_json(&self) -> serde_json::Value {
         let turns: Vec<_> = self
             .turns
@@ -1218,7 +1218,7 @@ mod tests {
         app.run_lua_result(
             r#"
             smelt.spawn(function()
-                local page, err = smelt.session.turns()
+                local page, err = smelt.session.rewind_points()
                 turns_read = { page == nil, err or "" }
             end)
             "#,

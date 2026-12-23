@@ -45,17 +45,19 @@ In a command or `smelt.spawn`, start a turn and wait for its result:
 
 ```lua
 smelt.cmd.register("review", function()
-  local turn = assert(smelt.session.submit("Review the changes"))
-  local risk = assert(smelt.session.ask("What's the biggest risk?"))
+  local session = smelt.sessions.current()
+  assert(assert(session:submit("Review the changes")):wait())
+  local risk = assert(session:ask("What's the biggest risk?"))
   smelt.notify.info(risk)
 end, { description = "Review changes and highlight risk", headless = true })
 ```
 
-- `submit` sends a message and returns `{ turn, text }`. Tools cannot call it. When you stop
-  waiting, the turn goes on.
-- If it fails, it returns `nil, message, details`. Once the turn has started, `details` has `turn`
+- `submit` sends a message and returns its receipt. `wait` returns `{ turn, text }` once the turn
+  ends. Tools cannot call either. When you stop waiting, the turn goes on.
+- If the turn fails, `wait` returns `nil, message, details`. Once it has started, `details` has `turn`
   and, when known, `kind`, such as `cancelled` or `rate_limited`, and `retry_at_ms`.
 - `ask` is a side question, like `/btw`. It uses the conversation, but no tools, and is not saved.
+- [Other sessions](async.md#work-with-other-sessions) have the same methods.
 
 ### Complete paths
 

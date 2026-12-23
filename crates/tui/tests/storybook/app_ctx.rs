@@ -669,7 +669,7 @@ impl AppStoryCtx {
     }
 
     /// Seed a user turn on the transcript. Required by `/rewind` (and
-    /// any other flow that reads `smelt.session.turns()`).
+    /// any other flow that reads `smelt.session.rewind_points()`).
     pub fn push_user_turn(&mut self, text: &str) {
         self.app.push_user_block(text);
     }

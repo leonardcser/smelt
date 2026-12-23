@@ -1,9 +1,14 @@
 //! Local socket contract shared by the client and the session owner.
-use super::{default_message_limit, SessionChange, SessionError};
+use super::{default_message_limit, SessionChange, SessionError, View};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use strum::VariantNames;
 
-#[derive(Serialize, Deserialize)]
+/// Everything a session answers. Each variant is one `sessions/*` method, the
+/// way every client reaches it: Rust, JSON-RPC and Lua.
+#[derive(Clone, Serialize, Deserialize, VariantNames)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+#[strum(serialize_all = "snake_case")]
 pub enum Operation {
     Get,
     Models,
@@ -30,6 +35,8 @@ pub enum Operation {
         #[serde(default = "default_message_limit")]
         limit: usize,
         before: Option<String>,
+        #[serde(default, skip_serializing_if = "View::is_default")]
+        view: View,
     },
     Submission {
         submission: String,
@@ -79,44 +86,43 @@ pub enum Operation {
     Change(SessionChange),
 }
 
-/// The `sessions/*` methods that name one session, each an [`Operation`].
-pub const METHODS: &[&str] = &[
-    "answer",
-    "ask",
-    "attach_project",
-    "cancel",
-    "commands",
-    "detach_project",
-    "get",
-    "grant_directory",
-    "last",
-    "message",
-    "messages",
-    "models",
-    "modes",
-    "permissions",
-    "providers",
-    "requests",
-    "restart",
-    "revoke_directory",
-    "run",
-    "send",
-    "set_fast_mode",
-    "set_mode",
-    "set_model",
-    "set_reasoning",
-    "steer",
-    "stop",
-    "submission",
-    "submissions",
-    "turn",
-    "turns",
-    "usage",
-    "wait",
-    "withdraw",
-];
-
 impl Operation {
+    /// The `sessions/*` methods that name one session and answer once.
+    pub fn methods() -> impl Iterator<Item = &'static str> {
+        Self::VARIANTS
+            .iter()
+            .chain(SessionChange::VARIANTS)
+            .copied()
+            // Changes are methods of their own, and events are a subscription.
+            .filter(|name| !matches!(*name, "change" | "events"))
+    }
+
+    /// The operation `method` names, or `None` for an unknown one.
+    pub fn parse(method: &str, mut params: Value) -> Option<Result<Self, String>> {
+        let method = Self::methods().find(|name| *name == method)?;
+        Some(match params.as_object_mut() {
+            Some(fields) => {
+                fields.insert("method".into(), method.into());
+                serde_json::from_value(params).map_err(|error| error.to_string())
+            }
+            None => Err("expected parameters".into()),
+        })
+    }
+
+    /// Whether what a session saved can answer, without anyone running it.
+    pub fn reads_saved(&self) -> bool {
+        matches!(
+            self,
+            Self::Messages { .. }
+                | Self::Last
+                | Self::Turn { .. }
+                | Self::Turns { .. }
+                | Self::Submission { .. }
+                | Self::Submissions
+                | Self::Wait { .. }
+        )
+    }
+
     /// Whether the answer waits for work that has no time limit.
     pub fn waits_for_completion(&self) -> bool {
         matches!(
@@ -134,5 +140,26 @@ impl Operation {
 pub struct Envelope {
     pub session: String,
     pub operation: Operation,
+    /// The session that asks, as it names itself. A label, not a credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
-pub type Reply = Result<serde_json::Value, SessionError>;
+pub type Reply = Result<Value, SessionError>;
+
+#[test]
+fn every_change_is_a_method_and_parses_like_one() {
+    let methods: Vec<_> = Operation::methods().collect();
+    assert!(methods.contains(&"send") && methods.contains(&"set_mode"));
+    let change = Operation::parse("set_mode", serde_json::json!({"mode": "read"}));
+    assert!(matches!(change, Some(Ok(Operation::Change(_)))));
+    assert!(matches!(
+        Operation::parse("get", serde_json::json!({})),
+        Some(Ok(Operation::Get))
+    ));
+    let unknown_field = serde_json::json!({"text": "hi", "nope": 1});
+    assert!(matches!(
+        Operation::parse("send", unknown_field),
+        Some(Err(_))
+    ));
+    assert!(Operation::parse("events", serde_json::json!({})).is_none());
+}

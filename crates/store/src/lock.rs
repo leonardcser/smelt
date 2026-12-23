@@ -39,13 +39,37 @@ impl SessionLock {
             options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.open(dir.join(format!("{session_id}.lock")))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Self { file }),
-            Err(fs::TryLockError::WouldBlock) => Err(StoreError::Owned {
-                session_id: session_id.to_owned(),
-            }),
-            Err(fs::TryLockError::Error(error)) => Err(StoreError::Io(error)),
+        for attempt in 0.. {
+            match file.try_lock() {
+                Ok(()) => break,
+                // [`is_held`] holds the lock for an instant.
+                Err(fs::TryLockError::WouldBlock) if attempt < PROBE_RETRIES => {
+                    std::thread::sleep(PROBE_WAIT);
+                }
+                Err(fs::TryLockError::WouldBlock) => {
+                    return Err(StoreError::Owned {
+                        session_id: session_id.to_owned(),
+                    })
+                }
+                Err(fs::TryLockError::Error(error)) => return Err(StoreError::Io(error)),
+            }
         }
+        Ok(Self { file })
+    }
+}
+
+const PROBE_RETRIES: u32 = 5;
+const PROBE_WAIT: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Whether a process owns `session_id` now. An unreadable lock counts as held.
+pub(crate) fn is_held(store: &Store, session_id: &str) -> bool {
+    match File::open(store.locks_dir().join(format!("{session_id}.lock"))) {
+        Ok(file) => {
+            let held = file.try_lock_shared().is_err();
+            let _ = file.unlock();
+            held
+        }
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
@@ -60,6 +84,8 @@ fn ownership_ends_when_writer_drops_even_with_an_inherited_descriptor() {
         SessionLock::acquire(&store, "session"),
         Err(StoreError::Owned { .. })
     ));
+    assert!(is_held(&store, "session"));
     drop(lock);
+    assert!(!is_held(&store, "session"));
     SessionLock::acquire(&store, "session").unwrap();
 }

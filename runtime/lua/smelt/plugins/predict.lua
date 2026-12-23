@@ -65,8 +65,9 @@ end)
 
 local function predict()
   local guard = smelt.guard({ "session", "history", "input" }):latest("predict")
-  local history = smelt.session.conversation({ limit = 16 })
-  if not history or not guard:alive() then return end
+  local page = smelt.sessions.current():messages({ view = "content", limit = 16 })
+  if not page or not guard:alive() then return end
+  local history = page.rows
 
   local user_msgs = {}
   local last_assistant = nil
@@ -86,14 +87,13 @@ local function predict()
     return
   end
 
-  -- Recent semantic conversation context. Internal session notes are
-  -- excluded by smelt.session.conversation().
+  -- Recent conversation context. No view holds internal session notes.
   local turns = {}
   for _, msg in ipairs(user_msgs) do
-    table.insert(turns, "Developer: " .. smelt.text.truncate(msg.content or "", 500, { keep = "tail" }))
+    table.insert(turns, "Developer: " .. smelt.text.truncate(msg.text, 500, { keep = "tail" }))
   end
   if last_assistant then
-    table.insert(turns, "Assistant: " .. smelt.text.truncate(last_assistant.content or "", 500, { keep = "tail" }))
+    table.insert(turns, "Assistant: " .. smelt.text.truncate(last_assistant.text, 500, { keep = "tail" }))
   end
 
   local conversation = table.concat(turns, "\n\n")

@@ -783,13 +783,17 @@ fn copy_command_copies_recent_conversation_messages() {
           clipboard = {
             write = function(text) smelt.__copied = text end,
           },
-          session = {
-            conversation = function()
+          sessions = {
+            current = function()
               return {
-                { role = "user", content = "first user" },
-                { role = "assistant", content = "first assistant" },
-                { role = "user", content = "second user" },
-                { role = "assistant", content = "second assistant\n\n" },
+                messages = function()
+                  return { rows = {
+                    { role = "user", text = "first user" },
+                    { role = "assistant", text = "first assistant" },
+                    { role = "user", text = "second user" },
+                    { role = "assistant", text = "second assistant\n\n" },
+                  } }
+                end,
               }
             end,
           },
@@ -839,7 +843,7 @@ fn copy_command_reports_invalid_arguments() {
           cmd = { register = function(name, fn) smelt.__commands[name] = fn end },
           notify = __smelt_notify_stub(nil, errors),
           clipboard = { write = function() end },
-          session = { conversation = function() return {} end },
+          sessions = { current = function() error("reads nothing") end },
         }
         "#,
     )

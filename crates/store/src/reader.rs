@@ -148,14 +148,9 @@ impl SessionReader {
                     },
                 ))
             })?;
-        let json = |name| -> Result<Option<serde_json::Value>> {
-            self.value(name)?
-                .map(|json| Ok(serde_json::from_str(&json)?))
-                .transpose()
-        };
-        let checkpoint = json("checkpoint")?;
-        let turns = json("turns")?;
-        let projects = json("projects")?;
+        let checkpoint = self.json_value("checkpoint")?;
+        let turns = self.turns()?;
+        let projects = self.json_value("projects")?;
         Ok(SessionState {
             identity,
             metadata,
@@ -177,6 +172,17 @@ impl SessionReader {
             .prepare_cached("SELECT value FROM session_values WHERE sid = ?1 AND name = ?2")?
             .query_row(params![self.sid, name], |row| row.get(0))
             .optional()?)
+    }
+
+    fn json_value(&self, name: &str) -> Result<Option<serde_json::Value>> {
+        self.value(name)?
+            .map(|json| Ok(serde_json::from_str(&json)?))
+            .transpose()
+    }
+
+    /// The turn log as last committed.
+    pub fn turns(&self) -> Result<Option<serde_json::Value>> {
+        self.json_value("turns")
     }
 
     fn side_rows(&self, table: SideTable) -> Result<Vec<(u64, serde_json::Value)>> {

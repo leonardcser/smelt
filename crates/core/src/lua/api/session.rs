@@ -1,7 +1,8 @@
 //! `smelt.session` - the running session, the same under every frontend:
-//! its id, live status, model-visible messages and context checkpoints.
-//! Frontends with saved-session management add the rest.
+//! its id, metadata, live status, events for the model and context
+//! checkpoints. `smelt.sessions` reaches it as it reaches any other session.
 
+use super::delivery::DeliverSpec;
 use crate::host::{try_with_session, with_session, ContextWork};
 use crate::lua::doc::Tier;
 use crate::lua::index::LuaIndex;
@@ -9,7 +10,6 @@ use crate::lua::lua_type::LuaType;
 use crate::lua::module::LuaMod;
 use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
-use std::sync::Arc;
 
 /// Summary and boundary of `smelt.session.checkpoint`.
 #[derive(LuaOpts)]
@@ -92,21 +92,73 @@ fn status_table(lua: &Lua, status: crate::host::SessionStatus) -> LuaResult<mlua
     Ok(out)
 }
 
-pub(super) fn register(
-    lua: &Lua,
-    smelt: &mlua::Table,
-    shared: &Arc<crate::lua::LuaShared>,
-) -> LuaResult<()> {
+fn usage_to_lua(lua: &Lua, usage: &protocol::TokenUsage) -> LuaResult<mlua::Table> {
+    let t = lua.create_table()?;
+    let input = u64::from(usage.prompt_tokens.unwrap_or(0));
+    let output = u64::from(usage.completion_tokens.unwrap_or(0));
+    let cache_read = u64::from(usage.cache_read_tokens.unwrap_or(0));
+    let cache_write = u64::from(usage.cache_write_tokens.unwrap_or(0));
+    let reasoning = u64::from(usage.reasoning_tokens.unwrap_or(0));
+    let cached_input = cache_read + cache_write;
+    let input_total = input + cached_input;
+    let standard_total = input + output;
+    t.set("input", input)?;
+    t.set("output", output)?;
+    t.set("cache_read", cache_read)?;
+    t.set("cache_write", cache_write)?;
+    t.set("cached_input", cached_input)?;
+    t.set("input_total", input_total)?;
+    t.set("reasoning", reasoning)?;
+    t.set("standard_total", standard_total)?;
+    // The denominator is input + cache_read: input is the count of tokens the
+    // provider had to read fresh, cache_read is the count served from cache.
+    // Together they cover the prefix this turn consumed.
+    let denom = input + cache_read;
+    if denom > 0 {
+        t.set("cache_hit_ratio", cache_read as f64 / denom as f64)?;
+    }
+    Ok(t)
+}
+
+fn info_table(lua: &Lua, info: crate::host::SessionInfo) -> LuaResult<mlua::Table> {
+    let out = lua.create_table()?;
+    out.set("id", info.id)?;
+    out.set("artifact_dir", info.artifact_dir.display().to_string())?;
+    out.set("ephemeral", info.ephemeral)?;
+    out.set("title", info.title)?;
+    out.set("slug", info.slug)?;
+    out.set("first_user_message", info.first_user_message.as_deref())?;
+    out.set("parent_id", info.parent_id)?;
+    out.set("created_at_ms", info.created_at_ms)?;
+    out.set("updated_at_ms", info.updated_at_ms)?;
+    out.set("session_cwd", info.cwd)?;
+    out.set("history_count", info.history_count)?;
+    out.set("message_count", info.message_count)?;
+    out.set("message_count_approximate", info.message_count_approximate)?;
+    out.set("turn_count", info.turn_count)?;
+    out.set("tokens", usage_to_lua(lua, &info.usage)?)?;
+
+    let worktree = lua.create_table()?;
+    worktree.set("managed", info.worktree.managed)?;
+    worktree.set("project", info.worktree.project)?;
+    worktree.set("branch", info.worktree.branch)?;
+    worktree.set("name", info.worktree.name)?;
+    worktree.set("path", info.worktree.path)?;
+    out.set("worktree", worktree)?;
+    Ok(out)
+}
+
+pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     let m = LuaMod::public(
         lua,
         smelt,
         "session",
-        "The running session: id, live status, model-visible messages and context checkpoints. Metadata, turns, rewind and saved sessions need the terminal UI.",
+        "What only the running session can do: its id, metadata, live status, events for the model and context checkpoints. The terminal UI adds title, rewind and fork. Submit to it and read it through `smelt.sessions.current()`.",
         Tier::Host,
     )?;
     m.fn_(
         "id",
-        "Stable session id used by canonical storage and provider cache routing.",
+        "Stable session id used by canonical storage and provider cache routing. Empty until the session opens, so also while the config loads. Read it in a task, tool or event handler.",
         &[],
         |_, ()| Ok(try_with_session(|session| session.session_id()).unwrap_or_default()),
     )?;
@@ -121,50 +173,27 @@ pub(super) fn register(
             }
         },
     )?;
-    let question = Arc::clone(shared);
-    m.private_live_only_fn("__ask", &["text"], move |_, text: String| {
-        let id = question.next_external_id();
-        let sink = question.resume_sink();
-        with_session(|session| {
-            session.ask_private(
-                text,
-                Box::new(move |answer| {
-                    sink.resolve_json(
-                        id,
-                        match answer {
-                            Ok(text) => serde_json::json!({"value": text}),
-                            Err(err) => serde_json::json!({"err": err}),
-                        },
-                    );
-                }),
-            )
-        })?;
-        Ok(id)
-    })?;
-    let submission = Arc::clone(shared);
-    m.private_live_only_fn(
-        "__submit",
-        &["text"],
-        move |_, text: String| -> LuaResult<u64> {
-            if crate::lua::current_tool_invocation().is_some() {
-                return Err(LuaError::runtime("tools cannot submit user turns"));
+    m.live_only_fn(
+        "deliver",
+        "Queue an event for the next model request, starting a turn if idle. Only the transcript shows the output of `process_ended`. Returns true, or `(nil, err)`.",
+        &["spec"],
+        |_, spec: DeliverSpec| -> LuaResult<(Option<bool>, Option<String>)> {
+            let note = spec.into_note()?;
+            Ok(match with_session(|session| session.deliver(note))? {
+                Ok(()) => (Some(true), None),
+                Err(error) => (None, Some(error)),
+            })
+        },
+    )?;
+    m.declaration_fn(
+        "info",
+        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.",
+        &[],
+        |lua, ()| -> LuaResult<mlua::Table> {
+            match try_with_session(|session| session.info()) {
+                Some(info) => info_table(lua, info),
+                None => lua.create_table(),
             }
-            let (reply, receipt) = crate::host::TurnReply::channel();
-            let id = submission.next_external_id();
-            let sink = submission.resume_sink();
-            if let Err(err) = with_session(|session| session.submit(text, reply))? {
-                sink.resolve_json(id, serde_json::json!({"err": err}));
-                return Ok(id);
-            }
-            sink.spawn_resolve(id, async move {
-                match receipt.wait().await {
-                    Ok(answer) => serde_json::json!({"value": answer}),
-                    Err(err) => {
-                        serde_json::json!({"err": err.to_string(), "details": err.details()})
-                    }
-                }
-            });
-            Ok(id)
         },
     )?;
     m.live_only_fn(

@@ -31,6 +31,8 @@ pub struct Args {
     pub explicit_flags: Vec<(String, Option<OsString>)>,
     pub headless: bool,
     pub control: bool,
+    /// Seconds a controlled headless session may stay without work.
+    pub idle_exit: Option<u64>,
     pub acp: bool,
     pub ephemeral: bool,
     pub format: OutputFormat,
@@ -77,6 +79,7 @@ impl Args {
             log_level: text("log-level").unwrap_or_default(),
             headless: matches.flag("headless"),
             control: matches.flag("control"),
+            idle_exit: matches.get("idle-exit"),
             acp: matches.flag("acp"),
             ephemeral: matches.flag("ephemeral"),
             format: match matches.value("format") {
@@ -328,6 +331,12 @@ pub fn command() -> Command {
                 .help("Run without a terminal UI; requires a prompt unless --control is set"),
         )
         .flag(Flag::new("control").help("Accept local control; keep a headless session running"))
+        .flag(
+            Flag::new("idle-exit")
+                .value("SECONDS")
+                .parsed::<std::num::NonZeroU64>()
+                .help("Exit a headless --control session after this long without work"),
+        )
         .flag(Flag::new("acp").help(
             "Run smelt as an Agent Client Protocol agent over stdio",
         ))
@@ -357,6 +366,9 @@ pub fn command() -> Command {
         .conflict("system-prompt", "no-system-prompt")
         .conflict("acp", "headless")
         .conflict("control", "acp")
+        .requires("idle-exit", "headless")
+        .requires("idle-exit", "control")
+        .conflict("idle-exit", "ephemeral")
         .conflict("control", "format")
         .conflict("acp", "message")
         .conflict("acp", "prompt-file")

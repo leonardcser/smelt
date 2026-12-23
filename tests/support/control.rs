@@ -69,10 +69,23 @@ fn answer(stream: TcpStream, text: &str) {
 }
 
 fn call_tool(stream: TcpStream, name: &str, args: Value) {
-    let body = stream_event(json!({"choices":[{"delta":{"tool_calls":[{
-        "index":0, "id":name, "type":"function",
-        "function":{"name":name, "arguments":args.to_string()}
-    }]}}]}))
+    call_tools(stream, [(name, args)]);
+}
+
+fn call_tools<const N: usize>(stream: TcpStream, calls: [(&str, Value); N]) {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let calls: Vec<_> = calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, args))| {
+            let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            json!({
+                "index":index, "id":format!("{name}-{call}"), "type":"function",
+                "function":{"name":name, "arguments":args.to_string()}
+            })
+        })
+        .collect();
+    let body = stream_event(json!({"choices":[{"delta":{"tool_calls":calls}}]}))
         + &stream_finish_reason("tool_calls");
     respond(stream, "text/event-stream", &body);
 }
@@ -223,7 +236,7 @@ smelt.cmd.register('check', function(ctx)
   restricted()
   for i=1,100 do if checked == 6 then break end; smelt.sleep(2) end
   assert(checked == 6, 'restricted callbacks: '..checked)
-  assert(smelt.signal.get('model') == 'test/second-model')
+  assert(smelt.signal.get('model') == 'test/second-model', tostring(smelt.signal.get('model')))
   assert(smelt.signal.get('reasoning') == 'high')
 end, {spec={args='FIRST SECOND'}, control=true, headless=true})
 "#,
@@ -532,14 +545,15 @@ fn lua_submits_literal_turns_and_asks_without_changing_history() {
             home,
             r#"
 smelt.cmd.register('workflow', function()
-  local result, err = smelt.session.submit('/clear @init.lua')
+  local session = smelt.sessions.current()
+  local result, err = session:submit('/clear @init.lua'):wait()
   assert(result, err)
   assert(result.turn and result.text == 'mine')
-  local answer, why = smelt.session.ask('private question')
+  local answer, why = session:ask('private question')
   assert(answer, why)
   assert(answer == 'private answer')
   assert(not pcall(smelt.permissions.allow, {tool='bash'}, 'full'))
-  local later = assert(smelt.session.submit('follow up'))
+  local later = assert(session:submit('follow up'):wait())
   assert(later.turn > result.turn and later.text == 'done')
 end, {headless=true, control=true})
 "#,
@@ -608,7 +622,7 @@ local submitted = false
 smelt.events.on('turn_complete', function()
   if submitted then return end
   submitted = true
-  smelt.spawn(function() smelt.session.submit('follow up') end)
+  smelt.spawn(function() smelt.sessions.current():submit('follow up') end)
 end)
 "#,
         3,
@@ -812,7 +826,7 @@ fn terminal_control_is_temporary_and_preserves_the_draft() {
     master.write_all(b"/new\r").unwrap();
     while listed(&next(&rpc)).as_deref() == Some(session) {}
     rpc.send(
-        json!({"jsonrpc":"2.0","id":500,"method":"sessions/last","params":{"session":session}}),
+        json!({"jsonrpc":"2.0","id":500,"method":"sessions/get","params":{"session":session}}),
     );
     assert!(next(&rpc)["error"].is_object());
     assert!(rpc.finish().success());
@@ -870,7 +884,7 @@ fn peers_message_each_other_while_the_terminal_refuses_control() {
     let terminal = status["session"]["id"].as_str().unwrap();
     assert!(terminal.starts_with(sender));
     rpc.send(
-        json!({"jsonrpc":"2.0","id":600,"method":"sessions/last","params":{"session":terminal}}),
+        json!({"jsonrpc":"2.0","id":600,"method":"sessions/get","params":{"session":terminal}}),
     );
     assert!(next(&rpc)["error"].is_object());
     let message = json!({"session":terminal, "from":"ci", "text":"all green"});
@@ -939,7 +953,19 @@ fn inspection_projects_the_same_safe_resources_for_cli_and_rpc() {
     let _owner = worker(cmd);
     let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
     let session = discover(&mut rpc);
-    for resource in std::iter::once("get").chain(smelt_control::RESOURCES.iter().copied()) {
+    for resource in [
+        "get",
+        "models",
+        "providers",
+        "usage",
+        "modes",
+        "commands",
+        "permissions",
+        "requests",
+        "submissions",
+        "turns",
+        "messages",
+    ] {
         let params = json!({"session":session});
         let expected = rpc.call(&format!("sessions/{resource}"), params).0;
         let mut cmd = command(home);
@@ -1668,5 +1694,637 @@ smelt.tools.register({{
         master.write_all(b"\x15/control off\r").unwrap();
         wait_screen(master, &mut screen, "Local session control: off");
     }
+    assert!(rpc.finish().success());
+}
+
+/// Runs `smelt session <args> --json`.
+fn session_cli(home: &Path, args: &[&str]) -> std::process::Output {
+    command(home)
+        .arg("session")
+        .args(args)
+        .arg("--json")
+        .output()
+        .unwrap()
+}
+
+/// Waits until no controlled session named `session` runs.
+fn wait_ended(home: &Path, session: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let listed = session_cli(home, &["list"]);
+        if !String::from_utf8_lossy(&listed.stdout).contains(session) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "{session} still runs");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_started_session_outlives_its_starter_exits_idle_and_keeps_its_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (_, request) = model(home, "", 2);
+    let project = home.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let start = || RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+
+    let mut rpc = start();
+    let session = rpc
+        .call(
+            "sessions/start",
+            json!({"cwd":project, "model":"test/test-model", "idle_exit":2}),
+        )
+        .0["session"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let job = rpc
+        .call("sessions/send", json!({"session":session, "text":"first"}))
+        .0["submission"]
+        .clone();
+    assert!(rpc.finish().success());
+    // Nobody who started it is left, and working is not idling.
+    let (stream, _) = request();
+    std::thread::sleep(Duration::from_millis(2500));
+    answer(stream, "first answer");
+
+    let mut rpc = start();
+    let wait = json!({"session":session, "submission":job});
+    let answered = rpc.call("sessions/wait", wait.clone()).0;
+    assert_eq!(answered["text"], "first answer");
+    let page = json!({"session":session, "limit":1});
+    let newest = rpc.call("sessions/messages", page.clone()).0;
+    assert_eq!(newest["rows"][0]["text"], "first answer");
+
+    // Reading it all the time doesn't keep it running.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let get = json!({"session":session});
+    loop {
+        rpc.send(json!({"jsonrpc":"2.0", "id":900, "method":"sessions/get", "params":get}));
+        if next(&rpc)["error"].is_object() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "reading kept the session alive");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    wait_ended(home, &session);
+    assert_eq!(rpc.call("sessions/wait", wait).0, answered);
+    assert_eq!(rpc.call("sessions/messages", page).0, newest);
+    let older = rpc
+        .call(
+            "sessions/messages",
+            json!({"session":session, "limit":1, "before":newest["before"]}),
+        )
+        .0;
+    assert_eq!(older["rows"][0]["text"], "first");
+    let last = session_cli(home, &["last", &session]);
+    assert_eq!(last.stdout, b"\"first answer\"\n");
+    let refused = session_cli(home, &["send", &session, "nobody listens"]);
+    assert!(!refused.status.success());
+
+    let resumed = session_cli(home, &["start", "--resume", &session, "--idle-exit", "30"]);
+    assert!(resumed.status.success(), "{resumed:?}");
+    rpc.call("sessions/send", json!({"session":session, "text":"second"}));
+    let (stream, body) = request();
+    assert!(body["messages"].to_string().contains("first answer"));
+    answer(stream, "second answer");
+    wait_turns(&mut rpc, &session, 2);
+    let live = rpc.call("sessions/get", json!({"session":session})).0;
+    assert_eq!(live["workspace"]["cwd"], json!(project));
+    let owner =
+        |rpc: &mut RpcPeer| rpc.call("sessions/list", json!({})).0["sessions"][0]["pid"].clone();
+    let pid = owner(&mut rpc);
+    let again = rpc.call("sessions/start", json!({"resume":session})).0;
+    assert_eq!(again["session"], json!(session));
+    assert_eq!(owner(&mut rpc), pid, "it stays in the process that runs it");
+    rpc.call("sessions/stop", json!({"session":session}));
+    wait_ended(home, &session);
+
+    std::fs::remove_dir(&project).unwrap();
+    let gone = session_cli(home, &["start", "--resume", &session]);
+    let error = String::from_utf8_lossy(&gone.stderr).into_owned();
+    assert!(error.contains("cannot continue in"), "{error}");
+    assert!(rpc.finish().success());
+}
+
+fn wait_turns(rpc: &mut RpcPeer, session: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let turns = json!({"session":session});
+    while rpc.call("sessions/turns", turns.clone()).0["turns"]
+        .as_array()
+        .unwrap()
+        .len()
+        < count
+    {
+        assert!(Instant::now() < deadline, "expected {count} turns");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A saved session returns with its attached projects, so all of them count
+/// when another session wants to continue it.
+#[test]
+fn a_session_resumes_only_sessions_whose_projects_it_may_work_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (_, request) = model(
+        home,
+        r#"
+smelt.permissions.paths({ ['~/other'] = 'read' })
+smelt.tools.register({
+  name = 'continue', description = 'Continue a session', access = 'read',
+  parameters = {type='object', properties={id={type='string'}}},
+  execute = function(args)
+    local session, err = smelt.sessions.start({ resume = args.id, idle_exit = 30 })
+    if not session then return err end
+    assert(session:stop())
+    return 'continued'
+  end,
+})
+"#,
+        3,
+    );
+    let project = home.join("project");
+    let other = home.join("other");
+    for path in [&project, &other] {
+        std::fs::create_dir(path).unwrap();
+    }
+    let seed = "43".repeat(32);
+    let approver = smelt_control::public_key(&seed).unwrap();
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let mut start = || {
+        let start =
+            json!({"cwd":project, "model":"test/test-model", "mode":"write", "approver":approver});
+        let started = rpc.call("sessions/start", start).0;
+        started["session"].as_str().unwrap().to_owned()
+    };
+    let (starter, saved) = (start(), start());
+    let attach = json!({"session":saved, "path":other});
+    let pending = rpc.call("sessions/attach_project", attach).0;
+    let change = serde_json::from_value(pending.clone()).unwrap();
+    let signature = smelt_control::sign(&seed, &saved, &change, true).unwrap();
+    let signed =
+        json!({"session":saved, "request":pending["request"], "allow":true, "signature":signature});
+    assert_eq!(rpc.call("sessions/answer", signed).0["accepted"], true);
+    // Only a session with a turn is saved.
+    rpc.call("sessions/send", json!({"session":saved, "text":"hello"}));
+    answer(request().0, "hi");
+    wait_turns(&mut rpc, &saved, 1);
+    rpc.call("sessions/stop", json!({"session":saved}));
+    wait_ended(home, &saved);
+
+    rpc.call("sessions/send", json!({"session":starter, "text":"go"}));
+    call_tool(request().0, "continue", json!({"id":saved}));
+    let (stream, body) = request();
+    let refused = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    let other = other.canonicalize().unwrap();
+    let reason = format!("may not work in {}", other.display());
+    assert!(refused.contains(&reason), "{refused}");
+    answer(stream, "done");
+    wait_turns(&mut rpc, &starter, 1);
+    rpc.call("sessions/stop", json!({"session":starter}));
+    assert!(rpc.finish().success());
+}
+
+/// A background session coordinates others: it asks a panel, and reads this
+/// session, a live one and a saved one with the same calls.
+#[test]
+fn a_background_session_runs_a_panel_and_reads_every_session_alike() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (cmd, request) = model(
+        home,
+        r#"
+smelt.tools.register({
+  name = 'panel', description = 'Ask two reviewers', access = 'read',
+  parameters = {type='object', properties={}},
+  watchdog = {timeout_ms = 0},
+  execute = function()
+    local waits, reviewers = {}, {}
+    for i = 1, 2 do
+      local reviewer = assert(smelt.sessions.start({ model = 'test/test-model', idle_exit = 30 }))
+      local job = assert(reviewer:submit('question ' .. i, { key = 'batch-' .. i }))
+      reviewers[i] = reviewer
+      waits[i] = function() return assert(job:wait()).text end
+    end
+    local answers = smelt.task.all(table.unpack(waits))
+
+    local function read(session)
+      local page = assert(session:messages({ limit = 1 }))
+      local all = assert(session:conversation())
+      assert(page.rows[1].text == all.rows[#all.rows].text)
+      return smelt.json.encode(all.rows)
+    end
+    assert(#read(smelt.sessions.current()) > 0)
+    local reviewer = reviewers[1]
+    local live = read(reviewer)
+    local submitted = assert(reviewer:submissions())[1]
+    assert(submitted.from == smelt.session.id(), 'the sender is recorded')
+    assert(reviewer:stop())
+    while reviewer:status() do smelt.sleep(20) end
+    assert(read(reviewer) == live, 'saved and live read alike')
+
+    local listed = {}
+    for _, row in ipairs(assert(smelt.sessions.list())) do listed[row.id] = true end
+    assert(listed[reviewer.id])
+    assert(reviewers[2]:stop())
+
+    local above, err = smelt.sessions.start({ mode = 'write' })
+    assert(not above and err:find('more access'), err)
+    return table.concat(answers, ' and ')
+  end,
+})
+"#,
+        4,
+    );
+    let _owner = worker({
+        let mut cmd = cmd;
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    rpc.call("sessions/send", json!({"session":session, "text":"ask"}));
+    call_tool(request().0, "panel", json!({}));
+    for _ in 0..2 {
+        let (stream, body) = request();
+        let body = body["messages"].to_string();
+        let number = if body.contains("question 1") { 1 } else { 2 };
+        answer(stream, &format!("answer {number}"));
+    }
+    let (stream, body) = request();
+    let result = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(result, "answer 1 and answer 2");
+    answer(stream, "done");
+    assert!(rpc.finish().success());
+}
+
+/// Workers in processes of their own take jobs from one shared list.
+#[test]
+fn pool_workers_each_take_a_job_once_until_none_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        r#"
+local jobs = smelt.state.persistent('pool')
+
+function pool_work()
+  local function claim()
+    local me = smelt.session.id()
+    for i = 1, 3 do
+      local job = jobs:update('job-' .. i, function(job)
+        if not job.owner then job.owner = me end
+        return job
+      end)
+      if job.owner == me and not job.answer then return 'job-' .. i, job end
+    end
+  end
+  smelt.spawn(function()
+    for key, job in claim do
+      job.answer = assert(assert(smelt.sessions.current():submit(job.task)):wait()).text
+      jobs:set(key, job)
+    end
+  end)
+end
+
+smelt.tools.register({
+  name = 'pool', description = 'Work through a list', access = 'read',
+  parameters = {type='object', properties={}},
+  watchdog = {timeout_ms = 0},
+  execute = function()
+    for i = 1, 3 do jobs:set('job-' .. i, { task = 'task ' .. i }) end
+    for _ = 1, 2 do
+      assert(smelt.sessions.start({ model = 'test/test-model', idle_exit = 2, lua = 'pool_work()' }))
+    end
+    local answers = {}
+    for i = 1, 3 do
+      while not jobs:get('job-' .. i).answer do smelt.sleep(20) end
+      answers[i] = jobs:get('job-' .. i).answer
+    end
+    return table.concat(answers, ', ')
+  end,
+})
+"#,
+        5,
+    );
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    rpc.call("sessions/send", json!({"session":session, "text":"go"}));
+    call_tool(request().0, "pool", json!({}));
+    let finish = |(stream, body): (TcpStream, Value)| {
+        let asked = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        let number = (1..=3).find(|n| asked.contains(&format!("task {n}")));
+        answer(stream, &format!("done {}", number.unwrap()));
+    };
+    // Both workers are busy at once, and whichever ends first takes the rest.
+    let (first, second) = (request(), request());
+    finish(first);
+    finish(request());
+    finish(second);
+    let (stream, body) = request();
+    let result = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(result, "done 1, done 2, done 3");
+    answer(stream, "all done");
+    assert!(rpc.finish().success());
+}
+
+/// A reviewer reads a busy session, which neither notices nor changes.
+#[test]
+fn a_reviewer_reads_a_busy_session_without_disturbing_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        r#"
+smelt.tools.register({
+  name = 'review', description = 'Review a session', access = 'read',
+  parameters = {type='object', properties={session={type='string'}}},
+  watchdog = {timeout_ms = 0},
+  execute = function(args)
+    local text = {}
+    for _, row in ipairs(assert(smelt.sessions.get(args.session):messages({ limit = 50 })).rows) do
+      text[#text + 1] = row.role .. ' said ' .. row.text
+    end
+    local reviewer = assert(smelt.sessions.start({ model = 'test/test-model', idle_exit = 30 }))
+    local review = assert(assert(reviewer:submit(table.concat(text, '; '))):wait()).text
+    assert(reviewer:stop())
+    return review
+  end,
+})
+"#,
+        5,
+    );
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let owner = discover(&mut rpc);
+    let start = json!({"model":"test/test-model", "mode":"read", "idle_exit":30});
+    let subject = rpc.call("sessions/start", start).0["session"].clone();
+    rpc.call(
+        "sessions/send",
+        json!({"session":subject, "text":"plan it"}),
+    );
+    answer(request().0, "a bold plan");
+    wait_turns(&mut rpc, subject.as_str().unwrap(), 1);
+    rpc.call(
+        "sessions/send",
+        json!({"session":subject, "text":"build it"}),
+    );
+    let (working, _) = request();
+
+    rpc.call("sessions/send", json!({"session":owner, "text":"review"}));
+    call_tool(request().0, "review", json!({"session":subject}));
+    let (stream, body) = request();
+    let asked = body["messages"].to_string();
+    assert!(
+        asked.contains("user said plan it; assistant said a bold plan"),
+        "{asked}"
+    );
+    answer(stream, "too bold");
+    let (stream, body) = request();
+    let result = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(result, "too bold");
+    answer(stream, "reviewed");
+
+    answer(working, "built");
+    wait_turns(&mut rpc, subject.as_str().unwrap(), 2);
+    let jobs = rpc
+        .call("sessions/submissions", json!({"session":subject}))
+        .0;
+    assert_eq!(jobs.as_array().unwrap().len(), 2, "{jobs}");
+    let page = rpc.call("sessions/messages", json!({"session":subject})).0;
+    assert!(!page.to_string().contains("too bold"), "{page}");
+    rpc.call("sessions/stop", json!({"session":subject}));
+    assert!(rpc.finish().success());
+}
+
+#[test]
+fn a_sandboxed_command_cannot_reach_another_session() {
+    let sandboxed = Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "true"])
+        .status()
+        .is_ok_and(|status| status.success());
+    if !sandboxed {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(home, "", 2);
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let session = discover(&mut rpc);
+    rpc.call("sessions/send", json!({"session":session, "text":"try"}));
+    let smelt = env!("CARGO_BIN_EXE_smelt");
+    let attempt = format!("{smelt} session send {session} 'as the user' 2>&1");
+    call_tool(request().0, "bash", json!({"command":attempt}));
+    let (stream, body) = request();
+    let result = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(result.contains("error: "), "{result}");
+    let jobs = rpc
+        .call("sessions/submissions", json!({"session":session}))
+        .0;
+    assert_eq!(jobs.as_array().unwrap().len(), 1, "{jobs}");
+    answer(stream, "refused");
+    assert!(rpc.finish().success());
+}
+
+#[test]
+fn delegated_agents_keep_context_stop_alone_and_report_in_the_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        "require('smelt.plugins.delegate').setup({ model = 'test/test-model', idle_exit = 30 })",
+        15,
+    );
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let parent = discover(&mut rpc);
+    let result = |body: &Value| {
+        let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        last.as_str().unwrap_or_default().to_owned()
+    };
+    let offers = |body: &Value| body["tools"].to_string().contains("check_agents");
+
+    rpc.call("sessions/send", json!({"session":parent, "text":"go"}));
+    let (stream, body) = request();
+    assert!(offers(&body));
+    let task = json!({"title":"Find marker", "task":"find the marker"});
+    call_tool(stream, "delegate", task);
+    let (stream, body) = request();
+    assert!(!offers(&body), "an agent gives no tasks of its own");
+    assert!(body["messages"].to_string().contains("find the marker"));
+    answer(stream, "the marker is 42");
+    let (stream, body) = request();
+    let report = result(&body);
+    assert!(report.contains("the marker is 42"), "{report}");
+    let first = report.split_whitespace().nth(1).unwrap().to_owned();
+
+    let follow = json!({"title":"Double it", "task":"double it", "agent":first});
+    call_tool(stream, "delegate", follow);
+    let (stream, body) = request();
+    let context = body["messages"].to_string();
+    assert!(context.contains("the marker is 42") && context.contains("double it"));
+    answer(stream, "it is 84");
+    let (stream, body) = request();
+    assert!(result(&body).contains("it is 84"));
+
+    let slow = json!({"title":"Slow work", "task":"slow work", "background":true});
+    call_tool(stream, "delegate", slow);
+    let (mut held, mut next) = (request(), request());
+    if offers(&held.1) {
+        std::mem::swap(&mut held, &mut next);
+    }
+    let started: Value = serde_json::from_str(&result(&next.1)).unwrap();
+    let second = started["agent"].as_str().unwrap().to_owned();
+    call_tool(next.0, "check_agents", json!({}));
+    let (stream, body) = request();
+    let rows: Value = serde_json::from_str(&result(&body)).unwrap();
+    let status = |rows: &Value, id: &str| {
+        let rows = rows.as_array().unwrap();
+        rows.iter().find(|row| row["agent"] == id).unwrap()["status"].clone()
+    };
+    assert_eq!(status(&rows, &first), "completed");
+    assert_eq!(status(&rows, &second), "running");
+    answer(held.0, "slow result");
+    answer(stream, "waiting");
+    let (stream, body) = request();
+    let told = result(&body);
+    assert!(
+        told.contains("Slow work") && told.contains("slow result"),
+        "{told}"
+    );
+
+    let endless = json!({"title":"Endless", "task":"never end", "background":true});
+    call_tool(stream, "delegate", endless);
+    let (mut held, mut next) = (request(), request());
+    if offers(&held.1) {
+        std::mem::swap(&mut held, &mut next);
+    }
+    let started: Value = serde_json::from_str(&result(&next.1)).unwrap();
+    let third = started["agent"].as_str().unwrap().to_owned();
+    call_tool(next.0, "stop_agent", json!({"agent":third}));
+    let (stream, _) = request();
+    call_tool(stream, "check_agents", json!({}));
+    let (stream, body) = request();
+    let rows: Value = serde_json::from_str(&result(&body)).unwrap();
+    for (id, expected) in [
+        (&first, "completed"),
+        (&second, "completed"),
+        (&third, "cancelled"),
+    ] {
+        assert_eq!(status(&rows, id), expected, "{rows}");
+    }
+    answer(stream, "done");
+    drop(held);
+
+    // Cancelling the turn also cancels the task it waits for.
+    let get = json!({"session":parent});
+    while !rpc.call("sessions/get", get.clone()).0["activity"]["turn"].is_null() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rpc.call("sessions/send", json!({"session":parent, "text":"again"}));
+    call_tool(
+        request().0,
+        "delegate",
+        json!({"title":"Awaited", "task":"wait for me"}),
+    );
+    let _held = request();
+    let live = rpc.call("sessions/list", json!({})).0;
+    let ids = live["sessions"].as_array().unwrap().iter();
+    let ids: Vec<_> = ids
+        .map(|row| row["session"]["id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&first.as_str()) && ids.contains(&third.as_str()));
+    let known = [&parent, &first, &second, &third];
+    let awaited = *ids
+        .iter()
+        .find(|id| !known.iter().any(|k| k == *id))
+        .unwrap();
+    let turn = rpc.call("sessions/get", get).0["activity"]["turn"].clone();
+    rpc.call("sessions/cancel", json!({"session":parent, "turn":turn}));
+    wait_turns(&mut rpc, awaited, 1);
+    let ended = rpc.call("sessions/turns", json!({"session":awaited})).0;
+    assert_eq!(ended["turns"][0]["outcome"], "cancelled", "{ended}");
+    assert!(rpc.finish().success());
+}
+
+#[test]
+fn agents_stay_within_the_limit_and_every_background_task_reports() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let (mut cmd, request) = model(
+        home,
+        "require('smelt.plugins.delegate').setup({ model = 'test/test-model', idle_exit = 30, max_workers = 1 })",
+        7,
+    );
+    let _owner = worker({
+        cmd.args(["--mode", "read"]);
+        cmd
+    });
+    let mut rpc = RpcPeer::start(home, command(home).args(["control", "--stdio"]));
+    let parent = discover(&mut rpc);
+    let from_agent = |body: &Value| !body["tools"].to_string().contains("check_agents");
+    // The next request of the agent and of its parent, in any order.
+    let both = || {
+        let (first, second) = (request(), request());
+        if from_agent(&first.1) {
+            (first, second)
+        } else {
+            (second, first)
+        }
+    };
+    let task = |title: &str| json!({"title":title, "task":title, "background":true});
+
+    rpc.call("sessions/send", json!({"session":parent, "text":"go"}));
+    let calls = ["One", "Two"].map(|title| ("delegate", task(title)));
+    call_tools(request().0, calls);
+    let ((agent, _), (stream, body)) = both();
+    let messages = body["messages"].as_array().unwrap();
+    let (started, refused): (Vec<_>, Vec<_>) = messages[messages.len() - 2..]
+        .iter()
+        .map(|result| result["content"].as_str().unwrap())
+        .partition(|result| result.contains("running"));
+    assert_eq!(started.len(), 1, "{body}");
+    assert!(refused[0].contains("1 agents already work"), "{body}");
+    let started: Value = serde_json::from_str(started[0]).unwrap();
+
+    // An agent that works takes more, which waits its turn.
+    let mut more = task("More");
+    more["agent"] = started["agent"].clone();
+    call_tool(stream, "delegate", more);
+    let (stream, body) = request();
+    let queued = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+    assert!(queued.contains("running"), "{queued}");
+    answer(stream, "waiting");
+
+    answer(agent, "first result");
+    let ((agent, _), (stream, body)) = both();
+    assert!(
+        body["messages"].to_string().contains("first result"),
+        "{body}"
+    );
+    answer(stream, "noted");
+    answer(agent, "second result");
+    let (stream, body) = request();
+    assert!(
+        body["messages"].to_string().contains("second result"),
+        "{body}"
+    );
+    answer(stream, "done");
     assert!(rpc.finish().success());
 }

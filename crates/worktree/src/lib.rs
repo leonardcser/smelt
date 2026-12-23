@@ -61,6 +61,24 @@ impl ProjectContext {
     pub fn main_root(&self) -> Option<PathBuf> {
         main_worktree(self.repository_key.as_deref()?).filter(|main| *main != self.active_root)
     }
+
+    /// A managed worktree's path as shown to the user, from the project's
+    /// root or home. Empty outside a managed worktree.
+    pub fn display_path(&self, home: &Path) -> String {
+        if !self.managed_worktree {
+            return String::new();
+        }
+        let in_project = self
+            .base_path
+            .as_deref()
+            .and_then(|base| self.active_root.strip_prefix(base).ok());
+        match in_project {
+            Some(suffix) => suffix.display().to_string(),
+            None => smelt_paths::collapse_tilde_from(&self.active_root, home)
+                .display()
+                .to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -888,6 +906,26 @@ mod tests {
         git(dir.path(), &["add", "README.md"]);
         git(dir.path(), &["commit", "-q", "-m", "init"]);
         dir
+    }
+
+    #[test]
+    fn display_path_is_relative_to_the_project_root() {
+        let context = ProjectContext {
+            project_name: "smelt".into(),
+            active_root: "/home/dev/smelt/.worktrees/test".into(),
+            branch: "test".into(),
+            default_base: "main".into(),
+            default_base_path: Some("/home/dev/smelt".into()),
+            managed_worktree: true,
+            worktree_name: Some("test".into()),
+            base_path: Some("/home/dev/smelt".into()),
+            repository_key: Some("/home/dev/smelt/.git".into()),
+            allowed_roots: Vec::new(),
+        };
+        assert_eq!(
+            context.display_path(Path::new("/home/dev")),
+            ".worktrees/test"
+        );
     }
 
     #[test]

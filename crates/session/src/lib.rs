@@ -224,6 +224,7 @@ mod error;
 pub mod history;
 pub mod id;
 mod open;
+mod saved;
 mod snapshots;
 mod storage;
 pub mod turns;
@@ -233,6 +234,7 @@ pub use document::{
 };
 pub use ephemeral_dir::EphemeralDir;
 pub use open::{OpenSession, PersistenceReport, SaveStatus, SessionAccess};
+pub use saved::SavedSession;
 pub use snapshots::{CheckpointEvents, HistorySnapshots};
 pub use storage::*;
 

@@ -225,23 +225,30 @@ fn maybe_run_lsp_daemon_command(runtime: &tokio::runtime::Runtime) -> bool {
     true
 }
 
+/// Moves to the directory the saved session worked in. `None` without a saved
+/// directory; an error once that directory is gone.
 fn restore_canonical_session_cwd_for_launch(
     env: &smelt_core::env::RuntimeEnv,
     id_or_prefix: &str,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>, String> {
     let sessions = smelt_session::SessionStorage::new(env.state_dir().clone());
-    let session = sessions.load_state(id_or_prefix).ok()?;
-    let requested = session.cwd.as_deref()?.trim();
-    if requested.is_empty() {
-        return None;
-    }
-    let cwd = std::fs::canonicalize(requested).ok()?;
-    if !cwd.is_dir() || std::env::set_current_dir(&cwd).is_err() {
-        return None;
-    }
+    let Some(saved) = sessions
+        .load_state(id_or_prefix)
+        .ok()
+        .and_then(|session| session.cwd)
+        .filter(|cwd| !cwd.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    let enter = || {
+        let cwd = std::fs::canonicalize(saved.trim())?;
+        std::env::set_current_dir(&cwd)?;
+        std::io::Result::Ok(cwd)
+    };
+    let cwd = enter().map_err(|error| format!("cannot continue in {}: {error}", saved.trim()))?;
     std::env::set_var("PWD", &cwd);
     env.set_cwd(cwd.clone());
-    Some(cwd)
+    Ok(Some(cwd))
 }
 
 fn main() {
@@ -286,10 +293,14 @@ fn main() {
         .build()
         .expect("create tokio runtime");
     drop(runtime_startup);
-    if control::try_run(&runtime) || maybe_run_lsp_daemon_command(&runtime) {
+    if control::try_run(&runtime, exe.as_deref()) || maybe_run_lsp_daemon_command(&runtime) {
         return;
     }
-    let restart = runtime.block_on(async_main(program_resume, handoff_path.map(PathBuf::from)));
+    let restart = runtime.block_on(async_main(
+        program_resume,
+        handoff_path.map(PathBuf::from),
+        exe.clone(),
+    ));
     // Background work ends with the runtime, as it does on exit.
     drop(runtime);
     if let Some(restart) = restart {
@@ -310,6 +321,7 @@ fn main() {
 async fn async_main(
     program_resume: Option<tui::program_resume::ProgramResume>,
     handoff_path: Option<PathBuf>,
+    exe: Option<PathBuf>,
 ) -> Option<restart::Restart> {
     // Argv's launch flags apply before anything reads the environment: `-C`
     // moves the process, and `--config` or `--clean` picks the user config.
@@ -322,7 +334,11 @@ async fn async_main(
         lua: cli_lua,
     } = startup::prepare_launch(std::env::args_os(), smelt_paths::process_cwd());
     let environment_startup = smelt_perf::perf::begin("startup:environment");
-    let env = Arc::new(smelt_core::env::RuntimeEnv::snapshot().with_user_config(config));
+    let env = Arc::new(
+        smelt_core::env::RuntimeEnv::snapshot()
+            .with_user_config(config)
+            .with_exe(exe),
+    );
     drop(environment_startup);
 
     // Mirror the embedded runtime tree to the user data directory's `builtins/` tree
@@ -458,12 +474,17 @@ async fn async_main(
         args.ephemeral = true;
     }
 
-    if let Some(restored_cwd) = resume_flag
-        .as_deref()
-        .filter(|id| !id.is_empty())
-        .and_then(|id| restore_canonical_session_cwd_for_launch(&env, id))
-    {
-        cwd = restored_cwd;
+    if let Some(id) = resume_flag.as_deref().filter(|id| !id.is_empty()) {
+        match restore_canonical_session_cwd_for_launch(&env, id) {
+            Ok(restored) => cwd = restored.unwrap_or(cwd),
+            // Nobody watches a session in the background, so it must not work
+            // in a directory that its conversation is not about.
+            Err(error) if args.headless && args.control => {
+                eprintln!("error: {error}");
+                std::process::exit(1);
+            }
+            Err(_) => {}
+        }
     }
     // Git runs while Lua loads; the workspace reads the result when it is built.
     smelt_worktree::ProjectSnapshot::prefetch(env.cwd().to_path_buf());
@@ -720,6 +741,7 @@ async fn async_main(
                     resume_flag,
                     initial_message,
                     headless_cancel,
+                    args.idle_exit.map(std::time::Duration::from_secs),
                 )
                 .await
             {

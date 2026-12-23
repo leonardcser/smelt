@@ -105,7 +105,7 @@ async fn serve(
                 }
                 return Ok(());
             }
-            Ok(response) => response.resolve().await,
+            Ok(response) => response.reply().wait().await,
             Err(error) => Err(error),
         };
         writer

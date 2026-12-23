@@ -1,0 +1,221 @@
+//! Starts a session in a process of its own. It belongs to nobody: it outlives
+//! whoever started it, and any client that knows its ID can use it.
+use crate::client::running;
+use crate::public_status::read_status_for_pid;
+use crate::SessionError;
+use serde::Deserialize;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
+use tokio::process::{Child, Command};
+use tokio::time::{sleep, timeout};
+
+/// Loading a large session or a slow config takes seconds, not minutes.
+const READY: Duration = Duration::from_secs(60);
+
+/// How to start sessions like this process would.
+#[derive(Clone, Debug)]
+pub struct Launcher {
+    /// The installed executable. Resolved for every start, so a session
+    /// started after an upgrade runs the new version.
+    pub exe: PathBuf,
+    /// Holds what each session prints, such as failed turns.
+    pub logs: PathBuf,
+    /// Launch flags that select the user's config.
+    pub config: Vec<String>,
+}
+
+/// The session to start. What is absent comes from the config, or from the
+/// saved session that continues.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Start {
+    /// Continue this session, in the directory it worked in. One that already
+    /// runs stays as it is.
+    pub resume: Option<String>,
+    /// Defaults to the starter's directory.
+    pub cwd: Option<PathBuf>,
+    pub model: Option<String>,
+    pub mode: Option<String>,
+    pub reasoning: Option<String>,
+    /// The public key that signs approvals. Without one, a call that needs
+    /// approval is denied.
+    pub approver: Option<String>,
+    /// Runs in the session after its config, to specialize it. Sessions that it
+    /// starts run it too.
+    pub lua: Option<String>,
+    /// Exit after this many seconds without work.
+    pub idle_exit: Option<u64>,
+}
+
+impl Start {
+    fn args(&self) -> impl Iterator<Item = String> {
+        let flag = |name: &str, value: &Option<String>| {
+            // Attached, so a value can never read as another flag.
+            value.as_ref().map(|value| format!("--{name}={value}"))
+        };
+        [
+            Some("--headless".into()),
+            Some("--control".into()),
+            flag("resume", &self.resume),
+            flag("model", &self.model),
+            flag("mode", &self.mode),
+            flag("reasoning-effort", &self.reasoning),
+            flag("idle-exit", &self.idle_exit.map(|s| s.to_string())),
+            self.approver
+                .as_ref()
+                .map(|key| format!("--set=control_approver={key}")),
+            flag("lua", &self.lua),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
+impl Launcher {
+    /// Returns the session's ID once it accepts requests, which a session to
+    /// resume may do already. Dropping the future before that ends the process
+    /// it started.
+    pub async fn start(&self, start: Start) -> Result<String, SessionError> {
+        let Some(session) = start.resume.clone() else {
+            return self.launch(start).await;
+        };
+        if start.cwd.is_some() {
+            return Err("a resumed session keeps its directory; drop cwd".into());
+        }
+        if let Some(running) = running(&session)? {
+            return Ok(running);
+        }
+        match self.launch(start).await {
+            // Someone else resumed it first.
+            Err(error) => running(&session)?.ok_or(error),
+            started => started,
+        }
+    }
+
+    async fn launch(&self, start: Start) -> Result<String, SessionError> {
+        if let Some(cwd) = start.cwd.as_ref().filter(|cwd| !cwd.is_dir()) {
+            return Err(format!("{} is not a directory", cwd.display()).into());
+        }
+        let (log, output) =
+            create_log(&self.logs).map_err(|e| format!("cannot create the session log: {e}"))?;
+        let mut command = Command::new(&self.exe);
+        command
+            .args(&self.config)
+            .args(start.args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(output);
+        if let Some(cwd) = &start.cwd {
+            command.current_dir(cwd).env("PWD", cwd);
+        }
+        for name in [
+            protocol::event::CONTROL_SESSION_ENV,
+            protocol::event::CONTROL_SOCKET_ENV,
+            protocol::event::CONTROL_TURN_ENV,
+        ] {
+            command.env_remove(name);
+        }
+        detach(&mut command);
+        let child = command
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", self.exe.display()))?;
+        let mut starting = Starting(Some(child));
+        let session = timeout(READY, starting.ready())
+            .await
+            .unwrap_or_else(|_| Err("the session did not start in time".into()));
+        match session {
+            Ok(session) => {
+                // The runtime reaps the process when it exits.
+                starting.0 = None;
+                Ok(session)
+            }
+            Err(error) => {
+                let printed = std::fs::read_to_string(&log).unwrap_or_default();
+                let _ = std::fs::remove_file(&log);
+                let reason = printed.trim();
+                Err(match reason.strip_prefix("error: ").unwrap_or(reason) {
+                    "" => error,
+                    reason => reason.into(),
+                })
+            }
+        }
+    }
+}
+
+/// A process that does not accept requests yet. Dropping it ends the process
+/// with everything it started.
+struct Starting(Option<Child>);
+
+impl Starting {
+    async fn ready(&mut self) -> Result<String, SessionError> {
+        let child = self.0.as_mut().expect("the process is starting");
+        let pid = child.id().ok_or("the session exited")?;
+        loop {
+            if let Ok(status) = read_status_for_pid(pid) {
+                if status.report.control.is_some() {
+                    return Ok(status.report.session.id);
+                }
+            }
+            tokio::select! {
+                status = child.wait() => {
+                    let status = status.map_err(|e| e.to_string())?;
+                    return Err(format!("the session exited: {status}").into());
+                }
+                _ = sleep(Duration::from_millis(20)) => {}
+            }
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        #[cfg(unix)]
+        if let Some(pid) = child.id() {
+            // SAFETY: the process is not reaped, so its ID still names the
+            // group that it leads.
+            unsafe { libc::kill(-(pid as libc::pid_t), libc::SIGKILL) };
+        }
+        let _ = child.start_kill();
+    }
+}
+
+/// Gives the process a session of its own, so closing the starter's terminal
+/// or interrupting it there never reaches it.
+fn detach(command: &mut Command) {
+    #[cfg(unix)]
+    // SAFETY: the hook runs in the forked child and only calls `setsid`, which
+    // is async-signal-safe.
+    unsafe {
+        command.pre_exec(|| match libc::setsid() {
+            -1 => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+fn create_log(dir: &Path) -> std::io::Result<(PathBuf, File)> {
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(format!(
+        "{}-{}-{}.stderr",
+        protocol::clock::unix_secs(SystemTime::now()),
+        std::process::id(),
+        STARTED.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut options = File::options();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    Ok((path.clone(), options.open(path)?))
+}

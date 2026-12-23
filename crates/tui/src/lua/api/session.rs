@@ -1,7 +1,8 @@
-//! `smelt.session` bindings - current session metadata, turn list,
-//! message reads, rewind, list / load / delete persisted sessions.
+//! `smelt.session` and `smelt.sessions` bindings that need the terminal UI:
+//! control, title, rewind, fork, and loading, previewing or deleting saved
+//! sessions.
 
-use lua_doc_derive::{LuaAlias, LuaOpts};
+use lua_doc_derive::LuaOpts;
 use mlua::prelude::*;
 use smelt_core::lua::doc::Tier;
 use smelt_core::lua::index::LuaIndex;
@@ -36,149 +37,6 @@ async fn run_rewind_page_read(
     .map_err(|error| format!("rewind page worker failed: {error}"))?
 }
 
-/// What an event delivered with `smelt.session.deliver` is.
-#[derive(Clone, Copy, LuaAlias)]
-#[lua(name = "smelt.session.DeliveryEvent")]
-enum DeliveryEventKind {
-    Notice,
-    Custom,
-    AgentMessage,
-    MonitorEvent,
-    AgentWaiting,
-    AgentEnded,
-    ProcessEnded,
-}
-
-/// How a background process ended.
-#[derive(Clone, Copy, LuaAlias)]
-#[lua(
-    name = "smelt.session.JobTermination",
-    mirror = "protocol::JobTermination"
-)]
-enum LuaJobTermination {
-    Exited,
-    Signaled,
-    #[lua(rename = "oom")]
-    OutOfMemory,
-    Stopped,
-    Failed,
-}
-
-/// The state of an agent that works in the background.
-#[derive(Clone, Copy, LuaAlias)]
-#[lua(name = "smelt.session.AgentStatus", mirror = "protocol::AgentStatus")]
-enum LuaAgentStatus {
-    Queued,
-    Running,
-    Waiting,
-    Completed,
-    Blocked,
-    Failed,
-    Cancelled,
-}
-
-/// An event for `smelt.session.deliver`. A field that names events is
-/// required for them.
-#[derive(LuaOpts)]
-#[lua(name = "smelt.session.DeliverSpec")]
-struct DeliverSpec {
-    /// Text the model reads.
-    body: String,
-    /// What the event is.
-    event: DeliveryEventKind,
-    /// `custom`: stable name that transcript selectors match.
-    topic: Option<String>,
-    /// `custom`: title in the transcript.
-    label: Option<String>,
-    /// `agent_message`: who wrote.
-    from: Option<String>,
-    /// `monitor_event` and `process_ended`: id of the background process.
-    process_id: Option<String>,
-    /// `monitor_event`: name of the monitor. `process_ended`: what the process did, shown instead of its id; optional.
-    name: Option<String>,
-    /// `agent_waiting` and `agent_ended`: id of the agent.
-    agent_id: Option<String>,
-    /// `agent_waiting` and `agent_ended`: title of the agent's task.
-    title: Option<String>,
-    /// `agent_ended`: how the agent ended.
-    status: Option<LuaAgentStatus>,
-    /// `process_ended`: how the process ended.
-    termination: Option<LuaJobTermination>,
-    /// `process_ended`: exit code, when it has one.
-    exit_code: Option<i32>,
-}
-
-impl DeliverSpec {
-    fn into_note(self) -> LuaResult<protocol::HistoryNote> {
-        use protocol::DeliveryEvent;
-        fn need<T>(value: Option<T>, field: &str) -> LuaResult<T> {
-            value.ok_or_else(|| {
-                LuaError::external(format!("smelt.session.DeliverSpec.{field}: required"))
-            })
-        }
-        let event = match self.event {
-            DeliveryEventKind::Notice => DeliveryEvent::Notice,
-            DeliveryEventKind::Custom => DeliveryEvent::Custom {
-                topic: need(self.topic, "topic")?,
-                label: need(self.label, "label")?,
-            },
-            DeliveryEventKind::AgentMessage => DeliveryEvent::AgentMessage {
-                from: need(self.from, "from")?,
-            },
-            DeliveryEventKind::MonitorEvent => DeliveryEvent::MonitorEvent {
-                process_id: need(self.process_id, "process_id")?,
-                name: need(self.name, "name")?,
-            },
-            DeliveryEventKind::AgentWaiting => DeliveryEvent::AgentWaiting {
-                agent_id: need(self.agent_id, "agent_id")?,
-                title: need(self.title, "title")?,
-            },
-            DeliveryEventKind::AgentEnded => DeliveryEvent::AgentEnded {
-                agent_id: need(self.agent_id, "agent_id")?,
-                title: need(self.title, "title")?,
-                status: need(self.status, "status")?.into(),
-                ended_at_ms: None,
-            },
-            DeliveryEventKind::ProcessEnded => DeliveryEvent::process_ended(
-                need(self.process_id, "process_id")?,
-                self.exit_code,
-                need(self.termination, "termination")?.into(),
-            )
-            .named(self.name),
-        };
-        delivery_note(event, self.body)
-    }
-}
-
-fn delivery_note(event: protocol::DeliveryEvent, body: String) -> LuaResult<protocol::HistoryNote> {
-    use protocol::{DeliveryEvent, HistoryNote};
-    if body.len() > 65536 {
-        return Err(LuaError::external("delivery body exceeds 64 KiB"));
-    }
-    if event == DeliveryEvent::Notice {
-        if body.trim().is_empty() {
-            return Err(LuaError::external("empty notice"));
-        }
-        return Ok(HistoryNote::notice(body));
-    }
-    for field in [
-        Some(event.source_name()),
-        event.job_id(),
-        match &event {
-            DeliveryEvent::Custom { topic, .. } => Some(topic.as_str()),
-            _ => None,
-        },
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if field.trim().is_empty() || field.len() > 256 || field.chars().any(char::is_control) {
-            return Err(LuaError::external("delivery identifiers and labels must be nonempty, single-line and at most 256 bytes"));
-        }
-    }
-    Ok(HistoryNote::delivery(event, body))
-}
-
 /// Options for `smelt.session.set_title`.
 #[derive(Debug, Default, LuaOpts)]
 #[lua(name = "smelt.session.SetTitleOpts")]
@@ -190,202 +48,6 @@ pub struct SetTitleOpts {
     pub history_count: Option<usize>,
 }
 
-/// Byte cap on the history a `messages` or `conversation` read with a
-/// `limit` scans back through.
-const HISTORY_TAIL_MAX_BYTES: usize = 1024 * 1024;
-
-/// A saved session as `smelt.sessions.list` returns it.
-#[derive(serde::Serialize)]
-struct SessionEntry {
-    id: String,
-    title: Option<String>,
-    slug: Option<String>,
-    subtitle: Option<String>,
-    cwd: Option<String>,
-    project: Option<ProjectEntry>,
-    worktree: Option<String>,
-    /// The directory, or the worktree, the session ran in is gone.
-    gone: bool,
-    parent_id: Option<String>,
-    updated_at_ms: u64,
-    created_at_ms: u64,
-    size_bytes: Option<u64>,
-}
-
-/// The project a listed session ran in.
-#[derive(Clone, serde::Serialize)]
-struct ProjectEntry {
-    name: String,
-    root: String,
-    /// Whether it is the project of the current working directory.
-    current: bool,
-}
-
-impl SessionEntry {
-    fn new(meta: smelt_session::SessionListMeta, places: &mut smelt_worktree::Placer) -> Self {
-        let place = meta.cwd.as_deref().map(|cwd| places.lookup(cwd.as_ref()));
-        let project = place.map(|(place, current)| ProjectEntry {
-            name: place.project_name.clone(),
-            root: place.project.display().to_string(),
-            current,
-        });
-        Self {
-            id: meta.id,
-            title: meta.title,
-            slug: meta.slug,
-            subtitle: meta.first_user_message.as_deref().map(str::to_owned),
-            cwd: meta.cwd,
-            project,
-            worktree: place.and_then(|(place, _)| place.worktree.clone()),
-            gone: place.is_some_and(|(place, _)| !place.exists),
-            parent_id: meta.parent_id,
-            updated_at_ms: meta.updated_at_ms,
-            created_at_ms: meta.created_at_ms,
-            size_bytes: meta.text_bytes,
-        }
-    }
-}
-
-fn usage_to_lua(lua: &Lua, usage: &protocol::TokenUsage) -> LuaResult<mlua::Table> {
-    let t = lua.create_table()?;
-    let input = u64::from(usage.prompt_tokens.unwrap_or(0));
-    let output = u64::from(usage.completion_tokens.unwrap_or(0));
-    let cache_read = u64::from(usage.cache_read_tokens.unwrap_or(0));
-    let cache_write = u64::from(usage.cache_write_tokens.unwrap_or(0));
-    let reasoning = u64::from(usage.reasoning_tokens.unwrap_or(0));
-    let cached_input = cache_read + cache_write;
-    let input_total = input + cached_input;
-    let standard_total = input + output;
-    t.set("input", input)?;
-    t.set("output", output)?;
-    t.set("cache_read", cache_read)?;
-    t.set("cache_write", cache_write)?;
-    t.set("cached_input", cached_input)?;
-    t.set("input_total", input_total)?;
-    t.set("reasoning", reasoning)?;
-    t.set("standard_total", standard_total)?;
-    // The denominator is input + cache_read: input is the count of tokens the
-    // provider had to read fresh, cache_read is the count served from cache.
-    // Together they cover the prefix this turn consumed.
-    let denom = input + cache_read;
-    if denom > 0 {
-        t.set("cache_hit_ratio", cache_read as f64 / denom as f64)?;
-    }
-    Ok(t)
-}
-
-fn role_name(role: &protocol::Role) -> &'static str {
-    match role {
-        protocol::Role::System => "system",
-        protocol::Role::User => "user",
-        protocol::Role::Assistant => "assistant",
-        protocol::Role::Tool => "tool",
-    }
-}
-
-/// A transcript message as `smelt.session.messages` returns it.
-#[derive(serde::Serialize)]
-struct MessageRow {
-    role: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reasoning_content: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_calls: Option<Vec<ToolCallRow>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    is_error: bool,
-}
-
-#[derive(serde::Serialize)]
-struct ToolCallRow {
-    id: String,
-    #[serde(rename = "type")]
-    kind: &'static str,
-    function: FunctionCallRow,
-}
-
-#[derive(serde::Serialize)]
-struct FunctionCallRow {
-    name: String,
-    arguments: String,
-}
-
-impl From<protocol::Message> for MessageRow {
-    fn from(msg: protocol::Message) -> Self {
-        Self {
-            role: role_name(&msg.role),
-            content: msg.content.map(|c| c.text_content().into_owned()),
-            reasoning_content: msg.reasoning_content,
-            tool_calls: msg.tool_calls.map(|calls| {
-                calls
-                    .into_iter()
-                    .map(|call| ToolCallRow {
-                        id: call.id,
-                        kind: "function",
-                        function: FunctionCallRow {
-                            name: call.function.name,
-                            arguments: call.function.arguments,
-                        },
-                    })
-                    .collect()
-            }),
-            tool_call_id: msg.tool_call_id,
-            is_error: msg.is_error,
-        }
-    }
-}
-
-/// The rows a session history read returns.
-#[derive(Clone, Copy)]
-enum HistoryRows {
-    Conversation,
-    Messages,
-}
-
-/// A `smelt.session.messages` or `conversation` read, run off the UI thread
-/// when it needs storage.
-struct HistoryRequest {
-    history: smelt_session::history::HistoryRead,
-    limit: Option<usize>,
-    rows: HistoryRows,
-}
-
-impl HistoryRequest {
-    fn read(self) -> Result<serde_json::Value, String> {
-        let history = self.history.read()?;
-        let rows = match self.rows {
-            HistoryRows::Conversation => {
-                let rows = smelt_session::conversation::View::Content
-                    .rows(&history, self.limit.unwrap_or(usize::MAX));
-                Ok(serde_json::Value::Array(
-                    rows.into_iter()
-                        .map(|row| serde_json::json!({"role": row.role, "content": row.text}))
-                        .collect(),
-                ))
-            }
-            HistoryRows::Messages => {
-                let transcript: Vec<_> = history
-                    .into_iter()
-                    .filter(|item| !matches!(item, protocol::HistoryItem::Note(_)))
-                    .collect();
-                let mut messages = protocol::history_to_messages(&transcript);
-                if let Some(limit) = self.limit {
-                    messages.drain(..messages.len().saturating_sub(limit));
-                }
-                let rows: Vec<MessageRow> = messages.into_iter().map(MessageRow::from).collect();
-                serde_json::to_value(rows)
-            }
-        };
-        rows.map_err(|err| err.to_string())
-    }
-}
-
-struct HistoryTask(Option<HistoryRequest>);
-impl mlua::UserData for HistoryTask {}
-
 /// Options of `smelt.session.fork_aside`.
 #[derive(Default, LuaOpts)]
 #[lua(name = "smelt.session.ForkAsideOpts")]
@@ -394,14 +56,6 @@ struct ForkAsideOpts {
     messages: Option<mlua::Table>,
     /// Replaces the copied title.
     title: Option<String>,
-}
-
-/// Options of `smelt.session.messages` and `smelt.session.conversation`.
-#[derive(LuaOpts)]
-#[lua(name = "smelt.session.HistoryOpts")]
-struct HistoryOpts {
-    /// Return only the last rows, read from the recent part of the history.
-    limit: Option<usize>,
 }
 
 /// Options of the `smelt.session` rewind functions.
@@ -432,59 +86,13 @@ struct PreviewOpts {
     history_index: Option<LuaIndex>,
 }
 
-/// Capture a history read for `rows`. A read with `opts.limit` scans back
-/// through at most `HISTORY_TAIL_MAX_BYTES` of history and keeps the last
-/// `limit` rows; without one it reads the whole history. Returns the result
-/// when it needs no storage, else a request for `__start_history`.
-fn prepare_history(
-    lua: &Lua,
-    rows: HistoryRows,
-    opts: Option<HistoryOpts>,
-) -> LuaResult<mlua::Value> {
-    let limit = opts.and_then(|opts| opts.limit).map(|limit| limit.max(1));
-    let history = crate::lua::with_app(|app| match limit {
-        Some(_) => app
-            .conversation
-            .open()
-            .document()
-            .history()
-            .tail_read(usize::MAX, Some(HISTORY_TAIL_MAX_BYTES)),
-        None => Ok(app
-            .conversation
-            .document()
-            .history()
-            .range_read(0..app.session_history_len())),
-    })?;
-    let request = HistoryRequest {
-        history: history.map_err(mlua::Error::RuntimeError)?,
-        limit,
-        rows,
-    };
-    if request.history.needs_storage() {
-        return Ok(mlua::Value::UserData(
-            lua.create_userdata(HistoryTask(Some(request)))?,
-        ));
-    }
-    let result = match request.read() {
-        Ok(rows) => serde_json::json!({ "rows": rows }),
-        Err(err) => serde_json::json!({ "err": err }),
-    };
-    smelt_core::lua::value::from_json(lua, &result)
-}
-
 pub(super) fn register(
     lua: &Lua,
     smelt: &mlua::Table,
     shared: &std::sync::Arc<crate::lua::LuaShared>,
 ) -> LuaResult<()> {
     let m = LuaMod::extend(lua, smelt.get("session")?, "smelt.session", Tier::UiHost);
-    let saved = LuaMod::public(
-        lua,
-        smelt,
-        "sessions",
-        "Saved sessions: list, search, preview, open and delete them. `smelt.session` is the current one.",
-        Tier::UiHost,
-    )?;
+    let saved = LuaMod::extend(lua, smelt.get("sessions")?, "smelt.sessions", Tier::UiHost);
     m.live_only_fn(
         "control",
         "Return whether local control is active. Pass a boolean to override the control setting until smelt exits, as with `/control on` or `/control off`.",
@@ -496,7 +104,7 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "accept_messages",
-        "Accept messages that other local agents send with `smelt.peers.message`, even while local control is off. Lasts until this is called with `false` or smelt exits.",
+        "Accept messages that other local agents send with the `message` of a `smelt.sessions` handle, even while local control is off. Lasts until this is called with `false` or smelt exits.",
         &["accept"],
         |_, accept: bool| -> LuaResult<()> {
             smelt_core::lua::require_local()?;
@@ -516,19 +124,6 @@ pub(super) fn register(
                 app.set_session_title(title, slug, opts.history_count);
             })?;
             Ok(())
-        },
-    )?;
-    m.live_only_fn(
-        "deliver",
-        "Queue an event for the next model request, starting a turn if idle. Only the transcript shows the output of `process_ended`. Returns true, or `(nil, err)`.",
-        &["spec"],
-        |_, spec: DeliverSpec| -> LuaResult<(Option<bool>, Option<String>)> {
-            let note = spec.into_note()?;
-            let result = crate::lua::with_app(|app| app.enqueue_delivery(note))?;
-            Ok(match result {
-                Ok(()) => (Some(true), None),
-                Err(error) => (None, Some(error.to_owned())),
-            })
         },
     )?;
     m.live_only_fn(
@@ -582,44 +177,6 @@ pub(super) fn register(
         },
     )?;
     m.declaration_fn(
-        "info",
-        "Return current session metadata as `{ id, title?, slug?, first_user_message?, parent_id?, created_at_ms, updated_at_ms, session_cwd?, artifact_dir, ephemeral, history_count, message_count, message_count_approximate, turn_count, tokens, worktree }`. `artifact_dir` is the absolute directory for artifacts the session owns, such as plans: `artifacts/<id>/` under the state directory, or a temporary directory removed at exit for an ephemeral session. `worktree` is `{ managed, project, branch, name, path }`. Live model, context and cost readings are in `status()`.",
-        &[],
-        |lua, ()| -> LuaResult<mlua::Table> {
-            let out = lua.create_table()?;
-            if let Some(info) = crate::lua::try_with_app(|app| app.session_info()) {
-                let info = info.map_err(mlua::Error::RuntimeError)?;
-                out.set("id", info.id)?;
-                out.set("artifact_dir", info.artifact_dir.display().to_string())?;
-                out.set("ephemeral", info.ephemeral)?;
-                out.set("title", info.title)?;
-                out.set("slug", info.slug)?;
-                out.set("first_user_message", info.first_user_message.as_deref())?;
-                out.set("parent_id", info.parent_id)?;
-                out.set("created_at_ms", info.created_at_ms)?;
-                out.set("updated_at_ms", info.updated_at_ms)?;
-                out.set("session_cwd", info.session_cwd)?;
-                out.set("history_count", info.history_count)?;
-                out.set("message_count", info.message_count)?;
-                out.set(
-                    "message_count_approximate",
-                    info.message_count_approximate,
-                )?;
-                out.set("turn_count", info.turn_count)?;
-                out.set("tokens", usage_to_lua(lua, &info.usage)?)?;
-
-                let worktree = lua.create_table()?;
-                worktree.set("managed", info.managed_worktree)?;
-                worktree.set("project", info.project)?;
-                worktree.set("branch", info.branch)?;
-                worktree.set("name", info.worktree)?;
-                worktree.set("path", info.worktree_path)?;
-                out.set("worktree", worktree)?;
-            }
-            Ok(out)
-        },
-    )?;
-    m.declaration_fn(
         "resume_argv",
         "Return the command that reopens this session, such as `{ \"smelt\", \"--resume\", id }`, or `nil` while there is nothing to resume: the session is ephemeral or empty. Resuming restores the session's model, mode and reasoning effort. The program is `smelt` when that name on `PATH` runs this binary, else the binary's path. Quote it for a shell with `smelt.shell.join`.",
         &[],
@@ -627,38 +184,11 @@ pub(super) fn register(
             Ok(crate::lua::try_with_app(|app| app.conversation.resume_argv()).flatten())
         },
     )?;
-    m.private_live_only_fn(
-        "__prepare_messages",
-        &["opts"],
-        |lua, opts: Option<HistoryOpts>| prepare_history(lua, HistoryRows::Messages, opts),
-    )?;
-    m.private_live_only_fn(
-        "__prepare_conversation",
-        &["opts"],
-        |lua, opts: Option<HistoryOpts>| prepare_history(lua, HistoryRows::Conversation, opts),
-    )?;
-    let history = Arc::clone(&shared.core);
-    m.private_live_only_fn(
-        "__history",
-        &["request"],
-        move |_, request: mlua::Value| -> LuaResult<u64> {
-            let request = request
-                .as_userdata()
-                .ok_or_else(|| mlua::Error::RuntimeError("expected history request".into()))?
-                .borrow_mut::<HistoryTask>()?
-                .0
-                .take()
-                .ok_or_else(|| {
-                    mlua::Error::RuntimeError("history request already started".into())
-                })?;
-            Ok(history.start_blocking(move || LuaJson::new(request.read()?)))
-        },
-    )?;
     struct RewindPageTask(Option<crate::app::rewind::RewindPageRequest>);
     impl mlua::UserData for RewindPageTask {}
 
     m.private_live_only_fn(
-        "__prepare_turns",
+        "__prepare_rewind_points",
         &["before"],
         |lua, before: Option<LuaIndex>| -> LuaResult<mlua::Value> {
             let before = before.map(|index| index.0);
@@ -675,7 +205,7 @@ pub(super) fn register(
     )?;
     let turns = Arc::clone(&shared.core);
     m.private_live_only_fn(
-        "__turns",
+        "__rewind_points",
         &["request"],
         move |_, request: mlua::Value| -> LuaResult<u64> {
             let request = request
@@ -701,7 +231,7 @@ pub(super) fn register(
     )?;
     m.live_only_fn(
         "rewind_to",
-        "Rewind the session to the user turn at `history_index`, as `turns()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.",
+        "Rewind the session to the user turn at `history_index`, as `rewind_points()` returns it, putting that turn's text back in the prompt. Stored targets prepare in the background and apply only if the session and draft remain unchanged.",
         &["history_index", "opts"],
         |_, (history_index, opts): (LuaIndex, Option<RewindOpts>)| -> LuaResult<()> {
             let restore_vim_insert = opts
@@ -726,28 +256,6 @@ pub(super) fn register(
             })
         },
     )?;
-    let list = Arc::clone(&shared.core);
-    saved.private_live_only_fn("__list", &[], move |_, ()| -> LuaResult<u64> {
-        let (storage, current_id, (cwd, root)) = crate::lua::with_app(|app| {
-            (
-                app.conversation.open().sessions().clone(),
-                app.conversation.session().id.clone(),
-                app.worktree_paths(),
-            )
-        })?;
-        Ok(list.start_blocking(move || {
-            let sessions = storage
-                .list_all_sessions()
-                .map_err(|error| error.to_string())?;
-            let mut places = smelt_worktree::Placer::new(&cwd, Some(&root));
-            let entries: Vec<SessionEntry> = sessions
-                .into_iter()
-                .filter(|meta| meta.id != current_id)
-                .map(|meta| SessionEntry::new(meta, &mut places))
-                .collect();
-            LuaJson::new(entries)
-        }))
-    })?;
     m.live_only_fn(
         "retry_persistence",
         "Retry saving the session after a save failure. Returns true when a save was submitted. No automatic retry timer is used.",
@@ -770,37 +278,6 @@ pub(super) fn register(
             app.load_session_by_id(&id);
         })
     })?;
-    saved.fn_(
-        "text",
-        "Return the searchable conversation text of session `id`: user input, assistant replies and compaction summaries. Tool output, reasoning and status rows are excluded. Returns `nil` when the session is missing.",
-        &["id"],
-        |_, id: String| -> LuaResult<Option<String>> {
-            crate::lua::with_app(|app| app.conversation.open().sessions().load_conversation_text(&id).ok())
-        },
-    )?;
-    let search = Arc::clone(&shared.core);
-    saved.private_live_only_fn(
-        "__search",
-        &["query"],
-        move |_, query: String| -> LuaResult<u64> {
-            let storage = crate::lua::with_app(|app| app.conversation.open().sessions().clone())?;
-            Ok(search.start_blocking(move || {
-                let matches: Vec<_> = storage
-                    .search_matches(&query)
-                    .map_err(|error| error.to_string())?
-                    .into_iter()
-                    .map(|hit| {
-                        serde_json::json!({
-                            "id": hit.id,
-                            "history_index": LuaIndex(hit.history_idx as usize),
-                            "user_match": hit.user_match,
-                        })
-                    })
-                    .collect();
-                LuaJson::new(matches)
-            }))
-        },
-    )?;
     saved.live_only_fn(
         "clear_preview",
         "Cancel a pending session preview and release the viewport bound by `smelt.sessions.render_preview` on `win`. Does nothing for an unbound window. Set the buffer contents separately to show an empty state.",
@@ -1074,7 +551,7 @@ mod tests {
             page_tasks = {}
             for i = 1, 32 do
                 page_tasks[i] = smelt.spawn(function()
-                    smelt.session.turns()
+                    smelt.session.rewind_points()
                     pages_returned = pages_returned + 1
                 end)
             end
@@ -1093,7 +570,7 @@ mod tests {
         app.run_lua_result(
             r#"
             smelt.spawn(function()
-                local page = smelt.session.turns()
+                local page = smelt.session.rewind_points()
                 page_label = page.turns[1].label
                 pages_returned = pages_returned + 1
             end)
@@ -1139,9 +616,10 @@ mod tests {
         app.run_lua_result(
             r#"
             smelt.spawn(function()
-                local all = smelt.session.conversation()
-                local last = smelt.session.conversation({ limit = 1 })
-                read = all[1].content .. "," .. all[2].content .. "|" .. last[1].content .. "|" .. #last
+                local session = smelt.sessions.current()
+                local all = session:conversation().rows
+                local last = session:messages({ limit = 1 }).rows
+                read = all[1].text .. "," .. all[2].text .. "|" .. last[1].text .. "|" .. #last
             end)
         "#,
         )

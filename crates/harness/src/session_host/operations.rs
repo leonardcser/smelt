@@ -2,9 +2,9 @@
 //! they came from.
 use super::SessionFrontend;
 use smelt_control::{ControlError, SessionError, SubmissionId, SubmissionInfo, SubmissionState};
-use smelt_core::host::{TurnAnswer, TurnReceipt, TurnReply};
+use smelt_core::host::{QuestionReply, TurnReceipt, TurnReply};
 use smelt_session::turns::{RetryKey, Submission};
-use smelt_session::{RecordLog, SessionDocument};
+use smelt_session::RecordLog;
 use std::collections::VecDeque;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -27,9 +27,9 @@ struct Waiting {
 }
 
 impl Submissions {
-    pub fn track(&mut self, id: SubmissionId, retry: Option<RetryKey>, receipt: TurnReceipt) {
+    pub fn track(&mut self, submission: Submission, receipt: TurnReceipt) {
         self.0.push_front(Waiting {
-            submission: Submission { id, retry },
+            submission,
             receipt,
         });
         let mut settled = 0;
@@ -84,29 +84,6 @@ pub fn retry_key(key: String, text: &str) -> Result<RetryKey, SessionError> {
     })
 }
 
-/// The outcome of a finished turn as its submission reports it.
-fn settled<R: RecordLog>(
-    document: &SessionDocument<R>,
-    turn: u64,
-) -> Result<SubmissionState, SessionError> {
-    let record = document.turns().find(turn)?;
-    let pause = record.end.and_then(|end| end.pause);
-    Ok(match pause {
-        Some(pause) => SubmissionState::Failed {
-            error: SessionError::Turn { turn, pause },
-        },
-        None => SubmissionState::Complete(TurnAnswer {
-            turn,
-            text: record
-                .answer
-                .map(|index| document.answer_text(index))
-                .transpose()?
-                .flatten(),
-            text_omitted: record.rewound,
-        }),
-    })
-}
-
 impl<R: RecordLog, I: super::SessionInput> super::SessionRuntime<R, I> {
     /// The submission an earlier use of `retry` was accepted as.
     pub fn repeated(&self, retry: &RetryKey) -> Result<Option<SubmissionId>, SessionError> {
@@ -131,29 +108,16 @@ impl<R: RecordLog, I: super::SessionInput> super::SessionRuntime<R, I> {
             return Ok(Submitted::Live(entry.receipt.clone()));
         }
         let document = self.open.document();
-        let turn = document
-            .turns()
-            .iter()
-            .find(|turn| {
-                turn.submission
-                    .as_ref()
-                    .is_some_and(|s| s.id.as_str() == id)
-            })
-            .ok_or(ControlError::UnknownSubmission)?;
+        let turn = document.turns().submitted(id)?;
         if let Some(receipt) = self.turns.receipt(turn.id) {
             return Ok(Submitted::Live(receipt));
         }
-        settled(document, turn.id).map(Submitted::Settled)
+        let state = turn.state(|index| document.answer_text(index))?;
+        Ok(Submitted::Settled(state))
     }
 
     /// Newest first.
     pub fn submissions(&self) -> Vec<SubmissionInfo> {
-        let row = |submission: &Submission, state: &str, turn| SubmissionInfo {
-            submission: submission.id.clone(),
-            key: submission.retry.as_ref().map(|retry| retry.key.clone()),
-            state: state.into(),
-            turn,
-        };
         let waiting = self.submissions.0.iter().map(|entry| {
             let state = entry.receipt.inspect(|state| match state {
                 SubmissionState::Queued => "queued",
@@ -161,19 +125,10 @@ impl<R: RecordLog, I: super::SessionInput> super::SessionRuntime<R, I> {
                 SubmissionState::Withdrawn => "withdrawn",
                 _ => "failed",
             });
-            row(&entry.submission, state, None)
+            entry.submission.info(state, None)
         });
         let turns = self.open.document().turns();
-        waiting
-            .chain(turns.iter().rev().filter_map(|turn| {
-                let state = match turn.end {
-                    None => "running",
-                    Some(end) if end.pause.is_some() => "failed",
-                    Some(_) => "complete",
-                };
-                Some(row(turn.submission.as_ref()?, state, Some(turn.id)))
-            }))
-            .collect()
+        waiting.chain(turns.submissions()).collect()
     }
 
     /// A finished turn, whoever started it.
@@ -183,28 +138,7 @@ impl<R: RecordLog, I: super::SessionInput> super::SessionRuntime<R, I> {
         }
         let document = self.open.document();
         let turn = document.turns().find(id)?;
-        let summary = turn.end.ok_or(ControlError::TurnRunning)?;
-        let (text, text_omitted) = match settled(document, id)? {
-            SubmissionState::Complete(answer) => (answer.text, answer.text_omitted),
-            _ => (None, false),
-        };
-        Ok(smelt_control::TurnRecord {
-            summary,
-            text,
-            text_omitted,
-        })
-    }
-
-    pub fn turn_page(
-        &self,
-        after: u64,
-        limit: usize,
-    ) -> Result<smelt_control::TurnPage, SessionError> {
-        let max = protocol::session::MAX_TURNS;
-        if !(1..=max).contains(&limit) {
-            return Err(format!("expected a turn limit from 1 to {max}").into());
-        }
-        Ok(self.open.document().turns().page(after, limit))
+        turn.record(|index| document.answer_text(index))
     }
 }
 
@@ -215,12 +149,17 @@ fn only_settled_submissions_expire() {
         let id = SubmissionId::new(n);
         jobs.0.iter().any(|entry| entry.submission.id == id)
     };
+    let submission = |n| Submission {
+        id: SubmissionId::new(n),
+        retry: None,
+        from: None,
+    };
     let (_reply, receipt) = TurnReply::channel();
-    jobs.track(SubmissionId::new(0), None, receipt);
+    jobs.track(submission(0), receipt);
     for n in 1..=MAX_SETTLED as u64 + 1 {
         let (reply, receipt) = TurnReply::channel();
         drop(reply);
-        jobs.track(SubmissionId::new(n), None, receipt);
+        jobs.track(submission(n), receipt);
     }
     assert!(known(&jobs, 0));
     assert!(!known(&jobs, 1));
@@ -230,7 +169,7 @@ fn only_settled_submissions_expire() {
 /// A private question inherits the settled prefix, never writes a turn and
 /// never calls tools. The completion owns any admission permit until the
 /// backend answers, even when the caller has disconnected.
-pub fn ask(owner: &mut impl SessionFrontend, text: String, done: smelt_core::host::QuestionReply) {
+pub fn ask(owner: &mut impl SessionFrontend, text: String, done: QuestionReply) {
     use smelt_core::lua::ask::AskRequest;
     if text.trim().is_empty() {
         return done(Err("expected a nonblank question".into()));

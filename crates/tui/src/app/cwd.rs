@@ -243,23 +243,6 @@ impl WorkspaceState {
     }
 }
 
-fn worktree_display_path(
-    context: &smelt_worktree::ProjectContext,
-    home: &std::path::Path,
-) -> String {
-    if !context.managed_worktree {
-        return String::new();
-    }
-    if let Some(base_path) = context.base_path.as_deref() {
-        if let Ok(suffix) = context.active_root.strip_prefix(base_path) {
-            return suffix.display().to_string();
-        }
-    }
-    smelt_paths::collapse_tilde_from(&context.active_root, home)
-        .display()
-        .to_string()
-}
-
 impl TuiApp {
     /// Request a coherent project-context transition. Only the latest target
     /// is retained. Ordinary callers commit at the next idle safe point; model
@@ -514,8 +497,11 @@ impl TuiApp {
         );
     }
 
-    pub(crate) fn worktree_display_path(&self) -> String {
-        worktree_display_path(self.core.projects.active(), self.core.env.home())
+    fn worktree_display_path(&self) -> String {
+        self.core
+            .projects
+            .active()
+            .display_path(self.core.env.home())
     }
 
     pub(super) fn publish_workspace_signals(&mut self) {
@@ -554,7 +540,7 @@ impl TuiApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{worktree_display_path, StagedCwdTransition};
+    use super::StagedCwdTransition;
     use crate::app::lua_lifecycle::{CwdCause, CwdChange, CwdOwner, LuaTransition};
 
     fn tool_cwd_change(
@@ -1056,26 +1042,5 @@ mod tests {
         app.drain_idle_work();
         assert!(!app.cwd_change_pending());
         assert_eq!(app.core_probe().env.cwd(), original_cwd);
-    }
-
-    #[test]
-    fn worktree_display_path_is_relative_to_project_root() {
-        let context = smelt_worktree::ProjectContext {
-            project_name: "smelt".into(),
-            active_root: std::path::PathBuf::from("/home/dev/dev/smelt/.worktrees/test"),
-            branch: "test".into(),
-            default_base: "main".into(),
-            default_base_path: Some(std::path::PathBuf::from("/home/dev/dev/smelt")),
-            managed_worktree: true,
-            worktree_name: Some("test".into()),
-            base_path: Some(std::path::PathBuf::from("/home/dev/dev/smelt")),
-            repository_key: Some(std::path::PathBuf::from("/home/dev/dev/smelt/.git")),
-            allowed_roots: Vec::new(),
-        };
-
-        assert_eq!(
-            worktree_display_path(&context, std::path::Path::new("/home/dev")),
-            ".worktrees/test"
-        );
     }
 }

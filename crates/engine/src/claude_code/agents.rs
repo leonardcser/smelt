@@ -314,10 +314,7 @@ impl Agents {
             call_id: launch_id.map(str::to_owned),
             result: None,
             error: None,
-            capabilities: AgentCapabilities {
-                stop: true,
-                follow_up: false,
-            },
+            capabilities: AgentCapabilities { stop: true },
             usage: None,
             total_tokens: None,
             cost_usd: None,

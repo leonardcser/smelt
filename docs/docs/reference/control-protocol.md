@@ -18,16 +18,18 @@ order. Requests run side by side.
 ```
 
 `initialize` returns the protocol `version` (1), the `smelt` version and the
-`methods` that take a session, as names after `sessions/`.
+`methods` it serves, as names after `sessions/`. New methods, fields and events
+can appear in any version. Ignore those you don't know.
 
 `sessions/list` returns `{sessions, incompatible}`. `incompatible` has the
 `pid`, `version` and `session` ID of each running smelt whose status this
 version can't read, with or without control. Requests to it fail with
-`unsupported`. Restart it to run the installed version.
+`unsupported`, except for [saved results](#saved-results). Restart it to run the installed version.
 
 `session` is always the full session ID from `sessions/list`. It names the
 conversation, not the process: it still works after the session restarts, and
-fails with `unknown_session` while no controllable process has it open.
+fails with `unknown_session` while no controllable process has it open. The
+methods that read [saved results](#saved-results) work without one.
 
 To cancel a request, send the notification `$/cancelRequest` with its `id`.
 The request answers with error `-32800`. This stops waiting. It doesn't undo
@@ -35,6 +37,24 @@ the operation or cancel a turn.
 
 Keep stdin open. After EOF, smelt waits up to six seconds for replies, then
 disconnects without cancelling work.
+
+## Start a session
+
+`sessions/start` starts one in a process of its own and answers `{session}`
+once it accepts requests. It outlives the bridge. All parameters are optional:
+
+| Parameter   | Meaning                                                                                                                     |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `resume`    | ID of a session to continue in its directory. Not with `cwd`. One that already runs stays as it is, whatever else you pass. |
+| `cwd`       | Working directory. Defaults to that of the bridge.                                                                          |
+| `model`     | Model key                                                                                                                   |
+| `mode`      | Agent mode                                                                                                                  |
+| `reasoning` | Reasoning effort                                                                                                            |
+| `approver`  | Hex public key that [signs approvals](#sign-a-decision)                                                                     |
+| `idle_exit` | Exit after this many seconds without work                                                                                   |
+| `lua`       | Lua to run after the config. Sessions that it starts run it too.                                                            |
+
+Cancelling the request before it answers ends the process.
 
 ## Subscriptions
 
@@ -70,7 +90,7 @@ Every method here requires `session`.
 | Method                              | Other parameters                                  | Result                                                                                       |
 | ----------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `sessions/get`                      | None                                              | Live snapshot                                                                                |
-| `sessions/messages`                 | Optional `limit` (default 20), `before`           | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
+| `sessions/messages`                 | Optional `limit` (default 20), `before`, `view`   | `{rows, before, skipped}` with `{role, text}` rows, oldest first                             |
 | `sessions/last`                     | None                                              | String or `null`                                                                             |
 | `sessions/ask`                      | `text`                                            | String                                                                                       |
 | `sessions/send`                     | `text`, optional `wait` or `key`                  | `{accepted: true, submission, key?}`, or `{turn, text}` if `wait` is true                    |
@@ -78,7 +98,7 @@ Every method here requires `session`.
 | `sessions/steer`                    | `turn`, `text`                                    | Accepted                                                                                     |
 | `sessions/cancel`                   | `turn`                                            | Accepted                                                                                     |
 | `sessions/submission`               | `submission`                                      | `state`: `queued`, `preparing`, `running`, `complete`, `failed` or `withdrawn`               |
-| `sessions/submissions`              | None                                              | `{submission, key?, state, turn}` rows, newest first                                         |
+| `sessions/submissions`              | None                                              | `{submission, key?, from?, state, turn}` rows, newest first                                  |
 | `sessions/wait`                     | `submission`                                      | `{turn, text}` or an error                                                                   |
 | `sessions/withdraw`                 | `submission`                                      | Accepted if withdrawn or cancellation requested                                              |
 | `sessions/turns`                    | Optional `after` (0), `limit` (1-128, default 32) | `{turns, more, expired_through}`, oldest first                                               |
@@ -94,6 +114,10 @@ Every method here requires `session`.
 
 Accepted means `{"accepted":true}`.
 
+`view` is `display` (default), `content` for user input as the model read it,
+or `full`. Rows of the full view can have the role `tool` and add `reasoning`,
+`tool_calls`, `tool_call_id` and `is_error`.
+
 `outcome` is `complete`, `failed` or `cancelled`. `text` is `null` for turns
 that didn't complete and replies without text. `text_omitted: true` means a
 rewind removed the answer.
@@ -101,6 +125,12 @@ rewind removed the answer.
 A `key` is 1-128 ASCII letters, digits, `_` or `-`, and can't be combined with
 `wait`. The same key and text return the original acknowledgment without
 queuing more work.
+
+### Saved results
+
+While nobody runs the session, `messages`, `last`, `turn`, `turns`,
+`submission`, `submissions` and `wait` read what it saved. Cursors and IDs from
+the live session stay valid. A turn whose process died is `failed`.
 
 ### Messages between agents
 
@@ -156,6 +186,7 @@ saw. Never send a private key over RPC.
 | `turn_expired`        | The turn is older than the latest 128                               |
 | `unknown_turn`        | The session never ran this turn                                     |
 | `unknown_submission`  | The submission doesn't exist or its turn expired                    |
+| `disconnected`        | The session's process ended before it answered                      |
 | `submission_conflict` | The retry key was used with different text                          |
 | `response_too_large`  | The encoded response exceeds the 16 MiB frame limit                 |
 

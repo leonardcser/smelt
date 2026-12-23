@@ -3531,14 +3531,14 @@ mod tests {
         app.run_lua_result(
             r#"
                 smelt.spawn(function()
-                    local rows = smelt.session.conversation()
+                    local rows = smelt.sessions.current():conversation({ view = "content" }).rows
                     local contains_marker = false
                     for _, row in ipairs(rows) do
-                        if string.find(row.content, "%[smelt:process%]") then
+                        if string.find(row.text, "%[smelt:process%]") then
                             contains_marker = true
                         end
                     end
-                    read = { #rows, rows[1] and rows[1].content or "", contains_marker }
+                    read = { #rows, rows[1] and rows[1].text or "", contains_marker }
                 end)
                 "#,
         )
@@ -3575,8 +3575,8 @@ mod tests {
         app.run_lua_result(
             r#"
                 smelt.spawn(function()
-                    local rows = smelt.session.conversation({ limit = 2 })
-                    read = { #rows, rows[1] and rows[1].content or "", rows[2] and rows[2].content or "" }
+                    local rows = smelt.sessions.current():messages({ limit = 2, view = "content" }).rows
+                    read = { #rows, rows[1] and rows[1].text or "", rows[2] and rows[2].text or "" }
                 end)
                 "#,
         )

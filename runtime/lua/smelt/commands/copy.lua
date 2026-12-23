@@ -22,17 +22,19 @@ local function parse_args(args, flags)
 end
 
 local function select_messages(opts)
-  local rows, err = smelt.session.conversation()
-  if not rows then return nil, err end
-  local selected = {}
-  for i = #rows, 1, -1 do
-    local row = rows[i]
-    local content = row and row.content or ""
-    if content ~= "" and (not opts.role or row.role == opts.role) then
-      selected[#selected + 1] = row
-      if #selected >= opts.count then break end
+  local session = smelt.sessions.current()
+  local selected, before = {}, nil
+  repeat
+    local page, err = session:messages({ view = "content", limit = 200, before = before })
+    if not page then return nil, err end
+    for i = #page.rows, 1, -1 do
+      local row = page.rows[i]
+      if #selected < opts.count and row.text ~= "" and (not opts.role or row.role == opts.role) then
+        selected[#selected + 1] = row
+      end
     end
-  end
+    before = page.before
+  until not before or #selected >= opts.count
 
   local out = {}
   for i = #selected, 1, -1 do
@@ -49,12 +51,12 @@ end
 
 local function format_messages(rows, headers)
   if #rows == 1 and not headers then
-    return rows[1].content or ""
+    return rows[1].text
   end
 
   local parts = {}
   for _, row in ipairs(rows) do
-    parts[#parts + 1] = role_label(row.role) .. ":\n" .. (row.content or "")
+    parts[#parts + 1] = role_label(row.role) .. ":\n" .. row.text
   end
   return table.concat(parts, "\n\n")
 end

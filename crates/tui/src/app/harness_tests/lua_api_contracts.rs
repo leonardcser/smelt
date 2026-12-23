@@ -201,11 +201,11 @@ fn session_history_limit_counts_returned_rows() {
         r#"smelt.spawn(function()
             local function shape(rows)
                 local out = {}
-                for _, row in ipairs(rows) do out[#out + 1] = row.role .. ":" .. (row.content or "") end
+                for _, row in ipairs(rows) do out[#out + 1] = row.role .. ":" .. row.text end
                 return table.concat(out, ",")
             end
-            _G.conversation = shape(smelt.session.conversation({ limit = 2 }))
-            _G.messages = shape(smelt.session.messages({ limit = 3 }))
+            _G.conversation = shape(smelt.sessions.current():messages({ limit = 2 }).rows)
+            _G.messages = shape(smelt.sessions.current():messages({ view = "full", limit = 3 }).rows)
         end)"#,
     ));
     app.drive_lua_tasks();

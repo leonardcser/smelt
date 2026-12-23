@@ -7,7 +7,7 @@
 use crate::app::TuiApp;
 use crate::lua::ui_ops;
 use scoped_tls_hkt::scoped_thread_local;
-use smelt_harness::session_host::{operations, schedule};
+use smelt_harness::session_host::lua::LuaAccess;
 
 pub(crate) enum DeferredLuaOperation {
     WindowKeymap {
@@ -45,83 +45,6 @@ pub(crate) fn defer_registered_lua_operation(
         DEFERRED_LUA_OPERATIONS.with(|operations| operations.borrow_mut().push(operation));
     }
     registered
-}
-
-impl smelt_core::host::LuaSession for TuiApp {
-    fn session_id(&self) -> String {
-        self.conversation.session().id.clone()
-    }
-
-    fn status(&self) -> smelt_core::host::SessionStatus {
-        self.session_status()
-    }
-
-    fn submit(&mut self, text: String, reply: smelt_core::host::TurnReply) -> Result<(), String> {
-        if !self.agent_session() {
-            return Err("no agent session is running".into());
-        }
-        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        schedule::submit(
-            self,
-            schedule::Literal {
-                text,
-                sent_at_ms,
-                reply: Some(reply),
-            },
-        )
-    }
-
-    fn ask_private(&mut self, text: String, done: smelt_core::host::QuestionReply) {
-        operations::ask(self, text, done);
-    }
-
-    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
-        self.lua.shared().queue_command(command)
-    }
-
-    fn operations(&mut self) -> &mut dyn smelt_core::host::SessionOps {
-        self
-    }
-
-    fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.model_history_messages()
-    }
-
-    fn install_checkpoint(
-        &mut self,
-        kind: String,
-        summary: String,
-        first_live_message_index: usize,
-        tokens_before: Option<u32>,
-    ) -> bool {
-        self.install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
-    }
-
-    fn turn_epoch(&self) -> String {
-        self.conversation.runtime.turns.epoch()
-    }
-
-    fn ask(
-        &mut self,
-        system: Option<String>,
-        request: smelt_core::lua::ask::AskRequest,
-    ) -> Result<(), String> {
-        smelt_harness::session_host::ask::send(self, system, request)
-    }
-
-    fn begin_context_recalculation(
-        &mut self,
-        label: String,
-    ) -> Box<dyn smelt_core::host::ContextWork> {
-        Box::new(self.begin_context_recalculation(label))
-    }
-
-    fn set_compaction_preview(&mut self, summary: Option<String>) {
-        match summary {
-            Some(summary) => self.update_compaction_preview(summary),
-            None => self.clear_compaction_preview(),
-        }
-    }
 }
 
 fn drain_deferred_lua_operations(app: &mut TuiApp) {
@@ -178,7 +101,7 @@ impl smelt_core::host::LuaHost for TuiCoreBridge {
         &mut self,
         callback: &mut dyn FnMut(&mut dyn smelt_core::host::LuaSession),
     ) -> bool {
-        try_with_app(|app| callback(app)).is_some()
+        try_with_app(|app| callback(&mut LuaAccess(app))).is_some()
     }
 
     fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
@@ -251,7 +174,7 @@ pub(crate) fn with_app<R>(callback: impl FnOnce(&mut TuiApp) -> R) -> mlua::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smelt_core::host::LuaSession as _;
+    use smelt_harness::session_host::SessionFrontend as _;
 
     #[test]
     fn nested_scope_restores_the_outer_app() {

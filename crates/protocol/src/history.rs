@@ -1092,6 +1092,17 @@ impl HistoryItem {
         }
     }
 
+    /// What an assistant step says, without its reasoning or tool calls.
+    pub fn assistant_text(&self) -> Option<String> {
+        match self {
+            HistoryItem::Assistant(step) => step
+                .content
+                .as_ref()
+                .map(|content| content.text_content().into_owned()),
+            _ => None,
+        }
+    }
+
     pub fn as_note(&self) -> Option<&HistoryNote> {
         match self {
             HistoryItem::Note(note) => Some(note),

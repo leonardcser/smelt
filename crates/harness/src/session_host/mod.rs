@@ -9,6 +9,7 @@ pub mod dispatch;
 pub mod events;
 pub mod input;
 pub mod inspect;
+pub mod lua;
 pub mod model;
 pub mod observe;
 pub mod operations;
@@ -26,7 +27,7 @@ use schedule::SessionInput;
 use smelt_control::public_status::{
     LiveActivity, PublicReason, PublicState, PublicWorkspace, StatusReport,
 };
-use smelt_core::host::QuestionReply;
+use smelt_core::host::{ContextWork, QuestionReply};
 use smelt_core::lua::runtime::LuaExecution;
 use smelt_core::lua::{ToolInvocationContext, ToolVisibility};
 use smelt_core::runtime::Core;
@@ -265,6 +266,11 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
     /// End the owner, which already has no work of its own left.
     fn exit(&mut self, intent: operations::ExitIntent) -> Result<(), String>;
 
+    /// Whether the frontend runs an agent, not just a view.
+    fn runs_turns(&self) -> bool {
+        true
+    }
+
     /// Input was queued from outside the frontend's loop. A loop that looks at
     /// the queue whenever it is idle needs nothing here.
     fn input_queued(&mut self) {}
@@ -281,7 +287,10 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
 
     /// Only the owner decides whether it can safely stop. Observers and
     /// receipt waiters don't count as session work.
-    fn check_exit(&mut self, intent: operations::ExitIntent) -> Result<(), String> {
+    fn check_exit(
+        &mut self,
+        intent: operations::ExitIntent,
+    ) -> Result<(), protocol::session::SessionError> {
         let id = self.open_session().session().id.clone();
         let core = self.core();
         let generation = core.lua_generation;
@@ -303,11 +312,12 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
             return Err("session has active or pending work".into());
         }
         let open = self.open_session_mut();
-        open.poll_settled(smelt_session::writer::ClosePolicy::RequireDurable)
-            .ok_or("session save is pending")??;
+        // A save on its way finishes before the owner ends.
+        let settled = open.poll_settled(smelt_session::writer::ClosePolicy::RequireDurable);
+        let saving = settled.transpose()?.is_none();
         if open.is_ephemeral()
             || open.is_read_only()
-            || open.has_unflushed_work()
+            || (!saving && open.has_unflushed_work())
             || (intent == operations::ExitIntent::Restart && open.document().history().is_empty())
         {
             return Err("operation requires a saved, writable session".into());
@@ -347,6 +357,26 @@ pub trait SessionFrontend: smelt_core::host::SessionOps {
         requests::drain(self);
         output
     }
+
+    /// Run a command once the Lua that asked for it returned.
+    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String>;
+
+    fn install_checkpoint(
+        &mut self,
+        kind: String,
+        summary: String,
+        first_live_message_index: usize,
+        tokens_before: Option<u32>,
+    ) -> bool;
+
+    /// Shows that the context is being recalculated. A frontend without a work
+    /// indicator only tracks it.
+    fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
+        Box::new(lua::UnshownWork::default())
+    }
+
+    /// Shows the summary a compaction is writing, or clears it.
+    fn set_compaction_preview(&mut self, _summary: Option<String>) {}
 
     /// Which tools this frontend can run.
     fn tool_visibility(&self) -> ToolVisibility;

@@ -35,6 +35,9 @@ pub trait SessionInput: QueueInput + From<Literal> {
 
 /// Accept text from a program. The frontend decides when idle work starts.
 pub fn submit(host: &mut impl SessionFrontend, literal: Literal) -> Result<(), String> {
+    if !host.runs_turns() {
+        return Err("no agent session is running".into());
+    }
     if host.open_session().is_read_only() {
         return Err("session is read-only".into());
     }

@@ -72,15 +72,41 @@ smelt owns the protocol, its permissions, the Unix socket and
 that adds TLS, logins, browsers or several machines belongs outside smelt and
 relays the same messages.
 
-## Building on live sessions
+## Addressing any session
 
-`smelt_control::Client` addresses one session by its ID and looks up the owner
-for each request, so it keeps working after a restart. The writer lock allows
-one owner per session. The CLI, the stdio bridge and Lua's `smelt.peers`
-share this crate. It has no engine, Lua or storage dependency.
+Any program or plugin can start a session, give it work, read it and stop it.
+Rust provides session handles and receipts. Lua decides who works for whom, so
+Rust never learns the words parent, worker or team.
+
+| Primitive   | What it is                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------ |
+| **Session** | A saved conversation with a stable ID. At most one process owns it.                                    |
+| **Handle**  | Addresses a session by ID, whether it is this one, live elsewhere or only saved. Holds no connection.  |
+| **Receipt** | Names one submission. Any process can check, await or cancel it, more than once.                       |
+| **Events**  | Lossy live hints. After a gap, read the turn log.                                                      |
+| **Start**   | Launches an owner that outlives its caller and returns its session ID.                                 |
+| **Store**   | `smelt.state.persistent`: named values with atomic updates, for a plugin's records.                    |
+
+```mermaid
+flowchart TB
+    Policy[Plugins: delegate, panel, pool, reviewer] --> Handle
+    Rust[Rust programs] --> Handle
+    CLI[smelt session, smelt control --stdio] --> Handle
+    Handle[smelt_control::Client] --> Resolve{Who owns this ID?}
+    Resolve -->|a process| Socket[Control socket]
+    Resolve -->|nobody| Saved[(Saved session)]
+    Socket --> There[Its session loop]
+    There --> Saved
+```
+
+`Client` looks up the owner for each request, so it keeps working after a
+restart. Only this lookup knows where a session runs. The CLI, the stdio bridge
+and Lua's `smelt.sessions` share it. `smelt-control` has no engine, Lua or
+storage dependency. `smelt_core::sessions` adds the reader of saved sessions.
 
 ```rust
-let client = smelt_control::Client::connect(session)?;
+let storage = SessionStorage::new(state_dir);
+let client = smelt_core::sessions::client(session, &storage);
 let mut stream = client.events().await?;
 let status = client.status().await?;
 let job = client.submit_keyed("Review the parser", "review-1").await?;
@@ -93,6 +119,50 @@ Use `client.submit(text)` without a retry key. Keep `job.id()` to reattach with
 cancel by the exact submission ID so a reused key cannot redirect a caller to
 a later turn.
 
+- **Saved reads:** Turns, submissions and messages come from the saved session
+  when no owner answers. The writer lock tells a running turn from one whose
+  process died, which counts as failed. One message cursor works before and
+  after the owner exits. The log keeps the latest 128 turns, so a plugin that
+  needs an answer for longer copies it.
+- **Starting:** `Launcher` runs a headless smelt in a process group of its own
+  and returns once that process accepts requests. A failed start returns the
+  reason and leaves no process. A missing directory is an error, never replaced
+  by another. With `idle_exit` the owner exits after that many seconds without
+  work, otherwise it runs until stopped. Requests that only read or change it
+  are not work. Resuming a session that already runs returns it as it is, so
+  "use it, start it if needed" is one call. A running owner keeps its binary;
+  the next start uses the installed one.
+- **Ending:** An idle owner accepts `stop` and `restart` even while it still
+  saves, and finishes the save before it exits. It refuses while it has work or
+  after a failed save.
+- **Access:** From Lua, a started session never gets more access than its
+  caller, and works only where its caller may. A resumed one brings its attached
+  projects, so they count too. Sandboxed commands cannot reach the control sockets below `full`
+  mode. Plugins can, because they run inside smelt. This does not isolate other
+  programs of the same user. Each submission records who sent it. That is a
+  label, not proof.
+- **Owner:** `session_host::operations` handles already authorized work. A
+  literal turn stays a turn even without a waiter. Steering is a separate input.
+  The frontend schedules actions on its own loop. Dropping an unstarted reply
+  withdraws only that submission. The engine binds its turn ID at acceptance.
+- **Identity:** A session ID names the conversation, a submission ID one input
+  and a turn ID one run. The turn log in the session store links them, so
+  results and retry keys survive a restart. Input that has not become a turn is
+  known only to its owner and lost with it. Send it again with the same key.
+  Waiting does not consume a result. `withdraw` removes the exact queued input
+  or checks that its turn is still current. Never infer completion from `last`.
+- **Reading:** `smelt_session::conversation::Query` is the only conversation
+  reader. `saved` reads a committed store snapshot. `live` captures a page for
+  `finish` off the owner thread. Choose the view deliberately and authorize
+  each page before reading. A cursor is not permission to read a session.
+- **Authority:** `send` speaks as the user. `message` speaks as another agent
+  and is all that a session without control accepts. Control is for trusted
+  callers, not a delegation grant. Changes that widen what a session may do
+  wait for a signature over the exact request, and a Lua command that needs one
+  fails instead of pausing.
+
+### In the same process
+
 For a channel owner, `SessionHandle::snapshot()`, `observe()` and `ask()` work
 without enabling control. `snapshot.report.activity` includes the active turn,
 queue depth, history count and most recent finish ID and timestamp. Each observer
@@ -102,30 +172,38 @@ returned summaries are the same values as `Event::Ended`. Use `turn(id)` for
 the answer. Check `expired_through` before advancing the cursor. Switching
 documents closes the stream. Only `attach()` replaces the primary client for
 approvals.
-Native callers, control clients and `smelt.session.ask` use the same private
+
+Native callers, control clients and `ask` on a Lua handle use the same private
 question operation with the current model and inherited history. Answers are
 not turns, observer events or history entries. `/btw` chooses its own prompt
 and preferred model and streams the answer to a dialog.
 
-- **Owner:** `session_host::operations` handles already authorized work. A
-  literal turn stays a turn even without a waiter. Steering is a separate input.
-  The frontend schedules actions on its own loop. Dropping an unstarted reply
-  withdraws only that submission. The engine binds its turn ID at acceptance.
-- **Identity:** A session ID names the conversation, a submission ID one input
-  and a turn ID one run. The turn log in the session store links them, so
-  results and retry keys survive a restart. Input that has not become a turn is
-  known only to its owner. Waiting does not consume a result. `withdraw`
-  removes the exact queued input or checks that its turn is still current.
-  Never infer completion from `last`.
-- **Reading:** `smelt_session::conversation::Query` reads a committed store
-  snapshot with `saved`, or captures a live page with `live` for `finish` off
-  the owner thread. Choose display or content deliberately. Authorize each
-  page before reading. A cursor is not permission to read a session.
-- **Authority:** `send` speaks as the user. `message` speaks as another agent
-  and is all that a session without control accepts. Control is for trusted
-  callers, not a delegation grant. Changes that widen what a session may do
-  wait for a signature over the exact request, and a Lua command that needs one
-  fails instead of pausing.
+### Changing it
+
+- `Operation` is the only list of operations. A new one is an entry there, its
+  handler and a documented Lua method.
+- Only add to the wire format. An older owner answers `unsupported` and an
+  older observer skips events it does not know.
+- Only add to saved data, as optional fields or new tables. See "Versioning and
+  breaking changes" in `RELEASE.md`.
+- Start in Lua. Move something to Rust when two unrelated plugins need it or
+  Lua cannot do it safely. If a plugin needs Rust to know its roles, the
+  boundary is wrong.
+- Three pairs look alike but stay separate. Sandboxed tools must reach the
+  completion socket but not the control socket. SDK receipts return an
+  in-memory outcome and have no storage. `SessionHandle` commands return typed
+  values to one process, while an `Operation` is a request that any may send.
+
+Left out until there is a need:
+
+| Idea                                           | Revisit when                                                         |
+| ---------------------------------------------- | -------------------------------------------------------------------- |
+| Built-in work queue, links or groups           | Two plugins copy the same store code                                 |
+| Saving queued input across a crash             | Sending again with a key proves insufficient                         |
+| Grants per caller                              | Someone runs sessions that must not trust each other                 |
+| Sessions on other machines                     | SSH to `smelt control --stdio` is not enough                         |
+| A daemon or scheduler                          | Work must start with no smelt process running                        |
+| Forking a live session's context into a worker | A plugin needs it. `smelt.session.fork_aside` copies the current one |
 
 ## Driving the owner
 
@@ -197,6 +275,10 @@ The native handle is a trusted owner API. `SessionOps` is the part of the
 frontend that applies typed changes to a live session. The handle and direct
 controller methods use it without entering Lua. Lua setters borrow the same
 operations during a callback. Native callers need not construct command lines.
+
+The launch options `--model`, `--mode` and `--reasoning-effort` choose what the
+process starts with. A choice made later, by the user, a client or Lua, stays
+when the config is resolved again.
 
 On resume, `Core::session_selections` filters the stored choices against
 explicit launch options. Both frontends restore the model before reconciling

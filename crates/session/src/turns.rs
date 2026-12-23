@@ -1,7 +1,8 @@
 //! The latest turns a session ran and the submissions that started them,
 //! saved with it.
 use protocol::session::{
-    ControlError, Outcome, SubmissionId, TurnPage, TurnPause, TurnSummary, MAX_TURNS,
+    ControlError, Outcome, SessionError, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer,
+    TurnPage, TurnPause, TurnRecord, TurnSummary, MAX_TURNS,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -12,6 +13,21 @@ pub struct Submission {
     pub id: SubmissionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry: Option<RetryKey>,
+    /// The session that sent it, as it named itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+impl Submission {
+    pub fn info(&self, state: &str, turn: Option<u64>) -> SubmissionInfo {
+        SubmissionInfo {
+            submission: self.id.clone(),
+            key: self.retry.as_ref().map(|retry| retry.key.clone()),
+            from: self.from.clone(),
+            state: state.into(),
+            turn,
+        }
+    }
 }
 
 /// A caller's name for one text. Sending both again finds the first submission.
@@ -45,6 +61,47 @@ pub struct TurnLog {
     expired_through: Option<u64>,
 }
 
+impl Turn {
+    /// What the submission that started this turn reports. `answer` reads the
+    /// text at a history index.
+    pub fn state(
+        &self,
+        answer: impl FnOnce(usize) -> Result<Option<String>, String>,
+    ) -> Result<SubmissionState, SessionError> {
+        let turn = self.id;
+        Ok(match self.end {
+            None => SubmissionState::Running { turn },
+            Some(TurnSummary {
+                pause: Some(pause), ..
+            }) => SubmissionState::Failed {
+                error: SessionError::Turn { turn, pause },
+            },
+            Some(_) => SubmissionState::Complete(TurnAnswer {
+                turn,
+                text: self.answer.map(answer).transpose()?.flatten(),
+                text_omitted: self.rewound,
+            }),
+        })
+    }
+
+    /// The finished turn, whoever started it.
+    pub fn record(
+        &self,
+        answer: impl FnOnce(usize) -> Result<Option<String>, String>,
+    ) -> Result<TurnRecord, SessionError> {
+        let summary = self.end.ok_or(ControlError::TurnRunning)?;
+        let (text, text_omitted) = match self.state(answer)? {
+            SubmissionState::Complete(answer) => (answer.text, answer.text_omitted),
+            _ => (None, false),
+        };
+        Ok(TurnRecord {
+            summary,
+            text,
+            text_omitted,
+        })
+    }
+}
+
 impl TurnLog {
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = &Turn> {
         self.turns.iter()
@@ -64,17 +121,44 @@ impl TurnLog {
             .ok_or(ControlError::UnknownTurn)
     }
 
-    pub fn page(&self, after: u64, limit: usize) -> TurnPage {
+    pub fn page(&self, after: u64, limit: usize) -> Result<TurnPage, SessionError> {
+        if !(1..=MAX_TURNS).contains(&limit) {
+            return Err(format!("expected a turn limit from 1 to {MAX_TURNS}").into());
+        }
         let mut rows = self
             .turns
             .iter()
             .filter_map(|turn| turn.end)
             .filter(|row| row.turn > after);
-        TurnPage {
+        Ok(TurnPage {
             turns: rows.by_ref().take(limit).collect(),
             more: rows.next().is_some(),
             expired_through: self.expired_through,
-        }
+        })
+    }
+
+    /// The turn `submission` started.
+    pub fn submitted(&self, submission: &str) -> Result<&Turn, ControlError> {
+        let names = |turn: &&Turn| {
+            let started_by = turn.submission.as_ref();
+            started_by.is_some_and(|by| by.id.as_str() == submission)
+        };
+        self.turns
+            .iter()
+            .find(names)
+            .ok_or(ControlError::UnknownSubmission)
+    }
+
+    /// The submissions that started a turn, newest first.
+    pub fn submissions(&self) -> impl Iterator<Item = SubmissionInfo> + '_ {
+        self.turns.iter().rev().filter_map(|turn| {
+            let state = match turn.end {
+                None => "running",
+                Some(end) if end.pause.is_some() => "failed",
+                Some(_) => "complete",
+            };
+            Some(turn.submission.as_ref()?.info(state, Some(turn.id)))
+        })
     }
 
     pub(crate) fn start(&mut self, id: u64, started_at_ms: u64, submission: Option<Submission>) {
@@ -89,6 +173,10 @@ impl TurnLog {
             answer: None,
             rewound: false,
         });
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        self.turns.iter().any(|turn| turn.end.is_none())
     }
 
     pub(crate) fn finish(
@@ -155,11 +243,11 @@ fn catch_up_skips_running_turns_and_reports_expired_ones() {
     }
     assert!(matches!(log.find(2), Err(ControlError::TurnExpired)));
     assert!(matches!(log.find(9999), Err(ControlError::UnknownTurn)));
-    let page = log.page(0, 1);
+    let page = log.page(0, 1).unwrap();
     assert_eq!(page.expired_through, Some(2));
     assert!(page.more);
     assert_eq!(page.turns[0].turn, 3);
-    let rest = log.page(3, MAX_TURNS);
+    let rest = log.page(3, MAX_TURNS).unwrap();
     assert_eq!(rest.turns.len(), MAX_TURNS - 1);
     assert!(!rest.more);
     assert_eq!(rest.turns.last().copied(), log.last_finished());

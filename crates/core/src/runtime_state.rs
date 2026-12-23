@@ -7,7 +7,8 @@ use protocol::{
 };
 
 /// Immutable precedence values captured from CLI and environment policy at launch.
-/// Runtime resolution reapplies these values instead of inferring them from mutable state.
+/// The model, mode and reasoning effort choose what the process starts with, see
+/// [`RuntimeInputs::launch`]. Every resolution applies the rest.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct StartupOverrides {
     pub model: Option<String>,
@@ -427,6 +428,14 @@ pub struct RuntimeInputs<'a> {
     pub headless: bool,
 }
 
+impl<'a> RuntimeInputs<'a> {
+    /// What the launch chose, until the process has a state of its own. From
+    /// then on the user, a client or Lua may have chosen something else.
+    fn launch(&self) -> Option<&'a StartupOverrides> {
+        self.previous.is_none().then_some(self.startup)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolveError(pub String);
 
@@ -514,9 +523,8 @@ fn resolve_mode(inputs: &RuntimeInputs<'_>, cycle: &mut Vec<AgentMode>) -> Agent
         inputs.registered_modes.is_empty() || inputs.registered_modes.contains(mode)
     };
     let selected = inputs
-        .startup
-        .mode
-        .clone()
+        .launch()
+        .and_then(|startup| startup.mode.clone())
         .or_else(|| inputs.previous.map(|state| state.mode.clone()))
         .or_else(|| {
             inputs
@@ -739,7 +747,8 @@ fn resolve_requested_selection(
 fn resolve_model_selection(
     inputs: &RuntimeInputs<'_>,
 ) -> Result<ModelSelectionState, ResolveError> {
-    if let Some(requested) = inputs.startup.model.as_deref() {
+    let launched = inputs.launch().and_then(|startup| startup.model.as_deref());
+    if let Some(requested) = launched {
         return resolve_requested_selection(inputs, requested, ModelSelectionSource::Cli)?
             .ok_or_else(|| ResolveError(format!("unknown model or provider: {requested}")));
     }
@@ -870,10 +879,10 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
         .reasoning_effort
         .as_deref()
         .and_then(ReasoningEffort::parse);
-    if let (Some(effort), Some(model)) = (
-        inputs.startup.reasoning_effort.as_ref(),
-        model_selection.active.as_ref(),
-    ) {
+    let launched_effort = inputs
+        .launch()
+        .and_then(|startup| startup.reasoning_effort.clone());
+    if let (Some(effort), Some(model)) = (&launched_effort, &model_selection.active) {
         if !model.reasoning_catalog().supports_reasoning_effort(effort) {
             return Err(ResolveError(format!(
                 "reasoning effort '{}' is not supported by model '{}'",
@@ -882,10 +891,7 @@ pub fn resolve_runtime(inputs: RuntimeInputs<'_>) -> Result<RuntimeState, Resolv
             )));
         }
     }
-    let reasoning_effort = inputs
-        .startup
-        .reasoning_effort
-        .clone()
+    let reasoning_effort = launched_effort
         .or_else(|| inputs.previous.map(|state| state.reasoning_effort.clone()))
         .or_else(|| {
             inputs
@@ -1367,45 +1373,49 @@ mod tests {
     }
 
     #[test]
-    fn cli_model_selection_reapplies_over_previous_runtime_selection() {
+    fn launch_flags_choose_the_first_state_and_leave_later_choices_alone() {
         let config = provider_config();
         let models = config.resolve_models();
         let startup = StartupOverrides {
             model: Some("test/model-b".into()),
+            mode: Some(AgentMode::parse("yolo").unwrap()),
+            reasoning_effort: Some(ReasoningEffort::High),
             ..Default::default()
         };
-        let mut previous = resolve_runtime(RuntimeInputs {
-            config: &config,
-            startup: &startup,
-            available_models: &models,
-            registered_modes: &[],
-            selections: &RuntimeSelections::default(),
-            previous: None,
-            headless: false,
-        })
-        .unwrap();
-        previous.model_selection = ModelSelectionState {
+        let resolve = |previous: Option<&RuntimeState>| {
+            resolve_runtime(RuntimeInputs {
+                config: &config,
+                startup: &startup,
+                available_models: &models,
+                registered_modes: &[],
+                selections: &RuntimeSelections::default(),
+                previous,
+                headless: false,
+            })
+            .unwrap()
+        };
+        let choices = |state: &RuntimeState| {
+            (
+                state.active_model().unwrap().key.clone(),
+                state.mode.as_str().to_owned(),
+                state.reasoning_effort.clone(),
+            )
+        };
+
+        let mut state = resolve(None);
+        let launched = ("test/model-b".into(), "yolo".into(), ReasoningEffort::High);
+        assert_eq!(choices(&state), launched);
+        assert_eq!(choices(&resolve(Some(&state))), launched);
+
+        state.model_selection = ModelSelectionState {
             requested_key: Some("test/model-a".into()),
             requested_by: ModelSelectionSource::User,
             active: Some(ActiveModel::from_resolved(&models[0])),
         };
-
-        let resolved = resolve_runtime(RuntimeInputs {
-            config: &config,
-            startup: &startup,
-            available_models: &models,
-            registered_modes: &[],
-            selections: &RuntimeSelections::default(),
-            previous: Some(&previous),
-            headless: false,
-        })
-        .unwrap();
-
-        assert_eq!(resolved.active_model().unwrap().key, "test/model-b");
-        assert_eq!(
-            resolved.model_selection.requested_by,
-            ModelSelectionSource::Cli
-        );
+        state.mode = AgentMode::read();
+        state.reasoning_effort = ReasoningEffort::Low;
+        let chosen = ("test/model-a".into(), "read".into(), ReasoningEffort::Low);
+        assert_eq!(choices(&resolve(Some(&state))), chosen);
     }
 
     #[test]

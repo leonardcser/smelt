@@ -99,6 +99,14 @@ impl smelt_tools::Confinement for CallConfinement {
         match smelt_sandbox::backend() {
             Ok(_) => {
                 policy.hidden_env = self.hidden_env.clone();
+                // A command that controls another session would act with that
+                // session's access. The directory must exist to be hidden.
+                #[cfg(unix)]
+                if self.access < Access::Full {
+                    let sockets = smelt_control::public_status::control_dir()
+                        .map_err(|error| format!("cannot protect other sessions: {error}"))?;
+                    policy.restrict(sockets, smelt_sandbox::Reach::Hidden);
+                }
                 Ok(Some(policy))
             }
             Err(_) if self.access < Access::Full => Ok(None),

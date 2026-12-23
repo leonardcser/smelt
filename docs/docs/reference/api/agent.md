@@ -33,7 +33,7 @@ Return the last `limit` tool calls of a running agent, oldest first, as `{ name,
 smelt.agent.runs(parent_id: string): any
 ```
 
-List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.
+List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.
 
 ## `smelt.agent.stop`
 

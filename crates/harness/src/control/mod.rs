@@ -7,7 +7,7 @@ use crate::session_host::{
     observe::Observer,
 };
 use smelt_control::wire::{Envelope, Operation, Reply};
-use smelt_control::{approval, Decision, Request, Role, SubmissionId, Usage};
+use smelt_control::{approval, Decision, Request, SubmissionId, Usage};
 mod socket;
 #[cfg_attr(not(unix), path = "transport_unsupported.rs")]
 mod transport;
@@ -21,10 +21,11 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{json, Value};
 use smelt_control::public_status::LiveControl;
 use smelt_core::host::{
-    apply_controlled, ControlError, Review, SessionError, TurnReceipt, TurnReply,
+    apply_controlled, ControlError, PendingReply, Review, SessionError, TurnReceipt, TurnReply,
 };
 use smelt_core::Core;
-use smelt_session::conversation::{self, Query, View};
+use smelt_session::conversation::{self, Query};
+use smelt_session::turns::Submission;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
@@ -225,7 +226,12 @@ impl Waiting {
 impl Call {
     pub async fn serve(self, owner: &mut impl SessionFrontend) {
         let Self {
-            envelope: Envelope { session, operation },
+            envelope:
+                Envelope {
+                    session,
+                    operation,
+                    from,
+                },
             slot,
             reply,
             flushed,
@@ -233,13 +239,59 @@ impl Call {
         if reply.is_closed() {
             return;
         }
-        let response = dispatch(operation, owner, &session, slot);
+        let caller = Caller {
+            from,
+            slot,
+            remote: true,
+        };
+        let response =
+            admitted(owner, &session, &operation).and_then(|()| dispatch(operation, owner, caller));
         let accepted = response.is_ok();
         let _ = reply.send(response);
         // Bound the grace period for writing acceptance before listener teardown.
         if let Some(flushed) = flushed.filter(|_| accepted) {
             let _ = tokio::time::timeout(Duration::from_secs(1), flushed).await;
         }
+    }
+}
+
+/// Who asks for an operation.
+struct Caller {
+    /// The session it names itself.
+    from: Option<String>,
+    slot: Option<WaitSlot>,
+    /// It reached the session through its endpoint. Otherwise it is Lua of the
+    /// session itself, which runs with the authority of its task.
+    remote: bool,
+}
+
+/// Whether the endpoint takes `operation` for the open conversation.
+fn admitted(
+    owner: &impl SessionFrontend,
+    session: &str,
+    operation: &Operation,
+) -> Result<(), SessionError> {
+    let endpoint = owner.runtime().control.as_ref();
+    let endpoint = endpoint.ok_or("control disabled")?;
+    if owner.session_id() != session {
+        return Err(ControlError::UnknownSession.into());
+    }
+    if !endpoint.controls() && !matches!(operation, Operation::Message { .. }) {
+        return Err("the session accepts messages, not control".into());
+    }
+    Ok(())
+}
+
+/// Run an operation for Lua of the session itself.
+pub(crate) fn call(owner: &mut impl SessionFrontend, operation: Operation) -> PendingReply {
+    let caller = Caller {
+        from: Some(owner.session_id()),
+        slot: None,
+        remote: false,
+    };
+    match dispatch(operation, owner, caller) {
+        Ok(response) => response.reply(),
+        Err(error) => PendingReply::Ready(Err(error)),
     }
 }
 
@@ -273,19 +325,12 @@ fn accepted() -> Response {
 fn dispatch(
     operation: Operation,
     owner: &mut impl SessionFrontend,
-    session: &str,
-    slot: Option<WaitSlot>,
+    caller: Caller,
 ) -> Result<Response, SessionError> {
+    let Caller { from, slot, remote } = caller;
     let generation = owner.core().lua_generation;
     let now = protocol::clock::unix_time_ms(owner.core().clock.as_ref());
     let runtime = owner.runtime();
-    let endpoint = runtime.control.as_ref().ok_or("control disabled")?;
-    if runtime.open.session().id != session {
-        return Err(ControlError::UnknownSession.into());
-    }
-    if !endpoint.controls() && !matches!(operation, Operation::Message { .. }) {
-        return Err("the session accepts messages, not control".into());
-    }
     let ready = |value| Ok(Response::Ready(value));
     match operation {
         Operation::Get => ready(json!(inspect::snapshot(owner))),
@@ -295,7 +340,9 @@ fn dispatch(
         Operation::Permissions => ready(json!(inspect::permissions(owner.core()))),
         Operation::Submissions => ready(json!(runtime.submissions())),
         Operation::Turn { turn } => ready(json!(runtime.turn(turn)?)),
-        Operation::Turns { after, limit } => ready(json!(runtime.turn_page(after, limit)?)),
+        Operation::Turns { after, limit } => {
+            ready(json!(runtime.open.document().turns().page(after, limit)?))
+        }
         Operation::Usage { refresh } => {
             let session = runtime.open.session();
             let usage = Usage {
@@ -345,29 +392,18 @@ fn dispatch(
             schedule::withdraw(owner, &receipt)?;
             Ok(accepted())
         }
-        Operation::Messages { limit, .. } if !(1..=200).contains(&limit) => {
-            Err("limit must be between 1 and 200".into())
+        Operation::Messages {
+            view,
+            limit,
+            before,
+        } => {
+            let read = Query::page(view, limit, before)?.live(runtime.open.document())?;
+            Ok(Response::Page(read))
         }
-        Operation::Messages { .. } | Operation::Last => {
-            let (limit, before, last) = match operation {
-                Operation::Messages { limit, before } => (limit, before, false),
-                _ => (usize::MAX, None, true),
-            };
-            let read = Query {
-                view: View::Display,
-                limit,
-                max_bytes: 2 * 1024 * 1024,
-                before,
-            }
-            .live(
-                runtime.open.document(),
-                // Revisions restart with the process.
-                &format!("{}:{session}", std::process::id()),
-            )?;
-            Ok(Response::History(read, last))
-        }
+        Operation::Last => Ok(Response::Last(Query::last().live(runtime.open.document())?)),
         Operation::Commands => ready(json!(inspect::commands(owner)?)),
         Operation::Requests => {
+            let endpoint = runtime.control.as_ref().ok_or("control disabled")?;
             let rows = endpoint.waiting(generation).requests(owner.core());
             ready(json!(rows
                 .into_iter()
@@ -384,6 +420,10 @@ fn dispatch(
             Ok(accepted())
         }
         _ if runtime.open.is_read_only() => Err("session is read-only".into()),
+        Operation::Change(change) if !remote => {
+            smelt_core::lua::apply_change(owner, change)?;
+            Ok(accepted())
+        }
         Operation::Change(change) => {
             let Some(review) = smelt_core::lua::with_control(|| apply_controlled(owner, change))?
             else {
@@ -397,12 +437,13 @@ fn dispatch(
         }
         Operation::Message { from, text } => {
             let note = message_note(from, text)?;
-            let endpoint = owner.runtime_mut().control.as_mut();
-            endpoint
-                .ok_or("control disabled")?
-                .admit_message(Instant::now())?;
+            if let Some(endpoint) = &mut owner.runtime_mut().control {
+                endpoint.admit_message(Instant::now())?;
+            }
             owner.deliver(note)?;
-            owner.input_queued();
+            if remote {
+                owner.input_queued();
+            }
             Ok(accepted())
         }
         Operation::Run { command, args } => {
@@ -446,7 +487,12 @@ fn dispatch(
             let id = SubmissionId::new(u64::from_be_bytes(random()?));
             // Known before it is queued: an idle owner may start it at once.
             let submissions = &mut owner.runtime_mut().submissions;
-            submissions.track(id.clone(), retry, receipt.clone());
+            let submission = Submission {
+                id: id.clone(),
+                retry,
+                from,
+            };
+            submissions.track(submission, receipt.clone());
             let literal = Literal {
                 text,
                 sent_at_ms: now,
@@ -456,7 +502,10 @@ fn dispatch(
                 owner.runtime_mut().submissions.forget(&id);
                 return Err(error.into());
             }
-            owner.input_queued();
+            // Lua of this session returns before its loop starts the turn.
+            if remote {
+                owner.input_queued();
+            }
             Ok(if wait {
                 Response::Turn(receipt)
             } else {
@@ -479,6 +528,9 @@ fn dispatch(
             allow,
             signature,
         } => {
+            let session = owner.session_id();
+            let endpoint = owner.runtime().control.as_ref();
+            let endpoint = endpoint.ok_or("control disabled")?;
             let key = endpoint.approver_key.ok_or("external approvals disabled")?;
             let (handle, pending) = endpoint
                 .waiting(generation)
@@ -486,7 +538,7 @@ fn dispatch(
                 .into_iter()
                 .find(|(_, pending)| pending.id() == request)
                 .ok_or("request is no longer pending")?;
-            approval::verify(key, session, &pending, allow, &signature)?;
+            approval::verify(key, &session, &pending, allow, &signature)?;
             let Some(handle) = handle else {
                 let review = owner.runtime_mut().control.as_mut();
                 let review = review.and_then(|endpoint| endpoint.review.take());
@@ -512,37 +564,46 @@ enum Response {
     Events(Observer),
     Usage(Providers, Usage, Option<String>),
     Ready(Value),
-    History(conversation::Read, bool),
+    Page(conversation::Read),
+    Last(conversation::Read),
     Callback(oneshot::Receiver<Result<Value, String>>),
     Turn(TurnReceipt),
 }
 
 impl Response {
-    async fn resolve(self) -> Reply {
-        Ok(match self {
-            Self::Ready(value) => value,
+    fn reply(self) -> PendingReply {
+        match self {
+            Self::Ready(value) => PendingReply::Ready(Ok(value)),
+            Self::Events(..) => PendingReply::Ready(Err("events are a subscription".into())),
+            Self::Page(read) => finish(read, |page| json!(page)),
+            Self::Last(read) => finish(read, |page| json!(page.last_answer())),
             Self::Usage(providers, usage, refresh) => {
-                json!(providers.usage(usage, refresh).await?)
+                PendingReply::waiting(
+                    async move { Ok(json!(providers.usage(usage, refresh).await?)) },
+                )
             }
-            Self::Events(..) => unreachable!("socket response"),
-            Self::History(read, last) => tokio::task::spawn_blocking(move || {
-                read.finish().map(|page| {
-                    if last {
-                        json!(page
-                            .rows
-                            .into_iter()
-                            .rev()
-                            .find(|row| row.role == Role::Assistant)
-                            .map(|row| row.text))
-                    } else {
-                        json!(page)
-                    }
-                })
-            })
-            .await
-            .map_err(|error| error.to_string())??,
-            Self::Callback(rx) => rx.await.map_err(|_| "operation cancelled")??,
-            Self::Turn(rx) => json!(rx.wait().await?),
-        })
+            Self::Callback(rx) => {
+                PendingReply::waiting(
+                    async move { Ok(rx.await.map_err(|_| "operation cancelled")??) },
+                )
+            }
+            Self::Turn(receipt) => {
+                PendingReply::waiting(async move { Ok(json!(receipt.wait().await?)) })
+            }
+        }
     }
+}
+
+/// Storage the owner did not have loaded is read off the async threads.
+fn finish(read: conversation::Read, answer: fn(conversation::Page) -> Value) -> PendingReply {
+    let storage = read.needs_storage();
+    let finish = move || Ok(answer(read.finish()?));
+    if !storage {
+        return PendingReply::Ready(finish());
+    }
+    PendingReply::waiting(async move {
+        tokio::task::spawn_blocking(finish)
+            .await
+            .map_err(|error| error.to_string())?
+    })
 }

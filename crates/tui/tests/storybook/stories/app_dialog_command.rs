@@ -381,7 +381,7 @@ app_story!(messages_dialog_with_entries, |ctx| {
 
 app_story!(rewind_dialog, |ctx| {
     ctx.set_viewport(60, 16);
-    // /rewind reads `smelt.session.turns()`. Seed three user turns so
+    // /rewind reads `smelt.session.rewind_points()`. Seed three user turns so
     // the real dialog handler builds a non-empty option list and the
     // snapshot captures the production rendering (numbered prefixes
     // dim, current marker, default focus on the last entry).

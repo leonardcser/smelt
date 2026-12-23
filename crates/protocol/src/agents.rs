@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentOwner {
-    Smelt,
     ClaudeCode,
 }
 
@@ -42,7 +41,6 @@ impl AgentStatus {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentCapabilities {
     pub stop: bool,
-    pub follow_up: bool,
 }
 
 /// An agent's identity survives assignments; generation identifies its current assignment.

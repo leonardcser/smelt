@@ -64,8 +64,10 @@ fn queued_program_input_runs_after_a_turn_that_ends_early() {
     for failure in [None, Some(failed)] {
         let mut app = TestApp::builder().build();
         app.start_turn(1);
-        app.eval_lua::<()>("smelt.spawn(function() smelt.session.submit('from a program') end)")
-            .unwrap();
+        app.eval_lua::<()>(
+            "smelt.spawn(function() smelt.sessions.current():submit('from a program') end)",
+        )
+        .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while app.state().queued_inputs.is_empty() {
             app.advance_lua(deadline, "queued submission");
@@ -315,7 +317,7 @@ fn lua_submission_reports_its_turn_and_provider_retry_time() {
     app.run_lua_result(
         r#"
         smelt.spawn(function()
-            local result, message, details = smelt.session.submit("review")
+            local result, message, details = smelt.sessions.current():submit("review"):wait()
             assert(result == nil and type(message) == "string")
             _G.failure = details
         end)
@@ -785,7 +787,7 @@ fn rewind_command_resubmits_edited_prompt_before_preserved_queue() {
             r#"
         smelt.settings.auto_continue = "off"
         smelt.cmd.register("rewind-first", function()
-            local page = assert(smelt.session.turns())
+            local page = assert(smelt.session.rewind_points())
             smelt.session.rewind_to(page.turns[1].history_index)
         end)
     "#

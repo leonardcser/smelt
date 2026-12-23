@@ -80,12 +80,12 @@ local function update_title(new_text)
   -- Gather recent user messages without materializing the full session history.
   -- The conversation view leaves out smelt's context and mode notes, which
   -- describe the environment rather than the user's task.
-  local history = smelt.session.conversation({ limit = 200 })
-  if not history or not guard:alive() then return end
+  local page = smelt.sessions.current():messages({ view = "content", limit = 200 })
+  if not page or not guard:alive() then return end
   local user_msgs = {}
-  for _, m in ipairs(history) do
-    if m.role == "user" and m.content and m.content ~= "" then
-      table.insert(user_msgs, m.content)
+  for _, m in ipairs(page.rows) do
+    if m.role == "user" and m.text ~= "" then
+      table.insert(user_msgs, m.text)
     end
   end
 

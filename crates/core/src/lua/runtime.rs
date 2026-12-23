@@ -89,6 +89,7 @@ pub const BOOTSTRAP_CHUNKS: &[BootstrapChunk] = &[
     BootstrapChunk::host("bootstrap/guard.lua"),
     BootstrapChunk::host("bootstrap/cli.lua"),
     BootstrapChunk::host("bootstrap/async.lua"),
+    BootstrapChunk::host("bootstrap/sessions.lua"),
     BootstrapChunk::host("bootstrap/rpc.lua"),
     BootstrapChunk::host("bootstrap/fs.lua"),
     BootstrapChunk::host("bootstrap/sqlite.lua"),
@@ -165,6 +166,7 @@ const SUBCOMMAND_DIRS: &[&str] = &["subcommands"];
 /// so `gen-lua-docs` can distinguish opt-in plugins in the reference.
 pub const OPTIONAL_PLUGINS: &[&str] = &[
     "smelt.plugins.autocomplete",
+    "smelt.plugins.delegate",
     "smelt.plugins.donut",
     "smelt.plugins.glob",
     "smelt.plugins.goal",

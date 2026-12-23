@@ -20,12 +20,53 @@ pub enum PublicReason {
 pub enum Role {
     User,
     Assistant,
+    /// Only in [`View::Full`].
+    Tool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+/// Which part of a conversation a read returns. No view holds notes meant only
+/// for the model.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, strum::EnumString)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum View {
+    /// What the user typed and the assistant answered.
+    #[default]
+    Display,
+    /// The same rows with user input as the model read it, such as the prompt
+    /// a command expanded to.
+    Content,
+    /// [`Self::Content`] with reasoning, tool calls and their results.
+    Full,
+}
+
+impl View {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub role: Role,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ToolCallRow>,
+    /// The call a tool row answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+pub struct ToolCallRow {
+    pub id: String,
+    pub name: String,
+    /// JSON.
+    pub arguments: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -53,8 +94,9 @@ impl DirectoryAccess {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, strum::VariantNames)]
 #[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
+#[strum(serialize_all = "snake_case")]
 pub enum SessionChange {
     SetModel {
         model: String,
@@ -117,6 +159,8 @@ pub enum ControlError {
     ResponseTooLarge,
     /// The session runs another version of smelt.
     Unsupported,
+    /// The owner ended before it answered.
+    Disconnected,
 }
 
 impl From<ControlError> for SessionError {
@@ -159,6 +203,7 @@ impl std::fmt::Display for SessionError {
                 ControlError::Unsupported => {
                     "the session's smelt version does not support this request"
                 }
+                ControlError::Disconnected => "session disconnected; outcome unknown",
             }),
             Self::Turn { turn, pause } => match pause.kind {
                 Some(ModelErrorKind::Cancelled) => write!(f, "turn {turn} cancelled"),
@@ -232,6 +277,29 @@ impl TryFrom<String> for SubmissionId {
         }
         Ok(Self(id))
     }
+}
+
+impl Page {
+    /// The text of the newest assistant row.
+    pub fn last_answer(self) -> Option<String> {
+        let mut newest_first = self.rows.into_iter().rev();
+        newest_first
+            .find(|row| row.role == Role::Assistant)
+            .map(|row| row.text)
+    }
+}
+
+/// One submission in a listing.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SubmissionInfo {
+    pub submission: SubmissionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The session that sent it, as it named itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub state: String,
+    pub turn: Option<u64>,
 }
 
 /// How many turns a session keeps the results of.

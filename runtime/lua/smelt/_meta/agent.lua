@@ -15,7 +15,7 @@ agent.add_system_prompt = nil
 ---@type fun(agent: string, limit: integer): table[]?
 agent.recent_calls = nil
 
---- List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.
+--- List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.
 ---@type fun(parent_id: string): any
 agent.runs = nil
 

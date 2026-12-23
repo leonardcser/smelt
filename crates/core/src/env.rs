@@ -18,6 +18,7 @@ use std::sync::RwLock;
 #[derive(Debug)]
 pub struct RuntimeEnv {
     pid: u32,
+    exe: Option<PathBuf>,
     home: PathBuf,
     user_config: smelt_paths::UserConfig,
     state_dir: PathBuf,
@@ -44,6 +45,7 @@ impl RuntimeEnv {
             std::thread::available_parallelism().unwrap_or(NonZeroUsize::new(1).unwrap());
         Self {
             pid: std::process::id(),
+            exe: None,
             home,
             user_config: smelt_paths::UserConfig::default(),
             state_dir,
@@ -58,6 +60,12 @@ impl RuntimeEnv {
     /// Load `user_config` in place of the default config directory.
     pub fn with_user_config(mut self, user_config: smelt_paths::UserConfig) -> Self {
         self.user_config = user_config;
+        self
+    }
+
+    /// The path this process started from, where an upgrade is installed.
+    pub fn with_exe(mut self, exe: Option<PathBuf>) -> Self {
+        self.exe = exe;
         self
     }
 
@@ -77,6 +85,7 @@ impl RuntimeEnv {
     ) -> Self {
         Self {
             pid,
+            exe: None,
             home,
             user_config: smelt_paths::UserConfig::Dir(config_dir),
             state_dir,
@@ -90,6 +99,11 @@ impl RuntimeEnv {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    /// The smelt executable, when this process is one.
+    pub fn exe(&self) -> Option<&std::path::Path> {
+        self.exe.as_deref()
     }
 
     pub fn home(&self) -> &PathBuf {

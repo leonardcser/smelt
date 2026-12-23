@@ -26,9 +26,10 @@ smelt session send <id> --wait 'Summarize the changes'
 
 | Command    | What it does                                                                                   |
 | ---------- | ---------------------------------------------------------------------------------------------- |
+| `start`    | Start a session [in the background](#without-a-terminal) and print its ID.                     |
 | `ask`      | Ask a side question like `/btw`. Only the caller gets the answer. No tools or history changes. |
 | `send`     | Queue a new turn and print its submission ID. Add `--wait` to wait for that turn instead.      |
-| `get`      | Read the live session or a named resource.                                                     |
+| `get`      | Read the session or a named resource.                                                          |
 | `wait`     | Wait for the result, even from another connection.                                             |
 | `withdraw` | Remove a queued submission or cancel only its own running turn.                                |
 | `steer`    | Add input to the active turn's next model request.                                             |
@@ -77,6 +78,11 @@ The key returns the first submission's ID instead of queuing the text again.
 It is remembered as long as its turn. Input that never started a turn is lost
 when smelt exits.
 
+Results outlive the process. While nobody runs a session, `wait`, `last` and
+the resources `messages`, `turns` and `submissions` read what it saved, and
+everything else fails. This also works for sessions that never had control on,
+since your account can read their files anyway.
+
 A turn records what ran, even when someone typed it in the terminal. To catch
 up, remember the last turn you processed and read what finished since:
 
@@ -104,7 +110,7 @@ version. With `--json`, they are in `incompatible`. `get` asks the session for
 a fresh snapshot. `get <id> <resource>` returns the same JSON as the method in
 the [protocol reference](../reference/control-protocol.md#methods).
 
-- **Messages:** `get <id> messages` shows user and assistant text, not hidden notes, reasoning or raw tool results. `--last N` accepts 1-200 (default 20). Pass the `before` value from `--json` to `--before` for older rows. Stop at `null`, not at an empty page. `skipped` marks an oversized item.
+- **Messages:** `get <id> messages` shows user and assistant text. Add `--view content` to read user input as the model did, such as an expanded command, or `--view full` for reasoning, tool calls and their results. No view shows hidden notes. `--last N` accepts 1-200 (default 20). Pass the `before` value from `--json` to `--before` for older rows. Stop at `null`, not at an empty page. `skipped` marks an oversized item.
 - **Prices:** USD per million tokens. Unknown rates are `null`, not zero, and recorded cost excludes them.
 - **Usage:** `get <id> usage` reads the last report for the current login. Add `--refresh PROVIDER` for a network refresh.
 - **Watching:** `watch` streams session lists as JSON lines. `watch <id> --events` streams that session's live events, not its history.
@@ -174,10 +180,28 @@ history. The session keeps its ID, so the same commands work once it is back.
 
 ### Without a terminal
 
-Run `smelt --headless --control` in the foreground, optionally under a process
-supervisor. You can pass an initial prompt, `--resume <id>` or `--ephemeral`.
-Stop it with `SIGINT` or `SIGTERM`. Without an approver, it denies tool calls
-that need confirmation.
+`smelt session start` runs a session in the background and prints its ID once
+it accepts work:
+
+```bash
+worker=$(smelt -C ~/work/api session start --mode read --idle-exit 600)
+smelt session send "$worker" --wait 'Review the parser'
+smelt session start --resume "$worker" --idle-exit 600
+```
+
+It belongs to nobody and outlives your terminal. `--idle-exit` ends it after
+that many seconds without work, such as a turn. Reading, watching or waiting for
+a result is not work. Without the flag, it runs until you `stop` it. Either way
+it stays saved. `--resume` continues it in its directory and fails if that is
+gone. If the session still runs, `--resume` prints its ID and changes nothing. What it prints, such as failed turns, goes to
+`logs/` in the state directory. `restart` moves it to a newly installed smelt.
+
+To run one under a process supervisor instead, use `smelt --headless --control`
+in the foreground. You can pass an initial prompt, `--resume <id>` or `--ephemeral`.
+Stop it with `SIGINT` or `SIGTERM`.
+
+Without an approver, a session without a terminal denies tool calls that need
+confirmation. `start` takes one with `--approver KEY`.
 
 If you launch smelt directly, match the child's PID to `pid` in
 `smelt session watch` to learn its session ID. Stop waiting on child exit or
@@ -195,6 +219,13 @@ so SSH provides login and encryption:
 ```bash
 ssh host smelt control --stdio
 ```
+
+### What agents can reach
+
+Commands that an agent runs below `full` access can't see the control sockets,
+so they can't speak as you in another session. Unsandboxed commands and plugins
+can. Each submission from another session names it as `from`. That is a label,
+not a proof.
 
 ## Permission decisions
 
@@ -226,6 +257,6 @@ let job = client.submit_keyed("Review the parser", "review-1").await?;
 let answer = job.wait().await?;
 ```
 
-Clone the receipt to share a wait, or call `job.cancel()` to withdraw just
+`Launcher::start` starts a session in the background. Clone the receipt to share a wait, or call `job.cancel()` to withdraw just
 that submission. After a restart of either side, `client.receipt(id)` follows
 the same submission again.

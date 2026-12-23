@@ -1,13 +1,21 @@
 //! Local control clients run before any user or project Lua is evaluated.
+use crate::startup::{prepare_launch, Launch};
 use smelt_cli::{Command, Flag, Matches, Operand};
 use smelt_control::SessionError;
-use smelt_control::{self as control, Client, Decision, Role};
+use smelt_control::{self as control, Client, Decision, Role, Start};
+use smelt_core::sessions;
+use smelt_session::SessionStorage;
 use std::io::{IsTerminal, Write};
+use std::path::Path;
 
 const LIVE: &[(&str, &str)] = &[
+    (
+        "start",
+        "Start a session in the background and print its ID",
+    ),
     ("list", "List live sessions accepting control"),
     ("watch", "Stream inventory or live events as JSON lines"),
-    ("get", "Inspect a live session or one of its resources"),
+    ("get", "Inspect a session or one of its resources"),
     ("last", "Read the latest assistant text"),
     ("restart", "Restart an idle saved session"),
     ("stop", "Gracefully stop an idle saved session"),
@@ -31,12 +39,26 @@ const LIVE: &[(&str, &str)] = &[
     ("deny", "Deny one request; read the signing seed from stdin"),
 ];
 
+/// What `session get` reads.
+const RESOURCES: &[&str] = &[
+    "models",
+    "providers",
+    "usage",
+    "modes",
+    "commands",
+    "permissions",
+    "requests",
+    "submissions",
+    "turns",
+    "messages",
+];
+
 pub fn session_commands(mut parent: Command) -> Command {
     for &(name, about) in LIVE {
         let mut cmd = Command::new(name)
             .about(about)
             .flag(Flag::new("json").help("Print JSON"));
-        if !matches!(name, "list" | "watch") {
+        if !matches!(name, "start" | "list" | "watch") {
             cmd = cmd.operand(
                 Operand::new("session", "SESSION")
                     .required()
@@ -51,6 +73,30 @@ pub fn session_commands(mut parent: Command) -> Command {
             );
         }
         cmd = match name {
+            "start" => cmd
+                .flag(
+                    Flag::new("resume")
+                        .value("SESSION")
+                        .help("Continue this session in its directory, unless it already runs"),
+                )
+                .flag(Flag::new("model").value("MODEL").help("Model to use"))
+                .flag(Flag::new("mode").value("MODE").help("Agent mode"))
+                .flag(
+                    Flag::new("reasoning-effort")
+                        .value("EFFORT")
+                        .help("Reasoning effort"),
+                )
+                .flag(
+                    Flag::new("idle-exit")
+                        .value("SECONDS")
+                        .parsed::<std::num::NonZeroU64>()
+                        .help("Exit after this long without work"),
+                )
+                .flag(
+                    Flag::new("approver")
+                        .value("KEY")
+                        .help("Public key that signs approvals; without it they are denied"),
+                ),
             "run" => cmd.operand(
                 Operand::new("command", "COMMAND")
                     .required()
@@ -76,7 +122,7 @@ pub fn session_commands(mut parent: Command) -> Command {
             ),
             "wait" | "withdraw" => cmd.operand(Operand::new("submission", "SUBMISSION").required()),
             "get" => cmd
-                .operand(Operand::new("resource", "RESOURCE").help(control::RESOURCES.join(", ")))
+                .operand(Operand::new("resource", "RESOURCE").help(RESOURCES.join(", ")))
                 .operand(Operand::new("id", "ID").help("One submission or turn ID"))
                 .flag(
                     Flag::new("after")
@@ -99,6 +145,12 @@ pub fn session_commands(mut parent: Command) -> Command {
                     Flag::new("before")
                         .value("CURSOR")
                         .help("Page back from a messages cursor"),
+                )
+                .flag(
+                    Flag::new("view")
+                        .value("VIEW")
+                        .choices(&["display", "content", "full"])
+                        .help("How much of each message to return"),
                 )
                 .flag(Flag::new("last").value("N").parsed::<usize>().help(format!(
                     "Return up to N recent messages (1-200, default {})",
@@ -127,7 +179,7 @@ pub fn command() -> Command {
         .conflict("stdio", "public-key")
 }
 
-pub fn try_run(runtime: &tokio::runtime::Runtime) -> bool {
+pub fn try_run(runtime: &tokio::runtime::Runtime, exe: Option<&Path>) -> bool {
     // Only the command parser knows where forwarded arguments begin.
     let mut argv = std::env::args_os().skip(1);
     let Some(name) = crate::startup::next_cli_arg(&mut argv) else {
@@ -148,7 +200,7 @@ pub fn try_run(runtime: &tokio::runtime::Runtime) -> bool {
         Some(command @ ("control", _)) => command,
         _ => return false,
     };
-    if let Err(error) = runtime.block_on(run(name, args)) {
+    if let Err(error) = runtime.block_on(run(name, args, exe)) {
         if args.flag("json") {
             eprintln!(
                 "{}",
@@ -211,14 +263,44 @@ fn json_line(value: &impl serde::Serialize) -> Result<(), SessionError> {
     line(&serde_json::to_string(value).map_err(|e| e.to_string())?)
 }
 
-async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
+/// Applies `-C` and reads which config sessions should load.
+fn launch() -> Launch {
+    prepare_launch(std::env::args_os(), smelt_paths::process_cwd())
+}
+
+async fn run(name: &str, args: &Matches, exe: Option<&Path>) -> Result<(), SessionError> {
     let json = args.flag("json");
+    let storage = SessionStorage::in_state_dir();
     match name {
-        "control" if args.flag("stdio") => return Ok(control::stdio().await?),
+        "control" if args.flag("stdio") => {
+            let launcher = launch().launcher(exe)?;
+            return Ok(control::stdio(sessions::saved(storage), launcher).await?);
+        }
         "control" if args.flag("public-key") => {
             return line(&control::public_key(&seed()?)?);
         }
         "control" => return Err("specify --stdio or --public-key".into()),
+        "start" => {
+            let session = launch()
+                .launcher(exe)?
+                .start(Start {
+                    resume: args.value("resume").map(str::to_owned),
+                    model: args.value("model").map(str::to_owned),
+                    mode: args.value("mode").map(str::to_owned),
+                    reasoning: args.value("reasoning-effort").map(str::to_owned),
+                    approver: args.value("approver").map(str::to_owned),
+                    idle_exit: args.get("idle-exit"),
+                    // The global `-C` and `--lua` already apply.
+                    cwd: None,
+                    lua: None,
+                })
+                .await?;
+            return if json {
+                json_line(&serde_json::json!({ "session": session }))
+            } else {
+                line(&session)
+            };
+        }
         "list" => {
             let inventory = control::list()?;
             if json {
@@ -268,9 +350,9 @@ async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
 
     let required = |key| args.value(key).expect("required operand");
     if name == "get" {
-        return get(required("session"), args).await;
+        return get(sessions::connect(required("session"), &storage)?, args).await;
     }
-    let client = Client::connect(required("session"))?;
+    let client = sessions::connect(required("session"), &storage)?;
     let turn = || async {
         if let Some(turn) = args.get::<u64>("turn") {
             return Ok::<_, SessionError>(turn);
@@ -367,14 +449,18 @@ async fn run(name: &str, args: &Matches) -> Result<(), SessionError> {
     Ok(())
 }
 
-async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
+async fn get(client: Client, args: &Matches) -> Result<(), SessionError> {
     let json = args.flag("json");
     let resource = args.value("resource").unwrap_or("");
-    if !resource.is_empty() && !control::RESOURCES.contains(&resource) {
+    if !resource.is_empty() && !RESOURCES.contains(&resource) {
         return Err(format!("unknown resource '{resource}'; see smelt session get --help").into());
     }
-    if resource != "messages" && (args.flag("last") || args.flag("before")) {
-        return Err("--last and --before require messages".into());
+    if resource != "messages"
+        && ["last", "before", "view"]
+            .iter()
+            .any(|flag| args.flag(flag))
+    {
+        return Err("--last, --before and --view require messages".into());
     }
     if resource != "usage" && args.flag("refresh") {
         return Err("--refresh requires usage".into());
@@ -386,7 +472,6 @@ async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
     if (args.flag("after") || args.flag("limit")) && (resource != "turns" || id.is_some()) {
         return Err("--after and --limit require turns without an ID".into());
     }
-    let client = Client::connect(selector)?;
     let record = |value: serde_json::Value| {
         if json {
             json_line(&value)
@@ -487,6 +572,7 @@ async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
                         ("KEY", "/key"),
                         ("STATE", "/state"),
                         ("TURN", "/turn"),
+                        ("FROM", "/from"),
                     ],
                 );
             }
@@ -512,6 +598,7 @@ async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
         "messages" => {
             let page = client
                 .messages(
+                    args.get("view").unwrap_or_default(),
                     args.get("last")
                         .unwrap_or_else(control::default_message_limit),
                     args.value("before").map(str::to_owned),
@@ -524,6 +611,7 @@ async fn get(selector: &str, args: &Matches) -> Result<(), SessionError> {
                 output(match row.role {
                     Role::User => "user: ",
                     Role::Assistant => "assistant: ",
+                    Role::Tool => "tool: ",
                 })?;
                 line(&row.text)?;
             }

@@ -1016,14 +1016,6 @@ impl TuiApp {
         }
     }
 
-    pub(crate) fn ephemeral(&self) -> bool {
-        self.conversation.open().is_ephemeral()
-    }
-
-    pub(crate) fn current_artifact_dir(&self) -> std::path::PathBuf {
-        self.conversation.open().artifact_dir()
-    }
-
     pub(crate) fn publish_shared_session_state(&self) {
         self.conversation.publish_shared_state();
     }

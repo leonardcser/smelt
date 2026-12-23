@@ -1,5 +1,5 @@
-//! The JSONL log files smelt writes under its state directory: one file per
-//! process. Keep recent logs within an age and total size budget.
+//! The log files under the state directory: one JSONL file per process, and
+//! what each started session printed. Keep recent logs within an age and total size budget.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -67,7 +67,11 @@ fn rotate_logs(dir: &Path) {
     };
     let mut logs: Vec<_> = entries
         .flatten()
-        .filter(|e| e.path().extension().is_some_and(|ext| ext == "jsonl"))
+        .filter(|e| {
+            e.path()
+                .extension()
+                .is_some_and(|ext| ext == "jsonl" || ext == "stderr")
+        })
         .filter_map(|e| {
             let meta = e.metadata().ok()?;
             Some((meta.modified().ok()?, meta.len(), e.path()))
@@ -91,7 +95,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotation_keeps_recent_jsonl_files_within_budget() {
+    fn rotation_keeps_recent_logs_within_budget() {
         let dir = tempfile::tempdir().unwrap();
         let now = SystemTime::now();
         let log = |name: &str, size, age| {
@@ -102,10 +106,12 @@ mod tests {
             path
         };
         let stale = log("old.jsonl", 10, MAX_AGE + Duration::from_secs(60));
-        let other = log("stderr.log", 10, MAX_AGE + Duration::from_secs(60));
+        let printed = log("1.stderr", 10, MAX_AGE + Duration::from_secs(60));
+        let other = log("notes.log", 10, MAX_AGE + Duration::from_secs(60));
         let active = log("1.jsonl", 10, Duration::ZERO);
         rotate_logs(dir.path());
         assert!(!stale.exists());
+        assert!(!printed.exists());
         assert!(other.exists());
         assert!(active.exists());
 

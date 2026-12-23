@@ -1,3 +1,4 @@
+use super::resume::wait_for_resume_text;
 use super::*;
 use protocol::TurnEvent;
 
@@ -18,10 +19,7 @@ fn observed(app: &mut TestApp, status: protocol::AgentStatus) -> String {
             call_id: None,
             result: None,
             error: None,
-            capabilities: protocol::AgentCapabilities {
-                stop: true,
-                follow_up: false,
-            },
+            capabilities: protocol::AgentCapabilities { stop: true },
             usage: None,
             total_tokens: None,
             cost_usd: None,
@@ -55,10 +53,7 @@ fn agent_observation_viewer_shows_nested_tree_tokens_and_agent_errors() {
                 call_id: None,
                 result: None,
                 error: (id == "z").then(|| "Stop refused".into()),
-                capabilities: protocol::AgentCapabilities {
-                    stop: true,
-                    follow_up: false,
-                },
+                capabilities: protocol::AgentCapabilities { stop: true },
                 usage: None,
                 total_tokens: Some(7312),
                 cost_usd: None,
@@ -147,10 +142,7 @@ fn agent(
             call_id: None,
             result: None,
             error: None,
-            capabilities: protocol::AgentCapabilities {
-                stop: true,
-                follow_up: false,
-            },
+            capabilities: protocol::AgentCapabilities { stop: true },
             usage: None,
             total_tokens: None,
             cost_usd: None,
@@ -254,7 +246,7 @@ fn agent_observation_viewer_does_not_enable_delegation_or_require_a_parent_turn(
         r#"
         local runs = smelt.agent.runs(smelt.session.info().id)
         assert(#runs == 1 and runs[1].owner == 'claude_code')
-        assert(runs[1].capabilities.follow_up == false)
+        assert(runs[1].capabilities.stop)
         assert(smelt.agent.stop(smelt.session.info().id, 'native-child'))
     "#
     ));
@@ -1513,4 +1505,90 @@ fn the_transcript_shows_the_task_running_tools_and_steered_messages() {
     ] {
         assert!(frame.contains(text), "{text} missing:\n{frame}");
     }
+}
+
+#[test]
+fn a_plugin_shows_its_sessions_and_their_newest_output_in_the_viewer() {
+    let guard = test_home_guard();
+    drop(TestApp::builder().build_with_test_home_guard(&guard));
+    let sessions = smelt_session::SessionStorage::in_state_dir();
+    let mut worker = smelt_session::Session::new(1, std::path::PathBuf::from("/tmp"));
+    let mut say = |text: &str| {
+        let content = protocol::Content::text(text);
+        worker.history.push(protocol::HistoryItem::user(content));
+        sessions.save(&worker).unwrap();
+        worker.id.clone()
+    };
+    let id = say("first report");
+    let mut app = TestApp::builder().build_without_test_home_reset(&guard);
+    app.set_terminal_size(110, 30);
+    app.run_lua_result(&format!(
+        r#"
+        revision, state, stopped = nil, 'running', 0
+        smelt.sessions.get = function(id)
+            assert(id == '{id}')
+            return {{
+                status = function() return {{ activity = {{ history_count = revision }} }} end,
+                receipt = function(_, job)
+                    assert(job == 'job')
+                    return {{
+                        state = function() return {{ state = state }} end,
+                        cancel = function() state, stopped = 'withdrawn', stopped + 1 end,
+                    }}
+                end,
+            }}
+        end
+        local viewer = require('smelt.plugins.subagents')
+        source = viewer.add_source(function(parent)
+            assert(parent == smelt.session.id())
+            if not revision then return {{}} end
+            return {{{{ session_id = '{id}', submission = 'job', title = 'My worker' }}}}
+        end)
+        viewer.open()
+        "#
+    ))
+    .unwrap();
+    drive_lua_tasks(&mut app);
+    let empty = app.render_to_frame().text();
+    assert!(empty.contains("no subagents in this session"), "{empty}");
+    assert!(!empty.contains("transcript"), "{empty}");
+
+    let tick = |app: &mut TestApp, ms| {
+        app.feed_one(SourceEvent::Tick(ms));
+        app.tick_timers();
+        drive_lua_tasks(app);
+    };
+    app.run_lua_result("revision = 1").unwrap();
+    // One look finds the session, the next shows how it stands.
+    tick(&mut app, 300);
+    tick(&mut app, 300);
+    let frame = wait_for_resume_text(&mut app, "first report").text();
+    assert!(frame.contains("My worker"), "{frame}");
+    assert!(frame.contains("1 running"), "{frame}");
+    assert!(frame.contains("ctrl+x stop"), "{frame}");
+
+    say("second report");
+    app.run_lua_result("revision = 2").unwrap();
+    tick(&mut app, 1100);
+    tick(&mut app, 300);
+    let loading = app.render_to_frame().text();
+    assert!(
+        loading.contains("first report"),
+        "the older revision stays until the newer one loads: {loading}"
+    );
+    wait_for_resume_text(&mut app, "second report");
+
+    app.type_text("dd");
+    drive_lua_tasks(&mut app);
+    assert_eq!(app.lua_int_global("stopped"), Some(1));
+    say("last report");
+    tick(&mut app, 300);
+    tick(&mut app, 300);
+    let frame = wait_for_resume_text(&mut app, "last report").text();
+    assert!(frame.contains("stopped"), "{frame}");
+    assert!(!frame.contains("ctrl+x stop"), "{frame}");
+    app.run_lua_result("source:remove()").unwrap();
+    tick(&mut app, 300);
+    let frame = app.render_to_frame().text();
+    assert!(!frame.contains("My worker"), "{frame}");
 }

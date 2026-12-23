@@ -7,13 +7,15 @@ publish = false
 description = "Observe and control opted-in local smelt sessions"
 
 [dependencies]
+libc.workspace = true
 ring = "0.17.14"
 serde.workspace = true
 serde_json.workspace = true
 smelt-jsonrpc.workspace = true
 smelt-paths.workspace = true
 smelt-protocol.workspace = true
-tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net", "io-std"] }
+strum = { version = "0.28.0", features = ["derive"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "net", "io-std", "process"] }
 tokio-util = { workspace = true, features = ["rt"] }
 
 [dev-dependencies]

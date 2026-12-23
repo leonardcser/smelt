@@ -10,6 +10,9 @@ use crate::lua::ask::AskRequest;
 use crate::messages::Notice;
 use crate::runtime_state::ActiveModel;
 use scoped_tls_hkt::scoped_thread_local;
+use smelt_control::wire::{Operation, Reply};
+use std::future::Future;
+use std::pin::Pin;
 
 /// Exclusive access to the core capability during one Lua entry.
 ///
@@ -42,10 +45,35 @@ pub use protocol::session::{
     ControlError, SessionChange, SessionError, SubmissionState, TurnAnswer, TurnPause,
 };
 
+mod info;
+pub use info::{SessionInfo, WorktreeInfo};
+
 mod submission;
 pub use submission::{TurnReceipt, TurnReply};
 
 pub type QuestionReply = Box<dyn FnOnce(Result<String, String>)>;
+
+/// What a session answers to an operation.
+pub enum PendingReply {
+    /// At once.
+    Ready(Reply),
+    /// After it worked on it or read storage. The wait borrows nothing from the
+    /// session, and dropping it cancels no accepted work.
+    Waiting(Pin<Box<dyn Future<Output = Reply> + Send>>),
+}
+
+impl PendingReply {
+    pub fn waiting(reply: impl Future<Output = Reply> + Send + 'static) -> Self {
+        Self::Waiting(Box::pin(reply))
+    }
+
+    pub async fn wait(self) -> Reply {
+        match self {
+            Self::Ready(reply) => reply,
+            Self::Waiting(reply) => reply.await,
+        }
+    }
+}
 
 /// What Lua may read and do in the session a frontend runs, the same under
 /// every frontend.
@@ -54,10 +82,17 @@ pub trait LuaSession {
 
     fn status(&self) -> SessionStatus;
 
-    fn submit(&mut self, text: String, reply: TurnReply) -> Result<(), String>;
+    fn info(&mut self) -> SessionInfo;
 
-    /// Ask literal text on the active model without tools or history changes.
-    fn ask_private(&mut self, text: String, done: QuestionReply);
+    /// Runs an operation as another process could, under the authority of the
+    /// running task.
+    fn call(&mut self, operation: Operation) -> PendingReply;
+
+    /// What happens in the session from now on.
+    fn observe(&self) -> smelt_control::Observer;
+
+    /// Tells the model about an event, starting a turn if idle.
+    fn deliver(&mut self, note: protocol::HistoryNote) -> Result<(), String>;
 
     fn queue_command(&mut self, command: crate::lua::Invocation) -> Result<(), String>;
     fn operations(&mut self) -> &mut dyn SessionOps;

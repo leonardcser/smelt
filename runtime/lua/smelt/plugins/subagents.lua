@@ -1,8 +1,11 @@
--- /subagents: watch live transcripts and stop running agents.
+-- /subagents: watch live transcripts and stop running agents. Lists the agents
+-- that the backend runs, and every session a plugin adds with `add_source`.
 local frame = require("smelt.chrome.frame")
 local glyphs = require("smelt.chrome.glyphs")
+local hints = require("smelt.chrome.hints")
 local rows = require("smelt.widgets.rows")
 local panes = require("smelt.widgets.panes")
+local submission_status = require("smelt.submission_status")
 local ui = smelt.ui
 local compose = ui.composer("subagents", { root = { "list", "preview" } }, "overlay")
 local TRANSCRIPT = ui.declare("subagents.transcript")
@@ -36,6 +39,92 @@ smelt.keymap.scope("subagents.transcript", {
 })
 
 local ACTIVE = { running = true, queued = true, waiting = true }
+
+--- A session as a plugin shows it in `/subagents`. The viewer reads its
+--- transcript and how the submission stands.
+---@class smelt.plugins.subagents.Row
+---@field session_id string Its session. List each one once.
+---@field submission string The submission it works on, as in `Receipt.id`. The viewer can stop it.
+---@field title string Names it in the list.
+---@field task? string What it was asked to do.
+---@field parent_session_id? string The listed session it shows under.
+---@field started_at_ms? integer When it got the work, to show how long that takes.
+
+local sources = {}
+
+--- Show more agents in `/subagents`. `rows(session_id)` returns those that
+--- belong to the current session `session_id`. The open viewer calls it several
+--- times a second, so it must not wait: return what is known.
+---@param rows fun(session_id: string): smelt.plugins.subagents.Row[]
+---@return smelt.Reg
+function M.add_source(rows)
+  sources[#sources + 1] = rows
+  return smelt.reg.new(function()
+    for i, source in ipairs(sources) do
+      if source == rows then table.remove(sources, i); return true end
+    end
+    return false
+  end)
+end
+
+-- By submission, as last read: `{ status?, changed_at_ms?, mark?, saving,
+-- settled, reading, read_at? }`. `mark` differs once the conversation changed.
+local observed = {}
+local READ_EVERY_MS = 1000
+
+-- What is known of the submission in `row`, read again in the background.
+local function observe(row)
+  local seen = observed[row.submission]
+  if not seen then
+    seen = {}
+    observed[row.submission] = seen
+  end
+  local now = smelt.time.monotonic_ms()
+  if seen.settled or seen.reading or seen.read_at and now - seen.read_at < READ_EVERY_MS then return seen end
+  seen.reading, seen.read_at = true, now
+  smelt.spawn(function()
+    local session = smelt.sessions.get(row.session_id)
+    local status, ended = submission_status(session:receipt(row.submission):state())
+    local live = not ended and session:status()
+    local mark = live and live.activity.history_count or status
+    -- A session saves just after it answers, so what changed is read twice.
+    local changed = mark ~= seen.mark
+    if changed or seen.saving then seen.changed_at_ms = smelt.time.monotonic_ms() end
+    seen.status, seen.mark, seen.saving = status, mark, changed
+    seen.settled = ended and not changed
+    seen.reading = false
+  end)
+  return seen
+end
+
+local function session_run(row)
+  local seen = observe(row)
+  return {
+    id = row.session_id, session_id = row.session_id, parent_agent_id = row.parent_session_id,
+    title = row.title, task = row.task, status = seen.status, changed_at_ms = seen.changed_at_ms,
+    elapsed_ms = row.started_at_ms and smelt.time.now_ms() - row.started_at_ms,
+    stop = function()
+      seen.read_at = nil
+      smelt.spawn(function() smelt.sessions.get(row.session_id):receipt(row.submission):cancel() end)
+    end,
+  }
+end
+
+local function all_runs(session_id)
+  local runs = smelt.agent.runs(session_id)
+  for _, run in ipairs(runs) do
+    if run.capabilities.stop then
+      run.stop = function() smelt.agent.stop(session_id, run.id) end
+    end
+  end
+  for _, source in ipairs(sources) do
+    for _, row in ipairs(source(session_id)) do runs[#runs + 1] = session_run(row) end
+  end
+  return runs
+end
+
+local function can_stop(run) return run and run.stop and ACTIVE[run.status] end
+
 -- The status mark of each agent status, and the time column of settled ones.
 local STATES = {
   running = { "running" }, queued = { "waiting", "queued" }, waiting = { "waiting", "waiting" },
@@ -95,8 +184,9 @@ local function ordered(runs)
 end
 
 -- The status mark kind of `run`, and the text of its time column: how long
--- it has run while running, else how it ended.
+-- it has run while running, else how it ended. Blank until that is known.
 local function state(run)
+  if not run.status then return "waiting", "" end
   local entry = STATES[run.status] or STATES.queued
   if entry[1] == "running" then return "running", run.elapsed_ms and panes.duration(run.elapsed_ms) or "running" end
   return entry[1], entry[2]
@@ -154,7 +244,7 @@ local function transcript_pane(opts)
     local rect = win:rect()
     if not rect or rect.height < 1 then return end
     local ok, result = pcall(view.render, view, run.session_id, {
-      width = win:content_width() or 80, height = rect.height,
+      width = win:content_width() or 80, height = rect.height, updated_at_ms = run.changed_at_ms,
     })
     if not ok then
       buf:set_lines(rows.empty("transcript unavailable: " .. tostring(result)))
@@ -175,10 +265,11 @@ end
 local function show_transcript(browser, parent_id, run)
   local pane = transcript_pane({ interactive = true })
   local function refresh()
-    for _, r in ipairs(smelt.agent.runs(parent_id) or {}) do
+    for _, r in ipairs(all_runs(parent_id)) do
       if r.id == run.id then run = r end
     end
     pane.show(run)
+    hints.refresh()
   end
   pane.win:on("resized", refresh)
   browser:detail({
@@ -192,16 +283,18 @@ local function show_transcript(browser, parent_id, run)
       return table.concat(parts, " " .. glyphs.sep .. " ")
     end,
     hints = function()
-      local hints = { { "esc", "back" } }
-      if ACTIVE[run.status] then hints[#hints + 1] = { action = "stop", mode = "i" } end
-      hints[#hints + 1] = panes.KEYS
-      return hints
+      local keys = { { "esc", "back" } }
+      if can_stop(run) then keys[#keys + 1] = { action = "stop", mode = "i" } end
+      keys[#keys + 1] = panes.KEYS
+      return keys
     end,
     panels = { { pane.win, height = "fill" } },
     focus = pane.win,
     scope = "subagents.transcript",
     actions = {
-      stop = function() smelt.agent.stop(parent_id, run.id); refresh() end,
+      stop = function()
+        if can_stop(run) then run.stop(); refresh() end
+      end,
       close = function() browser:close() end,
     },
     on_show = function() return smelt.timer.every(1000, refresh) end,
@@ -212,15 +305,16 @@ end
 function M.open()
   smelt.spawn(function()
     local parent_id = smelt.session.info().id
+    observed = {}
     local entries, restore_error = {}, nil
     local list = smelt.list.new({
       name = "subagents", items = entries, render = render,
       empty_text = "no subagents in this session",
       hide_cursor = true,
     })
-    local pane
+    local pane = transcript_pane({ interactive = true })
     local function load()
-      local ok, runs = pcall(smelt.agent.runs, parent_id)
+      local ok, runs = pcall(all_runs, parent_id)
       if not ok then
         restore_error = tostring(runs)
         return
@@ -228,39 +322,42 @@ function M.open()
       restore_error = nil
       entries = ordered(runs)
     end
-    local function show_preview() pane.show(list:selected()) end
+    local function show_preview()
+      pane.show(list:selected())
+      -- An agent that ended cannot be stopped any more.
+      hints.refresh()
+    end
     local function refresh()
       load()
       list:set_items(entries, { key = function(run) return run.id end })
-      if pane then show_preview() end
+      show_preview()
     end
     load()
     list:set_items(entries)
 
     local function stop()
       local run = list:selected()
-      if run and ACTIVE[run.status] then
-        smelt.agent.stop(parent_id, run.id)
+      if can_stop(run) then
+        run.stop()
         refresh()
       end
     end
     list:win():scope("subagents.runs", { stop = stop })
 
-    local parts = { list = ui.leaf(list:win()) }
-    local panels = { { parts.list, height = "fit" } }
-    if #entries > 0 or restore_error then
-      pane = transcript_pane({ interactive = true })
-      list:win():on("cursor_moved", show_preview)
-      pane.win:on("resized", show_preview)
-      local heading = frame.section(function()
-        local run = list:selected()
-        local issue = problem(restore_error, run)
-        if issue then return issue end
-        return run and ("transcript " .. glyphs.sep .. " " .. (run.title or run.id)) or "transcript"
-      end)
-      parts.preview = ui.vbox({ { heading, height = 1 }, { ui.leaf(pane.win), height = "fill" } })
-      panels[2] = { parts.preview, height = "fill" }
-    end
+    list:win():on("cursor_moved", show_preview)
+    pane.win:on("resized", show_preview)
+    -- Agents can appear while the viewer is open, so the transcript always
+    -- has its place, without a heading until there is something to show.
+    local heading = frame.section(function()
+      local run = list:selected()
+      local issue = problem(restore_error, run)
+      if issue then return issue end
+      return run and ("transcript " .. glyphs.sep .. " " .. (run.title or run.id)) or ""
+    end)
+    local parts = {
+      list = ui.leaf(list:win()),
+      preview = ui.vbox({ { heading, height = 1 }, { ui.leaf(pane.win), height = "fill" } }),
+    }
 
     ui.show({
       name = "subagents",
@@ -269,15 +366,15 @@ function M.open()
       context = function() return summary(entries) end,
       hints = function()
         local run = list:selected()
-        local hints = {}
-        if run then hints[1] = { "enter", "transcript" } end
-        if run and ACTIVE[run.status] then hints[#hints + 1] = { action = "stop", mode = "i" } end
-        hints[#hints + 1] = { "f1", "keys" }
-        return hints
+        local keys = {}
+        if run then keys[1] = { "enter", "transcript" } end
+        if can_stop(run) then keys[#keys + 1] = { action = "stop", mode = "i" } end
+        keys[#keys + 1] = { "f1", "keys" }
+        return keys
       end,
       layout = compose("root", {
-        default = ui.vbox(panels), parts = parts,
-        required = pane and { "list", "preview" } or { "list" },
+        default = ui.vbox({ { parts.list, height = "fit" }, { parts.preview, height = "fill" } }), parts = parts,
+        required = { "list", "preview" },
         data = { selected = list:selected(), focus = "list" },
       }),
       focus = list:win(),
@@ -285,7 +382,6 @@ function M.open()
       actions = {
         stop = stop,
         switch_pane = function()
-          if not pane then return end
           if pane.win:focused() then list:win():focus() else pane.win:focus() end
         end,
       },
@@ -294,7 +390,7 @@ function M.open()
         if run then show_transcript(dialog, parent_id, run) end
       end,
       on_show = function() return smelt.timer.every(250, refresh) end,
-      on_close = pane and pane.close,
+      on_close = pane.close,
     }):wait()
   end)
 end

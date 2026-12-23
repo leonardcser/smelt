@@ -1,16 +1,17 @@
 //! The CLI and the stdio bridge route through the same local discovery and
 //! request path. Neither loads the project's config or opens its session store.
 use super::{
-    wire::METHODS, Event, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo,
-    Snapshot, SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, Usage,
+    wire::Reply, Event, ModeInfo, ModelInfo, Operation, Page, Permissions, ProviderInfo, Snapshot,
+    SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, Usage, View,
 };
 use crate::public_status::{read_all_statuses, Inventory, PublicStatus};
-use crate::{ControlError, SessionChange, SessionError};
+use crate::{ControlError, Launcher, SessionChange, SessionError, Start};
 use rpc::ndjson::{Frame, FrameReader, FrameWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smelt_jsonrpc as rpc;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -63,20 +64,67 @@ fn resolve(selector: &str) -> Result<String, SessionError> {
         .map(|s| s.report.session.id)
         .chain(incompatible.into_iter().map(|other| other.session))
         .filter(|id| selector.len() >= 8 && id.starts_with(selector));
-    let id = matches
-        .next()
-        .ok_or("no matching controlled session (use at least 8 characters of its ID)")?;
+    let id = matches.next().ok_or(ControlError::UnknownSession)?;
     if matches.next().is_some() {
         return Err("ambiguous session; use more of its ID".into());
     }
     Ok(id)
 }
 
+/// The exact ID of the session named by `selector`, if it runs and accepts
+/// control. Fails if it runs on a version that this one cannot talk to.
+pub fn running(selector: &str) -> Result<Option<String>, SessionError> {
+    let owned = resolve(selector).and_then(|id| owner(&id));
+    match owned {
+        Ok(status) => Ok(Some(status.report.session.id)),
+        Err(SessionError::Control(ControlError::UnknownSession)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Answers what [`Operation::reads_saved`] allows from storage, off the async
+/// threads. It answers [`ControlError::TurnRunning`] while an owner this
+/// process cannot reach still works on what was asked for.
+#[derive(Clone)]
+pub struct Saved(Arc<ReadSaved>);
+
+type ReadSaved = dyn Fn(&str, Operation) -> Reply + Send + Sync;
+
+impl Saved {
+    pub fn new(read: impl Fn(&str, Operation) -> Reply + Send + Sync + 'static) -> Self {
+        Self(Arc::new(read))
+    }
+
+    async fn read(&self, session: &str, operation: Operation) -> Reply {
+        let (read, session) = (Arc::clone(&self.0), session.to_owned());
+        tokio::task::spawn_blocking(move || read(&session, operation))
+            .await
+            .map_err(|error| SessionError::Message(error.to_string()))?
+    }
+}
+
+/// How long an owner may take to start or stop accepting requests while it
+/// holds the session.
+const HANDOVER: Duration = Duration::from_secs(2);
+
 /// A session by its ID, whichever local process has it open. Requests find it
-/// again after a restart; they never reach another session.
-#[derive(Clone, Debug)]
+/// again after a restart; they never reach another session. With [`Saved`],
+/// its results stay readable while nobody has it open.
+#[derive(Clone)]
 pub struct Client {
     session: String,
+    from: Option<String>,
+    saved: Option<Saved>,
+}
+
+impl std::fmt::Debug for Client {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Client")
+            .field("session", &self.session)
+            .field("from", &self.from)
+            .field("saved", &self.saved.is_some())
+            .finish()
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,16 +208,28 @@ pub struct Submission {
 
 impl Client {
     pub fn connect(selector: &str) -> Result<Self, SessionError> {
-        Ok(Self {
-            session: resolve(selector)?,
-        })
+        Ok(Self::new(resolve(selector)?))
     }
 
     /// A session by its exact ID, as [`reachable`] lists it.
     pub fn new(session: impl Into<String>) -> Self {
         Self {
             session: session.into(),
+            from: None,
+            saved: None,
         }
+    }
+
+    /// Name the session that asks. Submissions keep the name as a label.
+    pub fn from_session(mut self, from: impl Into<String>) -> Self {
+        self.from = Some(from.into());
+        self
+    }
+
+    /// Read results from `saved` while the session has no reachable owner.
+    pub fn with_saved(mut self, saved: Saved) -> Self {
+        self.saved = Some(saved);
+        self
     }
 
     pub fn session(&self) -> &str {
@@ -230,31 +290,74 @@ impl Client {
         &self,
         operation: Operation,
     ) -> Result<(Value, super::socket::Reader), SessionError> {
+        let owner = owner(&self.session)?;
+        // An owner that only takes messages answers for nothing it saved.
+        if operation.reads_saved() && owner.report.control.is_none() {
+            return Err(ControlError::UnknownSession.into());
+        }
         super::socket::exchange(
-            owner(&self.session)?.pid,
+            owner.pid,
             super::Envelope {
                 session: self.session.clone(),
                 operation,
+                from: self.from.clone(),
             },
         )
         .await
+    }
+
+    /// Ask the owner, which every operation but a saved read needs.
+    async fn live(&self, operation: Operation) -> Reply {
+        self.exchange(operation).await.map(|(value, _)| value)
+    }
+
+    /// Run one operation, however the session can answer it now.
+    pub async fn call(&self, operation: Operation) -> Reply {
+        let Some(saved) = self.saved.as_ref().filter(|_| operation.reads_saved()) else {
+            return self.live(operation).await;
+        };
+        let waits = matches!(operation, Operation::Wait { .. });
+        let deadline = tokio::time::Instant::now() + HANDOVER;
+        loop {
+            match self.live(operation.clone()).await {
+                // Nobody answers for the session, its owner just ended, or it
+                // runs another version of smelt.
+                Err(SessionError::Control(
+                    ControlError::UnknownSession
+                    | ControlError::Disconnected
+                    | ControlError::Unsupported,
+                )) => {}
+                reply => return reply,
+            }
+            match saved.read(&self.session, operation.clone()).await {
+                Err(SessionError::Control(ControlError::TurnRunning))
+                    if waits && tokio::time::Instant::now() < deadline => {}
+                reply => return reply,
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     async fn invoke<T: serde::de::DeserializeOwned>(
         &self,
         operation: Operation,
     ) -> Result<T, SessionError> {
-        let (value, _) = self.exchange(operation).await?;
-        serde_json::from_value(value)
+        serde_json::from_value(self.call(operation).await?)
             .map_err(|e| SessionError::Message(format!("invalid session response: {e}")))
     }
 
     pub async fn messages(
         &self,
+        view: View,
         limit: usize,
         before: Option<String>,
     ) -> Result<Page, SessionError> {
-        self.invoke(Operation::Messages { limit, before }).await
+        self.invoke(Operation::Messages {
+            view,
+            limit,
+            before,
+        })
+        .await
     }
     pub async fn last(&self) -> Result<Option<String>, SessionError> {
         self.invoke(Operation::Last).await
@@ -397,38 +500,53 @@ fn failure(err: SessionError) -> rpc::RpcError {
     error
 }
 
-async fn call(method: &str, mut params: Value, outstanding: usize) -> Result<Value, rpc::RpcError> {
+async fn call(
+    saved: Saved,
+    launcher: &Launcher,
+    method: &str,
+    mut params: Value,
+    outstanding: usize,
+) -> Result<Value, rpc::RpcError> {
     use rpc::RpcError;
     match method {
         "initialize" => {
             return Ok(json!({
                 "version": 1,
                 "smelt": env!("CARGO_PKG_VERSION"),
-                "methods": METHODS,
+                "methods": Operation::methods().chain(["start"]).collect::<Vec<_>>(),
             }))
         }
         "sessions/list" => return Ok(json!(list().map_err(|e| RpcError::new(-32000, e))?)),
+        "sessions/start" => {
+            if outstanding >= MAX_WAITING {
+                return Err(busy());
+            }
+            let start: Start = serde_json::from_value(params)
+                .map_err(|e| RpcError::invalid_params(e.to_string()))?;
+            let session = launcher.start(start).await.map_err(failure)?;
+            return Ok(json!({ "session": session }));
+        }
         _ => {}
     }
-    let Some(name) = method
-        .strip_prefix("sessions/")
-        .filter(|name| METHODS.contains(name))
-    else {
-        return Err(RpcError::method_not_found(method));
-    };
-    let fields = params
+    let session = params
         .as_object_mut()
-        .ok_or_else(|| RpcError::invalid_params("expected parameters"))?;
-    let Some(Value::String(session)) = fields.remove("session") else {
+        .and_then(|fields| fields.remove("session"));
+    let op = method
+        .strip_prefix("sessions/")
+        .and_then(|name| Operation::parse(name, params))
+        .ok_or_else(|| RpcError::method_not_found(method))?
+        .map_err(RpcError::invalid_params)?;
+    let Some(Value::String(session)) = session else {
         return Err(RpcError::invalid_params("expected a session ID"));
     };
-    fields.insert("method".into(), json!(name));
-    let op: Operation =
-        serde_json::from_value(params).map_err(|e| RpcError::invalid_params(e.to_string()))?;
     if outstanding >= MAX_WAITING && op.waits_for_completion() {
         return Err(busy());
     }
-    Client::new(session).invoke(op).await.map_err(failure)
+    Client::new(session)
+        .with_saved(saved)
+        .call(op)
+        .await
+        .map_err(failure)
 }
 
 pub struct EventStream {
@@ -438,17 +556,19 @@ pub struct EventStream {
 
 impl EventStream {
     pub async fn next(&mut self) -> Result<Option<super::LiveEvent>, String> {
-        match self.reader.read().await? {
-            Some(Frame::Json(value)) => serde_json::from_value::<Event>(value)
-                .map(|event| {
-                    Some(super::LiveEvent {
-                        session: self.session.clone(),
-                        event,
-                    })
-                })
-                .map_err(|e| e.to_string()),
-            Some(Frame::Malformed) => Err("invalid session event".into()),
-            None => Ok(None),
+        loop {
+            let value = match self.reader.read().await? {
+                Some(Frame::Json(value)) => value,
+                Some(Frame::Malformed) => return Err("invalid session event".into()),
+                None => return Ok(None),
+            };
+            // A newer owner may report events this version does not know.
+            if let Ok(event) = serde_json::from_value::<Event>(value) {
+                return Ok(Some(super::LiveEvent {
+                    session: self.session.clone(),
+                    event,
+                }));
+            }
         }
     }
 }
@@ -591,7 +711,7 @@ impl Outbox {
 
 /// Answers requests from one controller. They run side by side, and a
 /// subscription is a request that keeps notifying until it is cancelled.
-pub async fn stdio() -> Result<(), String> {
+pub async fn stdio(saved: Saved, launcher: Launcher) -> Result<(), String> {
     let mut reader = FrameReader::new("controller", tokio::io::BufReader::new(tokio::io::stdin()));
     let mut writer = FrameWriter::new("controller", tokio::io::stdout());
     let (messages, mut outgoing) = mpsc::channel::<(CancellationToken, Value)>(16);
@@ -661,6 +781,7 @@ pub async fn stdio() -> Result<(), String> {
                             subscription,
                         };
                         let (messages, done) = (messages.clone(), (key.clone(), sequence));
+                        let (saved, launcher) = (saved.clone(), launcher.clone());
                         tasks.spawn(async move {
                             let out = Outbox {
                                 messages,
@@ -670,7 +791,8 @@ pub async fn stdio() -> Result<(), String> {
                                 if subscription {
                                     return subscribe(id, params, outstanding, &out).await;
                                 }
-                                let result = call(&method, params, outstanding).await;
+                                let result =
+                                    call(saved, &launcher, &method, params, outstanding).await;
                                 out.send(rpc::response(&id, result)).await;
                             };
                             cancel.run_until_cancelled(work).await;

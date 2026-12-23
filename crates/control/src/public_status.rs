@@ -122,11 +122,18 @@ pub struct LiveControl {
     pub requests: Vec<String>,
 }
 
+/// The directory of every control socket. Whoever can reach it speaks as the
+/// user, so sandboxed commands must not see it.
 #[cfg(unix)]
-pub fn control_path(pid: u32) -> io::Result<PathBuf> {
+pub fn control_dir() -> io::Result<PathBuf> {
     let directory = runtime_root().join(format!("smelt-live-{}", smelt_paths::runtime_dir::uid()));
     smelt_paths::runtime_dir::create_private_dir(&directory)?;
-    Ok(directory.join(format!("{pid}.sock")))
+    Ok(directory)
+}
+
+#[cfg(unix)]
+pub fn control_path(pid: u32) -> io::Result<PathBuf> {
+    Ok(control_dir()?.join(format!("{pid}.sock")))
 }
 
 /// Where a process works.

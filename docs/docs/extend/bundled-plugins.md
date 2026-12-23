@@ -55,6 +55,7 @@ To turn one on, add `require("smelt.plugins.<name>")` to `init.lua`.
 | Plugin | Summary |
 | --- | --- |
 | `smelt.plugins.autocomplete` | Local completion from prompt history, the current draft and recent replies. |
+| `smelt.plugins.delegate` | Give the model workers: other sessions that take a task, answer and keep their context for follow-ups. |
 | `smelt.plugins.donut` | /donut - Andy Sloane's donut.c, spinning over everything on screen. |
 | `smelt.plugins.glob` | Find files by glob pattern with the glob tool. |
 | `smelt.plugins.goal` | Goal lifecycle plugin. |
@@ -181,6 +182,31 @@ and to red below zero. `"NA"` leaves a tile blank.
 To change the colors, set `SmeltPlotZero`, `SmeltPlotPos1` to `SmeltPlotPos5` and
 `SmeltPlotNeg1` to `SmeltPlotNeg5` in your
 [colorscheme](../customize/appearance.md#your-own-colors).
+
+## Delegate
+
+```lua
+require("smelt.plugins.delegate").setup({ max_workers = 4 })
+```
+
+Lets the agent give tasks to other agents, which work in the same directory with a context of
+their own. It needs Linux or macOS.
+
+- `delegate` starts an agent and returns its answer. The agent can follow up later, and the other
+  one still knows what it did. With `background`, the answer arrives as a message.
+- `check_agents` shows what they do, and `stop_agent` stops one of them.
+
+`/subagents` shows their transcripts. Each one is a session of its own, so it also shows up in
+`/resume` and keeps working when you restart smelt.
+
+They get your current mode or a lower one. Nobody can answer them, so they are denied what your
+mode would ask about. They cannot give tasks themselves.
+
+| Option        | Default          | Meaning                                                              |
+| ------------- | ---------------- | -------------------------------------------------------------------- |
+| `max_workers` | `4`              | How many may work for one session at once                            |
+| `idle_exit`   | `600`            | Seconds an agent stays ready. A later follow-up starts it again.     |
+| `model`       | The config's one | Model key of new agents                                              |
 
 ## Peers
 

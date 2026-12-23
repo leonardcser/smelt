@@ -68,35 +68,30 @@ local function format_markdown(info, history)
 
   local tool_results = {}
   for _, msg in ipairs(history) do
-    if msg.role == "tool" and msg.tool_call_id and msg.content then
-      tool_results[msg.tool_call_id] = { content = msg.content, is_error = msg.is_error }
-    end
+    if msg.role == "tool" then tool_results[msg.tool_call_id] = msg end
   end
 
   for _, msg in ipairs(history) do
-    if msg.role == "system" then
-      table.insert(parts, "## System\n")
-      if msg.content then table.insert(parts, msg.content .. "\n") end
-    elseif msg.role == "user" then
+    if msg.role == "user" then
       table.insert(parts, "## User\n")
-      if msg.content then table.insert(parts, msg.content .. "\n") end
+      table.insert(parts, msg.text .. "\n")
     elseif msg.role == "assistant" then
       table.insert(parts, "## Assistant\n")
-      if msg.content and msg.content ~= "" then
-        table.insert(parts, msg.content .. "\n")
+      if msg.text ~= "" then
+        table.insert(parts, msg.text .. "\n")
       end
       if msg.tool_calls then
         for _, call in ipairs(msg.tool_calls) do
-          table.insert(parts, string.format("**Tool call:** `%s`\n", call["function"].name))
+          table.insert(parts, string.format("**Tool call:** `%s`\n", call.name))
           table.insert(parts, "```json")
-          table.insert(parts, call["function"].arguments)
+          table.insert(parts, call.arguments)
           table.insert(parts, "```\n")
           local result = tool_results[call.id]
           if result then
             local tag = result.is_error and "Error" or "Result"
             table.insert(parts, string.format("**%s:**\n", tag))
             table.insert(parts, "```")
-            table.insert(parts, result.content)
+            table.insert(parts, result.text)
             table.insert(parts, "```\n")
           end
         end
@@ -108,11 +103,13 @@ local function format_markdown(info, history)
 end
 
 smelt.cmd.register("export", function()
-  local history, err = smelt.session.messages()
-  if not history then
+  local page, err = smelt.sessions.current():conversation({ view = "full" })
+  if not page then
     smelt.notify.error("export failed: " .. err)
     return
   end
+  if page.skipped then smelt.notify.warn("the export leaves out a message over 2 MiB") end
+  local history = page.rows
   if #history == 0 then
     smelt.notify.error("nothing to export")
     return

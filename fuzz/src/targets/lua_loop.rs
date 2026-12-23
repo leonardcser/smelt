@@ -174,7 +174,7 @@ pub enum LuaOp {
     /// Call one of the recently-added read-only Lua APIs: `win:scroll()`
     /// getter, `paint:rect()`, `smelt.transcript.loaded_blocks()`,
     /// `smelt.text.fit(s, w)`, `win:content_width()`,
-    /// `smelt.sessions.text(id)`, `smelt.sessions.search(query)`.
+    /// a saved session's `messages`, `smelt.sessions.search(query)`.
     /// `kind % 7` picks the probe. These surfaces aren't reached by the
     /// lifecycle ops above - exercising them keeps the new
     /// render-pipeline and session-search accessors honest under fuzz.
@@ -1051,7 +1051,7 @@ fn emit_api_probe(out: &mut String, fn_idx: u16, arg_kind: u8, api_metas: &[(&st
 /// 2: `smelt.transcript.loaded_blocks()`
 /// 3: `smelt.text.fit(string, width)`
 /// 4: `win:content_width()` on a tracked win
-/// 5: `smelt.sessions.text(id)` against a missing id (sidecar fallback path)
+/// 5: `messages` of a session that does not exist
 /// 6: `smelt.sessions.search(query)` full-text session search
 /// All wrapped in `pcall` so a missing handle or an API regression
 /// surfaces as a fuzz-visible failure (panic) rather than a silent miss.
@@ -1083,12 +1083,12 @@ fn emit_probe_read(out: &mut String, kind: u8, target_idx: u8) {
         }
         5 => {
             out.push_str(
-                "pcall(function() return smelt.session and smelt.sessions.text and smelt.sessions.text(\"__fuzz_missing\") end)\n",
+                "smelt.spawn(function() smelt.sessions.get(\"__fuzz_missing\"):messages() end)\n",
             );
         }
         _ => {
             out.push_str(
-                "pcall(function() return smelt.session and smelt.sessions.search and smelt.sessions.search(\"fuzz \\\"quoted\\\" query\") end)\n",
+                "smelt.spawn(function() smelt.sessions.search(\"fuzz \\\"quoted\\\" query\") end)\n",
             );
         }
     }

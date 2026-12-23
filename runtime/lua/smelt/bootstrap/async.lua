@@ -89,33 +89,6 @@ end
 ---@field source? smelt.transcript.ReferenceSource Transcript field, absent for standalone text.
 ---@field tool? string Tool name for a tool field.
 
---- A live session as `smelt.peers.list` returns it.
----@class smelt.peers.Peer
----@field id string Session ID, as `smelt.peers.message` takes it.
----@field title? string Session title, once it has one.
----@field cwd string Working directory.
----@field branch string Empty outside Git.
----@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
----@field control boolean The session also accepts local control.
----@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
-
---- List the live sessions that accept messages, including this one. Unix only.
---- Call from a tool or `smelt.spawn`.
----@type fun(): smelt.peers.Peer[]?, string?
-function smelt.peers.list()
-  return internal.await("smelt.peers.list", internal.peers.__list)
-end
-
---- Send the session `id` a message of up to 4096 bytes from the agent `from`,
---- usually this session's ID. Its model reads the message in the running turn
---- or starts one. Returns `true` once the message is queued, or `nil, err`: a
---- session takes at most eight messages a minute. Call from a tool or
---- `smelt.spawn`.
----@type fun(id: string, from: string, text: string): boolean?, string?
-function smelt.peers.message(id, from, text)
-  return internal.await("smelt.peers.message", internal.peers.__message, id, from, text)
-end
-
 if smelt.transcript then
   --- Return references from completed transcript blocks, newest blocks first.
   --- `sources` defaults to `{ 'assistant' }`; also accepts `user`, `tool_summary`,
@@ -198,69 +171,6 @@ if smelt.prompt then
 end
 
 if smelt.session then
-  --- Queue literal text as a user turn and wait for that turn's result.
-  --- No slash commands, shell escapes or file expansion. `text` is nil if
-  --- the assistant returned no text. Returns nil, message on failure, plus
-  --- { turn, kind?, retry_at_ms? } if the turn started. Cancellation has
-  --- kind "cancelled". Retry times are Unix milliseconds.
-  --- Use in a yielding command or spawned task in a terminal or persistent
-  --- headless session, not a tool. Cancelling the wait doesn't cancel the turn.
-  ---@tier host
-  ---@type fun(text: string): { turn: integer, text: string? }?, string?, { turn: integer, kind: string?, retry_at_ms: integer? }?
-  function smelt.session.submit(text)
-    require_yieldable("smelt.session.submit")
-    if type(text) ~= "string" or not text:find("%S") then return nil, "expected nonblank text" end
-    return internal.await("smelt.session.submit", internal.session.__submit, text)
-  end
-
-  --- Ask a private question against the current model context. Uses tokens
-  --- but runs no tools and adds nothing to history. Call from a yielding task.
-  --- Returns the answer or nil, err.
-  ---@tier host
-  ---@type fun(question: string): string?, string?
-  function smelt.session.ask(question)
-    require_yieldable("smelt.session.ask")
-    if type(question) ~= "string" or not question:find("%S") then return nil, "expected nonblank text" end
-    return internal.await("smelt.session.ask", internal.session.__ask, question)
-  end
-
-  -- Read session history rows off the UI thread. Returns the rows, or nil and
-  -- an error when stored history cannot be read.
-  local function read_history(name, prepare, opts)
-    require_yieldable(name)
-    local result = prepare(opts)
-    if type(result) ~= "table" then return internal.await(name, internal.session.__history, result) end
-    if result.err then return nil, result.err end
-    return result.rows, nil
-  end
-
-  --- Return transcript messages as `{ role, content?, reasoning_content?,
-  --- tool_calls?, tool_call_id?, is_error? }` rows, oldest first, without
-  --- hidden context notes. Reads the whole history off the UI thread;
-  --- `opts.limit` returns only the last `limit` messages, found within the
-  --- newest 1 MiB of history. Must run in a yieldable task. Returns
-  --- `nil, err` when stored history cannot be read. Use
-  --- `smelt.session.model_messages()` for the model-visible history after a
-  --- checkpoint.
-  ---@tier ui_host
-  ---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
-  function smelt.session.messages(opts)
-    return read_history("smelt.session.messages", internal.session.__prepare_messages, opts)
-  end
-
-  --- Return user and assistant text from semantic history, excluding system
-  --- messages, internal notes, and tool results. Rows are
-  --- `{ role = 'user'|'assistant', content }`, oldest first. Reads the whole
-  --- history off the UI thread; `opts.limit` returns only the last `limit`
-  --- rows, found within the newest 1 MiB of history. Must run in a yieldable
-  --- task. Returns `nil, err` when stored history cannot be read. Intended
-  --- for lightweight auxiliary prompts such as input prediction.
-  ---@tier ui_host
-  ---@type fun(opts?: smelt.session.HistoryOpts): table[]?, string?
-  function smelt.session.conversation(opts)
-    return read_history("smelt.session.conversation", internal.session.__prepare_conversation, opts)
-  end
-
   --- Read a page of rewindable user turns off the UI thread, newest page
   --- first and each page in chronological order. Uses the transcript index
   --- without decoding assistant output. Returns `{ turns, next_before? }`,
@@ -270,11 +180,11 @@ if smelt.session then
   ---@see smelt.session.rewind_to
   ---@tier ui_host
   ---@type fun(before?: integer): { turns: table[], next_before: integer? }?, string?
-  function smelt.session.turns(before)
-    require_yieldable("smelt.session.turns")
-    local request = internal.session.__prepare_turns(before)
+  function smelt.session.rewind_points(before)
+    require_yieldable("smelt.session.rewind_points")
+    local request = internal.session.__prepare_rewind_points(before)
     if type(request) == "table" then return request, nil end
-    return internal.await("smelt.session.turns", internal.session.__turns, request)
+    return internal.await("smelt.session.rewind_points", internal.session.__rewind_points, request)
   end
 
   --- Save a copy of the current session as a new one, and stay in this one.
@@ -289,42 +199,6 @@ if smelt.session then
     require_yieldable("smelt.session.fork_aside")
     local result = smelt.task.external(function(id) internal.session.__start_fork_aside(id, opts) end)
     return result.id, result.err
-  end
-end
-
-if smelt.sessions then
-  --- List saved sessions other than the current one, newest first, reading
-  --- the store off the UI thread. Must run in a yieldable task. Rows are
-  --- `{ id, title?, slug?, subtitle?, cwd?, project?, worktree?, gone,
-  --- parent_id?, updated_at_ms, created_at_ms, size_bytes? }`;
-  --- `subtitle` is the start of the first user message. `project` is
-  --- `{ name, root, current }`: the repository's main checkout the session
-  --- ran in (the directory itself outside Git), and whether it is the
-  --- current working directory's project. `worktree` names the linked
-  --- worktree the session ran in. `gone` is true once that directory, or
-  --- that worktree, no longer exists.
-  --- Returns `nil, err` when the store cannot be read.
-  ---@tier ui_host
-  ---@type fun(): table[]?, string?
-  function smelt.sessions.list()
-    return internal.await("smelt.sessions.list", internal.sessions.__list)
-  end
-
-  --- One matching saved session.
-  ---@class smelt.sessions.SearchMatch
-  ---@field id string Saved session ID.
-  ---@field history_index integer Latest matching history item, for `smelt.sessions.render_preview`.
-  ---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
-
-  --- Find saved sessions whose conversation text (`smelt.sessions.text`)
-  --- contains `query`, ignoring case, using the full-text index off the UI
-  --- thread. Must run in a yieldable task. Returns one match per session
-  --- in no particular order; queries shorter than three characters match
-  --- nothing. Returns `nil, err` when the index cannot be read.
-  ---@tier ui_host
-  ---@type fun(query: string): smelt.sessions.SearchMatch[]?, string?
-  function smelt.sessions.search(query)
-    return internal.await("smelt.sessions.search", internal.sessions.__search, query)
   end
 end
 

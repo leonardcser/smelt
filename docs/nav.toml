@@ -77,7 +77,6 @@ nav = [
       { "`smelt.messages`" = "reference/api/messages.md" },
       { "`smelt.mode`" = "reference/api/mode.md" },
       { "`smelt.model`" = "reference/api/model.md" },
-      { "`smelt.peers`" = "reference/api/peers.md" },
       { "`smelt.permissions`" = "reference/api/permissions.md" },
       { "`smelt.provider`" = "reference/api/provider.md" },
       { "`smelt.reasoning`" = "reference/api/reasoning.md" },

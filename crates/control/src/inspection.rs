@@ -1,22 +1,10 @@
 use crate::public_status::StatusReport;
-use protocol::session::{SubmissionId, TurnSummary};
+use protocol::session::TurnSummary;
 use protocol::{InvocationId, TokenUsage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use tokio::sync::broadcast::{self, error::RecvError};
 
-/// Resources shared by `session get` and the `sessions/*` read methods.
-pub const RESOURCES: &[&str] = &[
-    "models",
-    "providers",
-    "usage",
-    "modes",
-    "commands",
-    "permissions",
-    "requests",
-    "submissions",
-    "turns",
-    "messages",
-];
 pub const fn default_turn_limit() -> usize {
     32
 }
@@ -104,15 +92,6 @@ pub struct Usage {
     pub cost_usd: f64,
     pub accounts: BTreeMap<String, crate::CachedUsage>,
 }
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SubmissionInfo {
-    pub submission: SubmissionId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key: Option<String>,
-    pub state: String,
-    pub turn: Option<u64>,
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LiveEvent {
     pub session: String,
@@ -154,4 +133,22 @@ pub enum Event {
     Lagged {
         skipped: u64,
     },
+}
+
+/// An independent view of one opening of a conversation in this process. A
+/// slow observer sees a gap, never backpressure on the owner.
+pub struct Observer(broadcast::Receiver<Event>);
+
+impl Observer {
+    pub fn new(events: broadcast::Receiver<Event>) -> Self {
+        Self(events)
+    }
+
+    pub async fn next(&mut self) -> Option<Event> {
+        match self.0.recv().await {
+            Ok(event) => Some(event),
+            Err(RecvError::Lagged(skipped)) => Some(Event::Lagged { skipped }),
+            Err(RecvError::Closed) => None,
+        }
+    }
 }

@@ -751,7 +751,6 @@ const API_GROUPS: &[(&str, &[&str])] = &[
             "smelt.messages",
             "smelt.mode",
             "smelt.model",
-            "smelt.peers",
             "smelt.permissions",
             "smelt.provider",
             "smelt.reasoning",

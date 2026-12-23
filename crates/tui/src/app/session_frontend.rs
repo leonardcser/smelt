@@ -84,6 +84,38 @@ impl SessionFrontend for TuiApp {
         self.start_next_queued_input_if_idle();
     }
 
+    fn runs_turns(&self) -> bool {
+        self.agent_session()
+    }
+
+    fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
+        self.lua.shared().queue_command(command)
+    }
+
+    fn install_checkpoint(
+        &mut self,
+        kind: String,
+        summary: String,
+        first_live_message_index: usize,
+        tokens_before: Option<u32>,
+    ) -> bool {
+        self.install_context_checkpoint(kind, summary, first_live_message_index, tokens_before)
+    }
+
+    fn begin_context_recalculation(
+        &mut self,
+        label: String,
+    ) -> Box<dyn smelt_core::host::ContextWork> {
+        Box::new(self.begin_context_recalculation(label))
+    }
+
+    fn set_compaction_preview(&mut self, summary: Option<String>) {
+        match summary {
+            Some(summary) => self.update_compaction_preview(summary),
+            None => self.clear_compaction_preview(),
+        }
+    }
+
     fn resumes_turns(&self) -> bool {
         true
     }

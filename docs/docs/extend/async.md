@@ -215,10 +215,58 @@ smelt.spawn(function()
 end)
 ```
 
-## Talk to other sessions
+## Work with other sessions
 
-On Linux and macOS, `smelt.peers` reaches your other running sessions. A session accepts
-messages with [local control](../guide/control.md) on, or after
+`smelt.sessions` gives you any session by its ID: this one, one that another process runs or
+one that is only saved. All three have the same methods. The ID stays valid when the session
+restarts.
+
+Start a session in a process of its own, give it work and wait for the answer:
+
+```lua
+smelt.cmd.register("panel", function(ctx)
+  smelt.spawn(function()
+    local waits = {}
+    for i, model in ipairs({ "anthropic/claude-opus-5-6", "openai/gpt-5.5" }) do
+      local reviewer = assert(smelt.sessions.start({ mode = "read", model = model, idle_exit = 600 }))
+      local job = assert(reviewer:submit(table.concat(ctx.args, " ")))
+      waits[i] = function() return assert(job:wait()).text end
+    end
+    for _, answer in ipairs(smelt.task.all(table.unpack(waits))) do smelt.notify.info(answer) end
+  end)
+end)
+```
+
+- **A started session belongs to nobody.** It outlives this process, and `/resume` lists it.
+  With `idle_exit` it ends after that many seconds without work. Its answers stay readable, and
+  `start({ resume = id })` continues it.
+- **It never gets more access than you have.** Its mode defaults to yours, and you must be allowed
+  to work in its directory and attached projects. It can't ask anyone,
+  so calls that need approval are denied unless you name an `approver`.
+- **It loads your config, with your plugins.** Pass `lua` to give it a role.
+- **A job is a receipt.** `wait` and `state` work from any process, as often as you like.
+  `cancel` never touches a later turn. Keep `job.id` and use `session:receipt(id)` to come back
+  to it.
+
+Reading never disturbs a session, so one can watch another without it knowing:
+
+```lua
+local page = smelt.sessions.get(id):messages({ limit = 50 })
+```
+
+What a tool or command spawns ends with it. Use a timer for work that must go on, such as
+waiting for a job in the background:
+
+```lua
+smelt.timer.after(0, function()
+  smelt.spawn(function() smelt.notify.info(job:wait().text) end)
+end)
+```
+
+### Send messages
+
+`submit` speaks as the user and needs [local control](../guide/control.md) in the other
+session. `message` speaks as an agent. A session also accepts messages after
 `smelt.session.accept_messages(true)`:
 
 ```lua
@@ -226,14 +274,25 @@ smelt.events.on("ready", function() smelt.session.accept_messages(true) end)
 
 smelt.cmd.register("announce", function(ctx)
   smelt.spawn(function()
-    for _, row in ipairs(smelt.peers.list() or {}) do
+    for _, row in ipairs(smelt.sessions.live() or {}) do
       if row.same_project and row.id ~= smelt.session.id() then
-        smelt.peers.message(row.id, smelt.session.id(), table.concat(ctx.args, " "))
+        smelt.sessions.get(row.id):message(table.concat(ctx.args, " "))
       end
     end
   end)
 end)
 ```
 
-The other agent sees that the message comes from an agent, not from its user. The
-[peers plugin](bundled-plugins.md#peers) is built on this.
+The [peers](bundled-plugins.md#peers) and [delegate](bundled-plugins.md#delegate) plugins are
+built on this. Other sessions need Linux or macOS.
+
+### Show them in the agent viewer
+
+`/subagents` lists the agents a backend such as Claude Code runs. Add your own sessions to see
+their transcripts and how their work stands. `job` is what `submit` returned:
+
+```lua
+require("smelt.plugins.subagents").add_source(function()
+  return { { session_id = job.session.id, submission = job.id, title = "Review" } }
+end)
+```

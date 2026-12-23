@@ -20,19 +20,22 @@ mod inspection;
 pub mod public_status;
 #[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
+mod start;
 #[doc(hidden)]
 pub mod wire;
 
 pub use approval::{public_key, sign};
 pub use client::{
-    list, reachable, stdio, watch, Client, CommandInfo, Decision, EventStream, Receipt, Request,
-    Submission, Watch,
+    list, reachable, running, stdio, watch, Client, CommandInfo, Decision, EventStream, Receipt,
+    Request, Saved, Submission, Watch,
 };
 pub use inspection::*;
 pub use protocol::managed_usage::{CachedUsage, ManagedUsageReport, PricingSource, Rates};
 pub use protocol::session::{
     ControlError, DirectoryAccess, Outcome, Page, Role, Row, SessionChange, SessionError,
-    SubmissionId, SubmissionState, TurnAnswer, TurnPage, TurnPause, TurnRecord, TurnSummary,
+    SubmissionId, SubmissionInfo, SubmissionState, TurnAnswer, TurnPage, TurnPause, TurnRecord,
+    TurnSummary, View,
 };
 pub use protocol::{Access, AgentMode, ReasoningEffort};
+pub use start::{Launcher, Start};
 use wire::{Envelope, Operation};

@@ -130,10 +130,7 @@ fn running_agent(session_id: String, id: &str, title: &str) -> EngineEvent {
             call_id: None,
             result: None,
             error: None,
-            capabilities: protocol::AgentCapabilities {
-                stop: true,
-                follow_up: false,
-            },
+            capabilities: protocol::AgentCapabilities { stop: true },
             usage: None,
             total_tokens: None,
             cost_usd: None,

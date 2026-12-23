@@ -39,13 +39,12 @@ Everything a config or plugin can call, under the global `smelt` table. New to i
 - [`smelt.messages`](messages.md): Persistent message log with full bodies and tracebacks.
 - [`smelt.mode`](mode.md) (some UI only): Agent modes.
 - [`smelt.model`](model.md) (some UI only): Model selector.
-- [`smelt.peers`](peers.md): Other live sessions on this machine that accept messages.
 - [`smelt.permissions`](permissions.md): Decide which agent tool calls run, ask, or are denied.
 - [`smelt.provider`](provider.md): Register custom model providers and list the registered ones.
 - [`smelt.reasoning`](reasoning.md) (some UI only): Reasoning-effort selector.
 - [`smelt.sandbox`](sandbox.md): The OS sandbox (bubblewrap on Linux, Seatbelt on macOS) that confines commands to what their access allows, so a mistake cannot change files outside the project.
-- [`smelt.session`](session.md) (some UI only): The running session: id, live status, model-visible messages and context checkpoints.
-- [`smelt.sessions`](sessions.md) (UI only): Saved sessions: list, search, preview, open and delete them.
+- [`smelt.session`](session.md) (some UI only): What only the running session can do: its id, metadata, live status, events for the model and context checkpoints.
+- [`smelt.sessions`](sessions.md) (some UI only): Every session by its ID, whether it is this one, runs elsewhere on this machine or is only saved.
 - [`smelt.skills`](skills.md): List and load skill content from the SkillLoader populated at startup.
 - [`smelt.tips`](tips.md) (UI only): Discovery tips shown in the prompt bar and banner.
 - [`smelt.tools`](tools.md): Register, call, and list tools for the model.

@@ -115,6 +115,11 @@ impl Store {
         SessionWriter::open(self, session_id)
     }
 
+    /// Whether some process has the session open for writing.
+    pub fn is_owned(&self, session_id: &str) -> bool {
+        lock::is_held(self, session_id)
+    }
+
     pub fn exists(&self, session_id: &str) -> Result<bool> {
         Ok(db::session_key(&self.connect()?, session_id)?.is_some())
     }

@@ -1100,16 +1100,6 @@
 ---@field colors? boolean Return the color. Defaults to true.
 ---@field light? boolean Use the color for light backgrounds. Defaults to false.
 
---- A live session as `smelt.peers.list` returns it.
----@class smelt.peers.Peer
----@field id string Session ID, as `smelt.peers.message` takes it.
----@field title? string Session title, once it has one.
----@field cwd string Working directory.
----@field branch string Empty outside Git.
----@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
----@field control boolean The session also accepts local control.
----@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
-
 ---@class smelt.permissions.Call
 ---@field tool string Tool name. An agent's call that shares a smelt tool's capability uses that tool's name and arguments.
 ---@field origin smelt.permissions.Origin Who runs the tool.
@@ -1433,10 +1423,6 @@
 ---@field messages? table Messages that follow the copied conversation, in the shape `smelt.engine.ask` takes.
 ---@field title? string Replaces the copied title.
 
---- Options of `smelt.session.messages` and `smelt.session.conversation`.
----@class smelt.session.HistoryOpts
----@field limit? integer Return only the last rows, read from the recent part of the history.
-
 --- Options of the `smelt.session` rewind functions.
 ---@class smelt.session.RewindOpts
 ---@field restore_vim_insert? boolean Enter Vim Insert mode after the rewind. Defaults to false.
@@ -1445,6 +1431,35 @@
 ---@class smelt.session.SetTitleOpts
 ---@field slug? string Session slug. Defaults to one derived from the title.
 ---@field history_count? integer History length the title belongs to, as `info().history_count` reported it. Defaults to the current length.
+
+--- Options of a session's `conversation`.
+---@class smelt.sessions.ConversationOpts
+---@field view? "display"|"content"|"full" `display` shows what the user typed and the assistant answered. `content` shows user input as the model read it, such as the prompt a command expanded to. `full` adds reasoning, tool calls and their results. Defaults to `display`.
+
+--- A live session as `smelt.sessions.live` returns it.
+---@class smelt.sessions.LiveSession
+---@field id string Session ID, as `smelt.sessions.get` takes it.
+---@field title? string Session title, once it has one.
+---@field cwd string Working directory.
+---@field branch string Empty outside Git.
+---@field state "idle"|"busy"|"waiting"|"completed"|"needs_attention" What the session is doing.
+---@field control boolean It accepts work and commands. Otherwise it takes only messages.
+---@field same_project boolean It works in this session's repository, including linked worktrees, or in the same directory outside Git.
+
+--- Options of a session's `message`.
+---@class smelt.sessions.MessageOpts
+---@field from? string Who speaks, on one line. Defaults to this session's ID.
+
+--- Options of a session's `messages`.
+---@class smelt.sessions.MessagesOpts
+---@field limit? integer Rows, from 1 to 200. Defaults to 20. In the `full` view a step's tool results stay with it, so a page can hold more.
+---@field before? string `before` of the page read last, to read older rows.
+
+--- Part of a conversation, without notes meant only for the model.
+---@class smelt.sessions.Page
+---@field rows smelt.sessions.Row[] Oldest first.
+---@field before? string Reads the next older page. Absent on the oldest one.
+---@field skipped boolean An entry too large to return was left out.
 
 --- Options of `smelt.sessions.render_preview`.
 ---@class smelt.sessions.PreviewOpts
@@ -1456,11 +1471,75 @@
 ---@field query? string Open at the last literal match of this text in history item `history_index`. Without it, a new binding opens at the tail.
 ---@field history_index? integer History item of the match, as `smelt.sessions.search` returns it.
 
+--- One submission to one session. Dropping it or its wait never cancels work.
+--- Any program that knows the session and the ID can use it, also after a
+--- restart. It stays readable for as long as the session keeps the turn.
+---@class smelt.sessions.Receipt
+---@field id string Its submission ID. Store it to find the submission again with `Session:receipt`.
+---@field session smelt.sessions.Session The session it was sent to.
+---@field wait fun(self: smelt.sessions.Receipt): { turn: integer, text: string? }?, string?, { turn: integer, kind: string?, retry_at_ms: integer? }? Wait for its turn to finish. `text` is nil if the assistant returned none. On failure of a started turn the third value names it; cancellation has the kind `cancelled`. Raises for this session in a tool.
+---@field state fun(self: smelt.sessions.Receipt): table?, string? Read the state now, such as `{ state = "queued" }`.
+---@field cancel fun(self: smelt.sessions.Receipt): boolean?, string? Withdraw it from the queue, or cancel its own turn. Never touches another turn.
+
+--- One message of a conversation.
+---@class smelt.sessions.Row
+---@field role "user"|"assistant"|"tool" Who wrote it.
+---@field text string Empty when a row holds only reasoning or tool calls.
+---@field reasoning? string Only in the `full` view.
+---@field tool_calls? { id: string, name: string, arguments: string }[] Only in the `full` view. `arguments` is JSON.
+---@field tool_call_id? string The call a tool row answers.
+---@field is_error? boolean The tool call failed.
+
 --- One matching saved session.
 ---@class smelt.sessions.SearchMatch
 ---@field id string Saved session ID.
 ---@field history_index integer Latest matching history item, for `smelt.sessions.render_preview`.
 ---@field user_match boolean Whether any user prompt matched, even if the latest hit was a reply.
+
+--- One session by its ID, whether it is this one, runs in another process or
+--- is only saved. It holds no connection, so it stays valid while the session
+--- restarts. Methods that wait must run in a yieldable task and return
+--- `nil, err, details?` on failure. Reading never wakes or disturbs a session.
+--- What it saved stays readable when nobody runs it; anything else then fails.
+---@class smelt.sessions.Session
+---@field id string Its ID, the same live and saved.
+---@field submit fun(self: smelt.sessions.Session, text: string, opts?: smelt.sessions.SubmitOpts): smelt.sessions.Receipt?, string? Queue literal text as a user turn, without slash commands, shell escapes or file expansion. Returns once the session accepted it. Raises for this session in a tool.
+---@field receipt fun(self: smelt.sessions.Session, id: string): smelt.sessions.Receipt An earlier submission by its ID. Does not yield.
+---@field ask fun(self: smelt.sessions.Session, question: string): string?, string? Ask a private question against the current model context. Runs no tools and adds nothing to the history.
+---@field message fun(self: smelt.sessions.Session, text: string, opts?: smelt.sessions.MessageOpts): boolean?, string? Tell its model what another agent says, up to 4096 bytes. The model reads it in the running turn or starts one, and knows it does not come from the user. A session takes at most eight a minute.
+---@field messages fun(self: smelt.sessions.Session, opts?: smelt.sessions.MessagesOpts): smelt.sessions.Page?, string? Read one page of the conversation, newest page first, rows oldest first.
+---@field conversation fun(self: smelt.sessions.Session, opts?: smelt.sessions.ConversationOpts): smelt.sessions.Page?, string? Read every page as one.
+---@field turns fun(self: smelt.sessions.Session, opts?: smelt.sessions.TurnsOpts): table?, string? List finished turns as `{ turns, more, expired_through? }`, oldest first. The session keeps the latest 128.
+---@field turn fun(self: smelt.sessions.Session, id: integer): table?, string? Read a finished turn with its answer in `text`.
+---@field submissions fun(self: smelt.sessions.Session): table[]?, string? List known submissions as `{ submission, key?, from?, state, turn? }`, newest first. `from` is the session that sent it, as it named itself.
+---@field on_event fun(self: smelt.sessions.Session, handler: fun(event: table)): smelt.Reg Call `handler` with live events until removed. Events are hints: after `lagged` or `closed`, read `turns`. `closed` is last and has an `error` when the session could not be reached.
+---@field status fun(self: smelt.sessions.Session): table?, string? Read the live state: model, mode, context, activity and more.
+---@field steer fun(self: smelt.sessions.Session, text: string, turn?: integer): boolean?, string? Add text to a running turn. `turn` defaults to the one running now. Raises for this session in a tool.
+---@field cancel fun(self: smelt.sessions.Session, turn?: integer): boolean?, string? Cancel a running turn. `turn` defaults to the one running now.
+---@field run fun(self: smelt.sessions.Session, command: string, args?: string[]): table?, string? Run a slash command that allows control. Raises for this session in a tool.
+---@field stop fun(self: smelt.sessions.Session): boolean?, string? End the process that runs it. Fails while it has work. The session stays saved.
+---@field restart fun(self: smelt.sessions.Session): boolean?, string? Restart its process on the installed smelt. Fails while it has work.
+---@field call fun(self: smelt.sessions.Session, method: string, params?: table): any, string?, table? Run any `sessions/*` method of the control protocol, such as `call("set_mode", { mode = "read" })`.
+
+--- What `smelt.sessions.start` starts. Everything absent comes from the config.
+---@class smelt.sessions.StartOpts
+---@field cwd? string Its working directory, relative to this session's. Defaults to this session's.
+---@field resume? string Continue this session, in the directory it worked in. Not together with `cwd`. If it already runs, it is returned as it is and the other options do nothing.
+---@field mode? string Defaults to this session's mode, also for a resumed session.
+---@field model? string Model key.
+---@field reasoning? string Reasoning effort.
+---@field lua? string Lua it runs after its config, to give it a role: `"require('my.reviewer')"`. Sessions that it starts run it too.
+---@field idle_exit? integer Exit after this many seconds without work. Reading it is not work. It stays saved and can be resumed. Without it the session runs until something stops it.
+---@field approver? string Public key that signs approvals, as `smelt control --public-key` derives it. Without one, calls that need approval are denied.
+
+--- Options of a session's `submit`.
+---@class smelt.sessions.SubmitOpts
+---@field key? string Name for this text, 1 to 128 letters, digits, `-` or `_`. Submitting the same key and text again returns the first submission.
+
+--- Options of a session's `turns`.
+---@class smelt.sessions.TurnsOpts
+---@field after? integer Only turns after this one.
+---@field limit? integer From 1 to 128. Defaults to 32.
 
 --- A SQLite connection. Operations except close yield and raise on error.
 --- Use `local db <close> = smelt.sqlite.smelt()` for automatic cleanup.

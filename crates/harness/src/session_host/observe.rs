@@ -1,23 +1,9 @@
 //! Lossy, live-only observation. Do not expose tool drafts, reasoning,
 //! private asks, raw tool arguments or tool output through the event channel.
 use protocol::TurnEvent;
-pub use smelt_control::Event;
 use smelt_control::TurnSummary;
-use tokio::sync::broadcast::{self, error::RecvError};
-
-/// An independent view of one opening of a conversation. A slow observer
-/// sees a gap, never backpressure on the owner or a second approval prompt.
-pub struct Observer(broadcast::Receiver<Event>);
-
-impl Observer {
-    pub async fn next(&mut self) -> Option<Event> {
-        match self.0.recv().await {
-            Ok(event) => Some(event),
-            Err(RecvError::Lagged(skipped)) => Some(Event::Lagged { skipped }),
-            Err(RecvError::Closed) => None,
-        }
-    }
-}
+pub use smelt_control::{Event, Observer};
+use tokio::sync::broadcast;
 
 pub(super) struct Observations {
     events: broadcast::Sender<Event>,
@@ -32,7 +18,7 @@ impl Default for Observations {
 
 impl Observations {
     pub(super) fn subscribe(&self) -> Observer {
-        Observer(self.events.subscribe())
+        Observer::new(self.events.subscribe())
     }
     pub(crate) fn started(&self, turn: u64) {
         let _ = self.events.send(Event::Started { turn });

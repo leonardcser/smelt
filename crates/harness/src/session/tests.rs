@@ -1052,7 +1052,7 @@ async fn lua_submissions_run_without_ending_a_client_turn() {
                 .load(
                     r#"
                     smelt.spawn(function()
-                        answer = assert(smelt.session.submit("from a plugin")).text
+                        answer = assert(smelt.sessions.current():submit("from a plugin"):wait()).text
                     end)
                     "#,
                 )

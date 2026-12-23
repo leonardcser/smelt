@@ -1728,7 +1728,6 @@ mod tests {
                 "return smelt.transcript.watch_view(function() end)",
                 "smelt.transcript.watch_view",
             ),
-            ("return smelt.session.info()", "smelt.session.info"),
             ("return smelt.buf.new()", "smelt.buf.new"),
             ("return smelt.quit()", "smelt.quit"),
         ] {

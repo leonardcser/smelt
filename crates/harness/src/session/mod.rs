@@ -14,6 +14,7 @@ mod worker;
 
 use std::collections::VecDeque;
 use std::future::Future;
+use std::rc::Rc;
 
 use protocol::{Content, EngineEvent, TurnEvent, UiCommand};
 use tokio::sync::mpsc;
@@ -26,14 +27,12 @@ pub use handle::{
 use work::Work;
 
 use crate::session_host::events::Route;
+use crate::session_host::lua::LuaAccess;
 use crate::session_host::operations::ExitIntent;
 use crate::session_host::turn::{self, TurnControl};
 use crate::session_host::{requests, schedule};
 use crate::session_host::{SessionFrontend, SessionRuntime};
-use smelt_core::host::{
-    apply_local, ContextWork, EngineState, LuaSession, SessionOps, SessionStatus,
-};
-use smelt_core::lua::ask::AskRequest;
+use smelt_core::host::{apply_local, EngineState, LuaSession, SessionOps, SessionStatus};
 use smelt_core::messages::MessageKind;
 use smelt_core::runtime::Core;
 use smelt_session::ForkAddition;
@@ -61,6 +60,8 @@ pub struct Session {
     engine_closed: bool,
     /// A controller ended the session.
     exit: Option<ExitIntent>,
+    /// How long it may stay without work before it ends itself.
+    idle_exit: Option<std::time::Duration>,
     /// Lists a supervised session for other processes.
     publisher: Option<smelt_control::public_status::StatusPublisher>,
 }
@@ -162,65 +163,6 @@ impl SessionFrontend for Session {
         smelt_core::lua::ToolVisibility::Headless
     }
 
-    fn completion_can_apply(&self) -> bool {
-        self.core.confirms.is_clear()
-            && !self
-                .runtime
-                .queue
-                .pending()
-                .any(|(_, work)| matches!(work, Work::Prompt { .. }))
-    }
-
-    fn error(&mut self, message: String) {
-        self.notice(MessageKind::Error, message);
-    }
-
-    fn warn(&mut self, message: String) {
-        self.notice(MessageKind::Warning, message);
-    }
-}
-
-impl smelt_core::host::LuaHost for Session {
-    fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core)) {
-        callback(&mut self.core);
-    }
-
-    fn with_session(&mut self, callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
-        callback(self);
-        true
-    }
-
-    fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
-        self.notice(notice.kind, notice.body);
-    }
-}
-
-/// Context work nothing shows: a session has no work indicator of its own.
-struct UnshownWork(std::cell::Cell<bool>);
-
-impl ContextWork for UnshownWork {
-    fn alive(&self) -> bool {
-        self.0.get()
-    }
-
-    fn remove(&self) -> bool {
-        self.0.replace(false)
-    }
-}
-
-impl LuaSession for Session {
-    fn submit(&mut self, text: String, reply: smelt_core::host::TurnReply) -> Result<(), String> {
-        let sent_at_ms = protocol::clock::unix_time_ms(self.core.clock.as_ref());
-        schedule::submit(
-            self,
-            schedule::Literal {
-                text,
-                sent_at_ms,
-                reply: Some(reply),
-            },
-        )
-    }
-
     fn queue_command(&mut self, command: smelt_core::lua::Invocation) -> Result<(), String> {
         if self.lua_commands.len() >= smelt_core::lua::MAX_PENDING_LUA_COMMANDS {
             return Err("deferred Lua command queue is full".into());
@@ -228,40 +170,6 @@ impl LuaSession for Session {
         self.lua_commands.push_back(command);
         Ok(())
     }
-
-    fn operations(&mut self) -> &mut dyn SessionOps {
-        self
-    }
-
-    fn session_id(&self) -> String {
-        self.runtime.open.session().id.clone()
-    }
-
-    fn status(&self) -> SessionStatus {
-        self.session_status()
-    }
-
-    fn model_messages(&self) -> Result<Vec<protocol::Message>, String> {
-        self.runtime.open.document().model_messages()
-    }
-
-    fn turn_epoch(&self) -> String {
-        self.runtime.turns.epoch()
-    }
-
-    fn ask_private(&mut self, text: String, done: smelt_core::host::QuestionReply) {
-        crate::session_host::operations::ask(self, text, done);
-    }
-
-    fn ask(&mut self, system: Option<String>, request: AskRequest) -> Result<(), String> {
-        crate::session_host::ask::send(self, system, request)
-    }
-
-    fn begin_context_recalculation(&mut self, _label: String) -> Box<dyn ContextWork> {
-        Box::new(UnshownWork(std::cell::Cell::new(true)))
-    }
-
-    fn set_compaction_preview(&mut self, _summary: Option<String>) {}
 
     fn install_checkpoint(
         &mut self,
@@ -287,6 +195,38 @@ impl LuaSession for Session {
                 false
             }
         }
+    }
+
+    fn completion_can_apply(&self) -> bool {
+        self.core.confirms.is_clear()
+            && !self
+                .runtime
+                .queue
+                .pending()
+                .any(|(_, work)| matches!(work, Work::Prompt { .. }))
+    }
+
+    fn error(&mut self, message: String) {
+        self.notice(MessageKind::Error, message);
+    }
+
+    fn warn(&mut self, message: String) {
+        self.notice(MessageKind::Warning, message);
+    }
+}
+
+impl smelt_core::host::LuaHost for Session {
+    fn with_core(&mut self, callback: &mut dyn FnMut(&mut Core)) {
+        callback(&mut self.core);
+    }
+
+    fn with_session(&mut self, callback: &mut dyn FnMut(&mut dyn LuaSession)) -> bool {
+        callback(&mut LuaAccess(self));
+        true
+    }
+
+    fn show_notice(&mut self, notice: smelt_core::messages::Notice) {
+        self.notice(notice.kind, notice.body);
     }
 }
 
@@ -416,6 +356,7 @@ impl Session {
             mcp_ready: false,
             engine_closed: false,
             exit: None,
+            idle_exit: None,
             publisher: None,
         };
         let shared = std::sync::Arc::clone(session.lua.shared());
@@ -438,6 +379,7 @@ impl Session {
     async fn serve_until_closed(
         mut self,
     ) -> Result<Option<(String, smelt_core::RuntimeState)>, String> {
+        self.announce_session();
         let mut close = None;
         while let Some(work) = self.next_work().await {
             if let Work::Close(reply) = work {
@@ -462,6 +404,9 @@ impl Session {
 
     /// The next queued work, running Lua work while none waits.
     async fn next_work(&mut self) -> Option<Work> {
+        let after = |limit| tokio::time::Instant::now() + limit;
+        // Counts from the last work: a request alone doesn't keep it running.
+        let mut idle_until = self.idle_exit.map(after);
         loop {
             // What is still queued is no work to start without a client.
             if self.commands.is_closed() || self.exit.is_some() {
@@ -470,7 +415,24 @@ impl Session {
             if let Some((_, work)) = schedule::next(self) {
                 return Some(work);
             }
-            if matches!(self.next_activity(true).await, Activity::Detached) {
+            let idle = async move {
+                match idle_until {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending().await,
+                }
+            };
+            let activity = tokio::select! {
+                biased;
+                activity = self.next_activity(true) => activity,
+                _ = idle => {
+                    if self.check_exit(ExitIntent::Stop).is_ok() {
+                        self.exit = Some(ExitIntent::Stop);
+                    }
+                    idle_until = self.idle_exit.map(after);
+                    continue;
+                }
+            };
+            if matches!(activity, Activity::Detached) {
                 return None;
             }
         }
@@ -489,7 +451,13 @@ impl Session {
                 }
             }
             Work::Open(open, reply) => {
-                let _ = reply.send(self.open(open).await);
+                let left = self.session_id();
+                let opened = self.open(open).await;
+                if self.session_id() != left {
+                    self.core.signals.emit_dyn("session_ended", Rc::new(left));
+                    self.announce_session();
+                }
+                let _ = reply.send(opened);
             }
             Work::Rewind(index, reply) => {
                 let _ = reply.send(self.rewind(index));
@@ -563,7 +531,7 @@ impl Session {
                 let _ = reply.send(self.runtime.turn(turn));
             }
             Command::Turns(after, limit, reply) => {
-                let _ = reply.send(self.runtime.turn_page(after, limit));
+                let _ = reply.send(self.runtime.open.document().turns().page(after, limit));
             }
             Command::Observe(reply) => {
                 let _ = reply.send(self.runtime.observe());
@@ -699,6 +667,15 @@ impl Session {
     }
 
     /// Closes the stored session and continues `open` instead.
+    fn session_id(&self) -> String {
+        self.runtime.open.session().id.clone()
+    }
+
+    fn announce_session(&mut self) {
+        let id = self.session_id();
+        self.core.signals.emit_dyn("session_started", Rc::new(id));
+    }
+
     async fn open(&mut self, open: Open) -> Result<SessionInfo, String> {
         let persistence = if self.runtime.open.is_ephemeral() {
             SessionPersistence::ephemeral().map_err(|error| error.to_string())?

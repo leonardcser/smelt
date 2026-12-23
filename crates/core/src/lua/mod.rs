@@ -31,7 +31,7 @@ pub mod watchers;
 /// Maximum scheduled commands awaiting a frontend's next Lua pump.
 pub const MAX_PENDING_LUA_COMMANDS: usize = 256;
 
-pub use control::require_local;
+pub use control::{apply_to as apply_change, require_local};
 pub use permission::PermissionContext;
 pub use reg::LuaReg;
 

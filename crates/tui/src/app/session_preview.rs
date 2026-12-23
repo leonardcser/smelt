@@ -128,6 +128,8 @@ struct SessionPreviewBinding {
     projected_width: Option<u16>,
     pattern: Option<Pattern>,
     state: SessionPreviewBindingState,
+    /// The window keeps an older revision of the session until this one loads.
+    replaces: bool,
     /// Open at a match once. Subsequent projections follow the tail or keep
     /// the user's viewport, independently of the pattern used for painting.
     target: PreviewTarget,
@@ -168,6 +170,18 @@ pub(super) struct SessionPreviewRuntime {
 }
 
 impl SessionPreviewRuntime {
+    /// Whether `render` shows a newer revision of the session on display.
+    fn updates(&self, render: &SessionPreviewRender) -> bool {
+        self.binding.as_ref().is_some_and(|binding| {
+            (binding.state == SessionPreviewBindingState::Ready || binding.replaces)
+                && binding.render.id == render.id
+                && binding.render.search.is_none()
+                && render.search.is_none()
+                && binding.render.buffer == render.buffer
+                && binding.render.window == render.window
+        })
+    }
+
     fn begin(&mut self, render: SessionPreviewRender) -> ActiveSessionPreview {
         if let Some(worker) = self.worker.as_ref() {
             worker.cancel();
@@ -178,6 +192,7 @@ impl SessionPreviewRuntime {
                 || binding.render.buffer != render.buffer
                 || binding.render.window != render.window
         });
+        let replaces = binding_changed && self.updates(&render);
         if binding_changed {
             self.binding = None;
         }
@@ -189,6 +204,7 @@ impl SessionPreviewRuntime {
             render: render.clone(),
             projected_width: None,
             state: SessionPreviewBindingState::Loading,
+            replaces,
             target: render
                 .search
                 .as_ref()
@@ -513,8 +529,22 @@ impl super::TuiApp {
 
     pub(crate) fn render_session_preview(
         &mut self,
-        request: SessionPreviewRender,
+        mut request: SessionPreviewRender,
     ) -> SessionPreviewRenderOutcome {
+        let selecting = request
+            .window
+            .and_then(|window| self.ui.win(window))
+            .is_some_and(|window| window.selection_active());
+        let updates = self.session_preview.updates(&request);
+        // New output only replaces what shows the end. Elsewhere it would move
+        // the text being read or selected.
+        if let Some(shown) =
+            self.session_preview.binding.as_ref().filter(|binding| {
+                updates && (selecting || binding.target == PreviewTarget::Preserve)
+            })
+        {
+            request.cache_key.clone_from(&shown.render.cache_key);
+        }
         // Restarting the same load would only delay it.
         if self
             .session_preview
@@ -525,14 +555,7 @@ impl super::TuiApp {
             return SessionPreviewRenderOutcome::Pending;
         }
         let mut active = self.session_preview.begin(request);
-        // Following new output would move the text being selected.
-        if active
-            .render
-            .window
-            .and_then(|window| self.ui.win(window))
-            .is_some_and(|window| window.selection_active())
-            && self.session_preview.is_ready()
-        {
+        if selecting && self.session_preview.is_ready() {
             active.target = PreviewTarget::Preserve;
         }
         let mut cached = self
@@ -557,7 +580,7 @@ impl super::TuiApp {
 
         // Another session's preview stays blank until this one loads, which
         // is usually too quick for a message to read.
-        if active.target != PreviewTarget::Preserve {
+        if active.target != PreviewTarget::Preserve && !updates {
             self.install_session_preview_message(&active, vec![String::new()]);
         }
         self.request_session_preview_worker(

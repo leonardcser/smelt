@@ -242,7 +242,11 @@ impl DocumentChanges {
     }
 
     fn record(&mut self, history_dirty_from: Option<usize>) {
-        self.readers.take();
+        // Appending leaves what a reader takes from the store as it was.
+        let stored = self.captured_head.history_len.as_usize();
+        if history_dirty_from.is_some_and(|index| index < stored) {
+            self.readers.take();
+        }
         self.current += 1;
         if let Some(index) = history_dirty_from {
             self.mark_history_dirty_from(index);
@@ -502,12 +506,8 @@ impl<R: RecordLog> SessionDocument<R> {
 
     /// The text of the assistant message at history index `index`.
     pub fn answer_text(&self, index: usize) -> Result<Option<String>, String> {
-        Ok(match self.history_range(index..index + 1)?.pop() {
-            Some(HistoryItem::Assistant(step)) => step
-                .content
-                .map(|content| content.text_content().into_owned()),
-            _ => None,
-        })
+        let item = self.history_range(index..index + 1)?.pop();
+        Ok(item.as_ref().and_then(HistoryItem::assistant_text))
     }
 
     /// Applies `append` as its policy plans it: pushed, coalesced with the

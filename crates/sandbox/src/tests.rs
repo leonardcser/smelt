@@ -224,6 +224,42 @@ fn hidden_paths_inside_writable_ones_stay_hidden_without_blocking_new_entries() 
     );
 }
 
+/// A test binary cannot rely on a socket client being installed, so it runs
+/// itself inside the sandbox as one.
+#[test]
+fn sockets_in_hidden_directories_cannot_be_reached() {
+    use std::os::unix::net::{UnixListener, UnixStream};
+    const SOCKET: &str = "SMELT_SANDBOX_TEST_SOCKET";
+    if let Some(path) = std::env::var_os(SOCKET) {
+        UnixStream::connect(path).unwrap();
+        return;
+    }
+    if backend().is_err() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join("hidden");
+    let shown = hidden.join("shown");
+    std::fs::create_dir_all(&shown).unwrap();
+    let connects = |socket: &Path| {
+        let _listener = UnixListener::bind(socket).unwrap();
+        let policy = policy(&[(&hidden, Reach::Hidden), (&shown, Reach::Read)]);
+        let output = command(std::env::current_exe().unwrap(), &policy)
+            .unwrap()
+            .args([
+                "--exact",
+                "tests::sockets_in_hidden_directories_cannot_be_reached",
+            ])
+            .env(SOCKET, socket)
+            .output()
+            .unwrap();
+        succeeded(&output)
+    };
+    assert!(connects(&dir.path().join("open")));
+    assert!(!connects(&hidden.join("control")));
+    assert!(connects(&shown.join("completion")));
+}
+
 #[test]
 fn hidden_environment_variables_are_removed() {
     let policy = Policy {

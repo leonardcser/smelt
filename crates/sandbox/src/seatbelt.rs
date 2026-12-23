@@ -73,20 +73,30 @@ struct Profile {
 }
 
 impl Profile {
-    /// Append the rules that give `path` and what it holds `reach`.
+    /// Append the rules that give `path` and what it holds `reach`. Connecting
+    /// to a socket is a network operation, whatever its file allows.
     fn rule(&mut self, path: &Path, reach: Reach) {
+        let filter = self.filter(path);
+        let (files, sockets) = match reach {
+            Reach::Hidden => (format!("(deny file-read* file-write* {filter})"), "deny"),
+            Reach::Read => (
+                format!("(allow file-read* {filter})\n(deny file-write* {filter})"),
+                "allow",
+            ),
+            Reach::Write => (format!("(allow file-read* file-write* {filter})"), "allow"),
+        };
+        self.text.push_str(&format!(
+            "{files}\n({sockets} network-outbound (remote unix-socket {filter}))\n"
+        ));
+    }
+
+    /// `(subpath|literal (param …))` for `path`.
+    fn filter(&mut self, path: &Path) -> String {
         let name = format!("PATH_{}", self.defines.len());
         let kind = if path.is_dir() { "subpath" } else { "literal" };
-        let filter = format!("({kind} (param \"{name}\"))");
-        self.text.push_str(&match reach {
-            Reach::Hidden => format!("(deny file-read* file-write* {filter})\n"),
-            Reach::Read => {
-                format!("(allow file-read* {filter})\n(deny file-write* {filter})\n")
-            }
-            Reach::Write => format!("(allow file-read* file-write* {filter})\n"),
-        });
         let mut define = OsString::from(format!("{name}="));
         define.push(path.as_os_str());
         self.defines.push(define);
+        format!("({kind} (param \"{name}\"))")
     }
 }

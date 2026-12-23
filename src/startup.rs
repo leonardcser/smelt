@@ -1,5 +1,7 @@
 use crate::cli::Args;
 use protocol::{AgentMode, ReasoningEffort};
+use smelt_control::Launcher;
+use smelt_core::sessions;
 use smelt_harness::startup::StartupInputs;
 
 /// What startup learns from argv before Lua runs or argv is parsed.
@@ -13,6 +15,19 @@ pub struct Launch {
     pub config: smelt_paths::UserConfig,
     /// The `--lua` snippets, in order.
     pub lua: Vec<String>,
+}
+
+impl Launch {
+    /// Starts sessions of their own with the same config.
+    pub fn launcher(&self, exe: Option<&std::path::Path>) -> Result<Launcher, String> {
+        let mut config = self.config.args();
+        config.extend(
+            self.lua
+                .iter()
+                .flat_map(|code| ["--lua".into(), code.clone()]),
+        );
+        sessions::launcher(exe, &smelt_paths::state_dir(), config)
+    }
 }
 
 pub fn prepare_launch<I, S>(args: I, mut cwd: std::path::PathBuf) -> Launch

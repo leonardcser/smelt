@@ -532,6 +532,14 @@ fn list_meta(session: smelt_store::CatalogSession) -> SessionListMeta {
     }
 }
 
+pub(crate) fn turn_log(stored: Option<Value>) -> SessionStoreResult<super::turns::TurnLog> {
+    Ok(stored
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| corrupt("turn results")(error.to_string()))?
+        .unwrap_or_default())
+}
+
 /// A stored session, without its history.
 fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Session> {
     let smelt_store::SessionState {
@@ -558,11 +566,7 @@ fn session_from_state(state: smelt_store::SessionState) -> SessionStoreResult<Se
         .map(|(_, value)| serde_json::from_value::<ContextCheckpointEvent>(value))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|error| corrupt("checkpoint events")(error.to_string()))?;
-    let mut turns: super::turns::TurnLog = turns
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|error| corrupt("turn results")(error.to_string()))?
-        .unwrap_or_default();
+    let mut turns = turn_log(turns)?;
     turns.close_interrupted();
     let projects = projects
         .map(serde_json::from_value)

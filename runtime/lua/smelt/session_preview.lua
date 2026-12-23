@@ -27,8 +27,8 @@ end
 -- return what `smelt.sessions.render_preview` returns.
 function Preview:render(id, opts)
   local query = opts.history_index and opts.query
-  local fresh = id ~= self.id or opts.updated_at_ms ~= self.args.updated_at_ms
-    or query ~= self.args.query or opts.history_index ~= self.args.history_index
+  -- A newer revision replaces what shows without blanking it first.
+  local fresh = id ~= self.id or query ~= self.args.query or opts.history_index ~= self.args.history_index
   if fresh then self:cancel() end
   self.id = id
   self.args = { buf = self.buf, win = self.win, width = opts.width, height = opts.height,

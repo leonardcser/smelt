@@ -1,5 +1,5 @@
-//! A supervised session without a terminal. It lives until its launching
-//! process stops it, whichever controllers come and go.
+//! A supervised session without a terminal. It lives until something
+//! stops it or it stays idle for too long, whichever controllers come and go.
 use super::work::Work;
 use super::{Session, SessionEvent, SessionEvents, SessionHandle};
 use crate::control::{Access, Endpoint};
@@ -7,6 +7,7 @@ use crate::session_host::SessionFrontend;
 use smelt_control::public_status::StatusPublisher;
 use smelt_core::host::TurnReply;
 use std::sync::Arc;
+use std::time::Duration;
 
 impl Session {
     /// Returns the session to restart, when a controller asked for that.
@@ -17,10 +18,12 @@ impl Session {
         resume: Option<String>,
         prompt: Option<String>,
         stop: Arc<tokio::sync::Notify>,
+        idle_exit: Option<Duration>,
     ) -> Result<Option<(String, smelt_core::RuntimeState)>, String> {
         if let Some(id) = resume {
             self.open(super::Open::Resume(id)).await?;
         }
+        self.idle_exit = idle_exit;
         let approver = self.core.config.settings.control_approver.clone();
         Endpoint::sync(
             &mut self.runtime.control,

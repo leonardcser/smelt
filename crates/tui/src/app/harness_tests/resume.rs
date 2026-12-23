@@ -248,7 +248,10 @@ fn resume_places_the_best_match_next_to_the_input() {
     assert!(!frame.styles[row][col + 7].bold);
 }
 
-fn wait_for_resume_text(app: &mut TestApp, needle: &str) -> crate::smelt_edit::SnapshotFrame {
+pub(super) fn wait_for_resume_text(
+    app: &mut TestApp,
+    needle: &str,
+) -> crate::smelt_edit::SnapshotFrame {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
         app.settle_lua();

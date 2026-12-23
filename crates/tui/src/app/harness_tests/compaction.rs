@@ -202,9 +202,9 @@ fn compaction_sends_the_full_model_messages() {
         }
         assert!(app.run_lua(
             r#"smelt.spawn(function()
-                for _, message in ipairs(smelt.session.messages()) do
+                for _, message in ipairs(smelt.sessions.current():conversation().rows) do
                     if message.role == "user" then
-                        _G.first_user = message.content
+                        _G.first_user = message.text
                         break
                     end
                 end

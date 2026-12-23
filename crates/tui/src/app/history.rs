@@ -2185,13 +2185,13 @@ pub(crate) mod tests {
             .core
             .sessions
             .artifact_dir_for(app.tui.conversation.session());
-        let temp_dir = app.tui.current_artifact_dir();
+        let temp_dir = app.tui.conversation.open().artifact_dir();
         app.session_append_history(user("temporary"));
 
         app.save_session();
         app.flush_persist();
 
-        assert!(app.tui.ephemeral());
+        assert!(app.tui.conversation.open().is_ephemeral());
         assert!(temp_dir.exists());
         assert!(!persistent_dir.exists());
         assert_eq!(app.tui.conversation.resume_argv(), None);

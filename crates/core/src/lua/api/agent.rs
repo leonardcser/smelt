@@ -52,7 +52,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
 
     m.fn_(
         "runs",
-        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Observation does not enable smelt-owned delegation.",
+        "List observed agents for a parent session. Records expose owner, parent_agent_id, typed status, supported controls, `elapsed_ms` while running and the child transcript session_id. Sessions that a plugin started are not among them.",
         &["parent_id"],
         |lua, parent_id: String| -> LuaResult<mlua::Value> {
             let records = crate::host::try_with_core(|core| {

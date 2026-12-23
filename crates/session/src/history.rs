@@ -1034,35 +1034,41 @@ mod tests {
             None,
         );
         doc.set_history_for_test(history);
-        let page = query(None).live(&doc, "owner").unwrap().finish().unwrap();
+        let live = |query: Query| query.live(&doc).unwrap().finish();
+        let page = live(query(None)).unwrap();
         assert_eq!(page.rows[0].text, "fourth");
-        let content = |before| Query {
+        let content = Query {
             view: View::Content,
-            ..query(before)
+            ..query(None)
         };
-        assert_eq!(
-            content(None)
-                .live(&doc, "owner")
-                .unwrap()
-                .finish()
-                .unwrap()
-                .rows[0]
-                .text,
-            "expanded"
-        );
-        assert!(content(page.before.clone()).live(&doc, "owner").is_err());
-        assert!(query(page.before.clone()).live(&doc, "other").is_err());
-        let previous = query(page.before)
-            .live(&doc, "owner")
-            .unwrap()
-            .finish()
-            .unwrap();
+        assert_eq!(live(content).unwrap().rows[0].text, "expanded");
+        // The store does not hold the newest item yet, so only the owner can
+        // continue from it. Either can continue from an item both hold.
+        assert!(query(page.before.clone()).saved(&reader).is_err());
+        let previous = live(query(page.before)).unwrap();
         assert_eq!(previous.rows[0].text, "third");
-        assert!(query(previous.before.clone()).saved(&reader).is_err());
-        let pending = query(previous.before.clone()).live(&doc, "owner").unwrap();
+        assert!(
+            query(previous.before.clone())
+                .saved(&reader)
+                .unwrap()
+                .skipped
+        );
+        let skipped = live(query(previous.before.clone())).unwrap();
+        assert!(skipped.skipped);
+        assert_eq!(live(query(skipped.before)).unwrap().rows[0].text, "first");
+
+        // Growing keeps a cursor valid, even during a read. Rewriting what it
+        // names does not.
+        let pending = query(previous.before.clone()).live(&doc).unwrap();
         doc.record_change();
-        assert!(pending.finish().is_err());
-        assert!(query(previous.before).live(&doc, "owner").is_err());
+        assert!(pending.finish().is_ok());
+        let mut rewritten = SessionHistory::new(Vec::new(), None);
+        for text in ["first", "second", "other", "fourth"] {
+            rewritten.push(HistoryItem::user(protocol::Content::text(text)));
+        }
+        doc.set_history_for_test(rewritten);
+        let stale = query(previous.before).live(&doc).unwrap().finish();
+        assert!(stale.is_err());
     }
 
     #[test]

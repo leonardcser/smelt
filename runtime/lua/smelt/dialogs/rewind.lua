@@ -20,7 +20,7 @@ smelt.cmd.register("rewind", function(ctx)
     local before = nil
     while guard:alive() do
       local busy = smelt.work.busy("loading rewind turns")
-      local page, err = smelt.session.turns(before)
+      local page, err = smelt.session.rewind_points(before)
       busy:remove()
       if not guard:alive() then return end
       if not page then smelt.notify.error(err); return end
