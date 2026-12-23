@@ -3030,6 +3030,7 @@ impl TranscriptProjection {
             || handle.rows.row_base != self.visible.row_base
             || handle.rows.total_rows != self.visible.total_rows
             || handle.rows.materialized_rows != materialized_rows
+            || !self.visible_rows_match_measurements()
         {
             return None;
         }
@@ -3037,6 +3038,56 @@ impl TranscriptProjection {
             rows: handle.rows,
             top_anchor: self.stable_materialized_row_anchor(handle.rows.clamped_scroll),
         })
+    }
+
+    /// Whether the measured heights still put the visible rows where the last
+    /// projection put them. Rows measured or estimated anew above them move
+    /// them.
+    fn visible_rows_match_measurements(&self) -> bool {
+        let index = &self.measurements.active;
+        index.prefix_dirty_from.is_none()
+            && index.total_rows() == self.visible.total_rows
+            && self
+                .visible_and_measured_row()
+                .is_none_or(|(visible, measured)| visible == measured)
+    }
+
+    /// One row the last projection shows: where it put the row, and where the
+    /// measured heights put it now.
+    fn visible_and_measured_row(&self) -> Option<(RowIndex, RowIndex)> {
+        self.visible
+            .row_identities
+            .iter()
+            .zip(self.visible.row_base..)
+            .find_map(|(identity, row)| {
+                let anchor = identity.node_anchor()?;
+                let measured = self
+                    .measurements
+                    .active
+                    .row_for_node_anchor(anchor.id, anchor.row_offset)?;
+                Some((row, measured))
+            })
+    }
+
+    /// Moves the visible rows, and `rows` of the same projection, to where
+    /// the measured heights put them now.
+    pub fn follow_measured_rows(&mut self, rows: MaterializedRows) -> MaterializedRows {
+        self.measurements.active.refresh_prefix_rows();
+        let Some((visible, measured)) = self.visible_and_measured_row() else {
+            return rows;
+        };
+        let follow = |row: RowIndex| row.saturating_add(measured).saturating_sub(visible);
+        self.visible.row_base = follow(self.visible.row_base);
+        self.visible.total_rows = self.measurements.active.total_rows();
+        for block in &mut self.visible.block_layout {
+            block.start = follow(block.start);
+        }
+        MaterializedRows {
+            clamped_scroll: follow(rows.clamped_scroll),
+            row_base: self.visible.row_base,
+            total_rows: self.visible.total_rows,
+            ..rows
+        }
     }
 
     pub fn exact_row_tape_state(

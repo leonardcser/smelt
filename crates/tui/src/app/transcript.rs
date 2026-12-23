@@ -216,9 +216,10 @@ struct TranscriptRecordState {
     window_load_duration_us: u64,
 }
 
-/// The view's active marks and the saved endpoints for `gv`.
+/// The view's active marks, the saved endpoints for `gv` and the first row on
+/// screen.
 #[derive(Clone, Copy)]
-pub(super) struct Marks<T>([Option<T>; 7]);
+pub(super) struct Marks<T>([Option<T>; 8]);
 
 /// The view's marks, each with its content.
 pub(super) type ViewMarks = Marks<PositionMark>;
@@ -253,12 +254,15 @@ impl Marks<crate::smelt_edit::DocPosition> {
             marks.unit_range.map(|range| range.end),
             marks.last_visual.map(|(anchor, _)| anchor),
             marks.last_visual.map(|(_, cursor)| cursor),
+            marks
+                .view_top
+                .map(|row| crate::smelt_edit::DocPosition { row, byte_col: 0 }),
         ])
     }
 
     /// The marks, with `cursor` where they hold none.
     fn into_doc(self, cursor: crate::smelt_edit::DocPosition) -> crate::smelt_edit::DocMarks {
-        let [own_cursor, selection_anchor, press, unit_start, unit_end, last_anchor, last_cursor] =
+        let [own_cursor, selection_anchor, press, unit_start, unit_end, last_anchor, last_cursor, view_top] =
             self.0;
         crate::smelt_edit::DocMarks {
             cursor: own_cursor.unwrap_or(cursor),
@@ -268,6 +272,7 @@ impl Marks<crate::smelt_edit::DocPosition> {
             unit_range: unit_start
                 .zip(unit_end)
                 .map(|(start, end)| crate::smelt_edit::DocRange { start, end }),
+            view_top: view_top.map(|top| top.row),
         }
     }
 }
@@ -824,8 +829,6 @@ fn inert_sparse_gap_rows(count: RowIndex) -> Vec<DisplayRow> {
 pub(crate) struct TranscriptProjectionPlan {
     materialization: TranscriptMaterializationPlan,
     row_offset: RowIndex,
-    total_rows: RowIndex,
-    planned_loaded_rows: RowIndex,
     requested_scroll: Option<RowIndex>,
     repin_at_semantic_tail: bool,
     cursor_target: Option<TranscriptCursorTarget>,
@@ -3337,9 +3340,41 @@ impl TranscriptDocument {
             shown.clear_cursor();
         }
         let kept = self.records.marks;
-        let followed = std::array::from_fn(|i| self.follow_mark(lua, width, shown.0[i], kept.0[i]));
-        self.records.marks = Marks(followed.map(|(_, kept)| kept));
-        Marks(followed.map(|(position, _)| position)).into_doc(marks.cursor)
+        // Taking a mark measures its block, which moves the rows below, so the
+        // lowest go first.
+        let mut placed: ViewMarks = Marks::default();
+        let mut lowest_first: Vec<_> = shown
+            .0
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, shown)| Some((shown?, i)))
+            .collect();
+        lowest_first.sort_unstable_by_key(|(shown, _)| std::cmp::Reverse(shown.row));
+        for (shown, i) in lowest_first {
+            let kept = kept.0[i].filter(|kept| kept.shown == shown);
+            placed.0[i] = Some(kept.unwrap_or_else(|| self.mark_position(lua, width, shown)));
+        }
+        self.measure_marks(lua, width, placed);
+        for mark in placed.0.iter_mut().flatten() {
+            let position = self.position_of_mark(lua, width, *mark);
+            let mut moved = self.mark_position(lua, width, position);
+            let has_node = |mark: &PositionMark| mark.at.is_some_and(|at| at.anchor.is_some());
+            if has_node(mark) && !has_node(&moved) {
+                // The row has no node while its records load. The mark knows it.
+                moved.at = mark.at;
+            }
+            *mark = moved;
+        }
+        self.records.marks = placed;
+        placed.map(|mark| mark.shown).into_doc(marks.cursor)
+    }
+
+    /// Measures the blocks that hold `marks`. Resolving a mark does so, which
+    /// moves the marks below it.
+    fn measure_marks(&mut self, lua: &LuaRuntime, width: u16, marks: ViewMarks) {
+        for mark in marks.0.into_iter().flatten() {
+            self.position_of_mark(lua, width, mark);
+        }
     }
 
     /// The record windows stretch to cover: where the selection started.
@@ -3349,29 +3384,6 @@ impl TranscriptDocument {
             .selection_anchor()
             .and_then(|start| start.at)
             .map(|start| start.record)
-    }
-
-    /// Where mark `shown` is now, and its content. The document resolves
-    /// every mark after rows move, so a mark still where it was last shown
-    /// is the view's unchanged mark; one elsewhere is set anew there.
-    fn follow_mark(
-        &mut self,
-        lua: &LuaRuntime,
-        width: u16,
-        shown: Option<crate::smelt_edit::DocPosition>,
-        kept: Option<PositionMark>,
-    ) -> (Option<crate::smelt_edit::DocPosition>, Option<PositionMark>) {
-        let Some(shown) = shown else {
-            return (None, None);
-        };
-        let position = match kept {
-            Some(kept) if kept.shown == shown => self.position_of_mark(lua, width, kept),
-            _ => shown,
-        };
-        (
-            Some(position),
-            Some(self.mark_position(lua, width, position)),
-        )
     }
 
     /// `range` stretched to cover the kept record, while the stretched
@@ -4549,7 +4561,6 @@ impl TranscriptDocument {
                 return None;
             }
         }
-        let total_rows = self.scrollbar_total_rows(width, local_rows.total_rows);
         let repin_at_semantic_tail = rows > 0
             && local_rows
                 .clamped_scroll
@@ -4571,8 +4582,6 @@ impl TranscriptDocument {
         Some(TranscriptProjectionPlan {
             materialization: TranscriptMaterializationPlan::ExactRowTape(inner),
             row_offset,
-            total_rows,
-            planned_loaded_rows: local_rows.total_rows,
             requested_scroll: None,
             repin_at_semantic_tail,
             cursor_target: None,
@@ -4852,11 +4861,11 @@ impl TranscriptDocument {
             local_target,
             viewport_rows,
         );
-        let mut loaded_rows = inner.total_rows();
+        let loaded_rows = inner.total_rows();
         if loaded_rows < viewport_row_count && self.observe_underfilled_window(width) {
             row_offset = self.row_offset(width);
         }
-        let mut total_rows = {
+        let total_rows = {
             let _perf = smelt_perf::perf::begin("transcript:sparse:scrollbar_total_rows");
             self.scrollbar_total_rows(width, loaded_rows)
         };
@@ -4875,8 +4884,6 @@ impl TranscriptDocument {
                     ScrollTarget::Tail,
                     viewport_rows,
                 );
-                loaded_rows = inner.total_rows();
-                total_rows = self.scrollbar_total_rows(width, loaded_rows);
             }
         }
         let materialization = TranscriptMaterializationPlan::Loaded(inner);
@@ -4885,8 +4892,6 @@ impl TranscriptDocument {
         Ok(TranscriptProjectionPlan {
             materialization,
             row_offset,
-            total_rows,
-            planned_loaded_rows: loaded_rows,
             requested_scroll,
             repin_at_semantic_tail: options.repin_at_semantic_tail,
             cursor_target: None,
@@ -4933,9 +4938,7 @@ impl TranscriptDocument {
     ) -> AppliedTranscriptViewport {
         let TranscriptProjectionPlan {
             materialization,
-            row_offset,
-            total_rows,
-            planned_loaded_rows,
+            row_offset: planned_row_offset,
             requested_scroll,
             repin_at_semantic_tail,
             cursor_target,
@@ -4943,7 +4946,7 @@ impl TranscriptDocument {
             width,
             viewport_rows,
         } = plan;
-        let mut rows = match materialization {
+        let projected = match materialization {
             TranscriptMaterializationPlan::ExactRowTape(exact) => self
                 .content
                 .projection
@@ -4954,20 +4957,25 @@ impl TranscriptDocument {
                 .projection
                 .project_planned(lua, buf, &mut self.content.transcript.history, theme, inner),
         };
-        let mut exact_rows = rows;
-        let local_total_rows = rows.total_rows;
-        let mut row_offset = row_offset;
-        let mut total_rows = total_rows
-            .saturating_sub(planned_loaded_rows)
-            .saturating_add(local_total_rows);
+        // Placing the marks measures their blocks, so it comes before the view
+        // takes its rows.
+        self.measure_marks(lua, width, self.records.marks);
         self.observe_projected_heights();
         // A block can shrink after planning (for example, a streaming reply).
-        if local_total_rows < RowIndex::from(viewport_rows.max(1))
-            && self.observe_underfilled_window(width)
-        {
-            row_offset = self.row_offset(width);
-            total_rows = self.scrollbar_total_rows(width, local_total_rows);
+        if projected.total_rows < RowIndex::from(viewport_rows.max(1)) {
+            self.observe_underfilled_window(width);
         }
+        // The heights just observed can move the window, and the estimates of
+        // the loaded rows around the viewport. The view counts rows as the
+        // document does now.
+        self.sync_row_hints(width);
+        let mut rows = self.content.projection.follow_measured_rows(projected);
+        let mut exact_rows = rows;
+        let local_total_rows = rows.total_rows;
+        let row_offset = self.row_offset(width);
+        let total_rows = self.scrollbar_total_rows(width, local_total_rows);
+        let planned_rows_above = planned_row_offset.saturating_add(projected.row_base);
+        let rows_above = row_offset.saturating_add(rows.row_base);
         rows.clamped_scroll = rows.clamped_scroll.saturating_add(row_offset);
         rows.row_base = rows.row_base.saturating_add(row_offset);
         let viewport_rows_count = RowIndex::from(viewport_rows.max(1));
@@ -4977,7 +4985,10 @@ impl TranscriptDocument {
             viewport_rows,
         ));
         if let Some(requested) = requested_scroll {
-            let requested = requested.min(rows.total_rows.saturating_sub(viewport_rows_count));
+            let requested = requested
+                .saturating_add(rows_above)
+                .saturating_sub(planned_rows_above)
+                .min(rows.total_rows.saturating_sub(viewport_rows_count));
             if rows.covers_viewport(requested, viewport_rows.max(1)) {
                 rows.clamped_scroll = requested;
             }
@@ -6131,8 +6142,7 @@ mod document_tests {
         let id = document.history().window()[0];
         let plan =
             plan_projection_after_loads(&mut document, &lua, 80, ScrollTarget::ExactRow(0), 36);
-        assert!(plan.total_rows >= 36);
-        assert!(plan.planned_loaded_rows >= 36);
+        assert!(document.total_rows(&lua, 80) >= 36);
         document.history_mut().rewrite(
             id,
             Block::Text {
@@ -9794,6 +9804,7 @@ mod tests {
                     byte_col: "selection".len(),
                 },
             }),
+            view_top: Some(before),
         };
         assert_eq!(document.keep_marks(&lua, width, shown, true), shown);
 
@@ -9813,6 +9824,7 @@ mod tests {
         assert_eq!(
             document.keep_marks(&lua, width, shown, true),
             crate::smelt_edit::DocMarks {
+                view_top: Some(after),
                 last_visual: last_visual(after),
                 cursor: DocPosition {
                     row: after + 1,

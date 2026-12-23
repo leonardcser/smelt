@@ -348,6 +348,8 @@ fn prepare_transcript_window(
             applied.has_exact_backing(viewport_rows),
             "interactive transcript projection escaped exact backing"
         );
+        // Before the window takes the new total, which clamps its cursor.
+        keep_transcript_marks(transcript, lua, ui, request.win, width);
         if let Some(win) = ui.win_mut(request.win) {
             debug_assert!(tdata.total_rows >= tdata.row_base);
             debug_assert!(
@@ -356,7 +358,6 @@ fn prepare_transcript_window(
             win.apply_materialized_rows_at_tick(tdata, backing_lines_tick);
             win.apply_projected_scroll(tdata.clamped_scroll, desired_scroll_state);
         }
-        keep_transcript_marks(transcript, lua, ui, request.win, width);
     }
     let (win, buf) = ui.win_and_buf_mut(request.win, request.buf);
     let mut placed = None;

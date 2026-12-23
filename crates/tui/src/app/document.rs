@@ -179,10 +179,11 @@ impl TuiApp {
             };
             win_ref.handle_row_mouse(buf_ref, event, click_count, now)
         } else {
-            let Some((status, range, state_after, vim_mode_after)) = self
+            let Some((status, range, state_after, vim_mode_after, scroll_top_after)) = self
                 .with_display_document_for_win(win, |document| {
                     let mut state = state;
                     let mut vim_mode = vim_mode;
+                    let mut view = view;
                     let total_rows = document.snapshot().total_rows;
                     state.active = true;
                     state.materialized = MaterializedRows {
@@ -199,19 +200,20 @@ impl TuiApp {
                         &mut state,
                         document,
                         event,
-                        view,
+                        &mut view,
                         click_count,
                         vim_enabled,
                         &mut vim_mode,
                         now,
                     );
-                    (status, range, state, vim_mode)
+                    (status, range, state, vim_mode, view.scroll_top)
                 })
             else {
                 return (Status::Ignored, None);
             };
             if let Some(win_ref) = self.ui.win_mut(win) {
                 win_ref.set_document_view_state(state_after);
+                win_ref.set_resolved_scroll(scroll_top_after);
                 if win_ref.vim_mode() != vim_mode_after {
                     win_ref.set_vim_mode(vim_mode_after);
                 }

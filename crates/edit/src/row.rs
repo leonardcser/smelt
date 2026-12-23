@@ -35,7 +35,8 @@ pub struct DocPosition {
 
 /// The positions a view sets on content and a document keeps there while
 /// rows move under it: the cursor, where a selection started, where a
-/// pointer press landed, and the word or line a multi-click selected.
+/// pointer press landed, the word or line a multi-click selected, and the
+/// row the viewport starts at.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocMarks {
     pub cursor: DocPosition,
@@ -44,6 +45,8 @@ pub struct DocMarks {
     pub unit_range: Option<DocRange>,
     /// Anchor and cursor of the last visual selection, in selection order.
     pub last_visual: Option<(DocPosition, DocPosition)>,
+    /// The first row on screen, while an input runs.
+    pub view_top: Option<RowIndex>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -795,6 +798,47 @@ impl DisplayDocument for BufferDocument<'_> {
     }
 }
 
+/// A document while a buffer shows some of its rows: those read as shown, so
+/// input lands on what is on screen, and the others from the document.
+pub(crate) struct ShownDocument<'a> {
+    shown: BufferDocument<'a>,
+    document: &'a mut dyn DisplayDocument,
+}
+
+impl<'a> ShownDocument<'a> {
+    pub fn new(shown: BufferDocument<'a>, document: &'a mut dyn DisplayDocument) -> Self {
+        Self { shown, document }
+    }
+}
+
+impl DisplayDocument for ShownDocument<'_> {
+    fn snapshot(&mut self) -> DisplaySnapshot {
+        self.shown.snapshot()
+    }
+
+    fn materialize(&mut self, range: Range<RowIndex>) -> DisplayRows {
+        if range.clone().all(|row| self.shown.line(row).is_some()) {
+            self.shown.materialize(range)
+        } else {
+            self.document.materialize(range)
+        }
+    }
+
+    fn copy_range(&mut self, range: DocRange, markdown: BlockMarkdown) -> Option<CopyOutput> {
+        self.document.copy_range(range, markdown)
+    }
+
+    fn keep_marks(&mut self, marks: DocMarks) -> DocMarks {
+        let kept = self.document.keep_marks(marks);
+        if let (Some(from), Some(to)) = (marks.view_top, kept.view_top) {
+            self.shown.rows.shift(from, to);
+        }
+        let total_rows = self.document.snapshot().total_rows;
+        self.shown.rows.adopt_document_total(total_rows);
+        kept
+    }
+}
+
 /// The text of the rows of `range`, a line each. `push` appends the bytes of a
 /// row that `range` covers, which may end past the row's text; `None` when it
 /// cannot read the row.
@@ -901,6 +945,14 @@ impl MaterializedRows {
                 .row_base
                 .saturating_add(self.materialized_rows)
                 .min(self.total_rows)
+    }
+
+    /// Moves the slice along with a row of it that moved.
+    pub fn shift(&mut self, from: RowIndex, to: RowIndex) {
+        let shift = |row: RowIndex| row.saturating_add(to).saturating_sub(from);
+        self.clamped_scroll = shift(self.clamped_scroll);
+        self.row_base = shift(self.row_base);
+        self.total_rows = shift(self.total_rows);
     }
 
     /// Adopts a document's current row count without shrinking below the rows

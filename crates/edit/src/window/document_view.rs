@@ -5,7 +5,7 @@ use super::pointer::{PointerDrag, PointerView};
 use super::*;
 use crate::jumplist::JumpMove;
 use crate::motions::{operator_span, resolve, Motion, Reach, Span, Use};
-use crate::row::{BufferDocument, DisplayDocument, DisplayRow, DocMarks, RowsCopy};
+use crate::row::{BufferDocument, DisplayDocument, DisplayRow, DocMarks, RowsCopy, ShownDocument};
 use crate::text_objects::{select_object, TextObjectKind, TextObjectSpec, VisualArea};
 use smelt_buffer::copy::BlockMarkdown;
 use smelt_buffer::kill_ring::YANK_FLASH_DURATION;
@@ -204,6 +204,7 @@ impl DocumentViewState {
                 .and_then(|drag| drag.unit)
                 .map(|unit| unit.range),
             last_visual: self.last_visual.map(|last| (last.anchor, last.cursor)),
+            view_top: None,
         }
     }
 
@@ -232,7 +233,7 @@ impl DocumentViewState {
 impl DocumentViewState {
     /// What the selection covers: the rows it touches when `linewise`, else
     /// the text between its ends. Painting and copying both read it.
-    pub(super) fn selected_range<D: DisplayDocument + ?Sized>(
+    pub fn selected_range<D: DisplayDocument + ?Sized>(
         &self,
         document: &mut D,
         linewise: bool,
@@ -770,12 +771,13 @@ impl Window {
         click_count: u8,
         now: Instant,
     ) -> (Status, Option<DocRange>) {
-        let Some(view) = self.pointer_view() else {
+        let Some(mut view) = self.pointer_view() else {
             return (Status::Ignored, None);
         };
         let viewport_rows = view.viewport.rect.height;
         let result = if self.document_view_state_ref().active {
-            self.handle_row_mouse(buf, event, click_count, now)
+            let mut document = ShownDocument::new(self.buffer_document(buf), document);
+            self.handle_active_row_mouse(&mut document, event, view, click_count, now)
         } else {
             let Some(cursor) = self.viewer_doc_cursor(buf) else {
                 return (Status::Ignored, None);
@@ -796,13 +798,14 @@ impl Window {
                 &mut state,
                 document,
                 event,
-                view,
+                &mut view,
                 click_count,
                 self.vim_enabled(),
                 &mut vim_mode,
                 now,
             );
             *self.document_view_state_mut() = state;
+            self.set_resolved_scroll(view.scroll_top);
             if self.vim_mode() != vim_mode {
                 self.set_vim_mode(vim_mode);
             }
@@ -827,20 +830,32 @@ impl Window {
         if !self.document_view_state_ref().active {
             return (Status::Ignored, None);
         }
-        let mut state = *self.document_view_state_ref();
         let mut document = self.buffer_document(buf);
+        self.handle_active_row_mouse(&mut document, event, view, click_count, now)
+    }
+
+    fn handle_active_row_mouse(
+        &mut self,
+        document: &mut dyn DisplayDocument,
+        event: MouseEvent,
+        mut view: PointerView,
+        click_count: u8,
+        now: Instant,
+    ) -> (Status, Option<DocRange>) {
+        let mut state = *self.document_view_state_ref();
         let mut vim_mode = self.vim_mode();
         let (status, range) = DocumentViewExecutor::handle_mouse(
             &mut state,
-            &mut document,
+            document,
             event,
-            view,
+            &mut view,
             click_count,
             self.vim_enabled(),
             &mut vim_mode,
             now,
         );
         *self.document_view_state_mut() = state;
+        self.set_resolved_scroll(view.scroll_top);
         if self.vim_mode() != vim_mode {
             self.set_vim_mode(vim_mode);
         }
@@ -1172,16 +1187,40 @@ impl Window {
     }
 }
 
-/// Runs a command gets to settle on measured rows. Each one measures more of
+/// Keeps the marks of `state` and the first row on screen on their content.
+/// Returns whether any of them moved.
+fn keep_view<D: DisplayDocument + ?Sized>(
+    state: &mut DocumentViewState,
+    document: &mut D,
+    view_top: &mut RowIndex,
+) -> bool {
+    let marks = DocMarks {
+        view_top: Some(*view_top),
+        ..state.marks()
+    };
+    let kept = document.keep_marks(marks);
+    if kept == marks {
+        return false;
+    }
+    // The text and the view move together, the cursor's cell with them.
+    let cell = state.preferred_cell_col;
+    state.set_marks(kept);
+    state.preferred_cell_col = cell;
+    if let Some(top) = kept.view_top {
+        state.materialized.shift(*view_top, top);
+        *view_top = top;
+    }
+    true
+}
+
+/// Runs an input gets to settle on measured rows. Each one measures more of
 /// the rows it reads, so the second nearly always holds.
-const MAX_COMMAND_RUNS: usize = 8;
+const MAX_INPUT_RUNS: usize = 8;
 
 pub struct DocumentViewExecutor;
 
 impl DocumentViewExecutor {
-    /// Runs `command`. Reading rows can measure them, which moves the text
-    /// below: the rows the command has seen are then stale, so it runs again
-    /// from where its marks are now.
+    /// Runs `command` on settled rows.
     #[allow(clippy::too_many_arguments)]
     pub fn execute<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
@@ -1195,39 +1234,54 @@ impl DocumentViewExecutor {
         scroll: ScrollPolicy,
         now: Instant,
     ) -> Option<RowsCopy> {
+        let (copy, mode, left) = Self::on_settled_rows(
+            state,
+            document,
+            scroll_top,
+            |state, document, scroll_top| {
+                let (mut mode, mut left) = (*vim_mode, *scroll_left);
+                let copy = Self::execute_command(
+                    state,
+                    document,
+                    command,
+                    &mut mode,
+                    scroll_top,
+                    &mut left,
+                    viewport_rows,
+                    viewport_cols,
+                    scroll,
+                    now,
+                );
+                (copy, mode, left)
+            },
+        );
+        (*vim_mode, *scroll_left) = (mode, left);
+        copy
+    }
+
+    /// Runs `input` on `state` and `view_top`, the first row on screen, and
+    /// returns what it does. Reading rows can measure them, which moves the
+    /// text below: the rows the input has seen are then stale, so it runs
+    /// again from where its marks and the view are now.
+    fn on_settled_rows<D: DisplayDocument + ?Sized, R>(
+        state: &mut DocumentViewState,
+        document: &mut D,
+        view_top: &mut RowIndex,
+        mut input: impl FnMut(&mut DocumentViewState, &mut D, &mut RowIndex) -> R,
+    ) -> R {
         let mut runs = 0;
         loop {
             runs += 1;
-            let marks = document.keep_marks(state.marks());
-            state.set_marks(marks);
+            keep_view(state, document, view_top);
             let rows = document.snapshot();
-            let mut run = (*state, *vim_mode, *scroll_top, *scroll_left);
-            let copy = Self::execute_command(
-                &mut run.0,
-                document,
-                command,
-                &mut run.1,
-                &mut run.2,
-                &mut run.3,
-                viewport_rows,
-                viewport_cols,
-                scroll,
-                now,
-            );
-            let moved = document.keep_marks(marks);
-            if document.snapshot() == rows || runs == MAX_COMMAND_RUNS {
-                (*state, *vim_mode, *scroll_top, *scroll_left) = run;
-                state.set_marks(document.keep_marks(state.marks()));
-                return copy;
+            let (mut run, mut run_top) = (*state, *view_top);
+            let result = input(&mut run, document, &mut run_top);
+            let moved = keep_view(state, document, view_top);
+            if (!moved && document.snapshot() == rows) || runs == MAX_INPUT_RUNS {
+                (*state, *view_top) = (run, run_top);
+                keep_view(state, document, view_top);
+                return result;
             }
-            // The text and the view moved together, the cursor's cell with them.
-            let cell = state.preferred_cell_col;
-            state.set_marks(moved);
-            state.preferred_cell_col = cell;
-            *scroll_top = add_signed_row(
-                *scroll_top,
-                moved.cursor.row as isize - marks.cursor.row as isize,
-            );
         }
     }
 
@@ -1489,31 +1543,40 @@ impl DocumentViewExecutor {
         Some(view.position_at(document, total_rows, event))
     }
 
-    /// Handles `event`. The marks follow their content while the event
-    /// measures rows.
+    /// Handles `event` on settled rows, and leaves `view` where they put it.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_mouse<D: DisplayDocument + ?Sized>(
         state: &mut DocumentViewState,
         document: &mut D,
         event: MouseEvent,
-        view: PointerView,
+        view: &mut PointerView,
         click_count: u8,
         vim_enabled: bool,
         vim_mode: &mut VimMode,
         now: Instant,
     ) -> (Status, Option<DocRange>) {
-        state.set_marks(document.keep_marks(state.marks()));
-        let handled = Self::handle_mouse_event(
-            state,
-            document,
-            event,
-            view,
-            click_count,
-            vim_enabled,
-            vim_mode,
-            now,
-        );
-        state.set_marks(document.keep_marks(state.marks()));
+        let mut top = view.scroll_top;
+        let (handled, mode) =
+            Self::on_settled_rows(state, document, &mut top, |state, document, top| {
+                let mut mode = *vim_mode;
+                let view = PointerView {
+                    scroll_top: *top,
+                    ..*view
+                };
+                let handled = Self::handle_mouse_event(
+                    state,
+                    document,
+                    event,
+                    view,
+                    click_count,
+                    vim_enabled,
+                    &mut mode,
+                    now,
+                );
+                (handled, mode)
+            });
+        view.scroll_top = top;
+        *vim_mode = mode;
         handled
     }
 
@@ -2135,6 +2198,9 @@ mod tests {
                         mark.row += grown;
                     }
                 }
+                if let Some(top) = kept.view_top.as_mut().filter(|top| **top > at as RowIndex) {
+                    *top += grown;
+                }
             }
             StaticRowsDocument::from_text_rows(self.rows.clone()).materialize(range)
         }
@@ -2153,6 +2219,9 @@ mod tests {
             }
             if marks.selection_anchor == self.given.selection_anchor {
                 marks.selection_anchor = self.kept.selection_anchor;
+            }
+            if marks.view_top == self.given.view_top {
+                marks.view_top = self.kept.view_top;
             }
             self.given = marks;
             self.kept = marks;
@@ -2276,7 +2345,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 1),
-            pointer_view(test_viewport(4), 0),
+            &mut pointer_view(test_viewport(4), 0),
             2,
             true,
             &mut mode,
@@ -2296,7 +2365,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 1),
-            pointer_view(test_viewport(4), 0),
+            &mut pointer_view(test_viewport(4), 0),
             2,
             true,
             &mut mode,
@@ -2320,7 +2389,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 2),
-            pointer_view(test_viewport(4), 0),
+            &mut pointer_view(test_viewport(4), 0),
             3,
             true,
             &mut mode,
@@ -2331,7 +2400,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Up(MouseButton::Left), 2, 2),
-            pointer_view(test_viewport(4), 0),
+            &mut pointer_view(test_viewport(4), 0),
             3,
             true,
             &mut mode,
@@ -2438,7 +2507,7 @@ mod tests {
                 state,
                 &mut doc,
                 mouse_event(kind, col, row),
-                pointer_view(test_viewport(4), 0),
+                &mut pointer_view(test_viewport(4), 0),
                 1,
                 false,
                 &mut mode,
@@ -2493,7 +2562,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 3, 1),
-            pointer_view(test_viewport(4), 0),
+            &mut pointer_view(test_viewport(4), 0),
             2,
             false,
             &mut mode,
@@ -2603,7 +2672,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 8, 0),
-            pointer_view(test_viewport(1), 0),
+            &mut pointer_view(test_viewport(1), 0),
             2,
             false,
             &mut VimMode::Normal,
@@ -2659,7 +2728,7 @@ mod tests {
             &mut state,
             &mut doc,
             mouse_event(MouseEventKind::Down(MouseButton::Left), 2, 0),
-            pointer_view(test_viewport(1), 0),
+            &mut pointer_view(test_viewport(1), 0),
             2,
             false,
             &mut VimMode::Normal,

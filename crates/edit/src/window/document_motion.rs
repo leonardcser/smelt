@@ -233,7 +233,7 @@ impl RowWindow {
                 text.push('\n');
             }
             starts.push(text.len());
-            text.push_str(&row.text);
+            push_scan_text(&mut text, row);
         }
         let first = rows.start + keep.start as RowIndex;
         Some((
@@ -276,6 +276,25 @@ impl RowWindow {
             after: self.line(range.end) + 1 == self.starts.len(),
         }
     }
+}
+
+/// Appends the text of `row` as scans see it: decoration, such as the bar of a
+/// quote, is blank space of the same length.
+fn push_scan_text(text: &mut String, row: &DisplayRow) {
+    let atomic = row.atomic_ranges.iter().map(|atomic| &atomic.bytes);
+    let mut shown: Vec<_> = row.selectable_ranges.iter().chain(atomic).collect();
+    shown.sort_unstable_by_key(|range| range.start);
+    let row_start = text.len();
+    let blank_to = |text: &mut String, end: usize| {
+        let filled = text.len() - row_start;
+        text.extend(std::iter::repeat_n(' ', end.saturating_sub(filled)));
+    };
+    for range in shown {
+        blank_to(text, range.start);
+        let filled = text.len() - row_start;
+        text.push_str(text::slice(&row.text, filled..range.end));
+    }
+    blank_to(text, row.text.len());
 }
 
 /// The edges of a window a scan ran into, where more rows may change its result.
@@ -462,10 +481,25 @@ mod tests {
                     } else {
                         format!("line {row}. next")
                     };
-                    DisplayRow::new(text, Vec::new())
+                    let shown = 0..text.len();
+                    DisplayRow::new(text, std::iter::once(shown).collect())
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn word_scans_read_decoration_as_blank_space() {
+        let quoted = |text: &str| {
+            let bar = "│ ".len();
+            DisplayRow::new(
+                format!("│ {text}"),
+                std::iter::once(bar..bar + text.len()).collect(),
+            )
+        };
+        let mut scanned = String::from("above\n");
+        push_scan_text(&mut scanned, &quoted("naïve word"));
+        assert_eq!(scanned, "above\n    naïve word");
     }
 
     #[test]
