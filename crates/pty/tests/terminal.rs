@@ -208,6 +208,23 @@ async fn title_clipboard_and_bell_are_reported() {
 }
 
 #[tokio::test]
+async fn bells_and_titles_in_a_row_are_reported_together() {
+    let mut session = Session::sh(
+        "yes \"$(printf '\\033]0;early\\007\\007')\" | head -n 20000; printf '\\033]0;late\\007'",
+    );
+    let mut reports = 0;
+    loop {
+        match session.next().await {
+            Event::Changed => {}
+            Event::Exited => break,
+            _ => reports += 1,
+        }
+    }
+    assert!((2..1000).contains(&reports), "{reports} reports");
+    assert_eq!(session.terminal.title(), "late");
+}
+
+#[tokio::test]
 async fn wheel_moves_through_full_screen_programs_only() {
     let wheel = MouseEvent {
         kind: MouseEventKind::ScrollUp,

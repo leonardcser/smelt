@@ -3,6 +3,7 @@
 use std::future::pending;
 use std::os::unix::process::ExitStatusExt;
 use std::process::ExitStatus;
+use std::sync::MutexGuard;
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -10,6 +11,7 @@ use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, timeout, Instant};
 
+use crate::screen::{News, Screen};
 use crate::{Command, Exit, Input, Shared, Size};
 
 const READ_BYTES: usize = 64 * 1024;
@@ -18,6 +20,10 @@ const READ_BYTES: usize = 64 * 1024;
 const DRAIN: Duration = Duration::from_millis(250);
 /// How long a program may take to end after its terminal hung up.
 const HANG_UP: Duration = Duration::from_secs(2);
+
+/// How long to wait before the next report of what a program did, so one that
+/// rings the bell for every line does not keep the host busy.
+const REPORT_GAP: Duration = Duration::from_millis(50);
 
 /// Variables that tell a program which terminal it runs in, or let it talk to
 /// one: they describe the terminal smelt runs in, not this one.
@@ -77,6 +83,8 @@ pub(crate) async fn run(
     let mut buffer = vec![0; READ_BYTES];
     let mut open = true;
     let mut ended: Option<(ExitStatus, Instant)> = None;
+    let mut news = News::default();
+    let mut report_at = Instant::now();
 
     let status = loop {
         match ended {
@@ -88,7 +96,7 @@ pub(crate) async fn run(
         tokio::select! {
             read = reader.read(&mut buffer), if open => match read {
                 Ok(count) if count > 0 => {
-                    pending_write.extend(shared.receive(&buffer[..count]));
+                    pending_write.extend(shared.receive(&buffer[..count], &mut news));
                 }
                 // Linux reports the end of a terminal as an error.
                 _ => open = false,
@@ -108,10 +116,15 @@ pub(crate) async fn run(
                 }
                 Some(Input::Stop) | None => {
                     drop(pty);
+                    shared.report(&mut news);
                     return hang_up(child).await;
                 }
             },
-            () = at(flush_at) => pending_write.extend(shared.flush()),
+            () = at(flush_at) => pending_write.extend(shared.flush(&mut news)),
+            () = at((!news.is_empty()).then_some(report_at)) => {
+                shared.report(&mut news);
+                report_at = Instant::now() + REPORT_GAP;
+            }
             status = child.wait(), if ended.is_none() => {
                 let status = status.map_err(|error| error.to_string())?;
                 ended = Some((status, Instant::now() + DRAIN));
@@ -119,7 +132,8 @@ pub(crate) async fn run(
             () = at(ended.map(|(_, drained)| drained)) => open = false,
         }
     };
-    shared.flush();
+    shared.flush(&mut news);
+    shared.report(&mut news);
     Ok(exit(status))
 }
 
@@ -181,29 +195,30 @@ fn exit(status: ExitStatus) -> Exit {
 
 impl Shared {
     /// Show output of the program. Returns the replies to it.
-    fn receive(&self, bytes: &[u8]) -> Vec<u8> {
+    fn receive(&self, bytes: &[u8], news: &mut News) -> Vec<u8> {
         let mut screen = self.screen();
         screen.receive(bytes);
-        self.settle(screen)
+        self.settle(screen, news)
     }
 
     /// Show output held back by a synchronized update.
-    fn flush(&self) -> Vec<u8> {
+    fn flush(&self, news: &mut News) -> Vec<u8> {
         let mut screen = self.screen();
         screen.flush();
-        self.settle(screen)
+        self.settle(screen, news)
     }
 
-    fn settle(&self, mut screen: std::sync::MutexGuard<'_, crate::screen::Screen>) -> Vec<u8> {
+    fn settle(&self, mut screen: MutexGuard<'_, Screen>, news: &mut News) -> Vec<u8> {
         let changed = screen.flush_at().is_none();
-        let (events, replies) = screen.take_events();
+        let replies = screen.take_events(news);
         drop(screen);
-        for event in events {
-            (self.events)(event);
-        }
         if changed {
             self.mark_changed();
         }
         replies
+    }
+
+    fn report(&self, news: &mut News) {
+        news.take().for_each(|event| (self.events)(event));
     }
 }

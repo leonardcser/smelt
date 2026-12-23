@@ -49,6 +49,28 @@ impl EventListener for Listener {
     }
 }
 
+/// What a program did that the host does not know yet.
+#[derive(Default)]
+pub(crate) struct News {
+    title: bool,
+    /// The text copied last.
+    copy: Option<String>,
+    bell: bool,
+}
+
+impl News {
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.title && self.copy.is_none() && !self.bell
+    }
+
+    pub(crate) fn take(&mut self) -> impl Iterator<Item = Event> {
+        let Self { title, copy, bell } = std::mem::take(self);
+        let title = title.then_some(Event::Title);
+        let bell = bell.then_some(Event::Bell);
+        title.into_iter().chain(copy.map(Event::Copy)).chain(bell)
+    }
+}
+
 pub(crate) struct Screen {
     term: Term<Listener>,
     parser: Processor,
@@ -100,9 +122,9 @@ impl Screen {
         }
     }
 
-    /// What the program did since the last call, and the replies to send it.
-    pub(crate) fn take_events(&mut self) -> (Vec<Event>, Vec<u8>) {
-        let mut events = Vec::new();
+    /// Add what the program did since the last call to `news`. Returns the
+    /// replies to send it.
+    pub(crate) fn take_events(&mut self, news: &mut News) -> Vec<u8> {
         let mut replies = Vec::new();
         while let Ok(event) = self.events.try_recv() {
             match event {
@@ -121,10 +143,10 @@ impl Screen {
                     };
                     replies.extend(reply(size).into_bytes());
                 }
-                TermEvent::Title(title) => self.set_title(title, &mut events),
-                TermEvent::ResetTitle => self.set_title(String::new(), &mut events),
-                TermEvent::ClipboardStore(_, text) => events.push(Event::Copy(text)),
-                TermEvent::Bell => events.push(Event::Bell),
+                TermEvent::Title(title) => self.set_title(title, news),
+                TermEvent::ResetTitle => self.set_title(String::new(), news),
+                TermEvent::ClipboardStore(_, text) => news.copy = Some(text),
+                TermEvent::Bell => news.bell = true,
                 TermEvent::ClipboardLoad(..)
                 | TermEvent::MouseCursorDirty
                 | TermEvent::CursorBlinkingChange
@@ -133,13 +155,13 @@ impl Screen {
                 | TermEvent::ChildExit(_) => {}
             }
         }
-        (events, replies)
+        replies
     }
 
-    fn set_title(&mut self, title: String, events: &mut Vec<Event>) {
+    fn set_title(&mut self, title: String, news: &mut News) {
         if self.title != title {
             self.title = title;
-            events.push(Event::Title);
+            news.title = true;
         }
     }
 

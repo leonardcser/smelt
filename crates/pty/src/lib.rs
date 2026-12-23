@@ -40,7 +40,8 @@ pub struct Command {
     pub env: Vec<(String, String)>,
 }
 
-/// What a program did.
+/// What a program did. One that repeats itself faster than a person can follow
+/// is reported a few times a second, with its latest title and copied text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The screen changed. Not sent again until the screen is painted.
