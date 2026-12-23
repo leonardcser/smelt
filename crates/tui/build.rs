@@ -62,8 +62,8 @@ fn main() {
     println!("cargo:rustc-env=SMELT_DISPLAY={}", identity.display);
 
     // Rebuild when HEAD moves. `.git/HEAD` only contains the current ref for
-    // normal branch checkouts, so also watch the resolved branch ref where the
-    // commit actually changes when new commits are added.
+    // normal branch checkouts, so also watch the resolved branch ref, where the
+    // commit changes, and the HEAD log, which records moves of a packed ref.
     let head_ref = git(&["rev-parse", "--symbolic-full-name", "HEAD"]);
     for pathspec in build_support::git_pathspecs(head_ref.as_deref()) {
         rerun_if_git_path(pathspec);
@@ -83,9 +83,13 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TARGET");
 }
 
+/// Cargo reruns the script on every build while a watched path is missing. Git
+/// keeps a ref either loose or in `packed-refs`, so one of them is often absent.
 fn rerun_if_git_path(pathspec: &str) {
-    if let Some(path) = git(&["rev-parse", "--git-path", pathspec]) {
-        println!("cargo:rerun-if-changed={}", PathBuf::from(path).display());
+    if let Some(path) = git(&["rev-parse", "--git-path", pathspec]).map(PathBuf::from) {
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
     }
 }
 

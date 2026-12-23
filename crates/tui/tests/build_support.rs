@@ -5,7 +5,13 @@ mod build_support;
 fn branch_checkout_watches_head_resolved_branch_and_tags() {
     assert_eq!(
         build_support::git_pathspecs(Some("refs/heads/main")),
-        vec!["HEAD", "refs/heads/main", "refs/tags", "packed-refs"]
+        vec![
+            "HEAD",
+            "logs/HEAD",
+            "refs/heads/main",
+            "refs/tags",
+            "packed-refs"
+        ]
     );
 }
 
@@ -13,7 +19,7 @@ fn branch_checkout_watches_head_resolved_branch_and_tags() {
 fn detached_head_does_not_duplicate_head_watch() {
     assert_eq!(
         build_support::git_pathspecs(Some("HEAD")),
-        vec!["HEAD", "refs/tags", "packed-refs"]
+        vec!["HEAD", "logs/HEAD", "refs/tags", "packed-refs"]
     );
 }
 
@@ -21,7 +27,7 @@ fn detached_head_does_not_duplicate_head_watch() {
 fn missing_head_ref_still_watches_release_tag_paths() {
     assert_eq!(
         build_support::git_pathspecs(None),
-        vec!["HEAD", "refs/tags", "packed-refs"]
+        vec!["HEAD", "logs/HEAD", "refs/tags", "packed-refs"]
     );
 }
 
