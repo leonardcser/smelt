@@ -368,6 +368,11 @@ impl<T: Clone> WrapState<T> {
         }
     }
 
+    /// Cells left for content on a row after the current one.
+    fn fresh_row_cells(&self) -> usize {
+        self.continuation_cells - self.continuation_occupied
+    }
+
     fn push_row(&mut self) {
         self.rows.push(std::mem::take(&mut self.cur));
         self.col = self.continuation_occupied;
@@ -483,7 +488,7 @@ fn append_normal_fragments<T: Clone>(
 
         let word_overflows_current_row =
             state.col + state.pending_width() + segment_width > state.max_cells() && state.col > 0;
-        if word_overflows_current_row && attached_width <= state.max_cells() {
+        if word_overflows_current_row && attached_width <= state.fresh_row_cells() {
             state.push_row();
         }
 
@@ -760,6 +765,17 @@ mod tests {
             texts(line.wrap_ranges(4)),
             vec![vec![String::from("  ab")], vec![String::from("cdef")]]
         );
+    }
+
+    #[test]
+    fn word_too_wide_for_any_row_starts_after_occupied_cells() {
+        let line = InlineLine::plain("abcdefgh", ());
+        let rows: Vec<Vec<&str>> = line
+            .wrap_fragments_with_occupied_widths(10, 4, 10, 4)
+            .iter()
+            .map(|row| row.iter().map(|run| line.fragment_text(run)).collect())
+            .collect();
+        assert_eq!(rows, vec![vec!["abcdef"], vec!["gh"]]);
     }
 
     #[test]
