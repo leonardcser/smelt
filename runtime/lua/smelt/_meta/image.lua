@@ -8,10 +8,13 @@
 local image = {}
 
 --- Decode an image off the main thread into a small display copy for
---- `smelt.layout.image`. Returns `{ data, width, height }` with the source
---- dimensions, or `nil, err` when the file cannot be read or decoded.
+--- `smelt.layout.image`. Returns `{ data, original, width, height }` with the
+--- source dimensions, or `nil, err` when the file cannot be read or decoded.
+--- `original` holds the whole file when `data` has a lower resolution and the
+--- file is at most 8 MB. Return it as the `original` display field of a tool
+--- beside `image`, and the image viewer shows it.
 ---@see smelt.layout.image
----@type fun(path: string): { data: string, width: integer, height: integer }?, string?
+---@type fun(path: string): { data: string, original: string?, width: integer, height: integer }?, string?
 image.display_snapshot = nil
 
 --- Return a display label for an image path.

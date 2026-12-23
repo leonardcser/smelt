@@ -86,7 +86,7 @@ Types: [`smelt.transcript.Header`](transcript.md#smelttranscriptheader)
 smelt.transcript.image_at_cursor(): smelt.image.Image?
 ```
 
-Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool block shows as its `display_content` field named `image`. Nil if absent.
+Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool call shows as its `display_content` field named `image`, else the first one it returned to the model. For a call with several lines of text, only its image label counts. Nil if absent.
 
 **UI only:** It raises in headless mode.
 

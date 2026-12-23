@@ -26,6 +26,7 @@ use smelt_transcript::content::highlight::{
 };
 use smelt_transcript::content::inline_line::{BreakPolicy, InlineLine, InlineRun, WrappedRun};
 use smelt_transcript::transcript_content::ContentTextWindow;
+use smelt_transcript::transcript_model::BlockId;
 
 #[cfg(test)]
 std::thread_local! {
@@ -81,6 +82,42 @@ impl MeasuredLayout {
         match &self.kind {
             MeasuredLayoutKind::Child(child) => child,
             _ => unreachable!("measured layout must match its wrapper"),
+        }
+    }
+
+    /// The block that row `row` of `layout`, which this measures, shows.
+    /// `None` for rows of the group itself and rows a cap may have moved.
+    pub fn block_at_row(&self, layout: &LayoutIr, row: usize) -> Option<BlockId> {
+        if row >= self.rows {
+            return None;
+        }
+        match (layout, &self.kind) {
+            (BlockLayout::Owned { block, .. }, _) => Some(*block),
+            (BlockLayout::Vbox(items), MeasuredLayoutKind::Children(children)) => {
+                let mut row = row;
+                for (item, child) in items.iter().zip(children) {
+                    if row < child.rows {
+                        return child.block_at_row(item, row);
+                    }
+                    row -= child.rows;
+                }
+                None
+            }
+            (BlockLayout::Hbox(items), MeasuredLayoutKind::Hbox { children, .. }) => items
+                .iter()
+                .zip(children)
+                .find_map(|(item, child)| child.block_at_row(&item.layout, row)),
+            (BlockLayout::Panel { child, spec }, MeasuredLayoutKind::Child(measured)) => {
+                measured.block_at_row(child, row.checked_sub(usize::from(spec.padding))?)
+            }
+            (
+                BlockLayout::Gutter { child, .. }
+                | BlockLayout::RowPrefix { child, .. }
+                | BlockLayout::Style { child, .. }
+                | BlockLayout::Refresh { child, .. },
+                MeasuredLayoutKind::Child(measured),
+            ) => measured.block_at_row(child, row),
+            _ => None,
         }
     }
 
@@ -235,7 +272,9 @@ fn refresh_layout_ir_content_measurements_inner(
             refresh
         }
         (
-            BlockLayout::Style { child, .. } | BlockLayout::Refresh { child, .. },
+            BlockLayout::Style { child, .. }
+            | BlockLayout::Refresh { child, .. }
+            | BlockLayout::Owned { child, .. },
             MeasuredLayoutKind::Child(measured_child),
         ) => {
             let refresh = refresh_layout_ir_content_measurements_inner(
@@ -343,7 +382,9 @@ pub fn measure_layout_ir(
                 kind: MeasuredLayoutKind::Child(Box::new(child)),
             }
         }
-        BlockLayout::Style { child, .. } | BlockLayout::Refresh { child, .. } => {
+        BlockLayout::Style { child, .. }
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => {
             let child = measure_layout_ir(child, width, inline_options);
             MeasuredLayout {
                 rows: child.rows,
@@ -491,16 +532,18 @@ fn render_layout_ir_range(
             inline_options,
             measured,
         ),
-        BlockLayout::Refresh { child, .. } => render_layout_ir_range(
-            out,
-            child,
-            measured.child(),
-            width,
-            row_start,
-            row_count,
-            gutter,
-            inline_options,
-        ),
+        BlockLayout::Refresh { child, .. } | BlockLayout::Owned { child, .. } => {
+            render_layout_ir_range(
+                out,
+                child,
+                measured.child(),
+                width,
+                row_start,
+                row_count,
+                gutter,
+                inline_options,
+            )
+        }
     }
 }
 
@@ -2522,7 +2565,8 @@ fn layout_fits_exact_measure_budget_inner(
         | BlockLayout::Panel { child, .. }
         | BlockLayout::Style { child, .. }
         | BlockLayout::Cap { child, .. }
-        | BlockLayout::Refresh { child, .. } => {
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => {
             layout_fits_exact_measure_budget_inner(child, budget, depth.saturating_add(1))
         }
     }
@@ -2652,15 +2696,15 @@ fn measure_bounded_layout_edge_inner(
                 truncated: total > max_rows,
             }
         }
-        BlockLayout::Style { child, .. } | BlockLayout::Refresh { child, .. } => {
-            measure_bounded_layout_edge_inner(
-                child,
-                width,
-                max_rows,
-                inline_options,
-                depth.saturating_add(1),
-            )
-        }
+        BlockLayout::Style { child, .. }
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => measure_bounded_layout_edge_inner(
+            child,
+            width,
+            max_rows,
+            inline_options,
+            depth.saturating_add(1),
+        ),
         BlockLayout::Cap { child, spec } => {
             let rows =
                 measure_cap(child, spec, width, inline_options, depth.saturating_add(1)).rows();
@@ -3368,7 +3412,7 @@ fn render_bounded_layout_edge_inner(
             );
             out.pop_style();
         }
-        BlockLayout::Refresh { child, .. } => {
+        BlockLayout::Refresh { child, .. } | BlockLayout::Owned { child, .. } => {
             render_bounded_layout_edge_inner(
                 out,
                 child,
@@ -3631,7 +3675,9 @@ fn apply_outer_layout_styles(out: &mut LineBuilder, layout: &LayoutIr) {
             out.apply_span_style(spec);
             apply_outer_layout_styles(out, child);
         }
-        BlockLayout::Refresh { child, .. } => apply_outer_layout_styles(out, child),
+        BlockLayout::Refresh { child, .. } | BlockLayout::Owned { child, .. } => {
+            apply_outer_layout_styles(out, child)
+        }
         _ => {}
     }
 }

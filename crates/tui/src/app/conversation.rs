@@ -204,15 +204,27 @@ impl ConversationRuntime {
         self.transcript_mut().promote_last_reasoning_summary()
     }
 
-    /// The image tool block `id` shows, named after its file.
+    /// The image tool block `id` shows or read, at its best resolution and
+    /// named after its file.
     pub(crate) fn transcript_tool_image(&self, id: BlockId) -> Option<Image> {
         let history = self.transcript().history();
         let output = history.tool_state(id)?.output.as_deref()?;
-        let content = output.content_field("image")?.clone();
+        let content = output
+            .content_field("original")
+            .or_else(|| output.content_field("image"))?
+            .clone();
+        let args = match history.block(id)? {
+            smelt_transcript::transcript_model::Block::ToolCall { args, .. } => {
+                args.get("file_path")
+            }
+            _ => None,
+        };
         let path = output
             .metadata
             .as_ref()
-            .and_then(|metadata| metadata.get("path")?.as_str())
+            .and_then(|metadata| metadata.get("path"))
+            .or(args)
+            .and_then(|path| path.as_str())
             .unwrap_or_default();
         Some(Image::snapshot(
             protocol::image::image_label_from_path(path),

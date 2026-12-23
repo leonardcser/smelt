@@ -11,6 +11,7 @@ smelt.transcript.register_tool("read_file", {
   end,
   compact = function(block)
     local fields = block.output and block.output.content_fields
+    if fields and fields.image then return "image" end
     local output = (fields and fields.numbered) or block.output
     return tostring((output and output.content_lines) or 0) .. " lines"
   end,

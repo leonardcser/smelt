@@ -195,7 +195,9 @@ impl ToolAttachmentModality {
 pub struct ToolAttachment {
     modality: ToolAttachmentModality,
     mime: String,
-    data_url: String,
+    /// Shared, so clones and the transcript keep one copy of a large file.
+    #[serde(with = "arc_string")]
+    data_url: std::sync::Arc<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<String>,
 }
@@ -250,7 +252,7 @@ impl ToolAttachment {
         Ok(Self {
             modality,
             mime,
-            data_url,
+            data_url: data_url.into(),
             label,
         })
     }
@@ -267,7 +269,7 @@ impl ToolAttachment {
         Self {
             modality,
             mime,
-            data_url,
+            data_url: data_url.into(),
             label,
         }
     }
@@ -284,8 +286,12 @@ impl ToolAttachment {
         &self.data_url
     }
 
+    pub fn shared_data_url(&self) -> std::sync::Arc<String> {
+        std::sync::Arc::clone(&self.data_url)
+    }
+
     pub fn into_data_url(self) -> String {
-        self.data_url
+        std::sync::Arc::unwrap_or_clone(self.data_url)
     }
 
     /// The base64 data after the data URL's prefix.

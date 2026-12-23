@@ -211,17 +211,15 @@ impl TuiApp {
             .position(|pending| pending.invocation_id == invocation_id)
         {
             finished = Some(pending.remove(idx));
-            let content = self
+            let mut output = ToolOutput::from_outcome(result);
+            if let Some(live) = self
                 .conversation
                 .active_tool_output_content(invocation_id)
                 .filter(|live| !live_output_truncated(live))
-                .unwrap_or_else(|| result.content.into());
-            let output = Some(Box::new(ToolOutput::from_display_content(
-                content,
-                result.is_error,
-                result.metadata,
-                result.display_content,
-            )));
+            {
+                output.content = live;
+            }
+            let output = Some(Box::new(output));
             let elapsed = elapsed_ms.map(Duration::from_millis);
             self.finish_tool(invocation_id, status, output, elapsed);
         }

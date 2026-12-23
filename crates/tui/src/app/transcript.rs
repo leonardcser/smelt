@@ -5171,6 +5171,22 @@ impl TranscriptDocument {
             .map(|node| self.offset_node_row(width, node))
     }
 
+    /// The block that row `row` shows, on its own or inside a group.
+    pub(crate) fn block_at_row(
+        &mut self,
+        lua: &LuaRuntime,
+        width: u16,
+        row: crate::smelt_edit::RowIndex,
+    ) -> Option<smelt_transcript::transcript_model::BlockId> {
+        let local_row = self.exact_loaded_row_for_virtual_content_row(lua, width, row)?;
+        self.content.projection.block_at_row(
+            lua,
+            &mut self.content.transcript.history,
+            width,
+            local_row,
+        )
+    }
+
     #[cfg(test)]
     pub(crate) fn row_anchor_at_row(
         &mut self,
@@ -9030,6 +9046,7 @@ impl TuiApp {
             .into_text_rows()
     }
 
+    #[cfg(test)]
     pub(crate) fn transcript_node_at_row(
         &mut self,
         row: crate::smelt_edit::RowIndex,
@@ -9049,23 +9066,31 @@ impl TuiApp {
         row: Option<crate::smelt_edit::RowIndex>,
     ) -> Option<smelt_transcript::transcript_model::BlockId> {
         let row = row.or_else(|| self.transcript_cursor_row())?;
-        match self.transcript_node_at_row(row)?.id {
-            smelt_view::transcript_scene::RenderNodeId::Block(id) => Some(id),
-            _ => None,
-        }
+        self.apply_pending_transcript_work();
+        self.sync_transcript_renderer_generation();
+        let width = self.transcript_width() as u16;
+        self.conversation
+            .transcript_mut()
+            .block_at_row(&self.lua, width, row)
     }
 
-    /// The image under the transcript cursor: the one behind a label of a
-    /// user message, or the one a tool block shows.
+    /// The image under the transcript cursor: the one behind a label, or the
+    /// one a tool call shows or read when its text leaves nothing to unfold.
     pub(crate) fn transcript_image_at_cursor(&mut self) -> Option<smelt_view::picture::Image> {
         let win = self.transcript_win();
         let pos = win.viewer_doc_cursor(self.ui.buf(win.buf)?)?;
         let id = self.transcript_block_at_row(Some(pos.row))?;
         match self.document_span_action_at(crate::app::TRANSCRIPT_WIN, pos) {
-            Some(smelt_core::buffer::SpanAction::ViewImage(label)) => {
-                self.conversation.transcript_message_image(id, label)
+            Some(smelt_core::buffer::SpanAction::ViewImage(label)) => self
+                .conversation
+                .transcript_message_image(id, label)
+                .or_else(|| self.conversation.transcript_tool_image(id)),
+            _ => {
+                let state = self.conversation.transcript().history().tool_state(id)?;
+                let text = &state.output.as_ref()?.content;
+                (text.read().logical_line_count() <= 1)
+                    .then(|| self.conversation.transcript_tool_image(id))?
             }
-            _ => self.conversation.transcript_tool_image(id),
         }
     }
 

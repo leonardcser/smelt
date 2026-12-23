@@ -413,6 +413,11 @@ pub enum BlockLayout<L = LuaLeaf> {
         child: Box<BlockLayout<L>>,
         spec: RefreshSpec,
     },
+    /// Rows that show block `block` inside the layout of its group.
+    Owned {
+        child: Box<BlockLayout<L>>,
+        block: crate::transcript_model::BlockId,
+    },
 }
 
 impl BlockLayout<LayoutLeaf> {
@@ -450,9 +455,9 @@ fn layout_dynamic_bytes(layout: &LayoutIr) -> usize {
         BlockLayout::Style { child, spec } => {
             boxed_layout_bytes(child).saturating_add(spec.dynamic_retained_bytes())
         }
-        BlockLayout::Cap { child, .. } | BlockLayout::Refresh { child, .. } => {
-            boxed_layout_bytes(child)
-        }
+        BlockLayout::Cap { child, .. }
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => boxed_layout_bytes(child),
     }
 }
 

@@ -393,8 +393,12 @@ fn outcome(
 ) -> ToolOutcome {
     let mut text = Vec::new();
     let mut edit = None;
+    let mut images = Vec::new();
     for item in content {
         match item {
+            acp::ToolCallContent::Content {
+                content: acp::ContentBlock::Image(content),
+            } => images.push((content.data.as_str(), content.mime_type.as_str())),
             acp::ToolCallContent::Content { content } => {
                 if let Some(chunk) = text_of(content) {
                     text.push(chunk);
@@ -405,15 +409,15 @@ fn outcome(
         }
     }
     let mut text = text.join("\n");
-    if text.is_empty() {
+    if text.is_empty() && images.is_empty() {
         if let Some(output) = raw_output.filter(|output| !output.is_null()) {
             text = output
                 .as_str()
                 .map_or_else(|| output.to_string(), str::to_owned);
         }
     }
-    if let Some(diff) = edit.filter(|_| !failed) {
-        if let Ok(outcome) = ToolOutcome::try_from_parts(
+    let edited = edit.filter(|_| !failed).and_then(|diff| {
+        ToolOutcome::try_from_parts(
             text.clone(),
             false,
             Some(json!({"path": diff.path})),
@@ -425,9 +429,31 @@ fn outcome(
                 protocol::ToolDisplayContent::new("new_content", diff.new_text.clone()),
             ],
             Vec::new(),
-        ) {
-            return outcome;
+        )
+        .ok()
+    });
+    let mut outcome = edited.unwrap_or_else(|| ToolOutcome::new(text, failed, None));
+    crate::external::attach_images(&mut outcome, images);
+    outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_result_keeps_its_images_with_and_without_text() {
+        let image = json!({"type":"content", "content":{"type":"image", "mimeType":"image/png", "data":"iVBORw0KGgo="}});
+        let text = json!({"type":"content", "content":{"type":"text", "text":"a chart"}});
+        for (content, shown) in [
+            (json!([image]), "[image: image/png]"),
+            (json!([text, image]), "a chart"),
+        ] {
+            let content: Vec<acp::ToolCallContent> = serde_json::from_value(content).unwrap();
+            let result = outcome(&content, None, false);
+            assert_eq!(result.content, shown);
+            let url = "data:image/png;base64,iVBORw0KGgo=";
+            assert_eq!(result.attachments[0].data_url(), url);
         }
     }
-    ToolOutcome::new(text, failed, None)
 }

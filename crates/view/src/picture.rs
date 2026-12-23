@@ -207,7 +207,7 @@ impl Image {
     fn decode(&self) -> Option<RgbaImage> {
         match &self.0.source {
             ImageSource::Attachment(attachment) => {
-                smelt_transcript::image::decode_data_url(attachment.data_url())
+                smelt_transcript::image::decode_base64_image(attachment.data_url())
             }
             ImageSource::Snapshot(content) => decode_snapshot(content),
         }
@@ -281,6 +281,15 @@ fn viewport(
         } else {
             crop = imageops::crop_imm(pixels, left, top, width, height).to_image();
             &crop
+        };
+        // More pixels than the screen shows only slow the upload down.
+        let (screen_w, screen_h) = (u32::from(cols) * cw, u32::from(rows) * ch);
+        let shrunk;
+        let visible = if width > screen_w && height > screen_h {
+            shrunk = imageops::thumbnail(visible, screen_w, screen_h);
+            &shrunk
+        } else {
+            visible
         };
         Some(
             key.graphics_cell
@@ -527,6 +536,25 @@ mod tests {
                 raster.dimensions()
             );
         }
+    }
+
+    #[test]
+    fn viewport_uploads_at_most_the_pixels_on_screen() {
+        use crate::display_layout::{set_kitty_cell_pixels, set_kitty_detected};
+        let pixels = solid(3200, 1600, [9, 9, 9, 255]);
+        set_kitty_detected(true);
+        set_kitty_cell_pixels(Some((10, 20)));
+        let raster = |zoom| {
+            let (picture, _, _) = viewport(43, &pixels, 80, 20, zoom, 50.0, 50.0).unwrap();
+            let image = &picture.object.as_ref().unwrap().image;
+            smelt_transcript::image::decode_base64_image(&image.png_base64)
+                .unwrap()
+                .dimensions()
+        };
+        let sizes = [100, 200, 800].map(raster);
+        set_kitty_cell_pixels(None);
+        set_kitty_detected(false);
+        assert_eq!(sizes, [(800, 400), (800, 400), (400, 200)]);
     }
 
     #[test]

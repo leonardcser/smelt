@@ -2172,13 +2172,7 @@ impl LuaRuntime {
     }
 
     fn tool_output_from_lua_table(lua: &Lua, result: mlua::Table) -> LuaResult<ToolOutput> {
-        let result = crate::lua::tool_result_from_lua_table(lua, &result)?;
-        Ok(ToolOutput::from_display_content(
-            result.content,
-            result.is_error,
-            result.metadata,
-            result.display_content,
-        ))
+        crate::lua::tool_result_from_lua_table(lua, &result).map(ToolOutput::from_outcome)
     }
 
     /// The styled one-line description of a call to `tool_name`, shown in its

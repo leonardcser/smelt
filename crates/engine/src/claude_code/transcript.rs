@@ -515,7 +515,7 @@ impl Transcript {
                 content = strip_tool_use_error(&content);
             }
             let edit = self.edits.remove(id);
-            let result = self.retained_results.remove(id).unwrap_or_else(|| {
+            let native_result = || {
                 if is_error {
                     return ToolOutcome::new(content, true, None);
                 }
@@ -538,6 +538,11 @@ impl Transcript {
                     }
                 }
                 .unwrap_or_else(|| ToolOutcome::new(content, false, None))
+            };
+            let result = self.retained_results.remove(id).unwrap_or_else(|| {
+                let mut result = native_result();
+                crate::external::attach_images(&mut result, images(&block["content"]));
+                result
             });
             for step in &mut self.pending {
                 if !step.remaining.remove(id) {
@@ -665,6 +670,16 @@ impl Transcript {
             }
         }
     }
+}
+
+/// The base64 data and MIME type of each image in a result's `content`.
+fn images(content: &Value) -> impl Iterator<Item = (&str, &str)> {
+    let blocks = content.as_array().into_iter().flatten();
+    blocks.filter_map(|block| {
+        let source = &block["source"];
+        (block["type"] == "image")
+            .then(|| Some((source["data"].as_str()?, source["media_type"].as_str()?)))?
+    })
 }
 
 /// Claude Code's structured result as `native` metadata, for the

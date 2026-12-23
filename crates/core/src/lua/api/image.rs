@@ -42,6 +42,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table, shared: &Arc<LuaShared>) 
                 let snapshot = smelt_transcript::image::display_snapshot(&path)?;
                 LuaJson::new(serde_json::json!({
                     "data": snapshot.data,
+                    "original": snapshot.original,
                     "width": snapshot.width,
                     "height": snapshot.height,
                 }))

@@ -1,7 +1,7 @@
 -- Built-in show_image tool. Displays an image file inline in the transcript: full-resolution
 -- Kitty graphics when the terminal supports them, colored half-blocks otherwise. The tool
--- keeps a display snapshot, so the transcript shows what the user saw even after the file
--- changes.
+-- keeps a display snapshot and the original, so the transcript and the image viewer show what
+-- the user saw even after the file changes.
 
 local transcript_defaults = require("smelt.transcript.defaults")
 
@@ -53,7 +53,7 @@ smelt.tools.register({
 
     return {
       content = "displayed " .. path .. " to the user",
-      display_content = { image = snapshot.data },
+      display_content = { image = snapshot.data, original = snapshot.original },
       metadata = {
         path = path,
         label = string.format("[image: %s %dx%d]", smelt.image.label_from_path(path),

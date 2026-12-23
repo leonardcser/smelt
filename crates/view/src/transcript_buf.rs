@@ -2382,6 +2382,31 @@ impl TranscriptProjection {
         self.node_at_row(lua, history, width, row)
     }
 
+    /// The block that row `row` shows, on its own or inside a group.
+    pub fn block_at_row(
+        &mut self,
+        lua: &smelt_core::lua::runtime::LuaRuntime,
+        history: &mut BlockHistory,
+        width: u16,
+        row: RowIndex,
+    ) -> Option<BlockId> {
+        let node = self.node_at_row(lua, history, width, row)?;
+        if let RenderNodeId::Block(id) = node.id {
+            return Some(id);
+        }
+        let gap = self
+            .transcript_scene
+            .rendered_node_gap(history, node.index, node.rows as usize);
+        let active = &self.measurements.active;
+        self.layout_cache.block_at_row(
+            node.id,
+            active.nodes.get(node.index)?.key,
+            active.key.renderer_generation,
+            active.key.render_env_key,
+            row_to_usize(node.row_offset).checked_sub(gap.into())?,
+        )
+    }
+
     pub fn row_anchor_at_row(
         &mut self,
         lua: &smelt_core::lua::runtime::LuaRuntime,

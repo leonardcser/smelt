@@ -2030,6 +2030,33 @@ fn native_tools_of_their_own_keep_their_structured_result() {
 }
 
 #[test]
+fn results_keep_their_images_with_and_without_text() {
+    let image = json!({"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgo="}});
+    for (content, shown) in [
+        (json!([image]), "[image: image/png]"),
+        (json!([{"type":"text","text":"a chart"}, image]), "a chart"),
+    ] {
+        let (tx, _, _rx) = crate::output_channel();
+        let mut transcript = Transcript::new(tx, "claude-code".into(), 1, 0);
+        transcript.frame(
+            &json!({"type":"assistant","uuid":"t1","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":{"file_path":"/w/a.png"}}]}}),
+            1_000,
+        );
+        transcript.frame(
+            &json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":content}]}}),
+            1_100,
+        );
+        let HistoryItem::Assistant(step) = &transcript.committed[0] else {
+            panic!("expected the read's step");
+        };
+        let result = &step.invocations[0].result;
+        assert_eq!(result.content, shown);
+        let url = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(result.attachments[0].data_url(), url);
+    }
+}
+
+#[test]
 fn cumulative_cost_time_and_model_usage_are_counted_once() {
     let (tx, _, mut rx) = crate::output_channel();
     let mut tracker = UsageTracker::default();

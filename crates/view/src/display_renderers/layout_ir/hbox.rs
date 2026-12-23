@@ -39,7 +39,8 @@ pub(super) fn intrinsic_layout_width(layout: &LayoutIr, total_width: u16) -> u16
             .saturating_add(spec.padding.saturating_mul(2)),
         BlockLayout::Style { child, .. }
         | BlockLayout::Cap { child, .. }
-        | BlockLayout::Refresh { child, .. } => intrinsic_layout_width(child, total_width),
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => intrinsic_layout_width(child, total_width),
     }
 }
 

@@ -796,7 +796,7 @@ pub(super) fn register(lua: &Lua, smelt: &mlua::Table) -> LuaResult<()> {
     )?;
     m.declaration_fn(
         "image_at_cursor",
-        "Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool block shows as its `display_content` field named `image`. Nil if absent.",
+        "Return the image under the transcript cursor: the one behind an image label of a user message, or the one a tool call shows as its `display_content` field named `image`, else the first one it returned to the model. For a call with several lines of text, only its image label counts. Nil if absent.",
         &[],
         |_, ()| -> LuaResult<Option<super::image::LuaImage>> {
             Ok(crate::lua::try_with_app(|app| app.transcript_image_at_cursor())

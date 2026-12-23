@@ -112,7 +112,31 @@ impl ToolOutput {
         }
     }
 
-    pub fn from_display_content(
+    /// What the transcript shows of `outcome`. The first image the model saw
+    /// becomes the `image` field, unless the tool shows one of its own.
+    pub fn from_outcome(outcome: protocol::ToolOutcome) -> Self {
+        let mut output = Self::from_display_content(
+            outcome.content,
+            outcome.is_error,
+            outcome.metadata,
+            outcome.display_content,
+        );
+        if output.content_field("image").is_none() {
+            let image = outcome
+                .attachments
+                .iter()
+                .find(|file| file.modality() == protocol::ToolAttachmentModality::Image);
+            output
+                .content_fields
+                .extend(image.map(|image| ToolOutputContentField {
+                    name: "image".into(),
+                    content: image.shared_data_url().into(),
+                }));
+        }
+        output
+    }
+
+    pub(crate) fn from_display_content(
         content: impl Into<TranscriptContent>,
         is_error: bool,
         metadata: Option<serde_json::Value>,

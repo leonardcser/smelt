@@ -12,7 +12,7 @@ pub(crate) mod tools;
 use crate::{EngineConfig, EngineEventSender, HostCall, HostCallSender};
 use protocol::{
     Access, AgentMode, Content, EngineEvent, HistoryItem, Message, ModelError, ModelErrorKind,
-    StartTurnInput, StartTurnPayload, ToolEvaluation, UiCommand,
+    StartTurnInput, StartTurnPayload, ToolEvaluation, ToolOutcome, UiCommand,
 };
 use serde_json::Value;
 use smelt_llm::{AgentKind, BackendKind, CancellationToken};
@@ -55,6 +55,26 @@ pub(crate) async fn run_session(
 /// The agent that runs `payload`'s turn, if an agent runs it.
 pub(crate) fn agent_of(payload: &StartTurnPayload) -> Option<AgentKind> {
     BackendKind::agent_of(&payload.model_target.provider_type)
+}
+
+/// Attaches the images of a call's result, given as base64 data and MIME type.
+/// A result without text names them instead.
+pub(crate) fn attach_images<'a>(
+    outcome: &mut ToolOutcome,
+    images: impl IntoIterator<Item = (&'a str, &'a str)>,
+) {
+    let images: Vec<_> = images
+        .into_iter()
+        .filter_map(|(data, mime)| protocol::image::image_attachment_from_base64(data, mime))
+        .collect();
+    if outcome.content.is_empty() {
+        let names: Vec<_> = images
+            .iter()
+            .map(|image| format!("[image: {}]", image.mime()))
+            .collect();
+        outcome.content = names.join("\n");
+    }
+    outcome.attachments.extend(images);
 }
 
 /// A call an agent wants to run with its own tool, for smelt's policy to judge.

@@ -271,6 +271,161 @@ fn tool_image_opens_full_screen_named_after_its_file() {
     }
 }
 
+#[test]
+fn image_the_model_read_opens_full_screen_alone_and_in_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = save_swatch(dir.path());
+    let args = [("file_path", serde_json::json!(path.to_string_lossy()))];
+    let (mut app, content) = run_display_tool(TestApp::builder().build(), "read_file", &args);
+    assert!(content.starts_with("image file attached"), "{content}");
+    let open = |app: &mut TestApp| {
+        app.render_silent();
+        app.focus_transcript();
+        let lines = transcript_buffer_lines(app, 30);
+        let row = lines
+            .iter()
+            .rposition(|line| line.contains("swatch.png"))
+            .unwrap_or_else(|| panic!("{lines:?}"));
+        move_transcript_cursor_to_row(app, row as _);
+        app.press(KeyCode::Enter);
+        app.render_to_frame().text()
+    };
+    let frame = open(&mut app);
+    assert!(frame.contains(VIEWER_TITLE), "{frame}");
+    assert!(half_block_rows(&frame) > 0, "{frame}");
+    app.press(KeyCode::Esc);
+
+    display_tool(&mut app, 2, "read_file", &args);
+    let unfolded = open(&mut app);
+    assert!(!unfolded.contains(VIEWER_TITLE), "{unfolded}");
+    let frame = open(&mut app);
+    assert!(frame.contains(VIEWER_TITLE), "{frame}");
+}
+
+#[test]
+fn full_output_opens_for_one_call_of_an_unfolded_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = TestApp::builder().with_vim(true).build();
+    app.set_terminal_size(80, 30);
+    app.start_turn(42);
+    for (id, name) in [(1, "one"), (2, "two")] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("text of {name}")).unwrap();
+        let args = [("file_path", serde_json::json!(path.to_string_lossy()))];
+        display_tool(&mut app, id, "read_file", &args);
+    }
+    app.render_silent();
+    app.focus_transcript();
+    app.configure_transcript_vim(true, crate::smelt_edit::VimMode::Normal);
+    move_transcript_cursor_to_row(&mut app, 0);
+    app.press(KeyCode::Enter);
+    app.render_silent();
+    let lines = transcript_buffer_lines(&app, 30);
+    let row = lines
+        .iter()
+        .position(|line| line.ends_with("/two") || line.contains("/two "))
+        .unwrap();
+    move_transcript_cursor_to_row(&mut app, row as _);
+    app.type_text("O");
+    let frame = app.render_to_frame().text();
+    assert!(frame.contains("text of two"), "{frame}");
+    assert!(!frame.contains("text of one"), "{frame}");
+}
+
+#[test]
+fn image_beside_text_opens_from_its_label_while_the_text_folds() {
+    let mut png = Vec::new();
+    image::RgbaImage::from_pixel(64, 128, image::Rgba([200, 30, 30, 255]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let image = protocol::ToolAttachment::new(
+        protocol::ToolAttachmentModality::Image,
+        "image/png",
+        protocol::image::data_url_from_bytes(&png, "image/png"),
+        None,
+    )
+    .unwrap();
+    let mut app = TestApp::builder().build();
+    app.set_terminal_size(80, 30);
+    app.start_turn(42);
+    let invocation_id = protocol::InvocationId::new(1);
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolStarted {
+            invocation_id,
+            call_id: "shot".into(),
+            tool_name: "browser_shot".into(),
+            args: Default::default(),
+            called_at_ms: 0,
+        },
+    )));
+    app.feed_one(SourceEvent::engine(EngineEvent::Turn(
+        TurnEvent::ToolFinished {
+            tool_name: "browser_shot".into(),
+            invocation_id,
+            call_id: "shot".into(),
+            result: protocol::ToolOutcome {
+                attachments: vec![image],
+                ..protocol::ToolOutcome::ok("page loaded\ntitle: smelt")
+            },
+            elapsed_ms: Some(1),
+        },
+    )));
+    app.render_silent();
+    app.focus_transcript();
+    let enter_on = |app: &mut TestApp, text: &str| {
+        let lines = transcript_buffer_lines(app, 30);
+        let row = lines
+            .iter()
+            .position(|line| line.contains(text))
+            .unwrap_or_else(|| panic!("no {text:?} in {lines:?}"));
+        move_transcript_cursor_to_row(app, row as _);
+        app.press(KeyCode::Enter);
+        app.render_to_frame().text()
+    };
+    if !app.render_to_frame().text().contains("[view image]") {
+        enter_on(&mut app, "browser_shot");
+    }
+    let frame = enter_on(&mut app, "[view image]");
+    assert!(frame.contains("image · 100% ─"), "{frame}");
+    app.press(KeyCode::Esc);
+    app.render_silent();
+    let folded = enter_on(&mut app, "browser_shot");
+    assert!(!folded.contains("[view image]"), "{folded}");
+    assert!(!folded.contains("100% ─"), "{folded}");
+}
+
+#[test]
+fn image_viewer_shows_detail_the_inline_picture_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("swatch.png");
+    // One-pixel columns blur to grey in the 2048-pixel inline copy.
+    image::RgbImage::from_fn(4096, 1100, |x, _| image::Rgb([(x % 2 * 255) as u8; 3]))
+        .save(&path)
+        .unwrap();
+    let (mut app, _) = run_show_image(&path);
+    std::fs::remove_file(path).unwrap();
+    // Wide enough for about one image pixel per cell at full zoom.
+    app.set_terminal_size(200, 30);
+    app.render_silent();
+    app.focus_transcript();
+    move_transcript_cursor_to_row(&mut app, 0);
+    app.press(KeyCode::Enter);
+    app.render_silent();
+    for _ in 0..13 {
+        app.press(KeyCode::Char('+'));
+    }
+    let frame = app.render_to_frame();
+    assert!(frame.text().contains("· 1600% ─"), "{}", frame.text());
+    let greys: Vec<u8> = (10..70)
+        .filter_map(|column| match frame.style_at(column, 15)?.fg? {
+            crate::smelt_edit::Color::Rgb { r, .. } => Some(r),
+            _ => None,
+        })
+        .collect();
+    let (min, max) = (greys.iter().min().unwrap(), greys.iter().max().unwrap());
+    assert!(max - min > 100, "{greys:?}");
+}
+
 /// A prompt with `look`, an attached image and `here`, the caret on the image.
 fn app_with_prompt_image(vim: bool) -> TestApp {
     let mut app = TestApp::builder().with_vim(vim).build();

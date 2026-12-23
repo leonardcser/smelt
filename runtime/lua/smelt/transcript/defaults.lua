@@ -583,7 +583,7 @@ function M.render_tool_output_tail(output, ctx, opts)
     body = layout.text((output and output.content_preview) or "", { style = style, ansi = true })
   end
 
-  return layout.cap(
+  local node = layout.cap(
     body,
     {
       rows = rows,
@@ -592,6 +592,10 @@ function M.render_tool_output_tail(output, ctx, opts)
       total_rows = opts.total_rows or output_total_rows(output) or (output and output.content_lines),
     }
   )
+  -- `Enter` folds a call with text to read, so its image gets a label to open.
+  local fields = output and output.content_fields
+  if not (fields and fields.image) or (output.content_lines or 0) <= 1 then return node end
+  return layout.vbox({ node, layout.line({ { text = "[view image]", image = 1 } }) })
 end
 
 --- Render raw tool output using generic layout primitives: text, gutter, and a

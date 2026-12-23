@@ -280,6 +280,7 @@ struct GroupChildCompileSource {
     node: TranscriptRenderNode,
     view_state: ViewState,
     content_sources: Vec<TranscriptContent>,
+    id: smelt_transcript::transcript_model::BlockId,
 }
 
 struct CompiledLayout {
@@ -360,7 +361,10 @@ impl CompileJob<'_> {
                         if part == GroupChildPart::Full && !child_layouts.is_empty() {
                             child_layouts.push(blank_line_layout());
                         }
-                        child_layouts.push(compiled.layout);
+                        child_layouts.push(BlockLayout::Owned {
+                            child: Box::new(compiled.layout),
+                            block: child.id,
+                        });
                         refresh_after_ms =
                             earliest_delay(refresh_after_ms, compiled.refresh_after_ms);
                     }
@@ -1373,6 +1377,27 @@ impl LayoutCache {
         Some(rows)
     }
 
+    /// The block that row `row` of a group's measured layout shows.
+    pub fn block_at_row(
+        &self,
+        id: RenderNodeId,
+        key: NodeLayoutKey,
+        renderer_generation: u64,
+        render_env_key: u64,
+        row: usize,
+    ) -> Option<smelt_transcript::transcript_model::BlockId> {
+        let display_key = DisplayCacheKey::from_node_key(key, renderer_generation, render_env_key);
+        let cached = self
+            .blocks
+            .get(&id)
+            .filter(|cached| cached.serves(display_key, key.width))?;
+        let measured = cached
+            .measurements
+            .iter()
+            .find(|measured| measured.key.width == key.width && !measured.dirty)?;
+        measured.layout.block_at_row(&cached.layout, row)
+    }
+
     pub fn get(
         &self,
         id: RenderNodeId,
@@ -1493,7 +1518,8 @@ fn retained_content_spec_mut(
         | BlockLayout::Panel { child, .. }
         | BlockLayout::Style { child, .. }
         | BlockLayout::Cap { child, .. }
-        | BlockLayout::Refresh { child, .. } => retained_content_spec_mut(child, content_id),
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => retained_content_spec_mut(child, content_id),
         BlockLayout::Empty | BlockLayout::Leaf(_) => None,
     }
 }
@@ -1583,6 +1609,7 @@ fn group_child_compile_sources<'a>(
             Some(GroupChildCompileSource {
                 node: block_render_node(history, child.id, block_index)?,
                 view_state,
+                id: child.id,
                 content_sources: block_content_sources(block, history.tool_state(child.id)),
             })
         })
@@ -1801,6 +1828,10 @@ fn compile_layout_ir_with_cache(
             );
             compile_layout_ir_with_cache(child, cache)
         }
+        BlockLayout::Owned { child, block } => Ok(BlockLayout::Owned {
+            child: Box::new(compile_layout_ir_with_cache(child, cache)?),
+            block: *block,
+        }),
     }
 }
 
@@ -1845,7 +1876,8 @@ fn compile_layout_syntax(
         | BlockLayout::Panel { child, .. }
         | BlockLayout::Style { child, .. }
         | BlockLayout::Cap { child, .. }
-        | BlockLayout::Refresh { child, .. } => compile_layout_syntax(child, inline_syntax, theme),
+        | BlockLayout::Refresh { child, .. }
+        | BlockLayout::Owned { child, .. } => compile_layout_syntax(child, inline_syntax, theme),
     }
 }
 

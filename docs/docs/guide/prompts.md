@@ -67,7 +67,13 @@ Copying an image copies its path. Copying math or a diagram copies its source.
 ### View an image full screen
 
 `Ctrl+click` an image or its label, or press `gf` on it in vim. In the transcript,
-`Enter` works too.
+`Enter` works too, also on a call that read an image file. Unfold a group of calls
+first. A call that returned both text and an image shows a `[view image]` label under
+its text.
+
+Zooming in shows more detail, up to the resolution of the image itself. On a large
+screen a detailed photo can look soft until you zoom in, because smelt limits how much
+it sends to the terminal at once.
 
 | Key                         | Action                                                         |
 | --------------------------- | -------------------------------------------------------------- |

@@ -36,6 +36,7 @@ jpg, gif, webp) or PDF. Lines over 2,000 bytes are shortened and marked.
 
 Shows you an image (png, jpg, gif, webp, bmp) in the transcript, which you can
 [view full screen](../guide/prompts.md#view-an-image-full-screen). The model does not see it.
+The session keeps files up to 8 MB at full resolution, and larger ones at 2048 pixels.
 
 | Parameter   | Description                           |
 | ----------- | ------------------------------------- |

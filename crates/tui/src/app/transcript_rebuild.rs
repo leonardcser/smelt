@@ -460,12 +460,7 @@ fn push_assistant_blocks(
         let args: HashMap<String, serde_json::Value> =
             serde_json::from_str(&inv.arguments).unwrap_or_default();
         let status = invocation_status(inv);
-        let output = ToolOutput::from_display_content(
-            inv.result.content.clone(),
-            inv.result.is_error,
-            inv.result.metadata.clone(),
-            inv.result.display_content.clone(),
-        );
+        let output = ToolOutput::from_outcome(inv.result.clone());
         let elapsed_ms = inv.elapsed_ms;
         let name = inv.displayed_name();
         let summary = lua.tool_summary(&name, &args);
