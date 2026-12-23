@@ -1,13 +1,11 @@
 //! One request per connection. Neither a slow reader nor a stalled owner
 //! may accumulate unbounded tasks or hold up the session loop.
-use super::{Call, Envelope, Reply, Response};
-use smelt_control::public_status::control_path;
+use super::{transport, Call, Envelope, Reply, Response};
 use smelt_jsonrpc::ndjson::{Frame, FrameReader, FrameWriter};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -23,19 +21,15 @@ pub(super) struct Listener {
 
 impl Listener {
     pub fn bind(tx: mpsc::Sender<Call>) -> std::io::Result<Self> {
-        use std::os::unix::fs::PermissionsExt;
-        let path = control_path(std::process::id())?;
-        let _ = std::fs::remove_file(&path);
-        let listener = UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        let (path, acceptor) = transport::bind()?;
         let task = tokio::spawn(async move {
             let mut jobs = JoinSet::new();
             let waits = Arc::new(Semaphore::new(MAX_WAITS));
             loop {
                 tokio::select! {
                     Some(_) = jobs.join_next(), if !jobs.is_empty() => {},
-                    accepted = listener.accept(), if jobs.len() < MAX_CONNECTIONS => {
-                        let Ok((stream, _)) = accepted else { break };
+                    accepted = acceptor.accept(), if jobs.len() < MAX_CONNECTIONS => {
+                        let Ok(stream) = accepted else { break };
                         jobs.spawn(serve(stream, tx.clone(), waits.clone()));
                     }
                 }
@@ -53,12 +47,12 @@ impl Drop for Listener {
 }
 
 async fn serve(
-    mut stream: UnixStream,
+    stream: impl AsyncRead + AsyncWrite,
     tx: mpsc::Sender<Call>,
     waits: Arc<Semaphore>,
 ) -> Result<(), String> {
     // A 64 KiB text argument can expand sixfold under JSON escaping.
-    let (input, output) = stream.split();
+    let (input, output) = tokio::io::split(stream);
     let mut reader = FrameReader::new("controller", BufReader::new(input.take(512 * 1024)));
     let Some(Frame::Json(frame)) = timeout(Duration::from_secs(5), reader.read())
         .await
@@ -132,7 +126,7 @@ async fn serve(
 async fn oversized_wait_returns_a_control_error_instead_of_disconnecting() {
     use smelt_control::{ControlError, SessionError, TurnAnswer};
     use smelt_core::host::TurnReply;
-    let (mut client, server) = UnixStream::pair().unwrap();
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
     let (tx, mut calls) = mpsc::channel(1);
     let task = tokio::spawn(serve(server, tx, Arc::new(Semaphore::new(1))));
     FrameWriter::new("test", &mut client)

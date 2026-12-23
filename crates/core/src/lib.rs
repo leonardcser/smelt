@@ -39,7 +39,6 @@ pub mod projects;
 pub mod prompt_inputs;
 mod rpc_frame;
 pub mod runtime;
-use smelt_paths::runtime_dir;
 pub mod runtime_state;
 pub mod session_control;
 pub mod signals;

@@ -18,7 +18,7 @@ pub mod approval;
 mod client;
 mod inspection;
 pub mod public_status;
-#[cfg(unix)]
+#[cfg_attr(not(unix), path = "socket_unsupported.rs")]
 mod socket;
 #[doc(hidden)]
 pub mod wire;

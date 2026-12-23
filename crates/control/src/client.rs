@@ -219,21 +219,13 @@ impl Client {
     }
 
     pub async fn events(&self) -> Result<EventStream, SessionError> {
-        #[cfg(unix)]
-        {
-            let (_, reader) = self.exchange(Operation::Events).await?;
-            Ok(EventStream {
-                session: self.session.clone(),
-                reader,
-            })
-        }
-        #[cfg(not(unix))]
-        {
-            Err("local session control requires Unix".into())
-        }
+        let (_, reader) = self.exchange(Operation::Events).await?;
+        Ok(EventStream {
+            session: self.session.clone(),
+            reader,
+        })
     }
 
-    #[cfg(unix)]
     async fn exchange(
         &self,
         operation: Operation,
@@ -252,17 +244,9 @@ impl Client {
         &self,
         operation: Operation,
     ) -> Result<T, SessionError> {
-        #[cfg(unix)]
-        {
-            let (value, _) = self.exchange(operation).await?;
-            serde_json::from_value(value)
-                .map_err(|e| SessionError::Message(format!("invalid session response: {e}")))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = operation;
-            Err("local session control requires Unix".into())
-        }
+        let (value, _) = self.exchange(operation).await?;
+        serde_json::from_value(value)
+            .map_err(|e| SessionError::Message(format!("invalid session response: {e}")))
     }
 
     pub async fn messages(
@@ -449,30 +433,22 @@ async fn call(method: &str, mut params: Value, outstanding: usize) -> Result<Val
 
 pub struct EventStream {
     session: String,
-    #[cfg(unix)]
     reader: super::socket::Reader,
 }
 
 impl EventStream {
     pub async fn next(&mut self) -> Result<Option<super::LiveEvent>, String> {
-        #[cfg(unix)]
-        {
-            match self.reader.read().await? {
-                Some(Frame::Json(value)) => serde_json::from_value::<Event>(value)
-                    .map(|event| {
-                        Some(super::LiveEvent {
-                            session: self.session.clone(),
-                            event,
-                        })
+        match self.reader.read().await? {
+            Some(Frame::Json(value)) => serde_json::from_value::<Event>(value)
+                .map(|event| {
+                    Some(super::LiveEvent {
+                        session: self.session.clone(),
+                        event,
                     })
-                    .map_err(|e| e.to_string()),
-                Some(Frame::Malformed) => Err("invalid session event".into()),
-                None => Ok(None),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            Ok(None)
+                })
+                .map_err(|e| e.to_string()),
+            Some(Frame::Malformed) => Err("invalid session event".into()),
+            None => Ok(None),
         }
     }
 }

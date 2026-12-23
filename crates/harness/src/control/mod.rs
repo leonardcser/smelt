@@ -8,8 +8,9 @@ use crate::session_host::{
 };
 use smelt_control::wire::{Envelope, Operation, Reply};
 use smelt_control::{approval, Decision, Request, Role, SubmissionId, Usage};
-#[cfg(unix)]
 mod socket;
+#[cfg_attr(not(unix), path = "transport_unsupported.rs")]
+mod transport;
 
 use crate::session_host::operations::{self, ExitIntent, Submitted};
 use crate::session_host::schedule::{self, Literal};
@@ -63,7 +64,6 @@ pub struct Endpoint {
     inbox: mpsc::Receiver<Call>,
     review: Option<Pending>,
     reviews: u64,
-    #[cfg(unix)]
     _socket: socket::Listener,
 }
 
@@ -103,31 +103,23 @@ impl Endpoint {
     }
 
     fn bind(access: Access) -> Result<Self, String> {
-        #[cfg(not(unix))]
-        {
-            let _ = access;
-            Err("local session control requires Unix".into())
-        }
-        #[cfg(unix)]
-        {
-            let approver_key = match &access {
-                Access::Control { approver } if !approver.is_empty() => {
-                    Some(approval::decode(approver)?)
-                }
-                _ => None,
-            };
-            let (tx, inbox) = mpsc::channel(32);
-            Ok(Self {
-                nonce: approval::encode(&random::<8>()?),
-                access,
-                approver_key,
-                messages: VecDeque::new(),
-                inbox,
-                review: None,
-                reviews: 0,
-                _socket: socket::Listener::bind(tx).map_err(|e| e.to_string())?,
-            })
-        }
+        let approver_key = match &access {
+            Access::Control { approver } if !approver.is_empty() => {
+                Some(approval::decode(approver)?)
+            }
+            _ => None,
+        };
+        let (tx, inbox) = mpsc::channel(32);
+        Ok(Self {
+            nonce: approval::encode(&random::<8>()?),
+            access,
+            approver_key,
+            messages: VecDeque::new(),
+            inbox,
+            review: None,
+            reviews: 0,
+            _socket: socket::Listener::bind(tx).map_err(|e| e.to_string())?,
+        })
     }
 
     pub async fn receive(endpoint: &mut Option<Self>) -> Call {

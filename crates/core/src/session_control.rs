@@ -226,13 +226,13 @@ impl Drop for Server {
 
 #[cfg(unix)]
 fn control_dir() -> std::path::PathBuf {
-    crate::runtime_dir::runtime_root()
+    smelt_paths::runtime_dir::runtime_root()
         .join("smelt")
         .join("control")
 }
 
 #[cfg(unix)]
-use crate::runtime_dir::create_private_dir;
+use smelt_paths::runtime_dir::create_private_dir;
 
 /// Removes the endpoints of processes that exited without cleaning up.
 #[cfg(unix)]

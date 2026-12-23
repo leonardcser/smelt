@@ -2,12 +2,12 @@
 use super::find_root;
 use super::{LspConfig, LspManager, LspRuntimePaths};
 #[cfg(unix)]
-use crate::runtime_dir::{create_private_dir, uid};
-#[cfg(unix)]
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use smelt_paths::runtime_dir::{create_private_dir, uid};
 #[cfg(unix)]
 use std::path::Path;
 use std::path::PathBuf;

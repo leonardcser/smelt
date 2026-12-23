@@ -17,7 +17,6 @@ mod fuzzy;
 mod html;
 mod http;
 mod image;
-#[cfg(unix)]
 mod json;
 pub mod layout;
 mod log;
@@ -29,6 +28,7 @@ mod notebook;
 mod notify;
 mod os;
 mod path;
+#[cfg(unix)]
 mod peers;
 mod perf;
 pub(crate) mod permissions;
