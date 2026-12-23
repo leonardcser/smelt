@@ -697,6 +697,44 @@ impl TuiApp {
         failure
     }
 
+    /// Settings from the user's own config, loaded as a launch loads it but
+    /// into an app without a terminal, agent or saved session. The generation
+    /// is dropped before it goes live, so none of its effects happen. Fails
+    /// with the config's first load error.
+    pub fn user_settings(
+        lua: smelt_core::lua::LuaRuntime,
+        env: std::sync::Arc<smelt_core::env::RuntimeEnv>,
+    ) -> Result<smelt_core::config::ResolvedSettings, String> {
+        let startup = smelt_harness::startup::resolve_provisional(
+            &Default::default(),
+            lua.to_config(),
+            &lua.mode_names(),
+        )?;
+        let services = smelt_harness::startup::Services::idle(&env.cwd());
+        let session_persistence = smelt_session::SessionPersistence::ephemeral()
+            .map_err(|error| format!("create temporary session directory: {error}"))?;
+        let mut app = Self::new(
+            startup.runtime,
+            startup.overrides,
+            services.engine,
+            Default::default(),
+            crate::lua::LuaRuntime::from_core(lua),
+            std::sync::Arc::new(protocol::clock::RealClock),
+            env,
+            crate::app::TuiAppOptions {
+                managed_models: Some(startup.managed_models),
+                mcp: Some(services.mcp),
+                session_persistence,
+                ..Default::default()
+            },
+        );
+        let inputs = app.launch_lua_inputs();
+        let (loaded, _staged) = app.load_lua_candidate(&inputs, LoadSource::UserConfig, None);
+        loaded
+            .map(|generation| generation.desired().config.settings.clone())
+            .map_err(|failed| failed.message)
+    }
+
     /// The launch's inputs: those the session started with.
     fn launch_lua_inputs(&self) -> PreparedLuaInputs {
         let cwd = self.core.env.cwd();
@@ -742,24 +780,12 @@ impl TuiApp {
         let state = plan
             .replaces_running
             .then(|| self.lua.carried_state().map_err(|error| error.to_string()));
-        let inputs = crate::lua::CandidateInputs {
-            target_cwd: &prepared.cwd,
-            skills: prepared.skills.clone(),
-            wakeup: self.lua.wakeup_sender(),
-            source: plan.source,
-        };
-        let candidate = self.lua.next_candidate(inputs, state);
-        let candidate_id = candidate.id();
-        let committed_tui = self.begin_lua_tui_candidate(candidate.shared());
-        let loaded = crate::lua::scope_app(self, move || candidate.load());
-        let mut staged_tui = self.finish_lua_tui_candidate(committed_tui);
-        let generation = loaded.map_err(|failed| {
-            self.discard_lua_candidate_resources(candidate_id);
-            LuaBringUpError {
-                message: failed.message,
-                location: failed.location,
-            }
+        let (loaded, mut staged_tui) = self.load_lua_candidate(&prepared, plan.source, state);
+        let generation = loaded.map_err(|failed| LuaBringUpError {
+            message: failed.message,
+            location: failed.location,
         })?;
+        let candidate_id = generation.id;
         // Reported once the candidate's UI shows.
         let mut errors = Vec::new();
         let mut unresolved = None;
@@ -870,6 +896,34 @@ impl TuiApp {
             self.fire_lua_ready(plan.kind);
         }
         Ok(unresolved)
+    }
+
+    /// Load a candidate generation against an isolated fork of the TUI state
+    /// it may change, which is returned for the caller to commit or drop.
+    fn load_lua_candidate(
+        &mut self,
+        prepared: &PreparedLuaInputs,
+        source: LoadSource,
+        state: Option<Result<smelt_core::lua::carried_state::CarriedState, String>>,
+    ) -> (
+        Result<crate::lua::LuaGeneration, crate::lua::FailedLuaCandidate>,
+        LuaTuiGeneration,
+    ) {
+        let inputs = crate::lua::CandidateInputs {
+            target_cwd: &prepared.cwd,
+            skills: prepared.skills.clone(),
+            wakeup: self.lua.wakeup_sender(),
+            source,
+        };
+        let candidate = self.lua.next_candidate(inputs, state);
+        let candidate_id = candidate.id();
+        let committed = self.begin_lua_tui_candidate(candidate.shared());
+        let loaded = crate::lua::scope_app(self, move || candidate.load());
+        let staged = self.finish_lua_tui_candidate(committed);
+        if loaded.is_err() {
+            self.discard_lua_candidate_resources(candidate_id);
+        }
+        (loaded, staged)
     }
 
     /// Resolve a candidate's declarations into a runtime. Command-line

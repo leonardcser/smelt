@@ -385,6 +385,8 @@ pub struct LuaLoadFailureLocation {
 pub enum LoadSource {
     /// User and project config, including their early files.
     Config,
+    /// The user config alone, for questions a project must not answer.
+    UserConfig,
     /// Only the bundled runtime: what a session falls back to when its
     /// config fails to load at launch.
     Bundled,
@@ -1042,11 +1044,12 @@ impl LuaRuntime {
                 ));
             }
         }
+        let project_cwd = load.cwd.filter(|_| load.source == LoadSource::Config);
         self.load_bootstrap();
         self.load_bundled_early();
-        if load.source == LoadSource::Config {
+        if load.source != LoadSource::Bundled {
             self.load_early_init();
-            if let Some(cwd) = load.cwd {
+            if let Some(cwd) = project_cwd {
                 self.load_project_early_init(cwd);
             }
         }
@@ -1060,12 +1063,12 @@ impl LuaRuntime {
             );
         }
         match load.source {
-            LoadSource::Config => {
+            LoadSource::Config | LoadSource::UserConfig => {
                 {
                     let _perf = smelt_perf::perf::begin("lua:autoload");
                     self.load_autoload();
                 }
-                self.load_config_layers(load.cwd);
+                self.load_config_layers(project_cwd);
             }
             LoadSource::Bundled => self.load_autoload_from(AUTOLOAD_DIRS, false),
         }

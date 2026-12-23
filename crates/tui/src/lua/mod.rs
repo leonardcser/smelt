@@ -827,27 +827,6 @@ impl LuaRuntime {
         collect_desired_state(&self.core)
     }
 
-    /// Settings from the user's own configuration, evaluated as the TUI loads
-    /// it but without a terminal or project config. Declarations are visible
-    /// to later statements in this generation, without live UI effects.
-    pub fn user_settings(
-        core: smelt_core::lua::LuaRuntime,
-    ) -> Result<smelt_core::config::ResolvedSettings, String> {
-        let mut runtime = Self::from_core(core);
-        // The CLI already ran the early files to parse argv.
-        runtime.core.prepare_candidate();
-        let lua = runtime.core.lua.clone();
-        smelt_core::lua::doc::with_ui_host_declarations(&lua, || {
-            runtime.core.load_full_bootstrap();
-            runtime.core.load_autoload();
-            runtime.core.load_config_layers(None);
-        });
-        match runtime.load_error() {
-            Some(error) => Err(error.to_string()),
-            None => Ok(runtime.core.to_config().settings),
-        }
-    }
-
     /// Register the full API surface (host + UiHost) and bundled bootstrap
     /// chunks without spinning up the full runtime state.
     /// Used by `gen-lua-docs` to harvest the doc registry.
@@ -3351,30 +3330,6 @@ mod tests {
             rt.has_command("yank"),
             "/yank should be registered as a /copy alias"
         );
-    }
-
-    #[test]
-    fn user_settings_evaluates_config_under_candidate_guards() {
-        let env = smelt_core::env::RuntimeEnv::snapshot()
-            .with_user_config(smelt_paths::UserConfig::Clean);
-        let mut core = smelt_core::lua::LuaRuntime::new_for_runtime(
-            &env,
-            smelt_core::FrontendKind::Tui,
-            None,
-            None,
-        );
-        let config = r#"
-            local function guarded(fn, ...)
-                local ok, err = pcall(fn, ...)
-                assert(not ok and tostring(err):find("unavailable while loading a Lua candidate"))
-            end
-            guarded(os.setlocale, nil)
-            guarded(smelt.process.stop, "missing")
-            smelt.settings.autoupgrade_channel = "unstable"
-        "#;
-        core.set_cli_lua(vec![config.into()]);
-        let settings = LuaRuntime::user_settings(core).unwrap();
-        assert_eq!(settings.autoupgrade_channel, "unstable");
     }
 
     #[test]

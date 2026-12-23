@@ -322,7 +322,7 @@ async fn sessions_follow_detached_worker_without_network_or_duplicate_installs()
 
 #[tokio::test]
 async fn upgrade_without_channel_flag_follows_the_configured_channel() {
-    // Real configs load UI plugins; the CLI evaluates them without a terminal.
+    // Real configs draw on the screen; the CLI evaluates them without a terminal.
     let install = Installation::with_init_lua(
         r#"
             require("smelt.plugins.which_key")
@@ -332,6 +332,8 @@ async fn upgrade_without_channel_flag_follows_the_configured_channel() {
             smelt.theme.set("Normal", { fg = { light = 81, dark = 33 }, bold = true })
             assert(smelt.theme.get("Normal").fg == 81)
             assert(not smelt.theme.session().theme)
+            smelt.paint.frame(function() end, { name = "tint" })
+            smelt.ui.leaf(smelt.paint.new(function() end))
             smelt.settings.autoupgrade_channel = "unstable"
         "#,
     );

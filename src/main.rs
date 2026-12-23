@@ -41,8 +41,9 @@ fn print_json<T: serde::Serialize>(value: &T) -> Result<(), String> {
 /// installed.
 fn configured_upgrade_channel(
     lua: smelt_core::lua::LuaRuntime,
+    env: Arc<smelt_core::env::RuntimeEnv>,
 ) -> Result<upgrade::Channel, String> {
-    let settings = tui::lua::LuaRuntime::user_settings(lua)
+    let settings = tui::app::TuiApp::user_settings(lua, env)
         .map_err(|err| format!("{err}\nhint: fix the config, or pass --channel stable|unstable"))?;
     Ok(match settings.autoupgrade_channel.as_str() {
         "unstable" => upgrade::Channel::Unstable,
@@ -50,11 +51,15 @@ fn configured_upgrade_channel(
     })
 }
 
-fn run_config_command(command: ConfigCommand, lua: smelt_core::lua::LuaRuntime) {
+fn run_config_command(
+    command: ConfigCommand,
+    lua: smelt_core::lua::LuaRuntime,
+    env: Arc<smelt_core::env::RuntimeEnv>,
+) {
     match command {
         ConfigCommand::Default => setup::print_default_config(),
         ConfigCommand::Check => {
-            if let Err(err) = tui::lua::LuaRuntime::user_settings(lua) {
+            if let Err(err) = tui::app::TuiApp::user_settings(lua, env) {
                 eprintln!("error: {err}");
                 std::process::exit(1);
             }
@@ -395,7 +400,7 @@ async fn async_main(
                 return None;
             }
             Commands::Config(command) => {
-                run_config_command(command, lua_runtime);
+                run_config_command(command, lua_runtime, env);
                 return None;
             }
             Commands::Export(command) => {
@@ -412,7 +417,7 @@ async fn async_main(
             }
             Commands::Upgrade(upgrade_args) => {
                 upgrade::run_upgrade_command(upgrade_args, || {
-                    configured_upgrade_channel(lua_runtime)
+                    configured_upgrade_channel(lua_runtime, env)
                 })
                 .await;
                 return None;
