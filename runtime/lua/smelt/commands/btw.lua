@@ -155,7 +155,6 @@ local function open_chat(first_question)
   local function can_fork() return #answered > forked and not forking end
 
   local function fork()
-    forking = true
     hints.refresh()
     local count, messages = #answered, {}
     for _, turn in ipairs(answered) do
@@ -215,7 +214,10 @@ local function open_chat(first_question)
       end,
       fork = function()
         if input_win:focused() then return false end
-        if can_fork() then smelt.spawn(fork) end
+        if not can_fork() then return end
+        -- Set before the task starts, so a second press cannot start another.
+        forking = true
+        smelt.spawn(fork)
       end,
     },
   }):wait()
