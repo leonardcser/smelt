@@ -616,6 +616,20 @@ fn block_alt_arrows_work_without_vim() {
 }
 
 #[test]
+fn previous_user_message_key_enters_the_transcript_from_the_prompt() {
+    let mut app = block_nav_app(false);
+    app.configure_transcript_vim(false, VimMode::Normal);
+    app.run_lua("smelt.prompt.win:focus()");
+    app.type_text("draft");
+    for expected in ["second question", "first question"] {
+        app.press_mod(KeyCode::Up, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        app.render_silent();
+        assert_eq!(transcript_cursor_line(&app), expected);
+    }
+    assert_eq!(app.prompt_source(), "draft");
+}
+
+#[test]
 fn jump_keys_work_without_vim() {
     let mut app = block_nav_app(false);
     app.configure_transcript_vim(false, VimMode::Normal);
